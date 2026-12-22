@@ -1,0 +1,18 @@
+[package]
+name = "pumpkin-region"
+description = "Splits worlds into independent regions and schedules their ticks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dashmap.workspace = true
+rustc-hash.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rand.workspace = true
+
+[lints]
+workspace = true

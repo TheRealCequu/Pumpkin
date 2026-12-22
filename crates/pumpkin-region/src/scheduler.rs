@@ -1,0 +1,710 @@
+//! Ticks many regions on a fixed set of threads.
+//!
+//! Every [`TickHandle`] has its own deadline. The queue is ordered by the time a handle became
+//! due: a handle that is behind queues up at the current time instead of its missed deadline, so
+//! an overloaded region cannot push healthy regions back.
+//!
+//! One idle worker, the leader, sleeps until the next deadline while the others sleep without a
+//! timeout. Whoever takes a tick wakes a new leader, so no due tick waits while a worker is idle.
+
+use std::{
+    cell::Cell,
+    cmp::Reverse,
+    collections::{BinaryHeap, VecDeque},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// How many ticks a handle may be behind before the missed ones are skipped.
+const MAX_CATCH_UP_TICKS: u32 = 20;
+/// How far back [`TickHandle::stats`] can look.
+const STATS_WINDOW: Duration = Duration::from_secs(60);
+/// Upper bound for the kept samples, reached only when ticks run faster than 20 per second.
+const MAX_SAMPLES: usize = 1200;
+
+thread_local! {
+    static IS_WORKER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What a [`Tickable`] did when its turn came.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TickOutcome {
+    /// Ticked, and wants the next tick on schedule.
+    Ticked,
+    /// Ticked, but must wait for [`RegionScheduler::wake`] before the next tick.
+    Parked,
+    /// Could not tick. Waits for [`RegionScheduler::wake`].
+    Blocked,
+}
+
+pub trait Tickable: Send + Sync + 'static {
+    fn tick(&self) -> TickOutcome;
+    /// Time between two ticks. Zero runs them back to back.
+    fn period(&self) -> Duration;
+    /// The tick panicked with this message. The next tick still happens on schedule.
+    fn panicked(&self, message: &str);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Parked,
+    Queued,
+    /// `woken` is set when [`RegionScheduler::wake`] arrives during the tick.
+    Running {
+        woken: bool,
+    },
+    Dead,
+}
+
+struct HandleState {
+    status: Status,
+    next: Instant,
+    running_since: Option<Instant>,
+    samples: VecDeque<(Instant, Duration)>,
+    skipped: u64,
+}
+
+struct HandleInner {
+    id: u64,
+    task: Arc<dyn Tickable>,
+    /// Locked after the queue, never before it.
+    state: Mutex<HandleState>,
+}
+
+impl HandleInner {
+    fn lock(&self) -> MutexGuard<'_, HandleState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// A scheduled task. Clones refer to the same task.
+#[derive(Clone)]
+pub struct TickHandle(Arc<HandleInner>);
+
+/// How a handle performed over a time window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TickStats {
+    pub tps: f64,
+    /// Average tick duration.
+    pub mspt: f64,
+    pub max_mspt: f64,
+    /// Share of the window spent ticking, `1.0` is a full thread.
+    pub utilisation: f64,
+}
+
+impl TickHandle {
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.0.id
+    }
+
+    /// Statistics of the last `window`, at most a minute.
+    #[must_use]
+    pub fn stats(&self, window: Duration) -> TickStats {
+        let now = Instant::now();
+        let state = self.0.lock();
+        let recent = || {
+            state
+                .samples
+                .iter()
+                .rev()
+                .take_while(|(start, _)| now.duration_since(*start) <= window)
+        };
+        let count = recent().count();
+        // A young handle is measured from its first tick on.
+        let Some((first, _)) = recent().last() else {
+            return TickStats::default();
+        };
+        let busy: Duration = recent().map(|(_, duration)| *duration).sum();
+        let max = recent()
+            .map(|(_, duration)| *duration)
+            .max()
+            .unwrap_or_default();
+        let period = self.0.task.period();
+        let elapsed = (now.duration_since(*first)).max(period).max(busy);
+        let target = if period.is_zero() {
+            f64::INFINITY
+        } else {
+            period.as_secs_f64().recip()
+        };
+        TickStats {
+            // The last sample stands for the whole period after it.
+            tps: (count as f64 / elapsed.as_secs_f64().max(f64::EPSILON)).min(target),
+            mspt: busy.as_secs_f64() * 1000.0 / count as f64,
+            max_mspt: max.as_secs_f64() * 1000.0,
+            utilisation: (busy.as_secs_f64() / elapsed.as_secs_f64().max(f64::EPSILON)).min(1.0),
+        }
+    }
+
+    /// Ticks dropped because the handle was too far behind to catch up.
+    #[must_use]
+    pub fn skipped_ticks(&self) -> u64 {
+        self.0.lock().skipped
+    }
+
+    #[must_use]
+    pub fn is_dead(&self) -> bool {
+        self.0.lock().status == Status::Dead
+    }
+}
+
+/// A tick in progress, for watchdogs.
+pub struct RunningTick {
+    pub id: u64,
+    pub running_for: Duration,
+}
+
+struct Due {
+    at: Instant,
+    /// Breaks ties in queue order.
+    sequence: u64,
+    handle: Arc<HandleInner>,
+}
+
+impl PartialEq for Due {
+    fn eq(&self, other: &Self) -> bool {
+        self.sequence == other.sequence
+    }
+}
+
+impl Eq for Due {}
+
+impl PartialOrd for Due {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Due {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.at, self.sequence).cmp(&(other.at, other.sequence))
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    due: BinaryHeap<Reverse<Due>>,
+    sequence: u64,
+    /// The worker that sleeps until the first deadline.
+    leader: Option<usize>,
+    running: Vec<Arc<HandleInner>>,
+    pauses: usize,
+    stopped: bool,
+}
+
+struct Shared {
+    queue: Mutex<Queue>,
+    /// Wakes workers.
+    work: Condvar,
+    /// Signalled when the last running tick ends.
+    idle: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn push(&self, queue: &mut Queue, handle: Arc<HandleInner>, at: Instant) {
+        queue.sequence += 1;
+        let due = Due {
+            at,
+            sequence: queue.sequence,
+            handle,
+        };
+        let is_first = queue
+            .due
+            .peek()
+            .is_none_or(|Reverse(first)| due.at < first.at);
+        queue.due.push(Reverse(due));
+        if is_first {
+            // The leader sleeps for too long now. Whoever wakes up takes over.
+            queue.leader = None;
+            self.work.notify_one();
+        }
+    }
+
+    fn run_worker(&self, worker: usize) {
+        IS_WORKER.set(true);
+        let mut queue = self.lock();
+        while !queue.stopped {
+            let first = if queue.pauses > 0 {
+                None
+            } else {
+                queue.due.peek().map(|Reverse(due)| due.at)
+            };
+            let Some(at) = first else {
+                queue = self.wait(queue);
+                continue;
+            };
+            let now = Instant::now();
+            if at > now {
+                if queue.leader.is_some() {
+                    queue = self.wait(queue);
+                } else {
+                    queue.leader = Some(worker);
+                    queue = self
+                        .work
+                        .wait_timeout(queue, at - now)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0;
+                    if queue.leader == Some(worker) {
+                        queue.leader = None;
+                    }
+                }
+                continue;
+            }
+            let Some(Reverse(due)) = queue.due.pop() else {
+                continue;
+            };
+            let handle = due.handle;
+            if !Self::start(&handle, now) {
+                continue;
+            }
+            queue.running.push(handle.clone());
+            if queue.leader.is_none() && !queue.due.is_empty() {
+                self.work.notify_one();
+            }
+            drop(queue);
+
+            // An unwinding worker would leave its handle running forever.
+            let outcome =
+                catch_unwind(AssertUnwindSafe(|| handle.task.tick())).unwrap_or_else(|payload| {
+                    let message = payload
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+                    handle.task.panicked(message.unwrap_or("unknown panic"));
+                    TickOutcome::Ticked
+                });
+            let duration = now.elapsed();
+            let period = handle.task.period();
+
+            queue = self.lock();
+            queue.running.retain(|other| !Arc::ptr_eq(other, &handle));
+            if queue.running.is_empty() {
+                self.idle.notify_all();
+            }
+            if let Some(at) = Self::finish(&handle, outcome, now, duration, period) {
+                self.push(&mut queue, handle, at);
+            }
+        }
+    }
+
+    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
+        self.work
+            .wait(queue)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `false` when the handle was cancelled while it waited.
+    fn start(handle: &HandleInner, now: Instant) -> bool {
+        let mut state = handle.lock();
+        if state.status != Status::Queued {
+            return false;
+        }
+        state.status = Status::Running { woken: false };
+        state.running_since = Some(now);
+        true
+    }
+
+    /// Records the tick and returns when the handle is due again.
+    fn finish(
+        handle: &HandleInner,
+        outcome: TickOutcome,
+        start: Instant,
+        duration: Duration,
+        period: Duration,
+    ) -> Option<Instant> {
+        let mut state = handle.lock();
+        state.running_since = None;
+        let Status::Running { woken } = state.status else {
+            return None;
+        };
+        let now = Instant::now();
+        if outcome != TickOutcome::Blocked {
+            while state.samples.len() >= MAX_SAMPLES
+                || state
+                    .samples
+                    .front()
+                    .is_some_and(|(at, _)| start.duration_since(*at) > STATS_WINDOW)
+            {
+                state.samples.pop_front();
+            }
+            state.samples.push_back((start, duration));
+            state.next = if period.is_zero() {
+                now
+            } else {
+                let next = state.next + period;
+                let behind = now.saturating_duration_since(next);
+                if behind > period * MAX_CATCH_UP_TICKS {
+                    state.skipped += (behind.as_nanos() / period.as_nanos()) as u64;
+                    now
+                } else {
+                    next
+                }
+            };
+        }
+        if outcome != TickOutcome::Ticked && !woken {
+            state.status = Status::Parked;
+            return None;
+        }
+        state.status = Status::Queued;
+        Some(state.next.max(now))
+    }
+}
+
+/// Stops new ticks from starting until dropped.
+pub struct Pause<'a>(&'a RegionScheduler);
+
+impl Drop for Pause<'_> {
+    fn drop(&mut self) {
+        self.0.shared.lock().pauses -= 1;
+        self.0.shared.work.notify_all();
+    }
+}
+
+pub struct RegionScheduler {
+    shared: Arc<Shared>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    thread_count: usize,
+    next_id: AtomicU64,
+}
+
+impl RegionScheduler {
+    /// Starts `threads` workers, at least one.
+    pub fn new(threads: usize, stack_size: usize) -> std::io::Result<Self> {
+        let thread_count = threads.max(1);
+        let shared = Arc::new(Shared {
+            queue: Mutex::default(),
+            work: Condvar::new(),
+            idle: Condvar::new(),
+        });
+        let mut handles = Vec::with_capacity(thread_count);
+        for worker in 0..thread_count {
+            let shared = shared.clone();
+            handles.push(
+                std::thread::Builder::new()
+                    .name(format!("Region-Ticker-{worker}"))
+                    .stack_size(stack_size)
+                    .spawn(move || shared.run_worker(worker))?,
+            );
+        }
+        Ok(Self {
+            shared,
+            threads: Mutex::new(handles),
+            thread_count,
+            next_id: AtomicU64::new(1),
+        })
+    }
+
+    #[must_use]
+    pub const fn thread_count(&self) -> usize {
+        self.thread_count
+    }
+
+    /// Adds a task whose first tick is due now.
+    pub fn schedule(&self, task: Arc<dyn Tickable>) -> TickHandle {
+        let now = Instant::now();
+        let handle = Arc::new(HandleInner {
+            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+            task,
+            state: Mutex::new(HandleState {
+                status: Status::Queued,
+                next: now,
+                running_since: None,
+                samples: VecDeque::new(),
+                skipped: 0,
+            }),
+        });
+        self.shared
+            .push(&mut self.shared.lock(), handle.clone(), now);
+        TickHandle(handle)
+    }
+
+    /// Schedules a parked handle again. A handle that is running gets another tick.
+    pub fn wake(&self, handle: &TickHandle) {
+        let mut queue = self.shared.lock();
+        let at = {
+            let mut state = handle.0.lock();
+            match state.status {
+                Status::Parked => {
+                    state.status = Status::Queued;
+                    let now = Instant::now();
+                    // Time spent parked does not have to be caught up.
+                    state.next = state.next.max(now);
+                    state.next
+                }
+                Status::Running { .. } => {
+                    state.status = Status::Running { woken: true };
+                    return;
+                }
+                Status::Queued | Status::Dead => return,
+            }
+        };
+        self.shared.push(&mut queue, handle.0.clone(), at);
+    }
+
+    /// Never ticks the handle again. A tick in progress still finishes.
+    pub fn cancel(&self, handle: &TickHandle) {
+        handle.0.lock().status = Status::Dead;
+    }
+
+    /// Waits for the running ticks and holds back new ones. `None` on a worker thread, which
+    /// would wait for itself.
+    #[must_use]
+    pub fn pause(&self) -> Option<Pause<'_>> {
+        if IS_WORKER.get() {
+            return None;
+        }
+        let mut queue = self.shared.lock();
+        queue.pauses += 1;
+        while !queue.running.is_empty() {
+            queue = self
+                .shared
+                .idle
+                .wait(queue)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        drop(queue);
+        Some(Pause(self))
+    }
+
+    #[must_use]
+    pub fn running(&self) -> Vec<RunningTick> {
+        let now = Instant::now();
+        self.shared
+            .lock()
+            .running
+            .iter()
+            .filter_map(|handle| {
+                let since = handle.lock().running_since?;
+                Some(RunningTick {
+                    id: handle.id,
+                    running_for: now.saturating_duration_since(since),
+                })
+            })
+            .collect()
+    }
+
+    /// Finishes the running ticks and ends the workers.
+    pub fn stop(&self) {
+        self.shared.lock().stopped = true;
+        self.shared.work.notify_all();
+        if IS_WORKER.get() {
+            return;
+        }
+        let threads = std::mem::take(
+            &mut *self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for thread in threads {
+            if thread.join().is_err() {
+                tracing::error!("A region thread panicked");
+            }
+        }
+    }
+}
+
+impl Drop for RegionScheduler {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    const PERIOD: Duration = Duration::from_millis(10);
+
+    struct Job {
+        ticks: AtomicUsize,
+        work: Duration,
+        outcome: TickOutcome,
+        panics: bool,
+    }
+
+    impl Job {
+        fn new(work: Duration, outcome: TickOutcome) -> Arc<Self> {
+            Arc::new(Self {
+                ticks: AtomicUsize::new(0),
+                work,
+                outcome,
+                panics: false,
+            })
+        }
+
+        fn count(&self) -> usize {
+            self.ticks.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Tickable for Job {
+        fn tick(&self) -> TickOutcome {
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+            assert!(!self.panics, "boom");
+            std::thread::sleep(self.work);
+            self.outcome
+        }
+
+        fn period(&self) -> Duration {
+            PERIOD
+        }
+
+        fn panicked(&self, message: &str) {
+            assert_eq!(message, "boom");
+        }
+    }
+
+    fn scheduler(threads: usize) -> RegionScheduler {
+        RegionScheduler::new(threads, 256 * 1024).unwrap()
+    }
+
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn overloaded_handle_does_not_slow_down_the_others() {
+        let scheduler = scheduler(2);
+        // Two overloaded handles on two threads: the worst case for the healthy ones.
+        let slow: Vec<_> = (0..2)
+            .map(|_| Job::new(PERIOD * 3 / 2, TickOutcome::Ticked))
+            .collect();
+        let quick: Vec<_> = (0..8)
+            .map(|_| Job::new(Duration::ZERO, TickOutcome::Ticked))
+            .collect();
+        for job in slow.iter().chain(&quick) {
+            scheduler.schedule(job.clone());
+        }
+        std::thread::sleep(PERIOD * 100);
+        for job in &quick {
+            assert!(job.count() >= 90, "only {} of 100 ticks", job.count());
+        }
+    }
+
+    #[test]
+    fn idle_workers_take_overdue_ticks_of_a_busy_one() {
+        let scheduler = scheduler(3);
+        let blocker = Job::new(Duration::from_millis(400), TickOutcome::Parked);
+        scheduler.schedule(blocker);
+        let jobs: Vec<_> = (0..6)
+            .map(|_| Job::new(Duration::from_millis(2), TickOutcome::Ticked))
+            .collect();
+        for job in &jobs {
+            scheduler.schedule(job.clone());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        for job in &jobs {
+            assert!(job.count() >= 25, "only {} of 30 ticks", job.count());
+        }
+    }
+
+    #[test]
+    fn blocked_handle_waits_for_wake() {
+        let scheduler = scheduler(1);
+        let job = Job::new(Duration::ZERO, TickOutcome::Blocked);
+        let handle = scheduler.schedule(job.clone());
+        wait_until("the first turn", || job.count() == 1);
+        std::thread::sleep(PERIOD * 3);
+        assert_eq!(job.count(), 1);
+        scheduler.wake(&handle);
+        wait_until("the second turn", || job.count() == 2);
+    }
+
+    #[test]
+    fn wake_during_the_tick_is_not_lost() {
+        let scheduler = scheduler(1);
+        let job = Job::new(PERIOD * 4, TickOutcome::Blocked);
+        let handle = scheduler.schedule(job.clone());
+        wait_until("the first turn", || job.count() == 1);
+        scheduler.wake(&handle);
+        wait_until("the second turn", || job.count() == 2);
+    }
+
+    #[test]
+    fn pause_waits_for_running_ticks_and_holds_new_ones() {
+        let scheduler = scheduler(2);
+        let jobs: Vec<_> = (0..4)
+            .map(|_| Job::new(Duration::from_millis(3), TickOutcome::Ticked))
+            .collect();
+        for job in &jobs {
+            scheduler.schedule(job.clone());
+        }
+        wait_until("ticks", || jobs.iter().all(|job| job.count() > 2));
+        let pause = scheduler.pause().unwrap();
+        assert!(scheduler.running().is_empty());
+        let before: Vec<_> = jobs.iter().map(|job| job.count()).collect();
+        std::thread::sleep(PERIOD * 5);
+        let after: Vec<_> = jobs.iter().map(|job| job.count()).collect();
+        assert_eq!(before, after);
+        drop(pause);
+        wait_until("ticks after the pause", || {
+            jobs.iter()
+                .zip(&before)
+                .all(|(job, count)| job.count() > *count)
+        });
+    }
+
+    #[test]
+    fn panicking_tick_keeps_its_worker_and_schedule() {
+        let scheduler = scheduler(1);
+        let job = Arc::new(Job {
+            ticks: AtomicUsize::new(0),
+            work: Duration::ZERO,
+            outcome: TickOutcome::Ticked,
+            panics: true,
+        });
+        scheduler.schedule(job.clone());
+        wait_until("more ticks", || job.count() > 2);
+        assert!(scheduler.pause().is_some());
+    }
+
+    #[test]
+    fn cancelled_handle_never_ticks_again() {
+        let scheduler = scheduler(2);
+        let job = Job::new(Duration::ZERO, TickOutcome::Ticked);
+        let handle = scheduler.schedule(job.clone());
+        wait_until("a tick", || job.count() > 0);
+        scheduler.cancel(&handle);
+        drop(scheduler.pause());
+        let count = job.count();
+        scheduler.wake(&handle);
+        std::thread::sleep(PERIOD * 3);
+        assert_eq!(job.count(), count);
+        assert!(handle.is_dead());
+    }
+
+    #[test]
+    fn stats_show_the_real_rate() {
+        let scheduler = scheduler(1);
+        let job = Job::new(PERIOD * 2, TickOutcome::Ticked);
+        let handle = scheduler.schedule(job);
+        std::thread::sleep(PERIOD * 60);
+        let stats = handle.stats(Duration::from_secs(5));
+        // 20 ms per tick allow at most 50 of the wanted 100 TPS.
+        assert!((35.0..=51.0).contains(&stats.tps), "{stats:?}");
+        assert!(stats.mspt >= 20.0, "{stats:?}");
+        assert!(stats.utilisation > 0.9, "{stats:?}");
+    }
+}

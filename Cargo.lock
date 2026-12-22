@@ -3410,6 +3410,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-region"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "dashmap",
+ "rand 0.10.5",
+ "rustc-hash",
+ "tracing",
+]
+
+[[package]]
 name = "pumpkin-scheduler"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
