@@ -810,6 +810,8 @@ pub struct Player {
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
+    /// How many teleports were requested.
+    teleport_requests: AtomicU32,
     pub has_played_before: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
@@ -1164,6 +1166,7 @@ impl Player {
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
+            teleport_requests: AtomicU32::new(0),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
             last_sent_food: AtomicU8::new(0),
@@ -5597,13 +5600,13 @@ impl Player {
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
     /// rotation axis takes the new world's spawn angle.
-    pub async fn teleport_world(
+    pub fn teleport_world(
         self: &Arc<Self>,
         new_world: Arc<World>,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
-    ) {
+    ) -> impl Future<Output = bool> + Send + use<> {
         let level_info = new_world.level_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
@@ -5615,26 +5618,25 @@ impl Player {
             Some(pitch),
             TeleportCause::Unknown,
         )
-        .await;
     }
 
     /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
     /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
-    /// Returns whether the player moved; false when a plugin cancelled it.
-    pub async fn teleport_world_with_cause(
+    /// Returns whether the player moved; false when a plugin cancelled it or a teleport
+    /// requested after this call came first.
+    pub fn teleport_world_with_cause(
         self: &Arc<Self>,
         new_world: Arc<World>,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-    ) -> bool {
+    ) -> impl Future<Output = bool> + Send + use<> {
         self.teleport_world_with_vehicle(
             TeleportTransition::absolute(new_world, position, yaw, pitch),
             cause,
             None,
         )
-        .await
     }
 
     /// Moves the player to another world as the passenger of a vehicle that changed
@@ -5649,15 +5651,11 @@ impl Player {
         vehicle_id: i32,
     ) {
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            self.spawn_task(async move {
-                player_arc
-                    .teleport_world_with_vehicle(
-                        TeleportTransition::absolute(new_world, position, yaw, pitch),
-                        cause,
-                        Some(vehicle_id),
-                    )
-                    .await;
-            });
+            self.spawn_task(player_arc.teleport_world_with_vehicle(
+                TeleportTransition::absolute(new_world, position, yaw, pitch),
+                cause,
+                Some(vehicle_id),
+            ));
         }
     }
 
@@ -5803,12 +5801,37 @@ impl Player {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
-    pub(crate) async fn teleport_world_with_vehicle(
+    /// The request counts from this call on, not from the first poll of the future.
+    pub(crate) fn teleport_world_with_vehicle(
         self: &Arc<Self>,
         transition: TeleportTransition,
         cause: TeleportCause,
         mount_vehicle_id: Option<i32>,
+    ) -> impl Future<Output = bool> + Send + use<> {
+        let request = self.count_teleport_request();
+        let player = self.clone();
+        async move {
+            player
+                .change_world(transition, cause, mount_vehicle_id, request)
+                .await
+        }
+    }
+
+    /// Numbers the teleports of this player. A world change waits for its destination chunk, and
+    /// must not undo a teleport that was requested in the meantime.
+    fn count_teleport_request(&self) -> u32 {
+        self.teleport_requests
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    async fn change_world(
+        self: &Arc<Self>,
+        transition: TeleportTransition,
+        cause: TeleportCause,
+        mount_vehicle_id: Option<i32>,
+        request: u32,
     ) -> bool {
         let TeleportTransition {
             new_world,
@@ -5862,7 +5885,8 @@ impl Player {
                 }
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
-                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
+                if self.teleport_requests.load(Ordering::Acquire) != request
+                    || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
                     || current_world
                         .get_online_player_by_uuid(self.gameprofile.id)
                         .is_none()
@@ -6226,6 +6250,7 @@ impl Player {
         else {
             return false;
         };
+        self.count_teleport_request();
         self.send_teleport(position, yaw, pitch, cause);
         true
     }
@@ -9505,6 +9530,7 @@ impl EntityBase for Player {
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
             }
+            self.count_teleport_request();
             self.send_teleport(position, yaw, pitch, cause);
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
@@ -9529,11 +9555,9 @@ impl EntityBase for Player {
             Some(entity.pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
-            self.spawn_task(async move {
-                player_arc
-                    .teleport_world_with_cause(world, position, yaw, pitch, cause)
-                    .await;
-            })
+            self.spawn_task(
+                player_arc.teleport_world_with_cause(world, position, yaw, pitch, cause),
+            )
             .map(|_| position)
         } else {
             None

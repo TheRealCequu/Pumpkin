@@ -4425,11 +4425,7 @@ impl Entity {
                     relative_rotation: false,
                     ..transition
                 };
-                player.spawn_task(async move {
-                    player_arc
-                        .teleport_world_with_vehicle(destination, cause, None)
-                        .await;
-                });
+                player.spawn_task(player_arc.teleport_world_with_vehicle(destination, cause, None));
             }
             return;
         }
