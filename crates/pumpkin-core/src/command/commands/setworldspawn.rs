@@ -87,6 +87,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
 
 #[cfg(test)]
 mod tests {
+    use crate::plugin::world::SpawnChangeEvent;
     use std::sync::Arc;
 
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
