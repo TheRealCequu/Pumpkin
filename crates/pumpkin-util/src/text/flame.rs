@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(found[12].1, Color::Rgb(FLAME[0]));
         assert_eq!(found[13].1, Color::Rgb(FLAME[2]));
         // Painting twice changes nothing
-        assert_eq!(colors(&painted.clone().embers().0, None), found);
+        assert_eq!(colors(&painted.embers().0, None), found);
     }
 
     #[test]
