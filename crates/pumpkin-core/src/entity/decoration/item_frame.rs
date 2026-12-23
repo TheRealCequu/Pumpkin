@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
@@ -381,6 +382,7 @@ impl ItemFrameEntity {
             0.0
         };
         let offset = Vector3::new(0.0, y_item_offset, 0.0);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         if with_frame {
             self.entity
                 .spawn_at_location_with_offset(self.get_frame_item_stack_with_data(), offset);

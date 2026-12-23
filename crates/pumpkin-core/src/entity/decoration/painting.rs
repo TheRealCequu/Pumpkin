@@ -5,6 +5,7 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::item::Item;
@@ -207,6 +208,7 @@ impl PaintingEntity {
         });
 
         if !is_creative {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::PAINTING));
         }
     }

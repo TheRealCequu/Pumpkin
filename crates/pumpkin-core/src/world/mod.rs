@@ -7900,6 +7900,7 @@ impl World {
 
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.clone().on_block_replaced(self, position);
             }
@@ -7930,6 +7931,7 @@ impl World {
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
                 entity.on_block_replaced(self, position);
             }

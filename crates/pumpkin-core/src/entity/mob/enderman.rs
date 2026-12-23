@@ -52,6 +52,7 @@ use crate::entity::{
     },
 };
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::game_event::GameEventContext;
 
 const SPEED_BOOST: f64 = 0.15;
@@ -500,6 +501,7 @@ impl Mob for EndermanEntity {
             tool: Some(tool),
             ..Default::default()
         };
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         for stack in crate::world::loot::generate_loot_from_handle(
             &loot_table,
             self.get_random().random(),

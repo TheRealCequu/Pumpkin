@@ -542,6 +542,9 @@ macro_rules! impl_block_entity_for_cooking {
                                                     pos,
                                                     &pumpkin_data::entity::EntityType::ITEM,
                                                 );
+                                                let _exempt = $crate::world::entities::entity_limits::ExemptionScope::enter(
+                                                    $crate::world::entities::entity_limits::Exemption::Items,
+                                                );
                                                 world.spawn_entity(std::sync::Arc::new(
                                                     $crate::entity::item::ItemEntity::new(
                                                         entity,

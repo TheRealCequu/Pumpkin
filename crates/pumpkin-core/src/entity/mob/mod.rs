@@ -30,6 +30,7 @@ use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEv
 use crate::server::Server;
 use crate::world::World;
 use crate::world::brightness::DAYLIGHT_BRIGHTNESS;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::entity_islands::{self, AuditedReach};
 use crate::world::game_event::notified_area;
 use crate::world::natural_spawner::is_valid_spawn_floor;
@@ -703,6 +704,7 @@ impl MobEntity {
             .map(|(slot, _)| slot.clone())
             .collect();
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         for slot in preserved_slots {
             let item = self.set_item_slot(&slot, ItemStack::EMPTY.clone());
             self.living_entity.entity.spawn_at_location(item);

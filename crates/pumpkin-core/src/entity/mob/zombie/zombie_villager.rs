@@ -34,6 +34,7 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 /// Every equipment slot, in drop order.
 const EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
@@ -261,6 +262,7 @@ impl ZombieVillagerEntity {
 
     /// Drops guaranteed-drop gear and keeps the slots whose items must not leave the body.
     fn drop_preserved_equipment(&self) -> Vec<(EquipmentSlot, ItemStack)> {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let mob = &self.mob_entity.mob_entity;
         let mut kept = Vec::new();
         for slot in &EQUIPMENT_SLOTS {

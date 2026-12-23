@@ -606,8 +606,19 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::{ai::test_support, r#type::from_type};
+    use crate::{
+        block::{
+            OnScheduledTickArgs, blocks::composter::ComposterBlock,
+            entities::campfire::CampfireBlockEntity,
+        },
+        entity::{
+            ai::test_support, decoration::item_frame::ItemFrameEntity,
+            mob::enderman::EndermanEntity, r#type::from_type,
+        },
+    };
+    use pumpkin_data::{Block, BlockStateId, data_component_impl::EquipmentSlot};
     use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
     #[test]
     fn players_share_a_budget_only_with_areas_nearby() {
@@ -666,6 +677,119 @@ mod tests {
         assert!(!world.admits_spawn(another_cow.as_ref()));
         drop(exempt);
         assert!(!world.admits_spawn(&dirt));
+        Ok(())
+    }
+
+    /// Takes all entities out of the world. Items go by the name of the item.
+    fn take_entities(world: &World) -> Vec<&'static str> {
+        let mut names: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .map(|entity| {
+                world.remove_entity(entity.as_ref());
+                entity.get_item_entity().map_or_else(
+                    || entity.get_entity().entity_type.resource_name,
+                    |item| lock(item.get_item_stack()).item.registry_key,
+                )
+            })
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_used_up_for_an_entity_that_never_spawns()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.performance.entities.limits.global = 0;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = BlockPos::new(8, 64, 8);
+        let center = Vector3::new(8.5, 64.0, 8.5);
+        let set = |state: BlockStateId| {
+            world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+        };
+        let set_with_item = |block: &Block, item: &'static Item| {
+            set(block.default_state.id);
+            let block_entity = world.get_block_entity(&pos).ok_or("no block entity")?;
+            let inventory = block_entity.get_inventory().ok_or("no inventory")?;
+            inventory.set_stack(0, ItemStack::new(1, item));
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+        let run_scheduled_tick = || {
+            let (block, state) = world.get_block_and_state(&pos);
+            if let Some(behaviour) = world.block_registry.get_pumpkin_block(block.id) {
+                behaviour.on_scheduled_tick(OnScheduledTickArgs {
+                    world: &world,
+                    block,
+                    state_id: state.id,
+                    position: &pos,
+                });
+            }
+        };
+        let mut appeared = Vec::new();
+        let mut note = |what| appeared.push((what, take_entities(&world)));
+
+        world.drop_stack(&pos, ItemStack::new(1, &Item::DIRT));
+        note("a dropped item");
+        set_with_item(&Block::CRAFTER, &Item::OAK_LOG)?;
+        run_scheduled_tick();
+        note("crafter");
+        set_with_item(&Block::JUKEBOX, &Item::MUSIC_DISC_CAT)?;
+        set(BlockStateId::AIR);
+        note("jukebox");
+        set(Block::CAMPFIRE.default_state.id);
+        let campfire = world.get_block_entity(&pos).ok_or("no block entity")?;
+        let slots = campfire
+            .as_any()
+            .downcast_ref::<CampfireBlockEntity>()
+            .ok_or("no campfire")?;
+        *lock(&slots.items[0]) = ItemStack::new(1, &Item::BEEF);
+        *lock(&slots.cooking_total_times[0]) = 1;
+        campfire.tick(&world);
+        note("campfire");
+        set(Block::COMPOSTER.default_state.id);
+        ComposterBlock::extract_produce(None, world.get_block_state_id(&pos), &world, &pos);
+        note("composter");
+
+        let enderman = from_type(&EntityType::ENDERMAN, center, &world, Uuid::new_v4());
+        enderman
+            .cast_any()
+            .downcast_ref::<EndermanEntity>()
+            .ok_or("no enderman")?
+            .set_carried_block(Some(Block::DIRT.default_state.id));
+        enderman.get_mob().ok_or("no mob")?.on_die(None);
+        note("enderman");
+        let zombie = from_type(&EntityType::ZOMBIE, center, &world, Uuid::new_v4());
+        let zombie = zombie.get_mob().ok_or("no mob")?.get_mob_entity();
+        zombie.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::STICK));
+        zombie.set_guaranteed_drop(&EquipmentSlot::MAIN_HAND);
+        zombie.drop_preserved_equipment();
+        note("equipment of a converted mob");
+        let frame = Entity::new(world.clone(), center, &EntityType::ITEM_FRAME);
+        let frame = ItemFrameEntity::new(frame);
+        frame.set_item(ItemStack::new(1, &Item::DIAMOND), false);
+        frame.drop_item(None, true);
+        note("item frame");
+
+        let expected: Vec<(&str, Vec<&str>)> = vec![
+            ("a dropped item", vec![]),
+            ("crafter", vec!["oak_planks"]),
+            ("jukebox", vec!["music_disc_cat"]),
+            ("campfire", vec!["cooked_beef"]),
+            ("composter", vec!["bone_meal"]),
+            ("enderman", vec!["dirt"]),
+            ("equipment of a converted mob", vec!["stick"]),
+            ("item frame", vec!["diamond", "item_frame"]),
+        ];
+        assert_eq!(appeared, expected);
         Ok(())
     }
 }
