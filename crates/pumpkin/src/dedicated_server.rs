@@ -218,6 +218,9 @@ pub async fn run(options: DedicatedServerOptions) {
         .server
         .use_settings_file(settings_file, start_options);
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+    // Only now, because functions can use the commands of plugins.
+    let server = &pumpkin_server.server;
+    server.datapack_manager.warn_about_broken_functions(server);
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
