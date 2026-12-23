@@ -54,7 +54,7 @@ impl ServerPlayerData {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .on_closed(player.as_ref());
         };
-        player.on_handled_screen_closed();
+        player.on_screen_closed(crate::plugin::player::InventoryCloseReason::Disconnect);
 
         self.extract_data_and_save_player(player)
     }

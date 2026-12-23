@@ -3762,7 +3762,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
         run_blocking(accessor, move || {
-            player.close_handled_screen();
+            player.close_screen(pumpkin_core::plugin::player::InventoryCloseReason::Plugin);
         })
         .await
     }

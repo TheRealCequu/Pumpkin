@@ -104,7 +104,7 @@ use pumpkin_core::plugin::player::{
     egg_throw::PlayerEggThrowEvent,
     exp_change::PlayerExpChangeEvent,
     fish::{PlayerFishEvent, PlayerFishState},
-    inventory_close::InventoryCloseEvent,
+    inventory_close::{InventoryCloseEvent, InventoryCloseReason},
     inventory_interact::InventoryClickEvent,
     item_held::PlayerItemHeldEvent,
     player_advancement_done::PlayerAdvancementDoneEvent,
@@ -212,7 +212,12 @@ impl ToFromWasmEvent for InventoryCloseEvent {
         Self {
             player: consume_player(state, &data.player),
             window_type: data.window_type.map(from_wit_screen),
+            reason: InventoryCloseReason::Unknown,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let _ = Self::from_wasm_event(data, state);
     }
 }
 
@@ -255,8 +260,15 @@ impl ToFromWasmEvent for InventoryClickEvent {
             clicked_item: None, // We don't change clicked_item from WASM
             cursor: None,       // We don't change cursor from WASM
             hotbar_button: data.hotbar_button,
+            sync_id: 0,
+            mode: pumpkin_protocol::java::server::play::SlotActionType::Pickup,
+            button: 0,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = Self::from_wasm_event(data, state).cancelled;
     }
 }
 

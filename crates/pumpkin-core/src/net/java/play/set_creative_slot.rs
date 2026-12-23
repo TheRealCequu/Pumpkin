@@ -16,22 +16,29 @@ impl JavaClient {
         }
         let is_negative = packet.slot < 0;
         let valid_slot = packet.slot >= 1 && packet.slot as usize <= 45;
-        let item_stack = packet
+        let mut item_stack = packet
             .clicked_item
             .to_stack_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION);
         let mut creative_event =
             crate::plugin::api::events::inventory::inventory_creative::InventoryCreativeEvent::new(
                 player.clone(),
                 packet.slot,
-                item_stack.item.registry_key.to_string(),
-                item_stack.item_count,
+                item_stack,
             );
         if let Some(server) = player.world().server.upgrade() {
             creative_event = server.plugin_manager.fire_blocking(&server, creative_event);
         }
         if creative_event.cancelled {
+            if valid_slot {
+                player
+                    .player_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .sync_state();
+            }
             return Ok(());
         }
+        item_stack = creative_event.item;
 
         let is_legal =
             item_stack.is_empty() || item_stack.item_count <= item_stack.get_max_stack_size();

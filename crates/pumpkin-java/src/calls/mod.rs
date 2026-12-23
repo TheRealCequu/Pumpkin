@@ -27,6 +27,7 @@ pub mod log;
 pub mod message;
 pub mod player;
 pub mod scheduler;
+pub mod screen;
 pub mod server;
 pub mod world;
 

@@ -188,6 +188,7 @@ impl EventRwHandler<ServerTickStartEvent> for Ticks {
 /// Runs the Java part of every server tick from now on, and tells which events are missing.
 pub fn start_ticking(server: &Server) {
     player::always_listen();
+    inventory::always_listen();
     server
         .plugin_manager
         .register_blocking::<ServerTickStartEvent, _>(

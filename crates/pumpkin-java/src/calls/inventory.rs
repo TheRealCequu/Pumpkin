@@ -12,14 +12,22 @@ use std::{
 
 use pumpkin_core::{
     block::entities::BlockEntity,
-    entity::{EntityBase, player::Player},
+    entity::{
+        EntityBase,
+        player::{Player, held_calls::HeldCalls},
+    },
 };
 use pumpkin_data::{data_component_impl::EquipmentSlot, item_stack::ItemStack};
-use pumpkin_inventory::inventory::Inventory;
+use pumpkin_inventory::{
+    SimpleInventory,
+    inventory::Inventory,
+    screen_handler::{ScreenHandler, SharedScreenHandler, ValidityCheck},
+};
 use pumpkin_util::math::position::BlockPos;
 use tracing::warn;
 use uuid::Uuid;
 
+pub use super::screen::{close_screen, open_screen};
 use crate::{
     calls::{self, itemstack},
     host::{
@@ -69,13 +77,24 @@ enum Source {
         position: BlockPos,
         kind: &'static str,
     },
+    Screen {
+        player: Weak<Player>,
+        screen: Weak<Mutex<dyn ScreenHandler>>,
+        slots: Vec<i32>,
+    },
+    /// Made by a plugin. It is here as long as Java or a screen has it.
+    Plugin(Arc<SimpleInventory>),
 }
+
+/// The cursor of a screen as a slot.
+const CURSOR: i32 = -1;
 
 /// An inventory for the time of one call.
 enum Slots {
     Player(Arc<Player>),
     Inventory(Arc<dyn Inventory>),
     Equipment(Arc<dyn EntityBase>),
+    Screen(Arc<Player>, SharedScreenHandler, Vec<i32>),
 }
 
 impl Slots {
@@ -84,6 +103,7 @@ impl Slots {
             Self::Player(_) => PLAYER_SIZE,
             Self::Inventory(inventory) => inventory.size(),
             Self::Equipment(_) => EQUIPMENT.len(),
+            Self::Screen(_, _, slots) => slots.len(),
         }
     }
 
@@ -98,6 +118,18 @@ impl Slots {
                     || ItemStack::EMPTY.clone(),
                     |(living, slot)| lock(&living.entity_equipment).get(slot),
                 ),
+            Self::Screen(_, screen, slots) => {
+                let screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+                let behaviour = screen.get_behaviour();
+                match slots.get(slot) {
+                    Some(&CURSOR) => lock(&behaviour.cursor_stack).clone(),
+                    Some(slot) => usize::try_from(*slot)
+                        .ok()
+                        .and_then(|slot| behaviour.slots.get(slot))
+                        .map_or_else(|| ItemStack::EMPTY.clone(), |slot| slot.get_cloned_stack()),
+                    None => ItemStack::EMPTY.clone(),
+                }
+            }
         }
     }
 
@@ -139,6 +171,24 @@ impl Slots {
                 }
                 written
             }
+            Self::Screen(player, screen, slots) => {
+                let _held = HeldCalls::start(player);
+                let mut screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+                let behaviour = screen.get_behaviour();
+                let written = match slots.get(slot) {
+                    Some(&CURSOR) => swap(&mut lock(&behaviour.cursor_stack)),
+                    Some(slot) => usize::try_from(*slot)
+                        .ok()
+                        .and_then(|slot| behaviour.slots.get(slot))
+                        .is_some_and(|slot| slot.update_stack(&mut swap)),
+                    None => false,
+                };
+                if written {
+                    // Works out what an anvil or a crafting grid makes of it.
+                    screen.send_content_updates();
+                }
+                written
+            }
         }
     }
 }
@@ -170,6 +220,21 @@ impl Source {
                     position,
                     kind,
                 }
+            }
+            Kind::Screen(place) => {
+                let player = claim_player(calls::id(place.player.as_ref())?, Access::Write)?;
+                let screen = find_screen(&player, place.window).ok_or("this screen is not open")?;
+                Self::Screen {
+                    player: Arc::downgrade(&player),
+                    screen: Arc::downgrade(&screen),
+                    slots: place.slots.clone(),
+                }
+            }
+            Kind::Plugin(place) => {
+                if place.size > MAX_PLUGIN_SIZE {
+                    return Err("this inventory is too big".into());
+                }
+                Self::Plugin(Arc::new(SimpleInventory::new(place.size as usize)))
             }
         })
     }
@@ -207,8 +272,108 @@ impl Source {
                 .filter(|block| block.resource_location() == *kind)
                 .and_then(BlockEntity::get_inventory)
                 .map(Slots::Inventory),
+            Self::Screen {
+                player,
+                screen,
+                slots,
+            } => match player.upgrade().zip(screen.upgrade()) {
+                Some((player, screen)) => {
+                    claim_if_online(&player)?;
+                    // The items of one that is closed went back to the player already.
+                    is_usable(&player, &screen)
+                        .then(|| Slots::Screen(player.clone(), screen, slots.clone()))
+                }
+                None => None,
+            },
+            Self::Plugin(inventory) => Some(Slots::Inventory(inventory.clone())),
         })
     }
+
+    /// Whether the inventory is still there, for a screen that shows it.
+    fn check(&self) -> ValidityCheck {
+        match self {
+            Self::Player(player) | Self::EnderChest(player) => {
+                let player = player.clone();
+                Box::new(move |_| {
+                    player.upgrade().is_some_and(|player| {
+                        crate::server().is_ok_and(|server| {
+                            server
+                                .get_player_by_uuid(player.gameprofile.id)
+                                .is_some_and(|online| Arc::ptr_eq(&online, &player))
+                        })
+                    })
+                })
+            }
+            Self::Entity(id) => {
+                let id = *id;
+                Box::new(move |_| {
+                    crate::server().is_ok_and(|server| {
+                        server
+                            .worlds
+                            .load()
+                            .iter()
+                            .any(|world| world.get_entity_by_uuid(id).is_some())
+                    })
+                })
+            }
+            Self::Block {
+                world, position, ..
+            } => {
+                let (world, position) = (*world, *position);
+                let find = move || {
+                    let worlds = crate::server().ok()?.worlds.load();
+                    let world = worlds.iter().find(|known| known.uuid == world)?;
+                    world.get_live_block_entity(&position)
+                };
+                let opened = find().map(|entity| Arc::downgrade(&entity));
+                Box::new(move |_| {
+                    let opened = opened.as_ref().and_then(Weak::upgrade);
+                    opened
+                        .zip(find())
+                        .is_some_and(|(opened, live)| Arc::ptr_eq(&opened, &live))
+                })
+            }
+            Self::Equipment(_) | Self::Screen { .. } | Self::Plugin(_) => Box::new(|_| true),
+        }
+    }
+}
+
+/// More than any screen can show.
+const MAX_PLUGIN_SIZE: u32 = 256;
+
+fn find_screen(player: &Player, window: u32) -> Option<SharedScreenHandler> {
+    if window == 0 {
+        return Some(player.player_screen_handler.clone());
+    }
+    let current = lock(&player.current_screen_handler).clone();
+    let id = current
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sync_id();
+    (u32::from(id) == window).then_some(current)
+}
+
+fn is_usable(player: &Player, screen: &SharedScreenHandler) -> bool {
+    let own: SharedScreenHandler = player.player_screen_handler.clone();
+    Arc::ptr_eq(&own, screen) || Arc::ptr_eq(&lock(&player.current_screen_handler), screen)
+}
+
+/// The inventory of a mirror for the slots of a screen, and whether it is still there later on.
+pub fn shared(mirror: u64) -> CallResult<(Arc<dyn Inventory>, ValidityCheck)> {
+    let mirror = lock(&MIRRORS)
+        .get(&mirror)
+        .cloned()
+        .ok_or("the server does not know this mirror")?;
+    let mirror = lock(&mirror);
+    let inventory: Arc<dyn Inventory> = match mirror.source.slots()? {
+        Some(Slots::Player(player)) => player.inventory().clone(),
+        Some(Slots::Inventory(inventory)) => inventory,
+        Some(Slots::Equipment(_) | Slots::Screen(..)) => {
+            return Err("no screen can show this".into());
+        }
+        None => return Err("the inventory is gone".into()),
+    };
+    Ok((inventory, mirror.source.check()))
 }
 
 /// Keeps other regions away from the inventory. A player that is just leaving belongs to none.
@@ -350,7 +515,6 @@ pub fn update_inventory(player: common::Uuid) -> CallResult<()> {
 #[cfg(test)]
 mod tests {
     use pumpkin_data::item::Item;
-    use pumpkin_inventory::SimpleInventory;
 
     use super::*;
 

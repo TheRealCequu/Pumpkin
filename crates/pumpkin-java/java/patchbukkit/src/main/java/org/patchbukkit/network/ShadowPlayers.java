@@ -46,6 +46,7 @@ import org.patchbukkit.bootstrap.HeadlessPaperServer;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.inventory.Screens;
 import patchbukkit.player.ClientOptions;
 import patchbukkit.player.PlayerAbilities;
 import patchbukkit.player.PlayerCalls;
@@ -144,6 +145,7 @@ public final class ShadowPlayers {
     public static void leave(UUID id) {
         ServerPlayer player = ONLINE.remove(id);
         if (player == null) return;
+        Screens.leave(player);
         DedicatedServer server = HeadlessPaperServer.get();
         PlayerList list = server.getPlayerList();
         CraftPlayer bukkit = player.getBukkitEntity();
