@@ -76,6 +76,7 @@ started from.
 ## Documentation
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
+- [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
 - [Features of the Canvas fork](docs/fork-features.md): every option, and what is not ported
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else

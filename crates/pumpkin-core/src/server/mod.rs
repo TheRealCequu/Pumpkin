@@ -966,6 +966,12 @@ impl Server {
             .then(|| Arc::clone(first))
     }
 
+    /// Whether there are files of a world with this name. `None` if no world can be called that.
+    pub(crate) fn has_world_files(&self, name: &str) -> Option<bool> {
+        world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            .map(|path| path.is_dir())
+    }
+
     /// Saves a world and takes it off the server.
     ///
     /// Returns before that is done if a region of the world does not end its tick, as that tick

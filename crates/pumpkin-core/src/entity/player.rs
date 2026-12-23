@@ -835,6 +835,8 @@ pub struct Player {
     pub last_food_saturation: AtomicBool,
     /// The player's permission level.
     pub permission_lvl: AtomicCell<PermissionLvl>,
+    /// Clicks in the menu of `/phynix` carry it, so nobody else can make them up for this player.
+    pub(crate) menu_token: uuid::Uuid,
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
@@ -1198,6 +1200,7 @@ impl Player {
             using_hand: AtomicCell::new(None),
             // Minecraft has no way to change the default permission level of new players.
             // Minecraft's default permission level is 0.
+            menu_token: uuid::Uuid::new_v4(),
             permission_lvl: server
                 .data
                 .operator_config

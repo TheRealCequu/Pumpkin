@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::command::context::command_source::Origin;
 
 impl JavaClient {
     pub async fn handle_chat_command(
@@ -25,9 +26,17 @@ impl JavaClient {
 
             'after: {
                 let command = event.command;
+                let origin = if command == command_str {
+                    Origin::Typed
+                } else {
+                    // A plugin has made something else of it.
+                    Origin::Program
+                };
                 let dispatcher = server.command_dispatcher.load();
                 dispatcher.handle_command(
-                    &player.get_command_source(server),
+                    &player
+                        .get_command_source(server)
+                        .with_origin(origin),
                     &command,
                 );
 
@@ -35,7 +44,7 @@ impl JavaClient {
                     info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
-                        command
+                        crate::command::commands::phynix::hide_secret(server, &command)
                     );
                 }
             }

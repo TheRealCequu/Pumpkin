@@ -56,28 +56,32 @@ impl CommandExecutor for TpsExecutor {
 
         let mut regions = threads.reports(WINDOW);
         regions.sort_by(|a, b| b.stats.utilisation.total_cmp(&a.stats.utilisation));
-        let mut tps: Vec<_> = regions.iter().map(|region| region.stats.tps).collect();
-        tps.sort_by(f64::total_cmp);
-        let lowest = tps.first().copied().unwrap_or(server_tps);
-        let median = tps.get(tps.len() / 2).copied().unwrap_or(server_tps);
-
-        context
-            .source
-            .send_message(summary(server, regions.len(), [lowest, median]));
+        context.source.send_message(summary(server, &regions));
         for region in regions.iter().take(limit) {
             context.source.send_message(region_line(region, target));
         }
-        Ok(lowest as i32)
+        Ok(lowest_and_median_tps(server, &regions)[0] as i32)
     }
 }
 
-fn summary(server: &Server, regions: usize, [lowest, median]: [f64; 2]) -> TextComponent {
+fn lowest_and_median_tps(server: &Server, regions: &[RegionReport]) -> [f64; 2] {
+    let mut tps: Vec<_> = regions.iter().map(|region| region.stats.tps).collect();
+    tps.sort_by(f64::total_cmp);
+    let of_the_server = || {
+        let target = f64::from(server.tick_rate_manager.tickrate());
+        server.get_tps().min(target)
+    };
+    [0, tps.len() / 2].map(|index| tps.get(index).copied().unwrap_or_else(of_the_server))
+}
+
+pub(super) fn summary(server: &Server, regions: &[RegionReport]) -> TextComponent {
+    let [lowest, median] = lowest_and_median_tps(server, regions);
     let target = f64::from(server.tick_rate_manager.tickrate());
     let load = server.region_load(WINDOW);
     let memory = server.status_bars.memory();
     let tps = |tps: f64| value(format!("{tps:.2}"), tps_color(tps, target));
     TextComponent::text("Regions: ")
-        .add_child(value(regions.to_string(), SPARK))
+        .add_child(value(regions.len().to_string(), SPARK))
         .add_child(TextComponent::text("  Players: "))
         .add_child(value(server.get_player_count().to_string(), SPARK))
         .add_child(TextComponent::text("\nTPS lowest: "))

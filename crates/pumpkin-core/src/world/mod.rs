@@ -4872,7 +4872,7 @@ impl World {
 
     /// Returns the y to spawn at for the given column, keeping `spawn_y` in dimensions with a
     /// ceiling where the top block is the ceiling.
-    fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
+    pub(crate) fn spawn_y_at(&self, position: Vector2<i32>, spawn_y: i32) -> i32 {
         if self.dimension.has_ceiling {
             return spawn_y;
         }

@@ -52,7 +52,7 @@ mod pardon;
 mod pardonip;
 mod particle;
 mod perf;
-mod phynix;
+pub(crate) mod phynix;
 mod place;
 mod playsound;
 mod plugin;
