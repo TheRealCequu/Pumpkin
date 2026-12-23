@@ -1,4 +1,4 @@
-use crate::data_component_impl::DataComponentImpl;
+use crate::data_component_impl::{DataComponentImpl, SharedList};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
@@ -36,9 +36,13 @@ fn text_component_tag(component: &TextComponent) -> NbtTag {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct WritableBookContentImpl {
-    pub pages: Vec<String>,
+    pub pages: SharedList<String>,
 }
 impl WritableBookContentImpl {
+    pub const EMPTY: Self = Self {
+        pages: SharedList::new(),
+    };
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut pages = Vec::new();
         if let NbtTag::Compound(c) = tag
@@ -50,7 +54,9 @@ impl WritableBookContentImpl {
                 }
             }
         }
-        Some(Self { pages })
+        Some(Self {
+            pages: pages.into(),
+        })
     }
 }
 impl DataComponentImpl for WritableBookContentImpl {
@@ -70,7 +76,7 @@ pub struct WrittenBookContentImpl {
     pub title: String,
     pub author: String,
     pub generation: i32,
-    pub pages: Vec<TextComponent>,
+    pub pages: SharedList<TextComponent>,
     pub resolved: bool,
 }
 impl WrittenBookContentImpl {
@@ -101,7 +107,7 @@ impl WrittenBookContentImpl {
             title,
             author,
             generation,
-            pages,
+            pages: pages.into(),
             resolved,
         })
     }
@@ -230,7 +236,7 @@ mod tests {
     fn writable_book_reads_raw_pages() {
         let tag = compound(&[("pages", raw_list(&["hello"]))]);
         let content = WritableBookContentImpl::read_data(&tag).unwrap();
-        assert_eq!(content.pages, ["hello"]);
+        assert_eq!(*content.pages, ["hello"]);
     }
 
     #[test]
@@ -239,7 +245,7 @@ mod tests {
             title: "Title".to_string(),
             author: "Author".to_string(),
             generation: 1,
-            pages: vec![TextComponent::text("one"), TextComponent::text("two")],
+            pages: vec![TextComponent::text("one"), TextComponent::text("two")].into(),
             resolved: true,
         };
         let tag = content.write_data();

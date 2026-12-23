@@ -137050,10 +137050,7 @@ impl Item {
                     speed_multiplier: 0.2f32,
                 },
             ),
-            (
-                WritableBookContent,
-                &WritableBookContentImpl { pages: Vec::new() },
-            ),
+            (WritableBookContent, &WritableBookContentImpl::EMPTY),
         ],
     };
     pub const WRITTEN_BOOK: Self = Self {

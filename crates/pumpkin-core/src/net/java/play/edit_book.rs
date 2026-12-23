@@ -65,7 +65,9 @@ impl JavaClient {
             written_book
         } else {
             let mut writable_book = held_stack.clone();
-            let content = WritableBookContentImpl { pages };
+            let content = WritableBookContentImpl {
+                pages: pages.into(),
+            };
             writable_book
                 .patch
                 .retain(|(component, _)| *component != DataComponent::WritableBookContent);

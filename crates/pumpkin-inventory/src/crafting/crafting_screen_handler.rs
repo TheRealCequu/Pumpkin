@@ -1774,7 +1774,7 @@ pub(crate) mod tests {
             title: "Guide".to_string(),
             author: "Alex".to_string(),
             generation: 0,
-            pages: vec![TextComponent::text("Hello")],
+            pages: vec![TextComponent::text("Hello")].into(),
             resolved: true,
         });
         set_slot(&handler, 1, book.clone());
@@ -1798,7 +1798,7 @@ pub(crate) mod tests {
             title: "Tattered".to_string(),
             author: "Alex".to_string(),
             generation: 2,
-            pages: Vec::new(),
+            pages: Vec::new().into(),
             resolved: true,
         });
         set_slot(&handler, 1, book);

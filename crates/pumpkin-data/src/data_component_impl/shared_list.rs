@@ -1,10 +1,12 @@
 use std::{
+    fmt::{self, Debug, Formatter},
+    hash::{Hash, Hasher},
     ops::{Deref, DerefMut},
     sync::Arc,
 };
 
-/// The stacks inside of an item. Copies of the item share them until one is changed, as a full
-/// container can hold megabytes and its item is copied and compared all the time.
+/// The stacks or pages inside of an item. Copies of the item share them until one is changed, as
+/// a full container can hold megabytes and its item is copied and compared all the time.
 #[derive(Clone)]
 #[expect(
     clippy::rc_buffer,
@@ -28,6 +30,26 @@ impl<T> SharedList<T> {
             (None, None) => true,
             _ => false,
         }
+    }
+}
+
+impl<T: PartialEq> PartialEq for SharedList<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_same(other) || **self == **other
+    }
+}
+
+impl<T: Eq> Eq for SharedList<T> {}
+
+impl<T: Hash> Hash for SharedList<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl<T: Debug> Debug for SharedList<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        (**self).fmt(f)
     }
 }
 
@@ -83,7 +105,7 @@ impl<'a, T: Clone> IntoIterator for &'a mut SharedList<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ContainerImpl;
+    use super::super::{ContainerImpl, WritableBookContentImpl};
     use crate::{item::Item, item_stack::ItemStack};
 
     #[test]
@@ -103,5 +125,19 @@ mod tests {
         container.items[0].1.item_count = 1;
         assert_eq!(contents(&full)[0].1.item_count, 3);
         assert!(!copy.are_equal(&full));
+    }
+
+    #[test]
+    fn copies_of_a_book_share_the_pages() {
+        let mut book = ItemStack::new(1, &Item::WRITABLE_BOOK);
+        book.set_data_component(WritableBookContentImpl {
+            pages: vec!["page".to_string()].into(),
+        });
+        let copy = book.clone();
+        let pages = |stack: &ItemStack| {
+            let book = stack.get_data_component::<WritableBookContentImpl>();
+            book.unwrap().pages.as_ptr()
+        };
+        assert_eq!(pages(&copy), pages(&book));
     }
 }

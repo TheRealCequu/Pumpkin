@@ -2657,7 +2657,9 @@ impl DataComponentCodec<Self> for WritableBookContentImpl {
             }
             pages.push(raw);
         }
-        Ok(Self { pages })
+        Ok(Self {
+            pages: pages.into(),
+        })
     }
 }
 
@@ -2701,7 +2703,7 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
             title,
             author,
             generation,
-            pages,
+            pages: pages.into(),
             resolved,
         })
     }
@@ -4387,7 +4389,7 @@ mod tests {
             title: "Chronicle".to_string(),
             author: "Alex".to_string(),
             generation: 2,
-            pages: vec![pumpkin_util::text::TextComponent::text("Page 1")],
+            pages: vec![pumpkin_util::text::TextComponent::text("Page 1")].into(),
             resolved: true,
         });
 
