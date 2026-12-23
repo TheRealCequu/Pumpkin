@@ -1695,7 +1695,9 @@ impl World {
             if base_entity.is_removed() {
                 continue;
             }
-            let record = (!is_saved_as_passenger(entity.as_ref())).then(|| {
+            let is_saved =
+                base_entity.is_persistent.load(Relaxed) && !is_saved_as_passenger(entity.as_ref());
+            let record = is_saved.then(|| {
                 let mut nbt = NbtCompound::new();
                 entity.write_nbt(&mut nbt);
                 nbt
@@ -6104,7 +6106,7 @@ impl World {
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
         let position = explosion.center();
         let power = explosion.power();
-        let Some(block_count) = explosion.explode_inner(self) else {
+        let Some(block_count) = explosion.explode(self) else {
             return;
         };
         let particle = explosion.particle();
@@ -7597,21 +7599,20 @@ impl World {
                 .map(|vehicle| vehicle.get_mob_entity().take_pending_riders())
                 .unwrap_or_default();
             // A jockey can mount a mob that is already in the world.
-            if self
+            let in_world = self
                 .get_entity_by_id(own_vehicle.get_entity().entity_id)
-                .is_none()
-                && !Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount)
-            {
-                return;
-            }
-            own_vehicle
-                .get_entity()
-                .add_passenger(own_vehicle.clone(), vehicle.clone());
-            for rider in riders {
-                if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
-                    own_vehicle
-                        .get_entity()
-                        .add_passenger(own_vehicle.clone(), rider);
+                .is_some()
+                || Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount);
+            if in_world {
+                own_vehicle
+                    .get_entity()
+                    .add_passenger(own_vehicle.clone(), vehicle.clone());
+                for rider in riders {
+                    if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
+                        own_vehicle
+                            .get_entity()
+                            .add_passenger(own_vehicle.clone(), rider);
+                    }
                 }
             }
         }

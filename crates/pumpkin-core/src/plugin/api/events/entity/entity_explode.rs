@@ -3,7 +3,10 @@ use std::sync::Arc;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
-use crate::world::{World, explosion::BlockInteraction};
+use crate::{
+    entity::EntityBase,
+    world::{World, explosion::BlockInteraction},
+};
 
 /// An event that occurs when an entity explodes.
 #[cancellable]
@@ -13,6 +16,9 @@ pub struct EntityExplodeEvent {
 
     /// The ID of the exploding entity.
     pub entity_id: i32,
+
+    /// The exploding entity. It may have left the world already.
+    pub entity: Option<Arc<dyn EntityBase>>,
 
     /// The position where the explosion occurred.
     pub position: Vector3<f64>,
@@ -29,9 +35,10 @@ pub struct EntityExplodeEvent {
 
 impl EntityExplodeEvent {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         world: Arc<World>,
         entity_id: i32,
+        entity: Option<Arc<dyn EntityBase>>,
         position: Vector3<f64>,
         yield_rate: f32,
         affected_blocks: Vec<BlockPos>,
@@ -40,6 +47,7 @@ impl EntityExplodeEvent {
         Self {
             world,
             entity_id,
+            entity,
             position,
             yield_rate,
             affected_blocks,

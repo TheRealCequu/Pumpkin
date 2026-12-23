@@ -29,7 +29,10 @@ use crate::{
     block::{
         ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
     },
-    entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
+    entity::{
+        Entity, EntityBase, event_entity, item::ItemEntity, projectile::is_redirectable,
+        tnt::TNTEntity,
+    },
     world::loot::LootContextParameters,
 };
 
@@ -788,6 +791,7 @@ impl<'a> Explosion<'a> {
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
             {
+                entity.last_damage_cancelled.store(false, Relaxed);
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
                 entity_base.damage_with_context(
@@ -798,6 +802,10 @@ impl<'a> Explosion<'a> {
                     self.source,
                     self.indirect_source(),
                 );
+                // A plugin spared it, so it isn't pushed either.
+                if entity.last_damage_cancelled.load(Relaxed) {
+                    continue;
+                }
             }
 
             // Calculate and apply knockback
@@ -942,8 +950,36 @@ impl<'a> Explosion<'a> {
     }
 
     /// Vanilla `ServerExplosion.explode`: returns the count of affected positions, also for `Keep`.
-    pub fn explode(&self, world: &Arc<World>) -> u32 {
-        self.explode_inner(world).unwrap_or(0)
+    /// `None` if a plugin cancelled it, which nobody sees or hears on Paper.
+    pub fn explode(&self, world: &Arc<World>) -> Option<u32> {
+        // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
+        // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
+        // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
+        let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
+        let blocks = self.get_blocks_to_destroy(world, &chunks);
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::Explode.name(),
+            self.pos,
+            &crate::world::game_event::GameEventContext::new(self.source, None),
+        );
+        self.damage_entities(world, &chunks);
+        drop(chunks);
+        if self.block_interaction == BlockInteraction::Keep {
+            return Some(blocks.len() as u32);
+        }
+
+        // Like on Paper, the event is about the blocks. The entities are hurt already.
+        let (blocks, drop_rate) = if self.source.is_some() {
+            self.fire_entity_explode_event(world, blocks)
+        } else {
+            self.fire_block_explode_event(world, blocks)
+        }?;
+        if self.block_interaction == BlockInteraction::TriggerBlock {
+            self.trigger_blocks(world, &blocks);
+        } else {
+            self.destroy_blocks(world, &blocks, drop_rate);
+        }
+        Some(blocks.len() as u32)
     }
 
     /// The part of the destroyed blocks that drops.
@@ -971,6 +1007,7 @@ impl<'a> Explosion<'a> {
             crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
                 world.clone(),
                 source.get_entity().entity_id,
+                event_entity(Some(source)),
                 self.pos,
                 self.drop_rate(),
                 blocks,
@@ -1016,131 +1053,94 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
-    pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
-        // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
-        // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
-        // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
-        let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
-        let candidate_blocks = self.get_blocks_to_destroy(world, &chunks);
-        let (blocks, drop_rate) = if self.source.is_some() {
-            self.fire_entity_explode_event(world, candidate_blocks)?
-        } else {
-            self.fire_block_explode_event(world, candidate_blocks)?
+    fn destroy_blocks(&self, world: &Arc<World>, blocks: &[BlockPos], drop_rate: f32) {
+        let base_params = LootContextParameters {
+            explosion_radius: (drop_rate < 1.0).then(|| 1.0 / drop_rate),
+            world_time: world.level_info.load().day_time as u64,
+            is_raining: Some(world.is_raining()),
+            is_thundering: Some(world.is_thundering()),
+            // Vanilla `THIS_ENTITY` is the explosion's direct source.
+            this_entity: self.source,
+            ..Default::default()
         };
+        let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
 
-        world.emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::Explode.name(),
-            self.pos,
-            &crate::world::game_event::GameEventContext::new(self.source, None),
-        );
-        self.damage_entities(world, &chunks);
-        drop(chunks);
-
-        let count = match self.block_interaction {
-            BlockInteraction::Keep => blocks.len() as u32,
-            BlockInteraction::TriggerBlock => {
-                self.trigger_blocks(world, &blocks);
-                blocks.len() as u32
+        for pos in blocks {
+            // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
+            let (block, state) = world.get_block_and_state(pos);
+            if state.is_air() {
+                continue;
             }
-            BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let base_params = LootContextParameters {
-                    explosion_radius: (drop_rate < 1.0).then(|| 1.0 / drop_rate),
-                    world_time: world.level_info.load().day_time as u64,
-                    is_raining: Some(world.is_raining()),
-                    is_thundering: Some(world.is_thundering()),
-                    // Vanilla `THIS_ENTITY` is the explosion's direct source.
-                    this_entity: self.source,
-                    ..Default::default()
+            let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
+
+            // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
+            let drop_items = pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+            if drop_items
+                && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
+            {
+                continue;
+            }
+            let items = drop_items.then(|| {
+                let params = LootContextParameters {
+                    block_state: Some(state),
+                    // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
+                    position: Some(pos.to_centered_f64()),
+                    ..base_params.clone()
                 };
-                let mut drops: Vec<(BlockPos, ItemStack)> = Vec::new();
-
-                for pos in &blocks {
-                    // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
-                    let (block, state) = world.get_block_and_state(pos);
-                    if state.is_air() {
-                        continue;
-                    }
-                    let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
-
-                    // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
-                    let drop_items =
-                        pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
-                    if drop_items
-                        && !BeehiveBlock::evacuate_for_drop(world, pos, state.id, self.source, None)
-                    {
-                        continue;
-                    }
-                    let items = drop_items.then(|| {
-                        let params = LootContextParameters {
-                            block_state: Some(state),
-                            // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
-                            position: Some(pos.to_centered_f64()),
-                            ..base_params.clone()
-                        };
-                        roll_loot(world, block, &params)
-                    });
-                    let infested = block.id.host_by_infested().is_some();
-                    let args = ExplodeArgs {
-                        world,
-                        block,
-                        position: pos,
-                        explosion: self,
-                    };
-                    let removal = pumpkin_block.map_or(ExplosionRemoval::Default, |behavior| {
-                        behavior.remove_on_explosion(&args, state.id)
-                    });
-                    if matches!(removal, ExplosionRemoval::Skip) {
-                        continue;
-                    }
-                    let mut claimed = None;
-                    if infested {
-                        if world
-                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
-                            .is_none()
-                        {
-                            continue;
-                        }
-                    } else if matches!(removal, ExplosionRemoval::Default) {
-                        claimed = world.claim_block(pos, state.id, BlockStateId::AIR);
-                        if claimed.is_none() {
-                            continue;
-                        }
-                    }
-                    if let Some(items) = items {
-                        let entity = claimed
-                            .as_ref()
-                            .and_then(|change| change.outgoing_entity.as_deref());
-                        for stack in finish_loot(world, block, pos, None, entity, items) {
-                            add_or_append_stack(&mut drops, stack, *pos);
-                        }
-                    }
-                    if infested {
-                        if drop_items {
-                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                        }
-                    } else if let Some(change) = claimed {
-                        world.on_block_state_set(
-                            pos,
-                            change,
-                            BlockStateId::AIR,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
-                    world.close_container_screens_at(pos);
-
-                    if let Some(pumpkin_block) = pumpkin_block {
-                        pumpkin_block.explode(args);
-                    }
-                }
-                for (pos, stack) in drops {
-                    world.drop_stack(&pos, stack);
-                }
-                // TODO: fire
-                blocks.len() as u32
+                roll_loot(world, block, &params)
+            });
+            let infested = block.id.host_by_infested().is_some();
+            let args = ExplodeArgs {
+                world,
+                block,
+                position: pos,
+                explosion: self,
+            };
+            let removal = pumpkin_block.map_or(ExplosionRemoval::Default, |behavior| {
+                behavior.remove_on_explosion(&args, state.id)
+            });
+            if matches!(removal, ExplosionRemoval::Skip) {
+                continue;
             }
-        };
-        Some(count)
+            let mut claimed = None;
+            if infested {
+                if world
+                    .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
+                    .is_none()
+                {
+                    continue;
+                }
+            } else if matches!(removal, ExplosionRemoval::Default) {
+                claimed = world.claim_block(pos, state.id, BlockStateId::AIR);
+                if claimed.is_none() {
+                    continue;
+                }
+            }
+            if let Some(items) = items {
+                let entity = claimed
+                    .as_ref()
+                    .and_then(|change| change.outgoing_entity.as_deref());
+                for stack in finish_loot(world, block, pos, None, entity, items) {
+                    add_or_append_stack(&mut drops, stack, *pos);
+                }
+            }
+            if infested {
+                if drop_items {
+                    InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                }
+            } else if let Some(change) = claimed {
+                world.on_block_state_set(pos, change, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            }
+            world.close_container_screens_at(pos);
+
+            if let Some(pumpkin_block) = pumpkin_block {
+                pumpkin_block.explode(args);
+            }
+        }
+        for (pos, stack) in drops {
+            world.drop_stack(&pos, stack);
+        }
+        // TODO: fire
     }
 }
 
@@ -1276,7 +1276,7 @@ mod tests {
                 )))
                 .explode(&world)
         };
-        assert!(explode(BlockInteraction::TriggerBlock) > 0);
+        assert!(explode(BlockInteraction::TriggerBlock) > Some(0));
         assert_eq!(world.get_block_state_id(&position), heart_state);
         assert!(!protector.is_tearing_down());
 
@@ -1288,7 +1288,7 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-        assert!(explode(BlockInteraction::Destroy) > 0);
+        assert!(explode(BlockInteraction::Destroy) > Some(0));
         assert!(protector.is_tearing_down());
         assert!(!protector.get_entity().is_removed());
         let next = world
@@ -1300,7 +1300,7 @@ mod tests {
         server
             .plugin_manager
             .register_blocking::<BlockDropItemEvent, _>(listener, EventPriority::Normal, None);
-        assert!(explode(BlockInteraction::Destroy) > 0);
+        assert!(explode(BlockInteraction::Destroy) > Some(0));
         assert_eq!(world.get_block_state_id(&position), heart_state);
         let last = world
             .get_block_entity(&position)

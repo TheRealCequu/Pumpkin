@@ -602,6 +602,15 @@ impl MobEntity {
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
         self.living_entity.no_action_time.fetch_add(1, Relaxed);
+        if !self.living_entity.entity.is_aware.load(Relaxed) {
+            if GoalSelector::tick_float(&self.goals_selector, mob) && mob.ticks_jump_control() {
+                self.jump_control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .tick(mob);
+            }
+            return;
+        }
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 

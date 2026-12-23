@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
-use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::entity::{DepartedScope, Entity, EntityBase, RemovalReason, living::LivingEntity};
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
 use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
@@ -149,6 +149,9 @@ impl EntityBase for EndCrystalEntity {
         }
 
         let world = self.entity.world.load();
+        let _departed = world
+            .get_entity_by_id(self.entity.entity_id)
+            .map(DepartedScope::enter);
         let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
         if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
             return true;

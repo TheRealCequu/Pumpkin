@@ -95,8 +95,14 @@ impl CommandExecutor for SummonExecutor {
             );
         }
         let exempt = ExemptionScope::enter(Exemption::Items);
-        for entity in entities {
-            world.spawn_entity_for(entity, CreatureSpawnReason::Command);
+        let complete = entities
+            .iter()
+            .all(|entity| world.spawn_entity_for(entity.clone(), CreatureSpawnReason::Command));
+        if !complete {
+            // Like on Paper, those who ride together come together or not at all.
+            for entity in &entities {
+                world.remove_entity(entity.as_ref());
+            }
         }
         drop(exempt);
 
