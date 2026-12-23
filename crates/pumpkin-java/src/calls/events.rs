@@ -14,7 +14,7 @@ pub fn register_event(request: RegisterEventRequest) -> CallResult<()> {
     Ok(())
 }
 
-pub fn get_connected_events(_: &common::EmptyRequest) -> CallResult<GetConnectedEventsResponse> {
+pub fn get_connected_events(_: common::EmptyRequest) -> CallResult<GetConnectedEventsResponse> {
     Ok(GetConnectedEventsResponse {
         event_types: events::connected(),
     })
