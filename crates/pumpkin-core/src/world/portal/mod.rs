@@ -45,6 +45,8 @@ pub enum PortalType {
 
 pub(crate) enum PortalDestination {
     Ready(TeleportTransition),
+    /// To the End, where the platform is in place.
+    OnPlatform(TeleportTransition),
     Gateway(Arc<()>, Option<GatewayExit>),
 }
 

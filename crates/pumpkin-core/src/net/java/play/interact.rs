@@ -9,7 +9,7 @@ impl JavaClient {
         interact: &SInteract,
         server: &Arc<Server>,
     ) {
-        if !player.has_client_loaded() {
+        if !player.can_act() {
             return;
         }
         player.update_last_action_time();
@@ -150,7 +150,8 @@ impl JavaClient {
                                     );
                                 }
                             }
-                            player.inventory().set_stack_in_hand(hand, stack);
+                            // A listener may have emptied the hand in the meantime.
+                            player.inventory().replace_stack_in_hand(hand, &before, stack);
                         }
                     }
                 }

@@ -4035,6 +4035,8 @@ impl Player {
             self.reset_mining();
         }
 
+        self.stop_mining_in_other_regions();
+
         if self.has_delayed_destroy.load(Ordering::Relaxed)
             && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
@@ -4245,6 +4247,26 @@ impl Player {
             .store(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
             .store(0, Ordering::Relaxed);
+    }
+
+    /// A block that now belongs to another region is out of reach by far, and only its own region
+    /// may break it.
+    fn stop_mining_in_other_regions(&self) {
+        let position = if self.has_delayed_destroy.load(Ordering::Relaxed) {
+            &self.delayed_destroy_pos
+        } else if self.mining.load(Ordering::Relaxed) {
+            &self.mining_pos
+        } else {
+            return;
+        };
+        let chunk = position
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunk_position();
+        let world = self.world();
+        if !world.owns(&world.current_region(), chunk) {
+            self.reset_mining();
+        }
     }
 
     /// Stops the delayed break animation and resynchronizes the target block.
@@ -4549,6 +4571,13 @@ impl Player {
             ClientPlatform::Bedrock(_) => true,
             ClientPlatform::SimulatedPlayer(_) => false,
         }
+    }
+
+    /// Vanilla `ServerGamePacketListenerImpl.hasClientLoaded`, which is false until a dead player
+    /// has respawned.
+    #[must_use]
+    pub(crate) fn can_act(&self) -> bool {
+        self.has_client_loaded() && !self.living_entity.is_dead_or_dying()
     }
 
     #[must_use]
@@ -7571,7 +7600,7 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let mut item_stack = self.inventory().held_item();
+        let item_stack = self.inventory().held_item();
 
         if item_stack.is_empty() {
             return;
@@ -7595,11 +7624,16 @@ impl Player {
             }
         }
 
-        item_stack.decrement(drop_amount);
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
-
-        self.drop_item(dropped_stack);
+        let mut updated_stack = item_stack.clone();
+        updated_stack.decrement(drop_amount);
+        // A listener may have changed or emptied the hand. The update below corrects the client.
+        if self.inventory.replace_stack_in_hand(
+            pumpkin_util::Hand::Right,
+            &item_stack,
+            updated_stack.clone(),
+        ) {
+            self.drop_item(dropped_stack);
+        }
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -8644,9 +8678,25 @@ impl Player {
         self.open_container_pos.store(None);
     }
 
+    fn resync_container(&self) {
+        let screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_state();
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
+        if self.living_entity.is_dead_or_dying() {
+            self.resync_container();
+            return;
+        }
 
         let (
             sync_id,
@@ -8759,15 +8809,7 @@ impl Player {
         }
 
         if self.gamemode.load() == GameMode::Spectator {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
+            self.resync_container();
             return;
         }
 
@@ -11676,5 +11718,151 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    /// The owner dies while a packet of his is handled, and goes on sending packets.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_death_during_a_packet_drops_the_items_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::entity::{Entity, EntityBase, ai::test_support, item::ItemEntity};
+        use crate::plugin::player::{
+            player_drop_item::PlayerDropItemEvent, player_edit_book::PlayerEditBookEvent,
+        };
+        use pumpkin_data::{
+            damage::DamageType, dimension::Dimension, entity::EntityType, item::Item,
+            item_stack::ItemStack,
+        };
+        use pumpkin_protocol::codec::{
+            item_stack_seralizer::OptionalItemStackHash, var_int::VarInt,
+        };
+        use pumpkin_protocol::java::server::play::{
+            ActionType, SClickSlot, SEditBook, SInteract, SPlayerAction, SlotActionType, Status,
+        };
+
+        fn kill(player: &Player) {
+            player.damage(player, 100.0, DamageType::GENERIC_KILL);
+        }
+
+        struct Kill;
+        impl EventRwHandler<PlayerDropItemEvent> for Kill {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerDropItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { kill(&event.player) })
+            }
+        }
+        impl EventRwHandler<PlayerEditBookEvent> for Kill {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerEditBookEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { kill(&event.player) })
+            }
+        }
+
+        struct KillsOnTouch(Entity);
+        impl EntityBase for KillsOnTouch {
+            fn interact(&self, player: &Arc<Player>, _: &mut ItemStack) -> bool {
+                kill(player);
+                true
+            }
+            fn get_entity(&self) -> &Entity {
+                &self.0
+            }
+            fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+                None
+            }
+            fn cast_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let kill_on = Arc::new(Kill);
+        let plugins = &server.plugin_manager;
+        plugins.register_blocking::<PlayerDropItemEvent, _>(
+            kill_on.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        plugins.register_blocking::<PlayerEditBookEvent, _>(kill_on, EventPriority::Normal, None);
+        let on_floor = |item: &Item| -> i32 {
+            let items = world.entities.load();
+            let stacks = items
+                .iter()
+                .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+                .filter_map(|entity| entity.get_item_stack().lock().ok());
+            stacks
+                .filter(|stack| stack.item.id == item.id)
+                .map(|stack| i32::from(stack.item_count))
+                .sum()
+        };
+
+        let mut results = Vec::new();
+        for item in [&Item::DIAMOND, &Item::WRITABLE_BOOK, &Item::EMERALD] {
+            let (player, _peer) =
+                test_support::java_sound_recipient(&server, &world, item.registry_key)?;
+            let client = player.client.java().ok_or("expected a Java client")?;
+            player.set_client_loaded(true);
+            player.inventory().set_held_item(ItemStack::new(1, item));
+            if item == &Item::DIAMOND {
+                player.drop_held_item(true);
+            } else if item == &Item::WRITABLE_BOOK {
+                let book = SEditBook {
+                    slot: VarInt(0),
+                    pages: vec!["page"],
+                    title: None,
+                };
+                client.handle_edit_book(&player, &book);
+            } else {
+                let entity = Entity::new(world.clone(), player.position(), &EntityType::COW);
+                let entity = Arc::new(KillsOnTouch(entity));
+                assert!(world.add_entity_silent(entity.clone()));
+                let touch = SInteract {
+                    entity_id: VarInt(entity.0.entity_id),
+                    r#type: VarInt(ActionType::Interact as i32),
+                    target_position: None,
+                    hand: Some(VarInt(0)),
+                    sneaking: false,
+                };
+                client.handle_interact(&player, &touch, &server);
+            }
+            assert!(player.living_entity.is_dead_or_dying());
+            let in_hand = player.inventory().held_item().item_count;
+            let dropped = on_floor(item);
+
+            // On the death screen.
+            player.set_client_loaded(true);
+            player
+                .inventory()
+                .set_held_item(ItemStack::new(1, &Item::APPLE));
+            let drop_all = SPlayerAction {
+                status: VarInt(Status::DropItemStack as i32),
+                position: BlockPos::ZERO,
+                face: 0,
+                sequence: VarInt(0),
+            };
+            client.handle_player_action(&player, &drop_all, &server);
+            let throw = SClickSlot {
+                sync_id: VarInt(0),
+                revision: VarInt(0),
+                slot: 36,
+                button: 1,
+                mode: SlotActionType::Throw,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            player.on_slot_click(throw, &server);
+            results.push((in_hand, dropped, on_floor(&Item::APPLE)));
+        }
+        assert_eq!(results, [(0, 1, 0); 3]);
+        server.shutdown().await;
+        Ok(())
     }
 }

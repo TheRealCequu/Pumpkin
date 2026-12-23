@@ -3900,3 +3900,95 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     }
     Ok(())
 }
+
+/// The second breaker comes while the first one still drops the loot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        block::entities::BlockEntity,
+        entity::{ai::test_support, item::ItemEntity},
+        plugin::api::events::{EventPriority, block::block_drop_item::BlockDropItemEvent},
+        world::explosion::{BlockInteraction, Explosion},
+    };
+    use pumpkin_data::{
+        data_component_impl::ContainerImpl, dimension::Dimension, item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct BreakAgain(AtomicBool);
+    impl EventRwHandler<BlockDropItemEvent> for BreakAgain {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockDropItemEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    let (world, pos) = (event.world.clone(), event.block_pos);
+                    let second = std::thread::spawn(move || {
+                        world.break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+                    });
+                    assert!(second.join().is_ok());
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let again = Arc::new(BreakAgain(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockDropItemEvent, _>(again.clone(), EventPriority::Normal, None);
+
+    let mut dropped = Vec::new();
+    for way in 0..3 {
+        let pos = BlockPos::new(way * 64 + 8, 64, 8);
+        let chunk = pos.chunk_position();
+        world
+            .level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        world
+            .get_block_entity(&pos)
+            .and_then(BlockEntity::get_inventory)
+            .ok_or("missing shulker box")?
+            .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        again.0.store(true, Ordering::Relaxed);
+        match way {
+            0 => {
+                world.break_block(&pos, None, BlockFlags::NOTIFY_ALL);
+            }
+            1 => {
+                world.break_block_naturally(&pos, None, false, BlockFlags::NOTIFY_ALL);
+            }
+            _ => {
+                Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy)
+                    .explode(&world);
+            }
+        }
+        assert!(world.get_block_state(&pos).is_air());
+        let boxes = world.entities.load().iter().fold(0, |boxes, entity| {
+            let near = entity.get_entity().chunk_pos.load() == chunk;
+            let item = entity.cast_any().downcast_ref::<ItemEntity>();
+            let is_full = item.filter(|_| near).is_some_and(|item| {
+                item.get_item_stack().lock().is_ok_and(|stack| {
+                    stack
+                        .get_data_component::<ContainerImpl>()
+                        .is_some_and(|contents| !contents.items.is_empty())
+                })
+            });
+            boxes + i32::from(is_full)
+        });
+        dropped.push(boxes);
+    }
+    assert_eq!(dropped, [1, 1, 1]);
+    server.shutdown().await;
+    Ok(())
+}
