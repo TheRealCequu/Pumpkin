@@ -29,7 +29,6 @@ use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
-use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -530,12 +529,7 @@ impl Server {
 
         let mut worlds_vec = Vec::new();
         for dim in &server.dimensions {
-            info!(
-                "Loading {}",
-                TextComponent::text(dim.minecraft_name.to_string())
-                    .color_named(NamedColor::DarkGreen)
-                    .to_pretty_console()
-            );
+            info!("Loading {}", dim.minecraft_name);
             let config = Arc::new(server.advanced_config.world.clone());
             let dim = server
                 .datapack_manager
