@@ -174,24 +174,21 @@ impl Worldborder {
         self.old_diameter = self.new_diameter;
         self.lerp = None;
 
-        match speed.filter(|ticks| *ticks > 0) {
-            Some(ticks) => {
-                self.lerp = Some(BorderLerp {
-                    from: self.old_diameter,
-                    to: diameter,
-                    ticks,
-                    left: ticks,
-                });
-                world.broadcast_packet_all(&CSetBorderLerpSize::new(
-                    self.old_diameter,
-                    diameter,
-                    ticks.into(),
-                ));
-            }
-            None => {
-                self.new_diameter = diameter;
-                world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
-            }
+        if let Some(ticks) = speed.filter(|ticks| *ticks > 0) {
+            self.lerp = Some(BorderLerp {
+                from: self.old_diameter,
+                to: diameter,
+                ticks,
+                left: ticks,
+            });
+            world.broadcast_packet_all(&CSetBorderLerpSize::new(
+                self.old_diameter,
+                diameter,
+                ticks.into(),
+            ));
+        } else {
+            self.new_diameter = diameter;
+            world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
         }
     }
 
