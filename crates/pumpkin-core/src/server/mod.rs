@@ -609,10 +609,15 @@ impl Server {
 
     /// Finds the loaded dimension without falling back to the default world.
     pub fn get_loaded_world(&self, dimension: &Dimension) -> Option<Arc<World>> {
+        self.loaded_world_named(dimension.minecraft_name)
+    }
+
+    /// Leaves out a world that is about to go: who enters it now is lost.
+    pub(crate) fn loaded_world_named(&self, dimension_name: &str) -> Option<Arc<World>> {
         self.worlds
             .load()
             .iter()
-            .find(|world| world.dimension.minecraft_name == dimension.minecraft_name)
+            .find(|world| world.dimension.minecraft_name == dimension_name && !world.is_unloading())
             .cloned()
     }
 
@@ -621,12 +626,8 @@ impl Server {
     }
 
     fn world_for_dimension_name(&self, name: &str) -> Arc<World> {
-        let worlds = self.worlds.load();
-        worlds
-            .iter()
-            .find(|w| w.dimension.minecraft_name == name)
-            .cloned()
-            .or_else(|| worlds.first().cloned())
+        self.loaded_world_named(name)
+            .or_else(|| self.worlds.load().first().cloned())
             .unwrap_or_else(|| {
                 error!("No default world exists");
                 std::process::exit(1);
@@ -635,12 +636,7 @@ impl Server {
 
     /// Returns the world holding the shared world spawn, falling back to the overworld.
     pub fn find_respawn_dimension(&self) -> Arc<World> {
-        let level_info = self.level_info.load();
-        self.worlds
-            .load()
-            .iter()
-            .find(|w| w.dimension.minecraft_name == level_info.spawn_dimension)
-            .cloned()
+        self.loaded_world_named(&self.level_info.load().spawn_dimension)
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 

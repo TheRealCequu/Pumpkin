@@ -199,8 +199,14 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     server.start_regions()?;
-    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    // No other world of the server has this dimension.
+    let nether = Dimension::THE_NETHER;
+    let create = || server.try_create_world_with_seed("arena".into(), nether.clone(), None);
     let arena = create()?;
+    assert!(Arc::ptr_eq(
+        &server.get_world_from_dimension(&nether),
+        &arena
+    ));
     let probe = Probe::add(&arena, 0, Duration::ZERO);
     let gate = probe.gate.lock().await;
     arena.regions.update_active(&chunks([0]), &[]);
@@ -209,6 +215,10 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     tokio::time::timeout(Duration::from_secs(5), server.unload_world("arena")).await??;
     assert!(server.get_world_by_name("arena").is_none());
     assert!(create().is_err(), "the old world still has its files open");
+    assert!(server.get_loaded_world(&nether).is_none());
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let instead = server.get_world_from_dimension(&nether);
+    assert!(Arc::ptr_eq(&instead, &overworld), "a portal leads there");
 
     drop(gate);
     wait_until("the end of the world", || {
