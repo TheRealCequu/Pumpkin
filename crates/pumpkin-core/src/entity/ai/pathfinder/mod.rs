@@ -813,12 +813,13 @@ impl PathNavigation {
         let world_change = self.prepare_evaluator(entity);
 
         let max_path_length = self.mob_max_follow_range(entity);
-        // Vanilla sizes the search from the base follow range until the first update request.
+        // Vanilla sizes the search from the base follow range until the first update request. The
+        // data of a spawn egg can hold any base.
+        let follow_range = Attributes::FOLLOW_RANGE
+            .sanitize_value(entity.get_attribute_base(&Attributes::FOLLOW_RANGE));
         let finder = self.path_finder.get_or_insert_with(|| {
             PathFinder::new(
-                (entity.get_attribute_base(&Attributes::FOLLOW_RANGE)
-                    * f64::from(MAX_VISITED_NODES_MULTIPLIER))
-                .floor() as usize,
+                (follow_range * f64::from(MAX_VISITED_NODES_MULTIPLIER)).floor() as usize,
             )
         });
         if self.update_pathfinder_max_visited_nodes {

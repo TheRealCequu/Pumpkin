@@ -22,7 +22,7 @@ use pumpkin_data::{
     packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::Inventory;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     ClientPacket, RawPacket,
     codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
@@ -240,6 +240,65 @@ async fn a_creative_slot_of_a_survival_player_is_ignored() -> TestResult {
             .map_err(|error| error.to_string())?;
         assert_eq!(player.inventory().get_stack(0).item_count, count);
     }
+    Ok(())
+}
+
+fn mob_from_egg(
+    world: &Arc<World>,
+    entity_type: &'static EntityType,
+    attribute: &str,
+    base: f64,
+) -> Arc<dyn EntityBase> {
+    let mob = from_type(
+        entity_type,
+        Vector3::new(8.5, 100.0, 8.5),
+        world,
+        Uuid::new_v4(),
+    );
+    let mut scale = NbtCompound::new();
+    scale.put_string("id", attribute.to_string());
+    scale.put_double("base", base);
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("Size", 126);
+    nbt.put_list("attributes", vec![NbtTag::Compound(scale)]);
+    mob.read_nbt_non_mut(&nbt);
+    mob
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_slime_does_not_stop_the_tick() -> TestResult {
+    let fixture = fixture().await?;
+    let slime = mob_from_egg(&fixture.world, &EntityType::SLIME, "minecraft:scale", 16.0);
+    let server = fixture.server.clone();
+    finishes(move || slime.tick(slime.as_ref(), &server))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_for_a_way_ends_with_any_follow_range() -> TestResult {
+    let fixture = fixture().await?;
+    let range = "minecraft:follow_range";
+    let parrot = mob_from_egg(&fixture.world, &EntityType::PARROT, range, 1.0e30);
+    let target = BlockPos::new(8, 100, 14);
+    let stone = Block::STONE.default_state.id;
+    for pos in BlockPos::iterate(target.add(-1, -1, -1), target.add(1, 1, 1)) {
+        fixture
+            .world
+            .set_block_state(&pos, stone, BlockFlags::empty());
+    }
+    finishes(move || {
+        let mob = parrot.get_mob().unwrap().get_mob_entity();
+        let mut navigator = mob.navigator.lock().unwrap();
+        navigator.create_path_to_targets(&mob.living_entity, &[target], 0);
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_remembers_only_so_many_cooldowns() -> TestResult {
+    let player = fixture().await?.player;
+    for group in 0..3000 {
+        player.start_cooldown(group.to_string(), if group < 2000 { i32::MAX } else { 1 });
+    }
+    assert_eq!(player.item_cooldowns.lock().unwrap().len(), 1024);
     Ok(())
 }
 

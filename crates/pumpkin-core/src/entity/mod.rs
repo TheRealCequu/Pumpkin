@@ -2765,6 +2765,9 @@ impl Entity {
     /// Vanilla `LivingEntity.getDimensions`: the pose size from data, else the scaled default.
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
+        /// Not in vanilla: a tick looks at every block inside of a living entity, and the largest
+        /// slime with the largest scale has more than a billion.
+        const MAX_SIZE: f32 = 64.0;
         let baby = self.age.load(Relaxed) < 0;
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
             // Vanilla `SLEEPING_DIMENSIONS` is fixed, so it ignores the scale
@@ -2783,7 +2786,11 @@ impl Entity {
         {
             return EntityDimensions::new(default.width, 1.0, 0.85);
         }
-        let mut dimensions = default.scale(self.scale.load());
+        let mut scale = self.scale.load();
+        if !self.entity_type.attributes.is_empty() {
+            scale = scale.min(MAX_SIZE / default.width.max(default.height));
+        }
+        let mut dimensions = default.scale(scale);
         if let Some(behavior) = &self.behavior {
             let height_scale = behavior.height_scale();
             dimensions.height *= height_scale;
