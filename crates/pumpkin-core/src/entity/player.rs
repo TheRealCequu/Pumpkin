@@ -6223,7 +6223,11 @@ impl Player {
                 client.reset_flying_ticks();
                 let keep_delta = cause == TeleportCause::EndGateway
                     || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                        && self.world().dimension == Dimension::THE_END)
+                    || (cause == TeleportCause::EnderPearl
+                        && self.world().server.upgrade().is_some_and(|server| {
+                            server.advanced_config.pvp.keep_ender_pearl_momentum
+                        }));
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,

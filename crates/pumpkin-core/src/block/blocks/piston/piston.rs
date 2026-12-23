@@ -431,9 +431,9 @@ fn move_piston(
     }
 
     let broken_blocks: Vec<BlockPos> = handler.broken_blocks;
-    let mut affected_block_states: Vec<&BlockState> =
-        Vec::with_capacity(moved_blocks.len() + broken_blocks.len());
+    let mut affected_block_states: Vec<&BlockState> = Vec::with_capacity(broken_blocks.len());
     let move_direction = if extend { dir } else { dir.opposite() };
+    let air_state = Block::AIR.default_state.id;
 
     // TODO: vanilla destroys unconditionally, don't fire a cancellable BlockBreakEvent here,
     // a rejected break leaves the move partially applied and the moving piston overwrites it
@@ -448,8 +448,11 @@ fn move_piston(
         affected_block_states.push(block_state);
     }
 
+    let allow_duplication = world
+        .server
+        .upgrade()
+        .is_some_and(|server| server.advanced_config.world.allow_tnt_duplication);
     for (index, &moved_block_pos) in moved_blocks.iter().rev().enumerate() {
-        let block_state = world.get_block_state(&moved_block_pos);
         let target_pos = moved_block_pos.offset(move_direction.to_offset());
         moved_blocks_map.remove(&target_pos);
 
@@ -463,16 +466,34 @@ fn move_piston(
             BlockFlags::FORCE_STATE | BlockFlags::MOVED,
         );
 
-        if let Some(moved_state) = moved_block_states.get(moved_blocks.len() - 1 - index) {
-            world.add_block_entity(Arc::new(PistonBlockEntity::new(
-                target_pos,
-                moved_state,
-                dir.to_facing().to_block_direction(),
-                extend,
-                false,
-            )));
+        let moved_state = if allow_duplication {
+            moved_block_states[moved_blocks.len() - 1 - index]
+        } else {
+            // Moving the blocks in front can ignite this TNT or pop this rail. What is gone by
+            // now must not arrive at the target as well.
+            let state = world.get_block_state(&moved_block_pos);
+            if let Some(moved) = moved_blocks_map.get_mut(&moved_block_pos) {
+                *moved = state;
+            }
+            state
+        };
+        world.add_block_entity(Arc::new(PistonBlockEntity::new(
+            target_pos,
+            moved_state,
+            dir.to_facing().to_block_direction(),
+            extend,
+            false,
+        )));
+        if !allow_duplication {
+            world.set_block_state(
+                &moved_block_pos,
+                air_state,
+                BlockFlags::NOTIFY_LISTENERS
+                    | BlockFlags::UPDATE_KNOWN_SHAPE
+                    | BlockFlags::MOVED
+                    | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            );
         }
-        affected_block_states.push(block_state);
     }
 
     if extend {
@@ -502,7 +523,6 @@ fn move_piston(
         )));
     }
 
-    let air_state = Block::AIR.default_state.id;
     for &pos in moved_blocks_map.keys() {
         world.set_block_state(
             &pos,

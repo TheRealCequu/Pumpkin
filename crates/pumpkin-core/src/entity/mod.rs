@@ -922,9 +922,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
 
+    /// The flight of a fireball, wither skull or wind charge.
+    fn hurting_projectile(&self) -> Option<&projectile::HurtingProjectile> {
+        None
+    }
+
     /// Returns the acceleration sent with Java motion updates for hurting projectiles.
     fn projectile_acceleration_power(&self) -> Option<f64> {
-        None
+        self.hurting_projectile()
+            .map(projectile::HurtingProjectile::acceleration_power)
     }
 
     /// The horizontal direction a living entity hit by this projectile is pushed away from.

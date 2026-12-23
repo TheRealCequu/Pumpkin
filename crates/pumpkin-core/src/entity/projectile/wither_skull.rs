@@ -100,8 +100,8 @@ impl EntityBase for WitherSkullEntity {
         self.thrown.on_deflection(by_attack);
     }
 
-    fn projectile_acceleration_power(&self) -> Option<f64> {
-        Some(self.thrown.acceleration_power())
+    fn hurting_projectile(&self) -> Option<&HurtingProjectile> {
+        Some(&self.thrown)
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {

@@ -48,6 +48,7 @@ pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
 pub use telemetry::TelemetryConfig;
 pub use update_checker::UpdateCheckerConfig;
+pub use vanilla_fixes::VanillaFixesConfig;
 
 /// Telemetry configuration options.
 pub mod telemetry;
@@ -69,6 +70,7 @@ mod player_data;
 mod pvp;
 mod server_links;
 mod toml_adapters;
+mod vanilla_fixes;
 /// Whitelist configuration options.
 pub mod whitelist;
 /// World generation and dimension configuration options.
@@ -204,6 +206,9 @@ pub struct AdvancedConfiguration {
     /// Entity limits, load dependent throttling and cheaper ticking.
     #[toml(default = Self::default().performance)]
     pub performance: PerformanceConfig,
+    /// Fixes for bugs of the vanilla server.
+    #[toml(default = Self::default().vanilla_fixes)]
+    pub vanilla_fixes: VanillaFixesConfig,
     /// Server links configuration exposed to clients.
     #[toml(default = Self::default().server_links)]
     pub server_links: ServerLinksConfig,

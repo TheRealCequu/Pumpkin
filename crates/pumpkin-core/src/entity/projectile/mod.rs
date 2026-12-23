@@ -14,7 +14,10 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
-use std::{sync::Arc, sync::atomic::Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
 pub mod abstract_arrow;
 pub mod arrow;
 pub mod dragon_fireball;
@@ -204,11 +207,13 @@ impl ThrownItemEntity {
         velocity = velocity * inertia;
         entity.velocity.store(velocity);
 
-        let hit = get_hit_result_on_move_vector(
-            caller,
-            |other| self.can_hit_entity(&world, other),
-            ClipBlock::Collider,
-        );
+        let can_hit = |other: &dyn EntityBase| self.can_hit_entity(&world, other);
+        let mut hit = get_hit_result_on_move_vector(caller, can_hit, ClipBlock::Collider);
+        if entity.entity_type == &pumpkin_data::entity::EntityType::ENDER_PEARL
+            && server.advanced_config.pvp.precise_pearl_catches
+        {
+            hit = catch_hurting_projectile(entity, &world, hit, can_hit);
+        }
         let new_pos = hit
             .as_ref()
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
@@ -248,6 +253,78 @@ impl ThrownItemEntity {
     const fn get_gravity(&self) -> f64 {
         self.gravity
     }
+}
+
+/// How far a crossing projectile can fly in one tick and still be caught by a pearl.
+const PEARL_CATCH_RANGE: f64 = 5.0;
+
+/// Replaces `hit` when the pearl meets a wind charge or fireball earlier on its way. Unlike
+/// [`get_hit_result_on_move_vector`] this follows both flights through the tick, so two fast
+/// projectiles don't pass through each other.
+fn catch_hurting_projectile(
+    pearl: &Entity,
+    world: &World,
+    hit: Option<ProjectileHit>,
+    can_hit: impl Fn(&dyn EntityBase) -> bool,
+) -> Option<ProjectileHit> {
+    let from = pearl.pos.load();
+    let motion = pearl.velocity.load();
+    let length = motion.length();
+    if length < 1.0e-7 {
+        return hit;
+    }
+    let to = from + motion;
+    let margin = compute_margin(pearl);
+    let search_box = pearl
+        .bounding_box
+        .load()
+        .expand_towards(motion.x, motion.y, motion.z)
+        .expand_all(PEARL_CATCH_RANGE);
+    let now = world.get_world_age();
+    let mut first = hit
+        .as_ref()
+        .map_or(f64::MAX, |hit| (hit.hit_pos() - from).length() / length);
+    let mut caught = None;
+    for target in world.get_entities_at_box(&search_box) {
+        let Some(flight) = target.hurting_projectile() else {
+            continue;
+        };
+        if !can_hit(target.as_ref()) {
+            continue;
+        }
+        let entity = target.get_entity();
+        // The pearl's way as seen from the target. The target's box is where its flight ends
+        // if it already moved this tick, and where it starts otherwise.
+        let (start, end) = if flight.moved_at.load(Ordering::Relaxed) == now {
+            (from + (entity.pos.load() - entity.last_pos.load()), to)
+        } else {
+            (from, to - entity.velocity.load())
+        };
+        let way = (end - start).length();
+        if way < 1.0e-7 {
+            continue;
+        }
+        if let Some(location) = entity
+            .bounding_box
+            .load()
+            .expand_all(margin)
+            .clip(start, end)
+        {
+            let fraction = (location - start).length() / way;
+            if fraction < first {
+                first = fraction;
+                caught = Some(target);
+            }
+        }
+    }
+    let Some(target) = caught else {
+        return hit;
+    };
+    Some(ProjectileHit::Entity {
+        entity: target,
+        hit_pos: from + motion * first,
+        normal: motion.normalize() * -1.0,
+    })
 }
 
 /// A thrown projectile spawned inside a bubble column feels it right
@@ -368,6 +445,8 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
 pub struct HurtingProjectile {
     pub projectile: ThrownItemEntity,
     acceleration_power: AtomicCell<f64>,
+    /// World age of the last flight step.
+    moved_at: AtomicI64,
 }
 
 impl std::ops::Deref for HurtingProjectile {
@@ -391,6 +470,7 @@ impl HurtingProjectile {
         Self {
             projectile,
             acceleration_power: AtomicCell::new(acceleration_power),
+            moved_at: AtomicI64::new(i64::MIN),
         }
     }
 
@@ -485,6 +565,8 @@ impl HurtingProjectile {
             .map_or_else(|| entity.pos.load() + velocity, ProjectileHit::hit_pos);
         rotate_towards_movement(entity, 0.2);
         entity.set_pos(new_pos);
+        self.moved_at
+            .store(world.get_world_age(), Ordering::Relaxed);
         entity.apply_effects_from_blocks(caller);
         // The current and the shot's vibration use the position after the move.
         self.owner.tick(entity);
@@ -758,5 +840,66 @@ impl ProjectileHit {
             Self::Block { face, .. } => Some(*face),
             Self::Entity { .. } => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::from_type};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_world::chunk::ChunkData;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn a_pearl_catches_a_wind_charge_that_flies_past_it_within_the_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let start = Vector3::new(4.0, 64.0, 8.0);
+        world.level.loaded_chunks.insert(
+            BlockPos::floored_v(start).chunk_position(),
+            ChunkData::empty_sync(0, 0),
+        );
+        let spawn = |entity_type, x: f64, speed: f64| {
+            let position = start.add_raw(x, 0.0, 0.0);
+            let entity = from_type(entity_type, position, &world, Uuid::new_v4());
+            entity
+                .get_entity()
+                .velocity
+                .store(Vector3::new(speed, 0.0, 0.0));
+            assert!(world.add_entity_silent(entity.clone()));
+            entity
+        };
+        let pearl = spawn(&EntityType::ENDER_PEARL, 0.0, 3.0);
+        let charge = spawn(&EntityType::WIND_CHARGE, 4.0, -3.0);
+        let catch = || {
+            let hit = catch_hurting_projectile(pearl.get_entity(), &world, None, |_| true)?;
+            Some(hit.hit_pos().x - start.x)
+        };
+
+        assert!(
+            get_hit_result_on_move_vector(pearl.as_ref(), |_| true, ClipBlock::Collider).is_none()
+        );
+        // Both meet halfway, whether the pearl or the wind charge ticks first.
+        let caught_at = catch().ok_or("flew past the waiting wind charge")?;
+        assert!((1.4..2.0).contains(&caught_at), "{caught_at}");
+
+        let entity = charge.get_entity();
+        entity.update_last_pos();
+        entity.set_pos(start.add_raw(1.0, 0.0, 0.0));
+        let flight = charge.hurting_projectile().ok_or("no wind charge")?;
+        flight
+            .moved_at
+            .store(world.get_world_age(), Ordering::Relaxed);
+        let caught_after_move = catch().ok_or("flew past the moved wind charge")?;
+        assert!((caught_after_move - caught_at).abs() < 1.0e-6);
+
+        entity.velocity.store(Vector3::default());
+        entity.update_last_pos();
+        entity.set_pos(start.add_raw(4.0, 0.0, 0.0));
+        assert!(catch().is_none());
+        Ok(())
     }
 }

@@ -172,8 +172,8 @@ impl EntityBase for WindChargeEntity {
         self.thrown_item_entity.on_deflection(by_attack);
     }
 
-    fn projectile_acceleration_power(&self) -> Option<f64> {
-        Some(self.thrown_item_entity.acceleration_power())
+    fn hurting_projectile(&self) -> Option<&HurtingProjectile> {
+        Some(&self.thrown_item_entity)
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {

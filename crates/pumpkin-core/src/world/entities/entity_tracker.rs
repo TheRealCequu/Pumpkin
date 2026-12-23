@@ -272,6 +272,8 @@ pub struct TrackedEntity {
     pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
+    /// Syncs on every tick the entity moves, not only every `update_interval` ticks.
+    sync_while_moving: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
@@ -318,6 +320,7 @@ impl TrackedEntity {
             tracking_range: range,
             update_interval,
             track_deltas,
+            sync_while_moving: false,
             seen_by: RwLock::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
@@ -369,6 +372,7 @@ impl TrackedEntity {
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
             || entity.synched_data.is_dirty()
+            || (self.sync_while_moving && entity.velocity.load().length_squared() > 1.0e-4)
         {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
@@ -2017,12 +2021,15 @@ impl EntityTracker {
         let track_deltas = entity_type.track_deltas;
         let entity_id = entity.get_entity().entity_id;
 
-        let tracked = Arc::new(TrackedEntity::new(
-            entity.clone(),
-            range,
-            update_interval,
-            track_deltas,
-        ));
+        let mut tracked = TrackedEntity::new(entity.clone(), range, update_interval, track_deltas);
+        tracked.sync_while_moving = entity.get_projectile_owner().is_some()
+            && world.server.upgrade().is_some_and(|server| {
+                server
+                    .advanced_config
+                    .pvp
+                    .track_moving_projectiles_every_tick
+            });
+        let tracked = Arc::new(tracked);
         self.entity_map.insert(entity_id, tracked.clone());
 
         let players = world.players.load();
