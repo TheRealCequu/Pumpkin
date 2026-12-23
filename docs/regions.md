@@ -70,7 +70,8 @@ world may also come later, from a plugin. If no world has the name at start, the
 Commands of its players run in its tick, as in vanilla. A command of a player who is somewhere else,
 of the console or of a plugin runs outside the tick, as in every region, and so do scheduled tasks
 and other world calls of plugins. Other threads also read its blocks. A slow command holds up the
-world, and a plugin that waits in a command for a packet of a player in that world never gets it.
+world, and a plugin that waits in a command for a packet of a player in that world or for the server
+tick may never get it.
 
 It also works with `enabled = false`: the worlds in the list then tick on their own threads, and all
 others share the server tick.

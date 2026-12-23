@@ -624,7 +624,10 @@ impl Server {
         let world = player.world();
         if world.regions.is_whole() && world.may_help_region() {
             let _limits = ExemptionScope::suspend();
-            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+            let run = || PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+                error!("A command of {} panicked", player.gameprofile.name);
+            }
         } else {
             self.spawn_task(command);
         }
