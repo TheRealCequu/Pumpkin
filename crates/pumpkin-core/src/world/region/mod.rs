@@ -370,6 +370,12 @@ impl WorldRegions {
         self.threaded.get()
     }
 
+    /// Whether the active chunks of the world belong to regions of their own.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        self.regionizer().is_some()
+    }
+
     /// Whether the root region owns the whole world and has a thread of its own, which the server
     /// tick must leave alone.
     #[must_use]
@@ -583,7 +589,7 @@ impl World {
 
     /// Whether this thread may do a part of the current region's tick ahead of time. In a whole
     /// world only its own thread may, so that nothing overtakes the tick.
-    pub(super) fn may_help_region(&self) -> bool {
+    pub(crate) fn may_help_region(&self) -> bool {
         !self.regions.is_whole()
             || CURRENT.with_borrow(|current| {
                 current

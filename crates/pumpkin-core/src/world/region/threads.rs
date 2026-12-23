@@ -152,8 +152,7 @@ impl RegionThreads {
         });
         if let Some(server) = world.server.upgrade() {
             let counted = server.tick_rate_manager.counted_ticks();
-            let done = &world.regions.root.counted_ticks;
-            done.store(counted, Ordering::Relaxed);
+            ticker.state.counted_ticks.store(counted, Ordering::Relaxed);
         }
         // The first tick must know.
         world.regions.whole.store(true, Ordering::Release);
@@ -163,7 +162,9 @@ impl RegionThreads {
             .inspect_err(|_| world.regions.whole.store(false, Ordering::Release))?;
         info!("The world {name} ticks as one region on its own thread");
         self.regions
-            .insert((world.uuid, ROOT_REGION), (ticker, handle));
+            .insert((world.uuid, ROOT_REGION), (ticker, handle.clone()));
+        // Its first tick may have missed the last wake-up of a sprint.
+        self.scheduler.wake(&handle);
         Ok(())
     }
 
@@ -333,7 +334,8 @@ struct RegionTicker {
 }
 
 impl RegionTicker {
-    fn run_turn(&self, world: &Arc<World>, server: &Arc<Server>) -> TickOutcome {
+    /// Ticks the region if it is its turn.
+    fn run(&self, world: &Arc<World>, server: &Arc<Server>) -> TickOutcome {
         let turn = server
             .tick_rate_manager
             .region_turn(&self.state.counted_ticks);
@@ -341,7 +343,6 @@ impl RegionTicker {
             return TickOutcome::Blocked;
         }
         world.tick_threaded_region(server, self.region.as_deref(), turn);
-        // Also when it now has to wait for a merge: the next tick finds out.
         TickOutcome::Ticked
     }
 
@@ -400,7 +401,7 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
-            return self.run_turn(&world, &server);
+            return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {
             return TickOutcome::Parked;
@@ -409,7 +410,8 @@ impl Tickable for RegionTicker {
             return TickOutcome::Blocked;
         }
         let _finish = FinishTick { regionizer, region };
-        self.run_turn(&world, &server)
+        // Also when it now has to wait for a merge: the next tick finds out.
+        self.run(&world, &server)
     }
 
     fn period(&self) -> Duration {

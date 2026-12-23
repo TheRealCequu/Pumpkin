@@ -948,9 +948,11 @@ impl World {
         }
         true
     }
+    /// Lets chunks tick that something loaded since the last tick, or no longer needs. In a whole
+    /// world the next tick does it if another thread calls this.
     pub fn update_active_chunks(self: &Arc<Self>) {
-        self.update_tickets();
         if self.may_help_region() {
+            self.update_tickets();
             self.activate_chunks(&self.regions.root);
         }
     }
@@ -3094,16 +3096,19 @@ impl World {
     /// Handles the packets that waited for this tick.
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
+        let is_here = |player: &Player| std::ptr::eq(Arc::as_ptr(&player.world()), self);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
-                    player.process_inbound_packets(|chunk| self.owns(region, chunk));
+                    player.process_inbound_packets(|chunk| {
+                        is_here(player) && self.owns(region, chunk)
+                    });
                 }
             }
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| true);
+                player.process_inbound_packets(|_| is_here(player));
             }
         }
     }

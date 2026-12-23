@@ -67,7 +67,10 @@ world may also come later, from a plugin. If no world has the name at start, the
   they all compete.
 - When it is overloaded, everything in it slows down together, its time of day too.
 
-Other threads still read its blocks, and commands run outside its tick as in every region.
+Commands of its players run in its tick, as in vanilla. A command of a player who is somewhere else,
+of the console or of a plugin runs outside the tick, as in every region, and so do scheduled tasks
+and other world calls of plugins. Other threads also read its blocks. A slow command holds up the
+world, and a plugin that waits in a command for a packet of a player in that world never gets it.
 
 It also works with `enabled = false`: the worlds in the list then tick on their own threads, and all
 others share the server tick.
@@ -98,8 +101,8 @@ A region tick may only change what its region owns. For everything else:
   tick, also with those that stopped being active meanwhile. `Level::hold_unloads` keeps such
   chunks loaded, and `World::retain_ticking_entities` tells whether a chunk is one of them.
 
-Block and chunk data can be read from every thread, like before. Commands run outside the
-regions and see a world that keeps ticking. The functions that the server tick runs,
+Block and chunk data can be read from every thread, like before. Commands, except those of players
+in a whole world, run outside the regions and see a world that keeps ticking. The functions that the server tick runs,
 `#minecraft:tick` and those of `/schedule`, are an exception: no region ticks meanwhile. A datapack
 with a tick function therefore ties the regions together again, and a slow one holds up the others.
 

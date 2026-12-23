@@ -17,6 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::entities::entity_limits::ExemptionScope;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
 use crate::world::scoreboard::SharedScoreboard;
 use crate::{
@@ -613,6 +614,22 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
+    /// Runs the command of a player. In a whole world that happens in the tick that handles the
+    /// packet, as in vanilla.
+    // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
+    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Player, command: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let world = player.world();
+        if world.regions.is_whole() && world.may_help_region() {
+            let _limits = ExemptionScope::suspend();
+            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+        } else {
+            self.spawn_task(command);
+        }
+    }
+
     /// Finds the loaded dimension without falling back to the default world.
     pub fn get_loaded_world(&self, dimension: &Dimension) -> Option<Arc<World>> {
         self.loaded_world_named(dimension.minecraft_name)
@@ -991,14 +1008,14 @@ impl Server {
         self.ticks_in_order.load(Ordering::Acquire)
     }
 
-    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
-    /// on in the meantime.
+    /// Adds the ticks that the server tick dropped to the age of the split worlds. Their regions
+    /// went on in the meantime.
     pub(crate) fn age_worlds(&self, ticks: i64) {
-        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+        if self.tick_rate_manager.is_frozen() {
             return;
         }
-        // A whole world ages by its own ticks.
-        for world in self.worlds_to_tick() {
+        let worlds = self.worlds.load();
+        for world in worlds.iter().filter(|world| world.regions.is_split()) {
             world
                 .regions
                 .dropped_ticks
