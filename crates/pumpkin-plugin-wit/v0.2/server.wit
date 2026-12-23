@@ -263,6 +263,10 @@ interface server {
 
         /// Unloads and saves a world by its name or dimension.
         /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.
+        ///
+        /// Called while a tick of that world waits for this plugin, for example in one of its events, this returns
+        /// before the world is saved and closed. Nobody can find or enter the world any more then, but creating it
+        /// again fails until that is done.
         unload-world: async func(name: string) -> result<_, string>;
 
         /// Saves all players, player advancements, and loaded worlds to disk.

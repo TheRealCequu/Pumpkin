@@ -89,7 +89,11 @@ impl DynamicLightEngine {
     ) {
         let config = cursor.level.lighting_config;
         let has_skylight = cursor.level.world_gen.load().dimension().has_skylight;
-        while *budget > 0 {
+        // Regions queue changes meanwhile. One of a position in `seen` must wait for the next pass.
+        for _ in 0..self.nodes_to_check.len() {
+            if *budget <= 0 {
+                break;
+            }
             let Some(pos) = self.nodes_to_check.pop() else {
                 break;
             };
@@ -99,8 +103,8 @@ impl DynamicLightEngine {
             *budget -= 1;
             match config {
                 LightingEngineConfig::Default => {
-                    // Block light needs its luminance, sky light its opacity, and nothing in
-                    // between changes the block.
+                    // Block light needs its luminance, sky light its opacity. Whoever changes
+                    // the block in between queues it again.
                     let state = cursor.block_state(&pos);
                     self.check_block_node(cursor, pos, state);
                     // Must run before the sky pass: it reads the cut height this may invalidate.

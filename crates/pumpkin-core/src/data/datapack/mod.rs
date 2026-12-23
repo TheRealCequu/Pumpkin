@@ -1371,6 +1371,12 @@ impl DatapackManager {
         names
     }
 
+    /// Whether the function or function tag exists and has any command.
+    pub fn has_commands(&self, name: &str) -> bool {
+        self.find_functions(name)
+            .is_ok_and(|functions| functions.iter().any(|lines| !lines.is_empty()))
+    }
+
     /// Runs every line of a function or function tag; also the single place chains are bounded.
     pub fn execute_function(
         &self,
@@ -1390,11 +1396,8 @@ impl DatapackManager {
         })
     }
 
-    fn visit_function_lines(
-        &self,
-        name: &str,
-        mut visit: impl FnMut(&str),
-    ) -> Result<usize, FunctionRunError> {
+    /// The lines of a function, or of all functions in a tag.
+    fn find_functions(&self, name: &str) -> Result<Vec<Arc<[String]>>, FunctionRunError> {
         let (functions_to_run, is_tag) = if let Some(tag_name) = name.strip_prefix('#') {
             let tags = self
                 .function_tags
@@ -1410,28 +1413,33 @@ impl DatapackManager {
             (vec![name.to_string()], false)
         };
 
-        let functions = {
-            let all_fns = self
-                .functions
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut functions = Vec::with_capacity(functions_to_run.len());
-            for fn_id in functions_to_run {
-                let Some(lines) = all_fns.get(&fn_id) else {
-                    if !is_tag {
-                        return Err(FunctionRunError::Unknown(format!(
-                            "Unknown function: {fn_id}"
-                        )));
-                    }
-                    continue;
-                };
-                functions.push(Arc::clone(lines));
-            }
-            functions
-        };
+        let all_fns = self
+            .functions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut functions = Vec::with_capacity(functions_to_run.len());
+        for fn_id in functions_to_run {
+            let Some(lines) = all_fns.get(&fn_id) else {
+                if !is_tag {
+                    return Err(FunctionRunError::Unknown(format!(
+                        "Unknown function: {fn_id}"
+                    )));
+                }
+                continue;
+            };
+            functions.push(Arc::clone(lines));
+        }
+        drop(all_fns);
+        Ok(functions)
+    }
 
+    fn visit_function_lines(
+        &self,
+        name: &str,
+        mut visit: impl FnMut(&str),
+    ) -> Result<usize, FunctionRunError> {
         let mut total_executed = 0;
-        for lines in functions {
+        for lines in self.find_functions(name)? {
             if let Some(error) = Self::boundary_limit() {
                 return Err(error);
             }

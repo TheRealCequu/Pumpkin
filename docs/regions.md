@@ -47,7 +47,11 @@ A region tick may only change what its region owns. For everything else:
   into another region from ticking twice at the same time.
 
 Block and chunk data can be read from every thread, like before. Commands run outside the
-regions and see a world that keeps ticking.
+regions and see a world that keeps ticking. The functions that the server tick runs,
+`#minecraft:tick` and those of `/schedule`, are an exception: no region ticks meanwhile. A datapack
+with a tick function therefore ties the regions together again, and a slow one holds up the others.
+
+Never wait for a region in a plugin call. The region may be waiting for that plugin.
 
 ## Tools
 

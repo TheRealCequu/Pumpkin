@@ -3881,7 +3881,7 @@ impl Player {
                             for chunk in foreign {
                                 // Its region sent block changes while the chunk was on its way,
                                 // and the client may have dropped them.
-                                if chunk.flushed() {
+                                if chunk.flushed(&world) {
                                     sender.enqueue_chunk(chunk.pos);
                                 }
                             }

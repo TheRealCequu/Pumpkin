@@ -369,8 +369,8 @@ impl<D: RegionData> Regionizer<D> {
         }
     }
 
-    /// Merges `id` with every region it waits for that is not ticking, and tells the hooks when
-    /// nothing is left to wait for.
+    /// Merges `id` with every region it waits for that is not ticking. When nothing is left to
+    /// wait for, tells the hooks, or removes the region if it lost all its tickets meanwhile.
     fn run_merges(&self, inner: &mut Inner<D>, id: u64) {
         let mut current = id;
         loop {
@@ -390,9 +390,15 @@ impl<D: RegionData> Regionizer<D> {
             };
             current = self.merge(inner, current, other);
         }
-        if let Some(entry) = inner.regions.get(&current)
-            && entry.pending.is_empty()
-        {
+        let Some(entry) = inner.regions.get(&current) else {
+            return;
+        };
+        if !entry.pending.is_empty() {
+            return;
+        }
+        if entry.dead == entry.sections.len() {
+            self.remove_region(inner, current);
+        } else {
             self.hooks.ready(&entry.region);
         }
     }
@@ -774,6 +780,23 @@ mod tests {
         assert_eq!(regionizer.region_count(), 0);
         assert!(!region.is_alive());
         assert!(!regionizer.try_start_tick(&region));
+    }
+
+    /// Nothing may depend on a further tick, which never comes once the scheduler stopped.
+    #[test]
+    fn region_that_lost_its_tickets_before_a_merge_disappears_with_it() {
+        let (regionizer, ready) = regionizer(1);
+        regionizer.update_tickets([(0, 0), (12, 0)], []);
+        let ticking = regionizer.region_at(0, 0).unwrap();
+        assert!(regionizer.try_start_tick(&ticking));
+        regionizer.update_tickets([(8, 0)], []);
+        regionizer.update_tickets([], [(0, 0), (8, 0), (12, 0)]);
+        assert_eq!(regionizer.region_count(), 2);
+
+        assert!(!regionizer.finish_tick(&ticking));
+        assert_eq!(regionizer.region_count(), 0);
+        assert!(ready.0.lock().unwrap().is_empty());
+        regionizer.check_invariants().unwrap();
     }
 
     /// Random walks with overlapping ticks. Checks the rules and the data after every step.

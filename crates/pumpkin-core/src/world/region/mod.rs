@@ -472,10 +472,12 @@ pub struct ForeignChunk {
 }
 
 impl ForeignChunk {
-    /// Whether its region sent block changes since [`World::foreign_flushes`].
-    pub fn flushed(&self) -> bool {
+    /// Whether its region sent block changes since [`World::foreign_flushes`]. A new owner
+    /// counts its own flushes, so it may have.
+    pub fn flushed(&self, world: &World) -> bool {
         !self.flushes.is_multiple_of(2)
             || self.region.flushes.load(Ordering::SeqCst) != self.flushes
+            || !Arc::ptr_eq(&world.region_at(self.pos), &self.region)
     }
 }
 
