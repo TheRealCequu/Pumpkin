@@ -59,6 +59,107 @@ pub fn check_guards(source: &str) -> Result<(), String> {
     })
 }
 
+/// A sentence about each name in the text that nothing reads.
+pub fn find_unknown(source: &str) -> Vec<String> {
+    fn walk(
+        source: &str,
+        node: &Node,
+        table: &Table<'_>,
+        known: &[Node],
+        found: &mut Vec<(usize, String)>,
+    ) {
+        for (key, value) in table {
+            if let Some(child) = node.child(key.name) {
+                if let (false, Some(table)) = (child.is_setting(), value.as_table()) {
+                    walk(source, &child, table, known, found);
+                }
+                continue;
+            }
+            let start = source.floor_char_boundary((key.span.start as usize).min(source.len()));
+            let line = source[..start].matches('\n').count() + 1;
+            // Next to a secret the name can be a password that stands in the wrong place.
+            if SECRETS.iter().any(|secret| node.child(secret).is_some()) {
+                let section = node.path();
+                let text = format!("line {line}: there is no such setting in {section}");
+                found.push((line, text));
+                continue;
+            }
+            let mut path = node.path.clone();
+            path.push(key.name.to_owned());
+            let hint = match nearest(&path, known).join(" or ") {
+                names if names.is_empty() => names,
+                names => format!(". Did you mean {names}?"),
+            };
+            let text = format!(
+                "line {line}: there is no setting {}, so it has no effect{hint}",
+                escape(&path.join("."))
+            );
+            found.push((line, text));
+        }
+    }
+    fn collect(node: &Node, known: &mut Vec<Node>) {
+        for child in node.children(&[]) {
+            collect(&child, known);
+            known.push(child);
+        }
+    }
+    let arena = Arena::new();
+    let document = toml_spanner::parse_recoverable(source, &arena);
+    let (mut known, mut found) = (Vec::new(), Vec::new());
+    collect(&Node::root(), &mut known);
+    walk(source, &Node::root(), document.table(), &known, &mut found);
+    found.sort();
+    found.into_iter().map(|(_, text)| text).collect()
+}
+
+/// The known places whose last name is the most like this one, or the one in the same section.
+fn nearest(path: &[String], known: &[Node]) -> Vec<String> {
+    let Some((name, section)) = path.split_last() else {
+        return Vec::new();
+    };
+    let name = name.replace('-', "_").to_ascii_lowercase();
+    let suffix = format!("_{name}");
+    let found: Vec<_> = known
+        .iter()
+        .filter_map(|node| {
+            let (last, parent) = node.path.split_last()?;
+            let distance = if last.ends_with(&suffix) {
+                1
+            } else {
+                distance(&name, last)
+            };
+            let is_near = distance <= name.len() / 3;
+            is_near.then(|| ((distance, parent != section), node.path()))
+        })
+        .collect();
+    let best = found.iter().map(|(distance, _)| *distance).min();
+    let mut names: Vec<_> = found
+        .into_iter()
+        .filter(|(distance, _)| Some(*distance) == best)
+        .map(|(_, name)| name)
+        .collect();
+    names.sort_unstable();
+    // Many equal ones say nothing.
+    if names.len() > 3 {
+        names.clear();
+    }
+    names
+}
+
+/// How many letters have to be put in, taken out or changed to get from one name to the other.
+fn distance(from: &str, to: &str) -> usize {
+    let mut row: Vec<usize> = (0..=to.len()).collect();
+    for (index, a) in from.bytes().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], index + 1);
+        for (column, b) in to.bytes().enumerate() {
+            let changed = diagonal + usize::from(a != b);
+            diagonal = row[column + 1];
+            row[column + 1] = changed.min(diagonal + 1).min(row[column] + 1);
+        }
+    }
+    row[to.len()]
+}
+
 /// Whether a setting at the top of the file is missing.
 pub fn lacks(source: &str, name: &str) -> bool {
     let arena = Arena::new();
