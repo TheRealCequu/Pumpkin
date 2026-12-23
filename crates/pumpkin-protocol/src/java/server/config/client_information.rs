@@ -28,6 +28,8 @@ pub struct SClientInformationConfig<'a> {
     pub text_filtering: bool,
     /// Whether the player should appear in the server's online player list
     pub server_listing: bool,
+    /// How many particles the player wants to see (0: All, 1: Decreased, 2: Minimal)
+    pub particle_status: VarInt,
 }
 
 impl<'a> ServerPacket<'a> for SClientInformationConfig<'a> {
@@ -52,6 +54,11 @@ impl<'a> ServerPacket<'a> for SClientInformationConfig<'a> {
         } else {
             true
         };
+        let particle_status = if version >= &JavaMinecraftVersion::V_1_21_2 {
+            bytebuf.get_var_int()?
+        } else {
+            VarInt(0)
+        };
 
         Ok(Self {
             locale,
@@ -62,6 +69,7 @@ impl<'a> ServerPacket<'a> for SClientInformationConfig<'a> {
             main_hand,
             text_filtering,
             server_listing,
+            particle_status,
         })
     }
 }
@@ -87,6 +95,32 @@ impl crate::ClientPacket for SClientInformationConfig<'_> {
         if version >= &JavaMinecraftVersion::V_1_18 {
             write.write_bool(self.server_listing)?;
         }
+        if version >= &JavaMinecraftVersion::V_1_21_2 {
+            write.write_var_int(&self.particle_status)?;
+        }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ClientPacket;
+
+    #[test]
+    fn particles_are_the_last_field_since_1_21_2() {
+        let sent = b"\x05en_us\x08\x00\x01\x7f\x01\x00\x01\x02";
+        for (version, unread) in [
+            (JavaMinecraftVersion::V_1_21, 1),
+            (JavaMinecraftVersion::V_1_21_2, 0),
+        ] {
+            let mut left = &sent[..];
+            let packet = SClientInformationConfig::read(&mut left, &version).unwrap();
+            assert_eq!(left.len(), unread);
+
+            let mut written = Vec::new();
+            packet.write_packet_data(&mut written, &version).unwrap();
+            assert_eq!(written, sent[..sent.len() - unread]);
+        }
     }
 }
