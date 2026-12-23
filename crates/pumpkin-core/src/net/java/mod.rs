@@ -946,6 +946,7 @@ impl JavaClient {
 
     /// Disconnect packet for the current state. `None` in handshake/status.
     fn serialize_disconnect(&self, reason: &TextComponent) -> Option<Bytes> {
+        let reason = &reason.clone().flame_if_plain();
         match self.connection_state.load() {
             ConnectionState::Login => {
                 // TextComponent implements Serialize and writes in bytes instead of String

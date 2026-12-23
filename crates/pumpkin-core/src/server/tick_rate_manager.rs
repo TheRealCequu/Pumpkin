@@ -3,11 +3,12 @@ use std::time::Instant;
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::translation;
-use pumpkin_protocol::java::client::play::{CSystemChatMessage, CTickingState, CTickingStep};
-use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_protocol::java::client::play::{CTickingState, CTickingStep};
+use pumpkin_util::text::TextComponent;
 
 use crate::entity::player::Player;
 use crate::server::Server;
+use crate::world::World;
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 /// Vanilla `TickRateManager.MIN_TICKRATE`.
 const MIN_TICKRATE: f32 = 1.0;
@@ -201,11 +202,9 @@ impl ServerTickRateManager {
         let final_report = TextComponent::text("[Server: ")
             .add_child(inner_message)
             .add_child(TextComponent::text("]"))
-            .italic()
-            .color_named(NamedColor::Gray);
+            .italic();
 
-        // Send as a system chat message, which does not add a sender prefix.
-        server.broadcast_packet_all(&CSystemChatMessage::new(&final_report, false));
+        World::broadcast_server_message(&final_report, server.player_list().iter());
 
         // Reset state after sending the report
         self.scheduled_current_sprint_ticks

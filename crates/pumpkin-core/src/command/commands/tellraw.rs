@@ -19,7 +19,7 @@ impl CommandExecutor for TellRawExecutor {
         let text = ComponentArgumentType::get(context, "message")?;
 
         for target in &targets {
-            target.send_system_message(&text);
+            target.send_text(&text, false);
         }
 
         Ok(targets.len() as i32)

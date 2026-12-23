@@ -23,7 +23,6 @@ use pumpkin_data::villager::VillagerProfession;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::text::color::NamedColor;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -597,8 +596,7 @@ impl World {
         };
         if let Some(player) = player {
             player.show_title(
-                &TextComponent::text("Entity limit reached in this area")
-                    .color_named(NamedColor::Red),
+                &TextComponent::text("Entity limit reached in this area").flame(),
                 &TitleMode::ActionBar,
             );
         }

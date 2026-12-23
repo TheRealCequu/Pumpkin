@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::text::{TextComponent, flame::SPARK};
 use rustc_hash::FxHashMap;
 
 use super::tps::{region_line, stats_text};
@@ -11,7 +11,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
-use crate::server::status::{VALUE, label, load_color, value};
+use crate::server::status::{load_color, value};
 use crate::world::region::Phase;
 
 const DESCRIPTION: &str = "Shows what the region you are in spends its time on.";
@@ -31,10 +31,10 @@ impl CommandExecutor for CurrentExecutor {
         let target = f64::from(server.tick_rate_manager.tickrate());
         let budget = 1000.0 / target;
 
-        let mut message = label("Region ")
-            .add_child(value(region.id.to_string(), VALUE))
-            .add_child(label(" in "))
-            .add_child(value(world.get_world_name(), VALUE))
+        let mut message = TextComponent::text("Region ")
+            .add_child(value(region.id.to_string(), SPARK))
+            .add_child(TextComponent::text(" in "))
+            .add_child(value(world.get_world_name(), SPARK))
             .add_child(TextComponent::text("\n  "))
             .add_child(stats_text(
                 &server.tick_stats(&world, &region, WINDOW),
@@ -42,24 +42,18 @@ impl CommandExecutor for CurrentExecutor {
             ));
         let active_chunks = world.active_chunks_of(&region);
         let entities = world.entities_of(&region);
-        message = message.add_child(
-            TextComponent::text(format!(
-                "\n  {} chunks, {} players, {} entities",
-                active_chunks.len(),
-                world.players_of(&region).len(),
-                entities.len()
-            ))
-            .color_named(NamedColor::Gray),
-        );
+        message = message.add_child(TextComponent::text(format!(
+            "\n  {} chunks, {} players, {} entities",
+            active_chunks.len(),
+            world.players_of(&region).len(),
+            entities.len()
+        )));
 
-        message = message.add_child(label("\nTime per tick"));
+        message = message.add_child(TextComponent::text("\nTime per tick"));
         for phase in Phase::ALL {
             let millis = region.phase_time(phase).as_secs_f64() * 1000.0;
             message = message
-                .add_child(
-                    TextComponent::text(format!("\n  {}: ", phase.name()))
-                        .color_named(NamedColor::Gray),
-                )
+                .add_child(TextComponent::text(format!("\n  {}: ", phase.name())))
                 .add_child(value(format!("{millis:.3}ms"), load_color(millis / budget)));
         }
 
@@ -90,14 +84,14 @@ fn add_top(
     }
     let mut counts: Vec<_> = counts.into_iter().collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut message = message.add_child(label(title));
+    let mut message = message.add_child(TextComponent::text(title));
     if counts.is_empty() {
-        message = message.add_child(TextComponent::text("\n  none").color_named(NamedColor::Gray));
+        message = message.add_child(TextComponent::text("\n  none"));
     }
     for (name, count) in counts.into_iter().take(TOP_ENTRIES) {
         message = message
-            .add_child(TextComponent::text(format!("\n  {name}: ")).color_named(NamedColor::Gray))
-            .add_child(value(count.to_string(), VALUE));
+            .add_child(TextComponent::text(format!("\n  {name}: ")))
+            .add_child(value(count.to_string(), SPARK));
     }
     message
 }
@@ -116,9 +110,9 @@ impl CommandExecutor for AllExecutor {
         let target = f64::from(server.tick_rate_manager.tickrate());
         let mut regions = threads.reports(WINDOW);
         regions.sort_by(|a, b| b.stats.utilisation.total_cmp(&a.stats.utilisation));
-        context
-            .source
-            .send_message(label("Regions: ").add_child(value(regions.len().to_string(), VALUE)));
+        context.source.send_message(
+            TextComponent::text("Regions: ").add_child(value(regions.len().to_string(), SPARK)),
+        );
         for region in regions.iter().take(MAX_REGIONS) {
             context.source.send_message(region_line(region, target));
         }

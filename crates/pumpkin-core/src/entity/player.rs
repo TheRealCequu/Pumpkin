@@ -7663,11 +7663,33 @@ impl Player {
         tracked.send_to_player(self, filtered, chat_type, sender_name, target_name);
     }
 
+    /// Sends a message of the server in its colors.
     pub fn send_system_message(&self, text: &TextComponent) {
         self.send_system_message_raw(text, false);
     }
 
+    /// Like [`Self::send_system_message`], above the hotbar with `overlay`.
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
+        self.send_text(&self.server_text(text.clone()).flame(), overlay);
+    }
+
+    /// The message in the form that takes the most colors at this client.
+    pub(crate) fn server_text(&self, text: TextComponent) -> TextComponent {
+        if self.speaks_english() {
+            text.in_english()
+        } else {
+            text
+        }
+    }
+
+    /// Whether the client shows the English texts the server knows.
+    pub(crate) fn speaks_english(&self) -> bool {
+        matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            && self.config.load().locale.to_lowercase().starts_with("en_")
+    }
+
+    /// Sends text of somebody else, such as a plugin or `/tellraw`, as it is.
+    pub fn send_text(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
         let be_packet = World::component_to_bedrock_text(text, locale);

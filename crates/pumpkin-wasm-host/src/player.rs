@@ -1377,7 +1377,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let component = self.take(text)?;
         let player = self.get(&player)?;
-        player.send_system_message_raw(&component, overlay);
+        player.send_text(&component, overlay);
         Ok(())
     }
 

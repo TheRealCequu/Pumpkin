@@ -370,6 +370,7 @@ impl PendingConnection {
     }
 
     pub async fn kick(&mut self, reason: TextComponent) {
+        let reason = reason.flame_if_plain();
         match self.connection_state.load() {
             ConnectionState::Login => {
                 self.send_packet_now(&CLoginDisconnect::new(

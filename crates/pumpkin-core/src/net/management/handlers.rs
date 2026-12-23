@@ -835,12 +835,12 @@ async fn execute_method(
                                 .is_some_and(|name| name == &p.gameprofile.name)
                     });
                     if let Some(player) = target {
-                        player.send_system_message_raw(&component, overlay);
+                        player.send_text(&component, overlay);
                     }
                 }
             } else {
                 for player in server.get_all_players() {
-                    player.send_system_message_raw(&component, overlay);
+                    player.send_text(&component, overlay);
                 }
             }
             Ok(json!(true))

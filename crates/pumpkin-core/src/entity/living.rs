@@ -3534,7 +3534,7 @@ impl LivingEntity {
         let show_death_messages = { world.level_info.load().game_rules.show_death_messages };
         if self.entity.entity_type == &EntityType::PLAYER {
             let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
-            let mut final_death_message = death_message;
+            let mut final_death_message = death_message.clone();
             if let Some(player) = dyn_self.get_player() {
                 if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
                     && let Some(server) = world.server.upgrade()
@@ -3556,9 +3556,11 @@ impl LivingEntity {
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {
-                for player in server.get_all_players() {
-                    player.send_system_message(&final_death_message);
-                }
+                World::announce(
+                    &final_death_message,
+                    &death_message,
+                    server.player_list().iter(),
+                );
             }
             return;
         }

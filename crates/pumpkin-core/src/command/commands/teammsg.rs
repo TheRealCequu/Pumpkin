@@ -76,7 +76,7 @@ impl CommandExecutor for TeamMsgCommandExecutor {
                     )
                 };
 
-                player.send_system_message(&msg);
+                player.send_text(&msg, false);
                 recipients += 1;
             }
         }

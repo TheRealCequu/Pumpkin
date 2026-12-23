@@ -2,6 +2,11 @@
 #![allow(clippy::print_stdout)]
 
 use flate2::write::GzEncoder;
+use pumpkin_util::text::{
+    TextComponent,
+    color::RGBColor,
+    flame::{BLAZE, INFERNO, SPARK},
+};
 use rustyline::completion::Completer;
 use rustyline::highlight::Highlighter;
 use rustyline::hint::Hinter;
@@ -82,6 +87,21 @@ macro_rules! plugin_log {
 const LOG_DIR: &str = "logs";
 const MAX_ATTEMPTS: u32 = 1000;
 
+/// Puts the level of a log line into the colors of the server.
+fn paint_level(line: &str) -> Cow<'_, str> {
+    for (level, RGBColor { red, green, blue }) in [
+        ("\x1b[32m INFO", SPARK),
+        ("\x1b[33m WARN", BLAZE),
+        ("\x1b[31mERROR", INFERNO),
+    ] {
+        if let Some((before, after)) = line.split_once(level) {
+            let name = &level[5..];
+            return format!("{before}\x1b[38;2;{red};{green};{blue}m{name}{after}").into();
+        }
+    }
+    line.into()
+}
+
 /// A wrapper for our logger to hold the terminal input while no input is expected in order to
 /// properly flush logs to the output while they happen instead of batched
 pub struct ReadlineLogWrapper {
@@ -109,8 +129,8 @@ impl Write for ConsoleWriter {
             self.buffer.extend_from_slice(buf);
             while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-                let msg = String::from_utf8_lossy(&line_bytes).into_owned();
-                if printer.print(msg).is_err() {
+                let msg = String::from_utf8_lossy(&line_bytes);
+                if printer.print(paint_level(&msg).into_owned()).is_err() {
                     let mut stdout = io::stdout().lock();
                     let _ = stdout.write_all(line_bytes.as_slice());
                     let _ = stdout.flush();
@@ -118,7 +138,9 @@ impl Write for ConsoleWriter {
             }
             Ok(buf.len())
         } else {
-            io::stdout().write(buf)
+            let line = String::from_utf8_lossy(buf);
+            io::stdout().write_all(paint_level(&line).as_bytes())?;
+            Ok(buf.len())
         }
     }
 
@@ -409,10 +431,17 @@ impl Helper for PumpkinCommandCompleter {}
 impl Highlighter for PumpkinCommandCompleter {
     fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
         line.find(' ').map_or_else(
-            || Cow::Owned(format!("\x1b[1;36m{line}\x1b[0m")),
+            || {
+                Cow::Owned(
+                    TextComponent::text(line.to_owned())
+                        .flame()
+                        .to_pretty_console(),
+                )
+            },
             |first_space| {
                 let (cmd, args) = line.split_at(first_space);
-                Cow::Owned(format!("\x1b[1;36m{cmd}\x1b[0m{args}"))
+                let cmd = TextComponent::text(cmd.to_owned()).flame();
+                Cow::Owned(format!("{}{args}", cmd.to_pretty_console()))
             },
         )
     }

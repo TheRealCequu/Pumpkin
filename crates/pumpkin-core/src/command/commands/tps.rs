@@ -5,7 +5,7 @@ use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::click::ClickEvent;
 use pumpkin_util::text::hover::HoverEvent;
-use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::text::{TextComponent, flame::SPARK};
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::core::integer::IntegerArgumentType;
@@ -13,7 +13,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::server::Server;
-use crate::server::status::{VALUE, gigabytes, label, load_color, tps_color, value};
+use crate::server::status::{gigabytes, load_color, tps_color, value};
 use crate::world::region::threads::RegionReport;
 
 const DESCRIPTION: &str = "Displays the server TPS and MSPT.";
@@ -40,12 +40,12 @@ impl CommandExecutor for TpsExecutor {
         let server_tps = server.get_tps().min(target);
         let Some(threads) = server.region_threads() else {
             context.source.send_message(
-                label("TPS: ")
+                TextComponent::text("TPS: ")
                     .add_child(value(
                         format!("{server_tps:.1}"),
                         tps_color(server_tps, target),
                     ))
-                    .add_child(label(" MSPT: "))
+                    .add_child(TextComponent::text(" MSPT: "))
                     .add_child(value(
                         format!("{:.2}ms", server.get_mspt()),
                         load_color(server.get_mspt() * target / 1000.0),
@@ -76,27 +76,27 @@ fn summary(server: &Server, regions: usize, [lowest, median]: [f64; 2]) -> TextC
     let load = server.region_load(WINDOW);
     let memory = server.status_bars.memory();
     let tps = |tps: f64| value(format!("{tps:.2}"), tps_color(tps, target));
-    label("Regions: ")
-        .add_child(value(regions.to_string(), VALUE))
-        .add_child(label("  Players: "))
-        .add_child(value(server.get_player_count().to_string(), VALUE))
-        .add_child(label("\nTPS lowest: "))
+    TextComponent::text("Regions: ")
+        .add_child(value(regions.to_string(), SPARK))
+        .add_child(TextComponent::text("  Players: "))
+        .add_child(value(server.get_player_count().to_string(), SPARK))
+        .add_child(TextComponent::text("\nTPS lowest: "))
         .add_child(tps(lowest))
-        .add_child(label("  median: "))
+        .add_child(TextComponent::text("  median: "))
         .add_child(tps(median))
-        .add_child(label("\nUtilisation: "))
+        .add_child(TextComponent::text("\nUtilisation: "))
         .add_child(value(
             format!("{:.1}%", load.used * 100.0),
             load_color(load.used / load.threads.max(1) as f64),
         ))
-        .add_child(label(" of "))
-        .add_child(value(format!("{}%", load.threads * 100), VALUE))
-        .add_child(label("  Server tick: "))
-        .add_child(value(format!("{:.2}ms", server.get_mspt()), VALUE))
-        .add_child(label("\nMemory: "))
+        .add_child(TextComponent::text(" of "))
+        .add_child(value(format!("{}%", load.threads * 100), SPARK))
+        .add_child(TextComponent::text("  Server tick: "))
+        .add_child(value(format!("{:.2}ms", server.get_mspt()), SPARK))
+        .add_child(TextComponent::text("\nMemory: "))
         .add_child(value(gigabytes(memory.used), load_color(memory.ratio())))
-        .add_child(label(" of "))
-        .add_child(value(gigabytes(memory.limit), VALUE))
+        .add_child(TextComponent::text(" of "))
+        .add_child(value(gigabytes(memory.limit), SPARK))
 }
 
 pub(super) fn stats_text(stats: &TickStats, target: f64) -> TextComponent {
@@ -123,21 +123,18 @@ pub(super) fn region_line(region: &RegionReport, target: f64) -> TextComponent {
         "/execute in {} run tp @s {x} {TELEPORT_Y} {z}",
         world.dimension.minecraft_name
     );
-    label("Region ")
-        .add_child(value(region.id.to_string(), VALUE))
-        .add_child(label(" in "))
-        .add_child(value(world.get_world_name(), VALUE))
-        .add_child(label(" at "))
-        .add_child(value(format!("{x}, {z}"), VALUE))
+    TextComponent::text("Region ")
+        .add_child(value(region.id.to_string(), SPARK))
+        .add_child(TextComponent::text(" in "))
+        .add_child(value(world.get_world_name(), SPARK))
+        .add_child(TextComponent::text(" at "))
+        .add_child(value(format!("{x}, {z}"), SPARK))
         .add_child(TextComponent::text("\n  "))
         .add_child(stats_text(&region.stats, target))
-        .add_child(
-            TextComponent::text(format!(
-                "\n  {} chunks, {} players, {} entities",
-                region.chunks, region.players, region.entities
-            ))
-            .color_named(NamedColor::Gray),
-        )
+        .add_child(TextComponent::text(format!(
+            "\n  {} chunks, {} players, {} entities",
+            region.chunks, region.players, region.entities
+        )))
         .hover_event(HoverEvent::show_text(TextComponent::text(
             "Click to teleport",
         )))

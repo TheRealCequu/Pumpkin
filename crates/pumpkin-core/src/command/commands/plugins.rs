@@ -1,7 +1,7 @@
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::text::color::NamedColor;
+use pumpkin_util::text::flame::SPARK;
 use pumpkin_util::text::hover::HoverEvent;
 
 use crate::command::argument_builder::{ArgumentBuilder, command};
@@ -20,10 +20,9 @@ impl CommandExecutor for PluginsExecutor {
         let plugins = server_arc.plugin_manager.active_plugins();
 
         let message_text = if plugins.is_empty() {
-            TextComponent::text("No plugins are loaded on the server.").color_named(NamedColor::Red)
+            TextComponent::text("No plugins are loaded on the server.")
         } else {
-            let mut base_message = TextComponent::text(format!("Plugins ({}): ", plugins.len()))
-                .color_named(NamedColor::White);
+            let mut base_message = TextComponent::text(format!("Plugins ({}): ", plugins.len()));
 
             for (i, plugin) in plugins.iter().enumerate() {
                 let name = &plugin.name;
@@ -36,15 +35,13 @@ impl CommandExecutor for PluginsExecutor {
                 );
 
                 let plugin_component = TextComponent::text(name.clone())
-                    .color_named(NamedColor::Green)
+                    .color_rgb(SPARK)
                     .hover_event(HoverEvent::show_text(TextComponent::text(hover_text)));
 
                 if i > 0 {
-                    base_message = base_message
-                        .add_child(TextComponent::text(", ").color_named(NamedColor::White));
+                    base_message = base_message.add_child(TextComponent::text(", "));
                 } else {
-                    base_message = base_message
-                        .add_child(TextComponent::text(" ").color_named(NamedColor::White));
+                    base_message = base_message.add_child(TextComponent::text(" "));
                 }
                 base_message = base_message.add_child(plugin_component);
             }

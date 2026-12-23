@@ -6,6 +6,7 @@ mod visibility_evaluator;
 use crate::data::advancement_data::AdvancementManager;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::world::World;
 use indexmap::IndexMap;
 use pumpkin_data::advancement_data::{
     AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
@@ -680,8 +681,6 @@ impl PlayerAdvancement {
                 display.frame_type.get_translation(),
                 [player_name.clone(), advancement.name()],
             );
-            let je_packet = CSystemChatMessage::new(&je_component, false);
-
             let be_packet = SText::translation(
                 translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
                 vec![
@@ -690,7 +689,20 @@ impl PlayerAdvancement {
                 ],
             );
 
-            player.world().broadcast_editioned(&je_packet, &be_packet);
+            let world = player.world();
+            let players = world.players.load();
+            let (english, others): (Vec<_>, Vec<_>) =
+                players.iter().partition(|player| player.speaks_english());
+            for (text, players) in [
+                (je_component.clone().in_english(), english),
+                (je_component, others),
+            ] {
+                World::broadcast_java_players(
+                    &CSystemChatMessage::new(&text.flame(), false),
+                    players.into_iter(),
+                );
+            }
+            world.broadcast_bedrock_all(&be_packet);
         }
     }
 

@@ -152,10 +152,18 @@ impl CommandSender {
     }
 
     pub fn send_message(&self, text: TextComponent) {
+        self.send_painted(text, TextComponent::flame);
+    }
+
+    pub fn send_error(&self, text: TextComponent) {
+        self.send_painted(text, TextComponent::embers);
+    }
+
+    fn send_painted(&self, text: TextComponent, paint: fn(TextComponent) -> TextComponent) {
         match self {
             #[allow(clippy::print_stdout)]
-            Self::Console => println!("{}", text.to_pretty_console()),
-            Self::Player(c) => c.send_system_message(&text),
+            Self::Console => println!("{}", paint(text.in_english()).to_pretty_console()),
+            Self::Player(player) => player.send_text(&paint(player.server_text(text)), false),
             Self::CommandBlock(block_entity, world, open) => {
                 if !open.load(Ordering::Acquire) {
                     return;
@@ -167,9 +175,9 @@ impl CommandSender {
                     .format(&format)
                     .unwrap_or_else(|_| "00:00:00".to_string());
 
-                block_entity.set_last_output(Some(
+                block_entity.set_last_output(Some(paint(
                     TextComponent::text(format!("[{timestamp}] ")).add_child(text),
-                ));
+                )));
                 block_entity.dirty.store(true, Ordering::Relaxed);
                 block_entity.on_updated(world);
             }

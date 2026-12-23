@@ -7,10 +7,7 @@ use std::{
     thread::{self, Thread},
 };
 
-use pumpkin_util::text::{
-    TextComponent,
-    color::{Color, NamedColor},
-};
+use pumpkin_util::text::TextComponent;
 use pumpkin_world::CURRENT_MC_VERSION;
 use rustc_hash::FxHashMap;
 use sysinfo::{Cpu, System};
@@ -104,13 +101,17 @@ impl CrashReport {
     /// but not the full report.
     #[allow(clippy::print_stderr)]
     pub fn print_to_console(&self) {
-        const RED: Color = Color::Named(NamedColor::Red);
+        let red = |text: &str| {
+            TextComponent::text(text.to_owned())
+                .embers()
+                .to_pretty_console()
+        };
 
         error!(
             "{}",
-            TextComponent::text("Pumpkin has encountered a panic!")
-                .color(RED)
+            TextComponent::text("Phynix has encountered a panic!")
                 .bold()
+                .embers()
                 .to_pretty_console()
         );
 
@@ -126,10 +127,10 @@ impl CrashReport {
         );
 
         if let Some(payload) = &self.payload {
-            error!("{}:", RED.console_color(&message));
+            error!("{}:", red(&message));
             error!("{payload}");
         } else {
-            error!("{}", RED.console_color(&message));
+            error!("{}", red(&message));
         }
 
         error!("");
@@ -138,29 +139,27 @@ impl CrashReport {
 
         match backtrace_status {
             BacktraceStatus::Unsupported => {
-                error!(
-                    "{}",
-                    RED.console_color("Backtracing is not supported for this platform.")
-                );
+                error!("{}", red("Backtracing is not supported for this platform."));
             }
             // It cannot possibly be BacktraceStatus::Disabled
             // as it is a forced backtrace.
             BacktraceStatus::Captured => {
                 error!(
                     "{}",
-                    RED.console_color("The full backtrace will be printed to the crash report.")
+                    red("The full backtrace will be printed to the crash report.")
                 );
 
                 if self.captured_backtrace.status() == BacktraceStatus::Captured {
-                    eprintln!(
-                        "{}\n{}",
-                        RED.console_color("Backtrace:"),
-                        self.captured_backtrace
-                    );
+                    eprintln!("{}\n{}", red("Backtrace:"), self.captured_backtrace);
                 }
             }
             _ => {
-                error!("{}", RED.console_color("Backtrace status is unknown, so no backtrace will be generated for the crash report."));
+                error!(
+                    "{}",
+                    red(
+                        "Backtrace status is unknown, so no backtrace will be generated for the crash report."
+                    )
+                );
             }
         }
     }
@@ -170,7 +169,7 @@ impl CrashReport {
     pub fn generate_file_content(&self) -> String {
         let mut output = String::new();
 
-        writeln_output!(&mut output, "====== Pumpkin Crash Report ======");
+        writeln_output!(&mut output, "====== Phynix Crash Report ======");
         writeln_output!(&mut output);
         writeln_output!(&mut output, "Time: {}", self.utc_time);
         writeln_output!(
@@ -196,7 +195,7 @@ impl CrashReport {
 
         writeln_output!(
             &mut output,
-            "Pumpkin Version: {}",
+            "Phynix Version: {}",
             Self::get_pumpkin_version()
         );
         writeln_output!(&mut output, "Minecraft Version: {}", CURRENT_MC_VERSION);
@@ -320,20 +319,13 @@ impl CrashReport {
     pub fn save_and_log(&self) -> bool {
         match self.save() {
             Ok(path) => {
-                tracing::info!(
-                    "{} {}",
-                    Color::Named(NamedColor::Green)
-                        .console_color("Successfully saved the crash report to file:"),
-                    path.display()
-                );
+                let text = format!("Saved the crash report to file: {}", path.display());
+                tracing::info!("{}", TextComponent::text(text).flame().to_pretty_console());
                 true
             }
             Err(error) => {
-                tracing::error!(
-                    "{} {}",
-                    Color::Named(NamedColor::Red).console_color("Could not save the crash report:"),
-                    error
-                );
+                let text = format!("Could not save the crash report: {error}");
+                tracing::error!("{}", TextComponent::text(text).embers().to_pretty_console());
                 false
             }
         }

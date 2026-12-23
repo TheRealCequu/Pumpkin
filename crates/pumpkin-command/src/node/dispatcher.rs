@@ -553,7 +553,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         error: CommandSyntaxError,
         command: &str,
     ) {
-        source.send_message(error.message.color(Color::Named(NamedColor::Red)));
+        source.send_error(error.message.color(Color::Named(NamedColor::Red)));
 
         if let Some(context) = error.context {
             let i = context.input.len().min(context.cursor);

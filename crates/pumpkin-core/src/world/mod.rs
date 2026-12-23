@@ -2146,6 +2146,40 @@ impl World {
         Self::broadcast_editioned_to(je_packet, be_packet, self.players.load().iter());
     }
 
+    /// Sends a message of the server in its colors.
+    pub(crate) fn broadcast_server_message<'a>(
+        message: &TextComponent,
+        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
+    ) {
+        for (english, text) in [
+            (false, message.clone().flame()),
+            (true, message.clone().in_english().flame()),
+        ] {
+            Self::broadcast_editioned_to(
+                &CSystemChatMessage::new(&text, false),
+                &Self::component_to_bedrock_text(&text, pumpkin_util::translation::Locale::EnUs),
+                players
+                    .clone()
+                    .filter(|player| player.speaks_english() == english),
+            );
+        }
+    }
+
+    /// Sends `message` as it is if a plugin changed it, else in the colors of the server.
+    pub(crate) fn announce<'a>(
+        message: &TextComponent,
+        original: &TextComponent,
+        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
+    ) {
+        if message == original {
+            Self::broadcast_server_message(message, players);
+        } else {
+            for player in players {
+                player.send_text(message, false);
+            }
+        }
+    }
+
     pub(crate) fn broadcast_editioned_to<'a, J: ClientPacket, B: BClientPacket>(
         je_packet: &J,
         be_packet: &B,
@@ -4986,7 +5020,7 @@ impl World {
             yaw,
             level_settings,
             level_id: String::new(),
-            level_name: "Pumpkin world".to_string(),
+            level_name: "Phynix world".to_string(),
             premium_world_template_id: String::new(),
             is_trial: false,
             // Vanilla rewind window so a tick-tagged `SetActorMotion` can replay a jump
@@ -5014,7 +5048,7 @@ impl World {
             // TODO Make this unique
             multiplayer_correlation_id: Uuid::default().to_string(),
             enable_itemstack_net_manager: true,
-            server_version: "Pumpkin Rust Server".to_string(),
+            server_version: "Phynix".to_string(),
             compound_id: 10,
             compound_len: VarUInt(0),
             compound_end: 0,
@@ -5284,17 +5318,11 @@ impl World {
         )
         .color_named(NamedColor::Yellow);
 
-        let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
+        let mut event = PlayerJoinEvent::new(player.clone(), msg_comp.clone());
         event = server.plugin_manager.fire(server, event).await;
 
         if !event.cancelled {
-            server.broadcast_editioned(
-                &CSystemChatMessage::new(&event.join_message, false),
-                &Self::component_to_bedrock_text(
-                    &event.join_message,
-                    pumpkin_util::translation::Locale::EnUs,
-                ),
-            );
+            Self::announce(&event.join_message, &msg_comp, server.player_list().iter());
             info!("{}", event.join_message.to_pretty_console());
         }
         server.notify_update_if_op(player);
@@ -7007,19 +7035,20 @@ impl World {
                     [TextComponent::text(player.gameprofile.name.clone())],
                 )
                 .color_named(NamedColor::Yellow);
-                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
+                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp.clone());
 
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
                     if !event.cancelled {
-                        for recipient in server
-                            .player_list()
-                            .iter()
-                            .filter(|p| p.gameprofile.id != uuid)
-                        {
-                            recipient.send_system_message(&event.leave_message);
-                        }
+                        Self::announce(
+                            &event.leave_message,
+                            &msg_comp,
+                            server
+                                .player_list()
+                                .iter()
+                                .filter(|p| p.gameprofile.id != uuid),
+                        );
                         info!("{}", event.leave_message.to_pretty_console());
                     }
                 }

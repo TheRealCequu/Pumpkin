@@ -15,7 +15,6 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::text::color::{Color, NamedColor};
 use std::sync::Arc;
 
 pub const REQUIRES_PLAYER: CommandErrorType<0> = CommandErrorType::new(
@@ -378,7 +377,6 @@ impl CommandSource {
             "chat.type.admin",
             &[self.display_name.clone(), message],
         )
-        .color(Color::Named(NamedColor::Gray))
         .italic();
         let Some(server) = &self.server else {
             return;
@@ -424,11 +422,7 @@ impl CommandSource {
     /// without reporting command failure directly.
     pub fn send_error(&self, error: TextComponent) {
         if !self.silent && self.output.should_track_output() {
-            self.output.send_message(
-                TextComponent::empty()
-                    .add_child(error)
-                    .color(Color::Named(NamedColor::Red)),
-            );
+            self.output.send_error(error);
         }
     }
 

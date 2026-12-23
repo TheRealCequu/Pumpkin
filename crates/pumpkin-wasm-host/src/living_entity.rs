@@ -455,7 +455,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<()> {
         let text_res = self.take(message)?;
         if let Some(player) = self.get(&this)?.get_player() {
-            player.send_system_message(&text_res);
+            player.send_text(&text_res, false);
         }
         Ok(())
     }

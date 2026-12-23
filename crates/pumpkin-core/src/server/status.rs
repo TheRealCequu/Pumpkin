@@ -7,7 +7,8 @@ use pumpkin_protocol::java::client::play::CActionBar;
 use pumpkin_region::TickStats;
 use pumpkin_util::text::{
     TextComponent,
-    color::{NamedColor, RGBColor},
+    color::RGBColor,
+    flame::{BLAZE, INFERNO, SPARK},
 };
 use rustc_hash::FxBuildHasher;
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -23,11 +24,6 @@ use crate::{
     },
 };
 
-const LABEL: RGBColor = RGBColor::new(48, 145, 237);
-pub const VALUE: RGBColor = RGBColor::new(145, 198, 243);
-const GOOD: RGBColor = RGBColor::new(100, 220, 140);
-const WARN: RGBColor = RGBColor::new(220, 220, 100);
-const BAD: RGBColor = RGBColor::new(220, 80, 80);
 /// The bars show the last seconds, so they react quickly but don't flicker.
 const WINDOW: Duration = Duration::from_secs(5);
 
@@ -35,33 +31,28 @@ const WINDOW: Duration = Duration::from_secs(5);
 #[must_use]
 pub const fn load_color(ratio: f64) -> RGBColor {
     if ratio <= 0.5 {
-        GOOD
+        SPARK
     } else if ratio <= 0.8 {
-        WARN
+        BLAZE
     } else {
-        BAD
+        INFERNO
     }
 }
 
 #[must_use]
 pub fn tps_color(tps: f64, target: f64) -> RGBColor {
     if tps >= target * 0.95 {
-        GOOD
+        SPARK
     } else if tps >= target * 0.75 {
-        WARN
+        BLAZE
     } else {
-        BAD
+        INFERNO
     }
 }
 
 #[must_use]
 pub fn value(text: impl Into<String>, color: RGBColor) -> TextComponent {
     TextComponent::text(text.into()).color_rgb(color)
-}
-
-#[must_use]
-pub fn label(text: &'static str) -> TextComponent {
-    TextComponent::text(text).color_rgb(LABEL)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,12 +179,11 @@ impl StatusBars {
 }
 
 fn show(player: &Player, bar: &ShownBar, text: TextComponent, ratio: f64) {
+    let text = text.flame();
     match bar.placement {
         Placement::ActionBar => player.try_send_client_packet(&CActionBar::new(&text)),
         Placement::BossBar => {
-            let color = if ratio <= 0.5 {
-                BossbarColor::Green
-            } else if ratio <= 0.8 {
+            let color = if ratio <= 0.8 {
                 BossbarColor::Yellow
             } else {
                 BossbarColor::Red
@@ -206,7 +196,7 @@ fn show(player: &Player, bar: &ShownBar, text: TextComponent, ratio: f64) {
 }
 
 fn separator() -> TextComponent {
-    TextComponent::text("  -  ").color_named(NamedColor::DarkGray)
+    TextComponent::text("  -  ")
 }
 
 fn tps_text(server: &Server, player: &Player) -> (TextComponent, f64) {
@@ -215,35 +205,35 @@ fn tps_text(server: &Server, player: &Player) -> (TextComponent, f64) {
     let stats = server.tick_stats(&world, &region, WINDOW);
     let players = world.players_of(&region).len();
     let target = f64::from(server.tick_rate_manager.tickrate());
-    let text = label("TPS: ")
+    let text = TextComponent::text("TPS: ")
         .add_child(value(
             format!("{:.2}", stats.tps),
             tps_color(stats.tps, target),
         ))
         .add_child(separator())
-        .add_child(label("MSPT: "))
+        .add_child(TextComponent::text("MSPT: "))
         .add_child(value(
             format!("{:.2}", stats.mspt),
             load_color(stats.mspt * target / 1000.0),
         ))
         .add_child(separator())
-        .add_child(label("Util: "))
+        .add_child(TextComponent::text("Util: "))
         .add_child(value(
             format!("{:.1}%", stats.utilisation * 100.0),
             load_color(stats.utilisation),
         ))
         .add_child(separator())
-        .add_child(label("Players: "))
-        .add_child(value(players.to_string(), VALUE));
+        .add_child(TextComponent::text("Players: "))
+        .add_child(value(players.to_string(), SPARK));
     (text, stats.utilisation)
 }
 
 fn memory_text(memory: MemoryUse) -> (TextComponent, f64) {
     let ratio = memory.ratio();
-    let text = label("RAM: ")
+    let text = TextComponent::text("RAM: ")
         .add_child(value(gigabytes(memory.used), load_color(ratio)))
-        .add_child(TextComponent::text(" / ").color_named(NamedColor::DarkGray))
-        .add_child(value(gigabytes(memory.limit), VALUE));
+        .add_child(TextComponent::text(" / "))
+        .add_child(value(gigabytes(memory.limit), SPARK));
     (text, ratio)
 }
 
@@ -255,17 +245,17 @@ pub fn gigabytes(bytes: u64) -> String {
 fn regions_text(server: &Server) -> (TextComponent, f64) {
     let load = server.region_load(WINDOW);
     let ratio = load.used / load.threads.max(1) as f64;
-    let text = label("Regions: ")
-        .add_child(value(load.regions.to_string(), VALUE))
+    let text = TextComponent::text("Regions: ")
+        .add_child(value(load.regions.to_string(), SPARK))
         .add_child(separator())
-        .add_child(label("Util: "))
+        .add_child(TextComponent::text("Util: "))
         .add_child(value(
             format!("{:.1}% / {}%", load.used * 100.0, load.threads * 100),
             load_color(ratio),
         ))
         .add_child(separator())
-        .add_child(label("Players: "))
-        .add_child(value(server.get_player_count().to_string(), VALUE));
+        .add_child(TextComponent::text("Players: "))
+        .add_child(value(server.get_player_count().to_string(), SPARK));
     (text, ratio)
 }
 
