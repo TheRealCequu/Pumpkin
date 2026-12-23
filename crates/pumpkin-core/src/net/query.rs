@@ -15,6 +15,7 @@ use rand::RngExt;
 use tokio::{net::UdpSocket, sync::RwLock, time};
 use tracing::{error, info};
 
+use crate::containment::contain_future;
 use crate::server::Server;
 
 pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
@@ -68,16 +69,15 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         buf.truncate(length);
 
         tokio::spawn(async move {
-            if let Err(err) = handle_packet(
+            let answer = handle_packet(
                 buf,
                 valid_challenge_tokens,
                 server,
                 socket,
                 addr,
                 query_addr,
-            )
-            .await
-            {
+            );
+            if let Ok(Err(err)) = contain_future("a query", answer).await {
                 error!("Interior 0 bytes found! Cannot encode query response! {err}");
             }
         });

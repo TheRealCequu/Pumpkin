@@ -1,6 +1,7 @@
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
+use crate::containment::{contain_job, uncontained};
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
@@ -681,17 +682,15 @@ impl Server {
     /// Runs the command of a player. In a whole world that happens in the tick that handles the
     /// packet, as in vanilla.
     // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Player, command: F)
+    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Arc<Player>, command: F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let command = player.contained("a command", command);
         let world = player.world();
         if world.regions.is_whole() && world.may_help_region() {
             let _limits = ExemptionScope::suspend();
-            let run = || PluginManager::block_on_dispatch(self, std::pin::pin!(command));
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-                error!("A command of {} panicked", player.gameprofile.name);
-            }
+            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
         } else {
             self.spawn_task(command);
         }
@@ -2344,9 +2343,10 @@ impl Server {
         let key_store = self.get_or_init_key_store().await.clone();
         let data = data.to_vec();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.compute_pool.spawn(move || {
-            let _ = tx.send(key_store.decrypt(&data));
-        });
+        self.compute_pool
+            .spawn(contain_job("the key of a login", move || {
+                let _ = tx.send(key_store.decrypt(&data));
+            }));
         rx.await.map_err(|_| EncryptionError::FailedDecrypt)?
     }
 
@@ -2492,7 +2492,9 @@ impl Server {
                 world.tick(self);
             }
         } else {
-            worlds.par_iter().for_each(|world| world.tick(self));
+            worlds
+                .par_iter()
+                .for_each(|world| uncontained(|| world.tick(self)));
         }
 
         // Global tasks

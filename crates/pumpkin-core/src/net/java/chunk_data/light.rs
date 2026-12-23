@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_protocol::codec::bit_set::BitSet;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CLightUpdate, LightData};
@@ -31,6 +32,7 @@ pub fn light_data_from_chunk(
     let light = chunk
         .light_engine
         .lock()
+        .ignore_poison()
         .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
     Ok(light_data(&light, has_skylight))
 }
@@ -45,6 +47,7 @@ pub(super) fn write_chunk_light(
     let light = chunk
         .light_engine
         .lock()
+        .ignore_poison()
         .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
     light_data::<&[u8]>(&light, has_skylight).write(write, &version)
 }

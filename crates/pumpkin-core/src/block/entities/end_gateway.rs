@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
@@ -71,15 +72,15 @@ impl BlockEntity for EndGatewayBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(age) = self.age.lock() {
+        if let Ok(age) = self.age.lock().ignore_poison() {
             nbt.put_long("Age", *age);
         }
-        if let Ok(exact_teleport) = self.exact_teleport.lock()
+        if let Ok(exact_teleport) = self.exact_teleport.lock().ignore_poison()
             && *exact_teleport
         {
             nbt.put_bool("ExactTeleport", true);
         }
-        if let Ok(exit_portal) = self.exit_portal.lock()
+        if let Ok(exit_portal) = self.exit_portal.lock().ignore_poison()
             && let Some(exit) = exit_portal.as_ref()
         {
             nbt.put(
@@ -112,7 +113,8 @@ impl BlockEntity for EndGatewayBlockEntity {
     }
 
     fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
-        self.is_dirty() || saved.get_long("Age") != self.age.lock().ok().map(|age| *age)
+        self.is_dirty()
+            || saved.get_long("Age") != self.age.lock().ignore_poison().ok().map(|age| *age)
     }
 
     fn is_ticking(&self) -> bool {
@@ -151,9 +153,18 @@ impl BlockEntity for EndGatewayBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let age = self.age.try_lock().map_or(0, |g| *g);
-        let exact = self.exact_teleport.try_lock().is_ok_and(|g| *g);
-        let exit = self.exit_portal.try_lock().ok().and_then(|g| *g);
+        let age = self.age.try_lock().ignore_poison().map_or(0, |g| *g);
+        let exact = self
+            .exact_teleport
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|g| *g);
+        let exit = self
+            .exit_portal
+            .try_lock()
+            .ignore_poison()
+            .ok()
+            .and_then(|g| *g);
         let mut builder =
             super::bedrock::BedrockBlockActorBuilder::new("EndGateway", self.position)
                 .movable(false)
@@ -203,23 +214,33 @@ impl EndGatewayBlockEntity {
 
     #[must_use]
     pub fn is_spawning(&self) -> bool {
-        self.age.lock().is_ok_and(|age| *age < Self::SPAWN_TIME)
+        self.age
+            .lock()
+            .ignore_poison()
+            .is_ok_and(|age| *age < Self::SPAWN_TIME)
     }
 
     #[must_use]
     pub fn is_cooling_down(&self) -> bool {
-        self.teleport_cooldown.lock().is_ok_and(|cd| *cd > 0)
+        self.teleport_cooldown
+            .lock()
+            .ignore_poison()
+            .is_ok_and(|cd| *cd > 0)
     }
 
     #[must_use]
     pub fn get_spawn_percent(&self, a: f32) -> f32 {
-        let age = self.age.lock().map_or(0, |g| *g);
+        let age = self.age.lock().ignore_poison().map_or(0, |g| *g);
         ((age as f32 + a) / Self::SPAWN_TIME as f32).clamp(0.0, 1.0)
     }
 
     #[must_use]
     pub fn get_cooldown_percent(&self, a: f32) -> f32 {
-        let cd = self.teleport_cooldown.lock().map_or(0, |g| *g);
+        let cd = self
+            .teleport_cooldown
+            .lock()
+            .ignore_poison()
+            .map_or(0, |g| *g);
         1.0 - ((cd as f32 - a) / Self::COOLDOWN_TIME as f32).clamp(0.0, 1.0)
     }
 
@@ -229,7 +250,7 @@ impl EndGatewayBlockEntity {
     }
 
     pub fn trigger_cooldown(&self, world: &World, pos: BlockPos) {
-        if let Ok(mut cd) = self.teleport_cooldown.lock() {
+        if let Ok(mut cd) = self.teleport_cooldown.lock().ignore_poison() {
             *cd = Self::COOLDOWN_TIME;
         }
         self.set_changed();
@@ -238,7 +259,7 @@ impl EndGatewayBlockEntity {
 
     pub fn trigger_event(&self, b0: u8, _b1: u8) -> bool {
         if b0 == Self::EVENT_COOLDOWN {
-            if let Ok(mut cd) = self.teleport_cooldown.lock() {
+            if let Ok(mut cd) = self.teleport_cooldown.lock().ignore_poison() {
                 *cd = Self::COOLDOWN_TIME;
             }
             true
@@ -248,10 +269,10 @@ impl EndGatewayBlockEntity {
     }
 
     pub fn set_exit_position(&self, exact_position: BlockPos, exact: bool) {
-        if let Ok(mut exact_tp) = self.exact_teleport.lock() {
+        if let Ok(mut exact_tp) = self.exact_teleport.lock().ignore_poison() {
             *exact_tp = exact;
         }
-        if let Ok(mut exit) = self.exit_portal.lock() {
+        if let Ok(mut exit) = self.exit_portal.lock().ignore_poison() {
             *exit = Some(exact_position);
             self.set_changed();
         }
@@ -265,11 +286,11 @@ impl EndGatewayBlockEntity {
 
     pub(crate) async fn prepare_exit(world: &Arc<World>, entry: BlockPos) -> Option<GatewayExit> {
         let gateway = Arc::downcast::<Self>(world.get_block_entity(&entry)?).ok()?;
-        let known = *gateway.exit_portal.lock().ok()?;
+        let known = *gateway.exit_portal.lock().ignore_poison().ok()?;
         let (center, radius, island) = if let Some(exit) = known {
             (
                 exit,
-                if *gateway.exact_teleport.lock().ok()? {
+                if *gateway.exact_teleport.lock().ignore_poison().ok()? {
                     0
                 } else {
                     Self::EXIT_SEARCH_RADIUS
@@ -438,10 +459,12 @@ impl GatewayExit {
         let entry = gateway.position;
         let live =
             Arc::downcast::<EndGatewayBlockEntity>(world.get_live_block_entity(&entry)?).ok()?;
-        if !Arc::ptr_eq(&live, &gateway) || *gateway.exit_portal.lock().ok()? != self.known {
+        if !Arc::ptr_eq(&live, &gateway)
+            || *gateway.exit_portal.lock().ignore_poison().ok()? != self.known
+        {
             return None;
         }
-        let exact = *gateway.exact_teleport.lock().ok()?;
+        let exact = *gateway.exact_teleport.lock().ignore_poison().ok()?;
         let exit = if let Some(exit) = self.known {
             exit
         } else {

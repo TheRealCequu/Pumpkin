@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Mutex;
@@ -29,7 +30,7 @@ impl BlockEntity for EnchantingTableBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.custom_name.lock()
+        if let Ok(name) = self.custom_name.lock().ignore_poison()
             && let Some(name) = name.as_ref()
         {
             nbt.put_string("CustomName", name.clone());
@@ -38,7 +39,7 @@ impl BlockEntity for EnchantingTableBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(name) = self.custom_name.try_lock()
+        if let Ok(name) = self.custom_name.try_lock().ignore_poison()
             && let Some(ref name) = *name
         {
             nbt.put_string("CustomName", name.clone());
@@ -50,7 +51,12 @@ impl BlockEntity for EnchantingTableBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let custom_name = self.custom_name.try_lock().ok().and_then(|g| g.clone());
+        let custom_name = self
+            .custom_name
+            .try_lock()
+            .ignore_poison()
+            .ok()
+            .and_then(|g| g.clone());
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("EnchantTable", self.position)
                 .movable(false)
@@ -65,7 +71,7 @@ impl BlockEntity for EnchantingTableBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut pumpkin_data::item_stack::ItemStack) {
-        if let Ok(name) = self.custom_name.lock()
+        if let Ok(name) = self.custom_name.lock().ignore_poison()
             && let Some(name) = name.as_ref()
         {
             stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
@@ -89,6 +95,7 @@ impl BlockEntity for EnchantingTableBlockEntity {
     fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
         self.custom_name
             .lock()
+            .ignore_poison()
             .ok()
             .and_then(|g| g.clone())
             .map(pumpkin_util::text::TextComponent::text)

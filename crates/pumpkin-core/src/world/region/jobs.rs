@@ -11,7 +11,7 @@ use std::{
 use rayon::prelude::*;
 
 use super::{RegionScope, RegionState};
-use crate::{server::Server, world::World};
+use crate::{containment::uncontained, server::Server, world::World};
 
 /// A quarter of the time a tick has.
 const BUSY_TICK: Duration = Duration::from_micros(12_500);
@@ -133,9 +133,11 @@ impl<'a> RegionJobs<'a> {
     }
 
     fn spread(&self, count: usize, work: impl Fn(usize) + Sync) {
+        // One of the helpers may be in the middle of something that is contained.
+        let work = |index| uncontained(|| work(index));
         let pool = match self.helpers {
             Helpers::All => {
-                (0..count).into_par_iter().with_max_len(1).for_each(&work);
+                (0..count).into_par_iter().with_max_len(1).for_each(work);
                 return;
             }
             Helpers::Idle(pool) => pool,

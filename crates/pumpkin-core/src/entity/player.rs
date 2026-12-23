@@ -1,3 +1,5 @@
+use crate::containment::IgnorePoison;
+use crate::containment::{self, contain, contain_task};
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
@@ -1512,6 +1514,7 @@ impl Player {
     /// Client tasks are tracked until disconnect. Simulated player tasks are tracked until server
     /// shutdown, so they must finish on their own. Returns `None` if the client is closed or the
     /// simulated player's server is unavailable.
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -1529,6 +1532,17 @@ impl Player {
         } else {
             self.client.spawn_task(task)
         }
+    }
+
+    /// Keeps a panic of `work`, which a packet of this player asked for, in this connection.
+    pub fn contained<F: Future>(
+        self: &Arc<Self>,
+        what: &str,
+        work: F,
+    ) -> impl Future<Output = F::Output> + use<F> {
+        let cause = format!("{what} of {}", self.gameprofile.name);
+        let player = self.clone();
+        contain_task(cause, move || containment::disconnect(&player.client), work)
     }
 
     /// Pairs tracked entities in chunks that were just queued for a player.
@@ -1720,18 +1734,24 @@ impl Player {
         let player = self.clone();
         let storage = server.clone();
         let save = server.runtime.spawn_blocking(move || {
-            while let Some(trigger) = pending.pop() {
-                let adv = player
-                    .advancements
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
-            }
-            storage.player_data_storage.handle_player_leave(&player)
+            let name = &player.gameprofile.name;
+            let _ = contain(format_args!("the last kills of {name}"), || {
+                while let Some(trigger) = pending.pop() {
+                    let adv = player
+                        .advancements
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    player.award_kill(adv, trigger);
+                }
+            });
+            contain(format_args!("the save of {name}"), || {
+                storage.player_data_storage.handle_player_leave(&player)
+            })
         });
         let data = save
             .await
             .map_err(|e| format!("Player disconnect task failed: {e}"))?
+            .map_err(|_| "The save panicked".to_owned())?
             .map_err(|e| format!("Failed to save player data: {e}"));
         let advancements = server
             .advancement_manager
@@ -1788,7 +1808,7 @@ impl Player {
         }
 
         let cylindrical = self.take_watched_section();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        if let Ok(mut sender) = self.chunk_sender.lock().ignore_poison() {
             sender.reset();
         }
 
@@ -1882,7 +1902,7 @@ impl Player {
         new_world: &Arc<crate::world::World>,
     ) {
         self.clean_up_chunk_tickets(old_level);
-        if let Ok(mut listener) = self.chunk_listener.lock() {
+        if let Ok(mut listener) = self.chunk_listener.lock().ignore_poison() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
@@ -2280,11 +2300,11 @@ impl Player {
     /// applied to the local hotbar on later 1.21.x clients. Screen-handler slot
     /// updates are the vanilla path and (should) work on every supported version.
     pub fn sync_inventory_to_client(&self) {
-        if let Ok(mut handler) = self.player_screen_handler.try_lock() {
+        if let Ok(mut handler) = self.player_screen_handler.try_lock().ignore_poison() {
             handler.send_content_updates();
         }
 
-        let Ok(current_guard) = self.current_screen_handler.try_lock() else {
+        let Ok(current_guard) = self.current_screen_handler.try_lock().ignore_poison() else {
             return;
         };
         let current = current_guard.clone();
@@ -2296,7 +2316,7 @@ impl Player {
             return;
         }
 
-        if let Ok(mut handler) = current.try_lock() {
+        if let Ok(mut handler) = current.try_lock().ignore_poison() {
             handler.send_content_updates();
         }
     }
@@ -2835,10 +2855,12 @@ impl Player {
         let sprinting = self.get_entity().is_sprinting();
 
         if !self.get_entity().has_vehicle() {
-            let fly_speed =
-                self.abilities.try_lock().ok().and_then(|abilities| {
-                    abilities.flying.then_some(f64::from(abilities.fly_speed))
-                });
+            let fly_speed = self
+                .abilities
+                .try_lock()
+                .ignore_poison()
+                .ok()
+                .and_then(|abilities| abilities.flying.then_some(f64::from(abilities.fly_speed)));
 
             if let Some(flying) = fly_speed {
                 return if sprinting { flying * 2.0 } else { flying };
@@ -2849,7 +2871,10 @@ impl Player {
     }
 
     pub fn is_flying(&self) -> bool {
-        self.abilities.try_lock().is_ok_and(|a| a.flying)
+        self.abilities
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|a| a.flying)
     }
 
     pub fn set_sprinting(&self, is_sprinting: bool) {
@@ -3585,7 +3610,12 @@ impl Player {
                 break;
             }
 
-            match self.client.as_ref() {
+            let packet_id = packet.id;
+            let name = &self.gameprofile.name;
+            let handled = contain(format_args!("packet {packet_id} of {name}"), || match self
+                .client
+                .as_ref()
+            {
                 ClientPlatform::Java(client) => {
                     if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
                         if e.is_kick() {
@@ -3636,6 +3666,10 @@ impl Player {
                 }
 
                 ClientPlatform::SimulatedPlayer(_) => {}
+            });
+            if handled.is_err() {
+                containment::disconnect(&self.client);
+                break;
             }
 
             count += 1;
@@ -3809,18 +3843,22 @@ impl Player {
             }
         }
 
-        if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
+        if let Ok(current_screen_handler_guard) =
+            self.current_screen_handler.try_lock().ignore_poison()
+        {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
             let is_invalid = current_screen_handler
                 .try_lock()
+                .ignore_poison()
                 .is_ok_and(|screen_handler| !screen_handler.can_use(self));
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                     p.close_handled_screen();
                 }
-            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
+            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock().ignore_poison()
+            {
                 screen_handler.send_content_updates();
             }
         }
@@ -3846,7 +3884,7 @@ impl Player {
             }
         }
 
-        if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
+        if let Ok(mut xp) = self.experience_pick_up_delay.try_lock().ignore_poison()
             && *xp > 0
         {
             *xp -= 1;
@@ -3855,8 +3893,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tick();
-        if let Ok(listener) = self.chunk_listener.try_lock()
-            && let Ok(mut sender) = self.chunk_sender.try_lock()
+        if let Ok(listener) = self.chunk_listener.try_lock().ignore_poison()
+            && let Ok(mut sender) = self.chunk_sender.try_lock().ignore_poison()
         {
             let watched = self.watched_section.load();
             while let Ok((pos, _)) = listener.try_recv() {
@@ -3879,9 +3917,13 @@ impl Player {
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             None
         } else {
-            self.chunk_sender.try_lock().ok().and_then(|mut sender| {
-                sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
-            })
+            self.chunk_sender
+                .try_lock()
+                .ignore_poison()
+                .ok()
+                .and_then(|mut sender| {
+                    sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                })
         };
 
         if let Some(batch) = prepared_batch {
@@ -3910,7 +3952,7 @@ impl Player {
                         .flatten()
                         .collect();
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let commit = self.chunk_sender.try_lock().map_or_else(
+                    let commit = self.chunk_sender.try_lock().ignore_poison().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
@@ -3973,7 +4015,7 @@ impl Player {
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let chunks = self.chunk_sender.try_lock().map_or_else(
+                    let chunks = self.chunk_sender.try_lock().ignore_poison().map_or_else(
                         |_| Vec::new(),
                         |mut sender| sender.commit_bedrock_batch(&batch, current_epoch),
                     );
@@ -4124,7 +4166,7 @@ impl Player {
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             if !self.living_entity.is_dead_or_dying()
-                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock().ignore_poison()
             {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
@@ -4138,7 +4180,7 @@ impl Player {
                 crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
             );
         }
-        if let Ok(mut adv) = self.advancements.try_lock() {
+        if let Ok(mut adv) = self.advancements.try_lock().ignore_poison() {
             adv.flush_dirty(self, true);
         }
 
@@ -4624,7 +4666,7 @@ impl Player {
         // Check, claim and enqueue under the sender lock: a world change resets the sender
         // under it, so a task of the old world can neither claim the new latch nor queue its spawn.
         // Chunk tasks finish concurrently, so only one may spawn
-        let Ok(sender) = self.chunk_sender.try_lock() else {
+        let Ok(sender) = self.chunk_sender.try_lock().ignore_poison() else {
             return;
         };
         if sender.ready_chunks_count() <= 4 || self.bedrock_spawned.swap(true, Ordering::Relaxed) {
@@ -6514,7 +6556,10 @@ impl Player {
 
     #[must_use]
     pub fn may_build(&self) -> bool {
-        self.abilities.lock().is_ok_and(|a| a.allow_modify_world)
+        self.abilities
+            .lock()
+            .ignore_poison()
+            .is_ok_and(|a| a.allow_modify_world)
     }
 
     /// Vanilla `Player.blockActionRestricted`.
@@ -6960,11 +7005,16 @@ impl Player {
                 .is_village(&player_pos)
                 .then_some(player_pos)
                 .or_else(|| {
-                    world.raids.try_lock().ok().and_then(|raids| {
-                        raids
-                            .get_nearby_raid(&player_pos, 64.0 * 64.0)
-                            .map(|r| r.center)
-                    })
+                    world
+                        .raids
+                        .try_lock()
+                        .ignore_poison()
+                        .ok()
+                        .and_then(|raids| {
+                            raids
+                                .get_nearby_raid(&player_pos, 64.0 * 64.0)
+                                .map(|r| r.center)
+                        })
                 });
 
             if let Some(pos) = village_pos {
@@ -7880,7 +7930,7 @@ impl Player {
             {
                 let map_id = map_id_comp.id;
                 let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
-                    let mut map_data = map_data_arc.try_lock().ok()?;
+                    let mut map_data = map_data_arc.try_lock().ignore_poison().ok()?;
                     if !map_data.locked {
                         map_data.update(self);
                     }
@@ -9378,13 +9428,16 @@ impl Player {
         &self,
         advancement: &'static pumpkin_data::advancement::Advancement,
     ) -> bool {
-        self.advancements.try_lock().is_ok_and(|advancements| {
-            advancements
-                .progress
-                .map
-                .get(advancement)
-                .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
-        })
+        self.advancements
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|advancements| {
+                advancements
+                    .progress
+                    .map
+                    .get(advancement)
+                    .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
+            })
     }
 
     pub fn has_item_in_inventory(&self, item: &pumpkin_data::item::Item) -> bool {
@@ -9419,6 +9472,7 @@ impl Player {
         let Some((player, result)) =
             self.advancements
                 .try_lock()
+                .ignore_poison()
                 .ok()
                 .and_then(|mut advancements| {
                     let player = advancements.player.upgrade()?;
