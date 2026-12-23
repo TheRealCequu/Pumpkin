@@ -1643,7 +1643,7 @@ pub(crate) mod tests {
             name: TextComponent::text("Loot Box"),
         });
         shulker.set_data_component(ContainerImpl {
-            items: vec![(0, ItemStack::new(5, &Item::DIAMOND))],
+            items: vec![(0, ItemStack::new(5, &Item::DIAMOND))].into(),
         });
         set_slot(&handler, 1, shulker);
         set_slot(&handler, 2, ItemStack::new(1, &Item::RED_DYE));

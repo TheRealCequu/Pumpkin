@@ -1259,7 +1259,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -5180,7 +5180,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -5639,7 +5639,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -7942,7 +7942,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -9544,7 +9544,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -10484,7 +10484,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -12103,7 +12103,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -14020,7 +14020,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -15836,7 +15836,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -18226,7 +18226,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -20667,7 +20667,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -21212,7 +21212,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -21641,7 +21641,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -29815,7 +29815,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -31259,7 +31259,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -33490,7 +33490,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -35346,7 +35346,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -37493,7 +37493,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -41359,7 +41359,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -42178,7 +42178,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -48082,7 +48082,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -53173,7 +53173,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -54789,7 +54789,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -56774,7 +56774,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -62028,7 +62028,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -65471,7 +65471,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -67087,7 +67087,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -69081,7 +69081,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -71145,7 +71145,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -73088,7 +73088,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -82349,7 +82349,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -84652,7 +84652,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -88315,7 +88315,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -91214,7 +91214,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -96955,7 +96955,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -100513,7 +100513,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -105048,7 +105048,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -109726,7 +109726,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -111018,7 +111018,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -112990,7 +112990,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -115076,7 +115076,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -123089,7 +123089,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 CookingFuel,
                 &CookingFuelImpl {
@@ -126815,7 +126815,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -134550,7 +134550,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {
@@ -138298,7 +138298,7 @@ impl Item {
                     sound: IdOr::Id(Sound::EntityItemBreak),
                 },
             ),
-            (Container, &ContainerImpl { items: Vec::new() }),
+            (Container, &ContainerImpl::EMPTY),
             (
                 Enchantments,
                 &EnchantmentsImpl {

@@ -16,7 +16,10 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
-use crate::block::entities::{block_entity_from_nbt, command_block::CommandBlockEntity};
+use crate::block::entities::{
+    block_entity_from_nbt, command_block::CommandBlockEntity, lectern::LecternBlockEntity,
+    mob_spawner::MobSpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+};
 use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
@@ -41,6 +44,18 @@ pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) ->
     }
     // Sculk veins allow replacement by another block despite their state flag.
     block == &Block::SCULK_VEIN || state.replaceable()
+}
+
+/// Vanilla `BlockEntityType.onlyOpCanSetNbt`.
+fn is_operator_only(block: &Block, block_entity: &str) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+        || [
+            CommandBlockEntity::ID,
+            LecternBlockEntity::ID,
+            MobSpawnerBlockEntity::ID,
+            TrialSpawnerBlockEntity::ID,
+        ]
+        .contains(&block_entity)
 }
 
 fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
@@ -348,8 +363,7 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && ((existing_be.resource_location() != CommandBlockEntity::ID
-                        && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
+                    && (!is_operator_only(placed_block, existing_be.resource_location())
                         || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();

@@ -7807,10 +7807,10 @@ impl Entity {
         {
             let [x, y, z] = [0, 1, 2].map(|axis| {
                 let motion = velocity[axis].extract_double().unwrap_or(0.0);
-                if motion.abs() > MAX_LOADED_MOTION {
-                    0.0
-                } else {
+                if motion.abs() <= MAX_LOADED_MOTION {
                     motion
+                } else {
+                    0.0
                 }
             });
             self.velocity.store(Vector3::new(x, y, z));
