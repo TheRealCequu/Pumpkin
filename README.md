@@ -52,6 +52,7 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
   - It needs Linux on x86_64 and a Docker image with glibc 2.35 or newer. Choose Java 17 or newer:
     Pterodactyl's images for Java 8, 11 and 16 are too old.
   - The Java in it only waits for the server and takes about 50 MB. `-Xmx` does not limit the server.
+    Choose Java 25 if you want to use [Java plugins](docs/java-plugins.md).
     Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
   - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
     `phynix.toml` (`[networking.bedrock]`) for all but one of them.
@@ -59,7 +60,7 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
     another server ran before starts without its whitelist, bans and operators, and does not read `world_nether` and
     `world_the_end` either.** Set `white_list = true` in `phynix.toml` before you let players in.
 - **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
-  server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
+  server with it. This also runs on ARM and updates with "Reinstall".
 
 `tools/starter/build.sh target/release/phynix server.jar` packs a build of your own. It needs a JDK and
 binutils.
@@ -84,31 +85,30 @@ started from.
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
 - [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
+- [Java plugins](docs/java-plugins.md): Bukkit, Spigot, Paper and Folia plugins
 - [Options for performance, PvP and fixes](docs/options.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else
 
 ## Limits
 
-- Java plugins (Bukkit, Paper, Folia) don't run yet, see below. Phynix has Pumpkin's plugin API for
-  WebAssembly and native plugins.
+- [Java plugins](docs/java-plugins.md) are new, and not every plugin works. They don't run together with
+  plugins for Pumpkin's own API (WebAssembly and native) yet.
 - Like Pumpkin, it is work in progress. Parts of the vanilla gameplay are missing or differ, so keep
   backups of your worlds.
 
 ## In progress
 
-None of this is in the repository yet:
-
-- **Java plugins:** a bridge based on [PatchBukkit](https://github.com/Pumpkin-MC/PatchBukkit) for
-  plugins made for Bukkit, Spigot, Paper and Folia. Vault, LuckPerms and EssentialsX start on it, and
-  their commands work in a first test. Several regions at once are not tested.
+- **Java plugins:** more events and more of the API. The bridge is based on
+  [PatchBukkit](https://github.com/Pumpkin-MC/PatchBukkit).
 - **Whole worlds:** single worlds, for example the spawn, that are not split into regions and tick
   on a thread of their own.
 
 ## Credits and license
 
 Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) by its contributors and is
-licensed like it under the [GPL-3.0](LICENSE). [NOTICE](NOTICE) names all projects it builds on.
+licensed like it under the [GPL-3.0](LICENSE). [NOTICE](NOTICE) names all projects it builds on, and
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) the Java libraries in it.
 
 The plugin API (`pumpkin-plugin-api`, `pumpkin-plugin-wit`) is licensed under
 [MIT](crates/pumpkin-plugin-api/LICENSE-MIT) or

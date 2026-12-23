@@ -6,7 +6,7 @@ Phynix is a fork of Pumpkin with regions that tick on their own (see [docs/regio
 
 ## What Pumpkin is
 
-Pumpkin is a Minecraft server written from scratch in Rust. It aims to behave like the official (vanilla) Java Edition server while running faster and on more threads. It isn't a fork of the Java code and it can't load Bukkit or Fabric plugins; it has its own native and Wasm plugin APIs.
+Pumpkin is a Minecraft server written from scratch in Rust. It aims to behave like the official (vanilla) Java Edition server while running faster and on more threads. It isn't a fork of the Java code and it can't load Fabric mods; it has its own native and Wasm plugin APIs. Phynix also runs Bukkit, Spigot, Paper and Folia plugins, see `crates/pumpkin-java/README.md`.
 
 Things worth knowing before you start:
 
