@@ -247,15 +247,7 @@ impl PendingConnection {
         self.login_success_sent = true;
         // Clients before 1.20.2 have no configuration state and enter play right away.
         if self.version.load() < JavaMinecraftVersion::V_1_20_2 {
-            self.connection_state.store(ConnectionState::Play);
-            if let Some(reason) = crate::net::can_not_join(profile, &self.address, server).await {
-                self.kick(reason).await;
-                return Some(PacketHandlerResult::Stop);
-            }
-            return Some(PacketHandlerResult::ReadyToPlay(
-                profile.clone(),
-                self.config.clone().unwrap_or_default(),
-            ));
+            return Some(self.enter_play(server, profile.clone()).await);
         }
         None
     }

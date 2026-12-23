@@ -652,6 +652,27 @@ impl PendingConnection {
         server.wait_for_session_end(profile.id).await
     }
 
+    /// The end of every login, right before the data of the player is loaded.
+    pub(super) async fn enter_play(
+        &mut self,
+        server: &Server,
+        profile: GameProfile,
+    ) -> PacketHandlerResult {
+        self.connection_state.store(ConnectionState::Play);
+        if let Some(reason) = can_not_join(&profile, &self.address, server).await {
+            self.kick(reason).await;
+            return PacketHandlerResult::Stop;
+        }
+        if !Self::evict_previous_session(server, &profile).await {
+            self.kick(TextComponent::text(
+                "Your previous session is still closing, please try again",
+            ))
+            .await;
+            return PacketHandlerResult::Stop;
+        }
+        PacketHandlerResult::ReadyToPlay(profile, self.config.clone().unwrap_or_default())
+    }
+
     async fn handle_config_packet(
         &mut self,
         server: &Arc<Server>,
@@ -684,20 +705,7 @@ impl PendingConnection {
                 let Some(profile) = self.gameprofile.clone() else {
                     return Ok(Some(PacketHandlerResult::Stop));
                 };
-                let config = self.config.clone().unwrap_or_default();
-                self.connection_state.store(ConnectionState::Play);
-                if let Some(reason) = can_not_join(&profile, &self.address, server).await {
-                    self.kick(reason).await;
-                    Ok(Some(PacketHandlerResult::Stop))
-                } else if !Self::evict_previous_session(server, &profile).await {
-                    self.kick(TextComponent::text(
-                        "Your previous session is still closing, please try again",
-                    ))
-                    .await;
-                    Ok(Some(PacketHandlerResult::Stop))
-                } else {
-                    Ok(Some(PacketHandlerResult::ReadyToPlay(profile, config)))
-                }
+                Ok(Some(self.enter_play(server, profile).await))
             }
             id if id == SKnownPacks::to_id(version) => {
                 if !std::mem::take(&mut self.awaiting_known_packs) {

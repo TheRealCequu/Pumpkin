@@ -262,20 +262,24 @@ async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
 
     let mut connection = configured_connection(&server, &profile);
     let mut second = configured_connection(&server, &profile);
+    // Has no configuration.
+    let (mut old_version, _) = login_connection(&server, JavaMinecraftVersion::V_1_20);
     {
         let mut login = std::pin::pin!(connection.handle_packet(&server, &finish));
         let mut second_login = std::pin::pin!(second.handle_packet(&server, &finish));
+        let mut old_login = std::pin::pin!(old_version.finish_login(&server, &profile));
         assert!(futures::poll!(&mut login).is_pending());
         assert!(futures::poll!(&mut second_login).is_pending());
+        assert!(futures::poll!(&mut old_login).is_pending());
         player.save_on_disconnect(&server).await;
         assert!(futures::poll!(&mut login).is_pending());
         server.remove_player(&player);
-        for result in [login.await?, second_login.await?] {
+        for result in [login.await?, second_login.await?, old_login.await] {
             assert!(matches!(result, Some(PacketHandlerResult::ReadyToPlay(..))));
         }
     }
     let (player, _) = join(connection)?;
-    assert!(join(second).is_err());
+    assert!(join(second).is_err() && join(old_version).is_err());
     let stack = player.inventory.get_stack(0);
     assert_eq!((stack.item.id, stack.item_count), (Item::DIAMOND.id, 5));
 
