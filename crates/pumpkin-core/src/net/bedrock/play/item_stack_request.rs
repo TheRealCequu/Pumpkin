@@ -1954,6 +1954,16 @@ mod tests {
         assert!(swap_slot_stacks(&player, &mut menu, first, second));
         assert!(container.get_stack(0).are_equal(&emerald));
         assert!(inventory.get_stack(0).are_equal(&diamonds));
+
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
+            items: vec![(0, diamonds.clone())],
+        });
+        container.set_stack(0, shulker.clone());
+        let (first, second) = ((&chest, &shulker), (&hotbar, &diamonds));
+        assert!(swap_slot_stacks(&player, &mut menu, first, second));
+        assert!(container.get_stack(0).are_equal(&diamonds));
+        assert!(inventory.get_stack(0).are_equal(&shulker));
         Ok(())
     }
 

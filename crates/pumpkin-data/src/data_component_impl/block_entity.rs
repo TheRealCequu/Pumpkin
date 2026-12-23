@@ -110,8 +110,14 @@ pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        self.items.len() == other.items.len()
+            && self.items.iter().all(|(slot, stack)| {
+                other
+                    .items
+                    .iter()
+                    .any(|(other_slot, other)| slot == other_slot && stack.are_equal(other))
+            })
     }
 }
 impl Eq for ContainerImpl {}

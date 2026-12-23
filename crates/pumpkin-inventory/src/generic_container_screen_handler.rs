@@ -243,7 +243,7 @@ impl ScreenHandler for GenericContainerScreenHandler {
 mod tests {
     use std::sync::Mutex;
 
-    use pumpkin_data::item::Item;
+    use pumpkin_data::{data_component_impl::ContainerImpl, item::Item};
     use pumpkin_protocol::java::server::play::SlotActionType;
 
     use super::*;
@@ -414,5 +414,37 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_filled_shulker_box_can_be_exchanged() {
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(ContainerImpl {
+            items: vec![(0, ItemStack::new(3, &Item::DIAMOND))],
+        });
+        let dirt = ItemStack::new(4, &Item::DIRT);
+        let container = Arc::new(SimpleInventory::new(27));
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(rustc_hash::FxHashMap::default()),
+        ));
+        let player = TestPlayer::new(inventory.clone());
+        let mut menu = create_generic_9x3(1, &inventory, container.clone(), &player);
+        let cursor = menu.get_behaviour().cursor_stack.clone();
+
+        container.set_stack(0, shulker.clone());
+        menu.on_slot_click(0, 0, SlotActionType::Swap, &player);
+        assert!(container.is_empty());
+        assert!(inventory.get_stack(0).are_equal(&shulker));
+
+        container.set_stack(0, dirt.clone());
+        menu.on_slot_click(0, 0, SlotActionType::Swap, &player);
+        assert!(container.get_stack(0).are_equal(&shulker));
+        assert!(inventory.get_stack(0).are_equal(&dirt));
+
+        *cursor.lock().unwrap() = dirt.clone();
+        menu.on_slot_click(0, 0, SlotActionType::Pickup, &player);
+        assert!(container.get_stack(0).are_equal(&dirt));
+        assert!(cursor.lock().unwrap().are_equal(&shulker));
     }
 }
