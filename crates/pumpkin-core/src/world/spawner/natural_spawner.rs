@@ -959,7 +959,7 @@ pub fn is_right_distance_to_player_and_spawn_point(
         return false;
     }
 
-    let level_info = world.level_info.load();
+    let level_info = world.folder_info.load();
     if level_info.spawn_dimension == world.dimension.minecraft_name {
         let dx = f64::from(level_info.spawn_x - pos.0.x);
         let dy = (f64::from(level_info.spawn_y) + 0.5) - f64::from(pos.0.y);
@@ -1420,14 +1420,14 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
-        let mut info = (**world.level_info.load()).clone();
+        let mut info = (**world.folder_info.load()).clone();
         let pos = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
         let allowed = || {
             is_right_distance_to_player_and_spawn_point(&world, &pos, &pos.chunk_position(), 625.0)
         };
         assert!(allowed());
         info.spawn_dimension = world.dimension.minecraft_name.to_owned();
-        world.level_info.store(Arc::new(info));
+        world.folder_info.store(Arc::new(info));
         assert!(!allowed());
         world.level.shutdown().await;
         Ok(())

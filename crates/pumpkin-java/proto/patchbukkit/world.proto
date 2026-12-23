@@ -148,6 +148,7 @@ message SetWorldSpawnRequest {
 message SetWorldDifficultyRequest {
   string difficulty = 1;
   bool ignore_lock = 2;
+  patchbukkit.common.UUID world_uuid = 3;
 }
 
 message SetWorldGameruleRequest {

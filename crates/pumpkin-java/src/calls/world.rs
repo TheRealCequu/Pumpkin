@@ -89,7 +89,7 @@ pub fn get_world_info(
 ) -> CallResult<world::GetWorldInfoResponse> {
     let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
     let dimension = &world.dimension;
-    let info = world.level_info.load();
+    let info = world.folder_info.load();
     let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
     Ok(world::GetWorldInfoResponse {
@@ -101,7 +101,7 @@ pub fn get_world_info(
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,
-        difficulty: format!("{:?}", info.difficulty),
+        difficulty: format!("{:?}", world.level_info.load().difficulty),
         hardcore: crate::server()?.basic_config.hardcore,
         pvp: matches!(
             world.get_game_rule(&GameRule::Pvp),
@@ -218,8 +218,8 @@ pub fn set_world_spawn(request: world::SetWorldSpawnRequest) -> CallResult<()> {
     Ok(())
 }
 
-/// The server has one difficulty for all worlds.
 pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
     let difficulty = match request.difficulty.as_str() {
         "PEACEFUL" => Difficulty::Peaceful,
         "EASY" => Difficulty::Easy,
@@ -227,7 +227,9 @@ pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallRe
         "HARD" => Difficulty::Hard,
         other => return Err(format!("there is no difficulty {other}").into()),
     };
-    crate::server()?.set_difficulty(difficulty, request.ignore_lock);
+    if request.ignore_lock || !world.level_info.load().difficulty_locked {
+        world.set_difficulty(difficulty);
+    }
     Ok(())
 }
 
@@ -235,7 +237,7 @@ pub fn get_world_gamerules(
     request: world::GetWorldGamerulesRequest,
 ) -> CallResult<world::GetWorldGamerulesResponse> {
     let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
-    let info = world.level_info.load();
+    let info = world.folder_info.load();
     Ok(world::GetWorldGamerulesResponse {
         gamerules: GameRule::all()
             .iter()

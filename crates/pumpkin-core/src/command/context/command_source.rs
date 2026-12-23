@@ -415,7 +415,13 @@ impl CommandSource {
         let Some(server) = &self.server else {
             return;
         };
-        if server.level_info.load().game_rules.send_command_feedback {
+        if self
+            .world()
+            .level_info
+            .load()
+            .game_rules
+            .send_command_feedback
+        {
             let output_player = match &self.output {
                 CommandSender::Player(sender) => Some(sender),
                 _ => None,

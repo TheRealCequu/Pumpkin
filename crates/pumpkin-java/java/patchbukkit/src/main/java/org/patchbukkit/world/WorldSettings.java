@@ -457,7 +457,6 @@ public final class WorldSettings {
         KNOWN_RULES.values().forEach(known -> known.remove(rule.id()));
     }
 
-    /** The server has one difficulty for all worlds. */
     public static final class DifficultyChanged {
         @Advice.OnMethodExit
         public static void exit(
@@ -465,12 +464,13 @@ public final class WorldSettings {
             @Advice.Argument(1) Difficulty difficulty,
             @Advice.Argument(3) boolean ignoreLock
         ) {
-            if (isLive(level)) pushDifficulty(difficulty, ignoreLock);
+            if (isLive(level)) pushDifficulty(level, difficulty, ignoreLock);
         }
     }
 
-    public static void pushDifficulty(Difficulty difficulty, boolean ignoreLock) {
+    public static void pushDifficulty(ServerLevel level, Difficulty difficulty, boolean ignoreLock) {
         WorldCalls.setWorldDifficulty(SetWorldDifficultyRequest.newBuilder()
+            .setWorldUuid(id(level))
             .setDifficulty(difficulty.name())
             .setIgnoreLock(ignoreLock)
             .build());

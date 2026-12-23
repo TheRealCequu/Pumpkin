@@ -30,6 +30,7 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 use tracing::{debug, error, info, trace, warn};
@@ -190,7 +191,10 @@ use pumpkin_world::{
     level::{ChunkSaveHook, Level, LoadedChunkChange, UnloadHoldArea},
     tick::{TickPriority, order},
 };
-pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
+pub use pumpkin_world::{
+    world::BlockFlags,
+    world_info::{LevelData, WorldRules},
+};
 use rand::seq::{IndexedRandom, SliceRandom};
 use rand::{RngExt, rng};
 use scoreboard::SharedScoreboard;
@@ -407,7 +411,10 @@ pub struct World {
     pub uuid: Uuid,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
-    pub level_info: Arc<ArcSwap<LevelData>>,
+    /// The game rules and the difficulty of this world. Change them with `update_rules`.
+    pub level_info: ArcSwap<WorldRules>,
+    /// The `level.dat` of the folder, which all dimensions in it share.
+    pub folder_info: Arc<ArcSwap<LevelData>>,
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
@@ -591,7 +598,7 @@ impl World {
         if self.dimension.minecraft_name == overworld_id {
             return matches!(self.level.world_gen().as_ref(), WorldGenerator::Flat(_));
         }
-        self.level_info
+        self.folder_info
             .load()
             .world_gen_settings
             .dimensions
@@ -639,9 +646,26 @@ impl World {
     }
 
     #[must_use]
+    fn read_rules(
+        info: &LevelData,
+        dimension: &Dimension,
+        folder: &Path,
+        server: &Weak<Server>,
+    ) -> WorldRules {
+        let mut rules = WorldRules::read(info, dimension.minecraft_name, folder);
+        if server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.hardcore)
+        {
+            rules.difficulty = Difficulty::Hard;
+            rules.difficulty_locked = true;
+        }
+        rules
+    }
+
     pub fn load(
         level: Arc<Level>,
-        level_info: Arc<ArcSwap<LevelData>>,
+        folder_info: Arc<ArcSwap<LevelData>>,
         dimension: Dimension,
         block_registry: Arc<BlockRegistry>,
         server: Weak<Server>,
@@ -653,7 +677,7 @@ impl World {
         } else {
             generation_settings.sea_level
         };
-        let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
+        let level_time = LevelTime::for_dimension(&dimension, &folder_info.load());
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
@@ -667,6 +691,7 @@ impl World {
         });
 
         let dimension_folder = &folder.dim_folder;
+        let rules = Self::read_rules(&folder_info.load(), &dimension, dimension_folder, &server);
         let dragon_fight = dragon_fight::DragonFight::for_dimension(&level, &dimension);
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
@@ -685,7 +710,8 @@ impl World {
         Self {
             uuid: Uuid::new_v4(),
             level,
-            level_info,
+            level_info: ArcSwap::from_pointee(rules),
+            folder_info,
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
@@ -1075,7 +1101,7 @@ impl World {
 
     /// Moves the spawn point of the server into this world.
     pub fn set_spawn_location(self: &Arc<Self>, position: BlockPos, yaw: f32, pitch: f32) {
-        let previous = self.level_info.rcu(|current| {
+        let previous = self.folder_info.rcu(|current| {
             let mut info = (**current).clone();
             info.spawn_dimension = self.dimension.minecraft_name.to_string();
             info.spawn_x = position.0.x;
@@ -1551,13 +1577,13 @@ impl World {
     pub(crate) fn is_in_main_folder(&self) -> bool {
         self.server
             .upgrade()
-            .is_some_and(|server| Arc::ptr_eq(&self.level_info, &server.level_info))
+            .is_some_and(|server| Arc::ptr_eq(&self.folder_info, &server.level_info))
     }
 
     /// Returns the configured shared world spawn block position and rotation.
     #[must_use]
     pub fn get_spawn_location(&self) -> (BlockPos, f32, f32) {
-        let level_info = self.level_info.load();
+        let level_info = self.folder_info.load();
         (
             BlockPos::new(level_info.spawn_x, level_info.spawn_y, level_info.spawn_z),
             level_info.spawn_yaw,
@@ -1567,7 +1593,7 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        let level_info = self.level_info.load();
+        let level_info = self.folder_info.load();
         if level_info.spawn_dimension != self.dimension.minecraft_name {
             return false;
         }
@@ -2302,12 +2328,51 @@ impl World {
             .is_tracked_by_any_player(entity.entity_id)
     }
 
-    pub fn set_difficulty(&self, difficulty: Difficulty) {
-        self.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty = difficulty;
-            new_info
+    fn update_rules(&self, change: impl Fn(&mut WorldRules)) {
+        self.level_info.rcu(|current| {
+            let mut rules = (**current).clone();
+            change(&mut rules);
+            rules
         });
+        if self.dimension != Dimension::OVERWORLD {
+            return;
+        }
+        // `level.dat` has those of the overworld.
+        self.folder_info.rcu(|current| {
+            let rules = self.level_info.load();
+            let mut info = (**current).clone();
+            info.game_rules.clone_from(&rules.game_rules);
+            info.difficulty = rules.difficulty;
+            info.difficulty_locked = rules.difficulty_locked;
+            info
+        });
+    }
+
+    /// Changes the difficulty, also a locked one, and tells the players here.
+    pub fn set_difficulty(&self, difficulty: Difficulty) {
+        let hardcore = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.hardcore);
+        self.update_rules(|rules| {
+            rules.difficulty = if hardcore {
+                Difficulty::Hard
+            } else {
+                difficulty
+            };
+        });
+        self.broadcast_difficulty();
+    }
+
+    pub(crate) fn set_difficulty_locked(&self, locked: bool) {
+        self.update_rules(|rules| rules.difficulty_locked = locked);
+        self.broadcast_difficulty();
+    }
+
+    fn broadcast_difficulty(&self) {
+        for player in self.players.load().iter() {
+            player.send_difficulty_update();
+        }
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -2332,23 +2397,27 @@ impl World {
             warn!("Game rule {rule} value {val} is out of range");
             return false;
         }
-        let mut applied = false;
-        self.level_info.rcu(|current_info| {
-            applied = current_info.is_game_rule_enabled(rule);
-            if !applied {
-                return current_info.clone();
-            }
-            let mut new_info = (**current_info).clone();
-            match (new_info.game_rules.get_mut(rule), &value) {
-                (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
-                (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
-                _ => applied = false,
-            }
-            Arc::new(new_info)
-        });
+        let applied = self.folder_info.load().is_game_rule_enabled(rule)
+            && matches!(
+                (self.level_info.load().game_rules.get(rule), &value),
+                (GameRuleValue::Int(_), GameRuleValue::Int(_))
+                    | (GameRuleValue::Bool(_), GameRuleValue::Bool(_))
+            );
         if !applied {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
+        }
+        self.update_rules(|rules| match (rules.game_rules.get_mut(rule), &value) {
+            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
+            _ => {}
+        });
+        if *rule == GameRule::SpectatorsGenerateChunks {
+            for player in self.players.load().iter() {
+                if player.is_spectator() {
+                    player.update_chunk_tickets_for_gamemode();
+                }
+            }
         }
         if *rule == GameRule::AdvanceTime {
             let level_time = self
@@ -5524,7 +5593,7 @@ impl World {
                 .gamemode
                 .into(),
             hardcore: base_config.hardcore,
-            difficulty: VarInt(level_info.difficulty as i32),
+            difficulty: VarInt(self.level_info.load().difficulty as i32),
             spawn_position: BlockPos::new(
                 level_info.spawn_x,
                 level_info.spawn_y,
@@ -6038,7 +6107,7 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let info = &self.level_info.load();
+            let info = &self.folder_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
             self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
@@ -6190,7 +6259,7 @@ impl World {
         server.initialize_scoreboard(player);
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
-            let level_info_lock = self.level_info.load();
+            let level_info_lock = self.folder_info.load();
             (
                 BlockPos::new(
                     level_info_lock.spawn_x,
@@ -6518,17 +6587,17 @@ impl World {
             .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
         // Copy spawn info from default world level_info to avoid holding lock across await
-        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
-            let info = default_world.level_info.load();
+        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch) = {
+            let info = default_world.folder_info.load();
             (
                 info.spawn_x,
                 info.spawn_y,
                 info.spawn_z,
                 info.spawn_yaw,
                 info.spawn_pitch,
-                info.game_rules.keep_inventory,
             )
         };
+        let keep_inventory = self.level_info.load().game_rules.keep_inventory;
 
         // Get respawn position and dimension
         let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
@@ -6724,6 +6793,8 @@ impl World {
                 data_kept,
             ))
             .await;
+        let rules = target_world.level_info.load_full();
+        player.send_difficulty(rules.difficulty, rules.difficulty_locked);
 
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
