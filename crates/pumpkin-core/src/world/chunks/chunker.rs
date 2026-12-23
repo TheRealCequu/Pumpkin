@@ -151,28 +151,16 @@ pub fn update_position(player: &Arc<Player>) {
     }
     player.watched_section.store(new_cylindrical);
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
-    if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
-            server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
-            });
-        }
+    // Right away, so a player who leaves now gives back exactly the chunks they watch.
+    world.level.mark_chunks_as_newly_watched(&loading_chunks);
+    if !unloading_chunks.is_empty()
+        && let Some(server) = world.server.upgrade()
+    {
+        let world = world.clone();
+        server.spawn_task(async move {
+            let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+            world.unload_unwatched_entities(chunks_to_clean).await;
+        });
     }
 
     if !loading_chunks.is_empty() {

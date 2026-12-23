@@ -330,18 +330,6 @@ async fn a_slow_world_change_does_not_undo_a_later_teleport() -> TestResult {
     Ok(())
 }
 
-/// Waits until `player` watches the chunk they are in, which a task of the server does.
-async fn watch_chunks(player: &Arc<Player>) -> TestResult {
-    chunker::update_position(player);
-    let (world, chunk) = (player.world(), player.living_entity.entity.chunk_pos.load());
-    let watched = async {
-        while !world.level.is_chunk_watched(&chunk) {
-            tokio::task::yield_now().await;
-        }
-    };
-    Ok(tokio::time::timeout(Duration::from_secs(10), watched).await?)
-}
-
 #[tokio::test]
 async fn nobody_waits_for_a_save_of_the_world_they_leave() -> TestResult {
     const LIMIT: Duration = Duration::from_secs(5);
@@ -354,18 +342,23 @@ async fn nobody_waits_for_a_save_of_the_world_they_leave() -> TestResult {
     };
     let client = Client::join(&server, overworld, 1)?;
     let player = &client.player;
+    let watches = |world: &World| {
+        let chunk = player.living_entity.entity.chunk_pos.load();
+        world.level.is_chunk_watched(&chunk)
+    };
 
-    watch_chunks(player).await?;
+    chunker::update_position(player);
+    assert!(watches(overworld));
     let saving = overworld.dimension_data_save_lock.lock().await;
     tokio::time::timeout(LIMIT, travel_to_nether(player, nether)).await?;
     drop(saving);
+    assert!(watches(nether));
 
-    watch_chunks(player).await?;
-    let _saving = nether.dimension_data_save_lock.lock().await;
+    let saving = nether.dimension_data_save_lock.lock().await;
     tokio::time::timeout(LIMIT, player.remove()).await?;
-    let chunk = player.living_entity.entity.chunk_pos.load();
-    assert!(!nether.level.is_chunk_watched(&chunk));
+    drop(saving);
     shutdown(&server).await;
+    assert!(!watches(overworld) && !watches(nether));
     Ok(())
 }
 
