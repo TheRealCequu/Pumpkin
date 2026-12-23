@@ -255,14 +255,28 @@ impl NetherPortal {
         let mut props = NetherPortalLikeProperties::default(&Block::NETHER_PORTAL);
         props.axis = self.axis;
         let state = props.to_state_id(&Block::NETHER_PORTAL);
-        let blocks = BlockPos::iterate(
+        // The plugins also get the frame.
+        let at = |right: i32, up: i32| {
+            self.lower_conor
+                .offset_dir(self.negative_direction.to_offset(), right)
+                .offset_dir(BlockDirection::Up.to_offset(), up)
+        };
+        let (width, height) = (self.width as i32, self.height as i32);
+        let frame = (0..width)
+            .map(|right| at(right, -1))
+            .chain((0..height).flat_map(|up| [at(-1, up), at(width, up)]))
+            .chain((0..width).map(|right| at(right, height)));
+        let inside = BlockPos::iterate(
             self.lower_conor,
             self.lower_conor
                 .offset_dir(BlockDirection::Up.to_offset(), self.height as i32 - 1)
                 .offset_dir(self.negative_direction.to_offset(), self.width as i32 - 1),
         )
-        .map(|pos| (pos, state))
-        .collect();
+        .map(|pos| (pos, state));
+        let blocks = frame
+            .map(|pos| (pos, Self::FRAME_BLOCK.default_state.id))
+            .chain(inside)
+            .collect();
         world.place_portal(
             self.lower_conor,
             PortalCreateReason::Fire,

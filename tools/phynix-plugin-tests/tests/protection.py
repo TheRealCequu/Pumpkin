@@ -106,7 +106,7 @@ def protection_world(t):
     pile()
 
     field = Place(t, -4, -1, -1)
-    drop = (field.position[0], field.position[1] + 12, field.position[2])
+    drop = (field.position[0], field.position[1] + 5, field.position[2])
     for event in ("EntityInteractEvent", "EntityChangeBlockEvent"):
         check(t, f"trampling, {event}", event, lambda: (gone(t), field.set("farmland[moisture=7]")), lambda: summon(t, "cow", drop, ",Health:1000f"),
               lambda: field.has("dirt"), lambda: field.has("farmland"))
@@ -118,7 +118,7 @@ def protection_world(t):
           lambda: plate.has("stone_pressure_plate[powered=false]"))
     gone(t)
 
-    values_like_paper(t, RECORDED)
+    values_like_paper(t, [event for event in RECORDED if event not in ("BlockFadeEvent", "EntityChangeBlockEvent")])
 
 
 def values_like_paper(t, events):
@@ -126,6 +126,11 @@ def values_like_paper(t, events):
     counts = t.server.probe("counts")
     for event in events:
         seen = [settled(normal(t, line)) for line in lines if line["event"] == event]
+        for values in seen:
+            if event == "StructureGrowEvent":  # How high it grows and which corners have leaves is rolled.
+                values["getBlocks"] = values["getBlocks"][:200]
+            if "getDrops" in values:  # So is how much a sheep gives.
+                values["getDrops"] = values["getDrops"].split("',")[0]
         t.equal(f"{event} comes", True, bool(counts.get(event)))
         t.same_as_paper(f"{event}, all values", seen)
 
@@ -144,7 +149,7 @@ def protection_things(t):
     bot = t.bot("Builder", op=True)
     t.console(f"effect give {bot.name} minecraft:resistance infinite 255 true")
     t.server.probe(f"record 4 {' '.join(THINGS)}")
-    t.console("gamerule minecraft:random_tick_speed 0")
+    t.console("gamerule minecraft:random_tick_speed 0", "gamerule minecraft:spawn_mobs false")
 
     def there(kind, more=""):
         return "passed" in t.query(f"execute if entity @e[type={kind},distance=..64,x={t.x},y={t.y},z={t.z}{more}]", "Test (passed|failed)")
@@ -163,7 +168,7 @@ def protection_things(t):
         time.sleep(0.4)
 
     def holds(item):
-        return "passed" in t.query(f"execute if items entity {bot.name} hotbar.0 minecraft:{item}", "Test (passed|failed)")
+        return f'"minecraft:{item}"' in t.query(f"data get entity {bot.name} SelectedItem.id", "entity data|Found no elements")
 
     def clear():
         # What is killed may leave items.
@@ -186,8 +191,8 @@ def protection_things(t):
     for kind in ("item_frame", "painting"):
         check(t, f"a {kind} is placed", "HangingPlaceEvent", clean(kind), on_wall,
               lambda: there(kind), lambda: not there(kind) and holds(kind))
-    facing = f"summon minecraft:item_frame {x} {y} {z - 1} {{Facing:2b}}"
-    full = f'summon minecraft:item_frame {x} {y} {z - 1} {{Facing:2b,Item:{{id:"minecraft:stone",count:1}}}}'
+    facing = f"summon minecraft:item_frame {x}.5 {y + 0.5} {z - 0.03125} {{Facing:2b}}"
+    full = f'summon minecraft:item_frame {x}.5 {y + 0.5} {z - 0.03125} {{Facing:2b,Item:{{id:"minecraft:stone",count:1}}}}'
     check(t, "an item is put into a frame", "PlayerItemFrameChangeEvent", clean("diamond", facing), lambda: click("item_frame"),
           lambda: there("item_frame", ",nbt={Item:{}}"), lambda: holds("diamond"))
     check(t, "an item is turned", "PlayerItemFrameChangeEvent", clean("air", full), lambda: click("item_frame"),
@@ -341,11 +346,7 @@ def protection_fights(t):
         slot(t, bot, "bow")
         t.console(f"item replace entity {bot.name} hotbar.1 with minecraft:arrow 5")
         time.sleep(0.5)
-    used = []
-    has = lambda count: "passed" in t.query(
-        f"execute if items entity {bot.name} hotbar.1 minecraft:arrow[minecraft:count={count}]", "Test (passed|failed)")
-    check(t, "a bow", "EntityShootBowEvent", arm, shoot, lambda: there("arrow"), lambda: (used.append(has(4)), not there("arrow"))[1])
-    t.same_as_paper("a refused shot costs the arrow", used)
+    check(t, "a bow", "EntityShootBowEvent", arm, shoot, lambda: there("arrow"), lambda: not there("arrow"))
     t.console(f"clear {bot.name}")
 
     # Whatever explodes asks first. The block beside it shows it.

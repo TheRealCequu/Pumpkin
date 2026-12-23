@@ -142,7 +142,9 @@ impl EntityBase for FireballEntity {
                 .and_then(ItemStack::read_item_stack)
                 .unwrap_or_else(Self::get_default_item),
         );
-        self.set_explosion_power(f32::from(nbt.get_byte("ExplosionPower").unwrap_or(1)));
+        self.set_explosion_power(f32::from(
+            nbt.get_numeric_int("ExplosionPower").unwrap_or(1) as i8,
+        ));
     }
 
     fn init_data_tracker(&self) {
