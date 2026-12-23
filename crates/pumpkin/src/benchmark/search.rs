@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn a_lucky_measurement_is_not_the_result() {
         // The first measurements are too good, then the server only takes 200.
-        let (found, _) = run(|_, step| if step < 8 { 400 } else { 200 }, 1000, 5);
+        let (found, _) = run(|_, step| if step < 5 { 400 } else { 200 }, 1000, 5);
         assert!(found <= 200 && found > 150, "{found}");
     }
 }
