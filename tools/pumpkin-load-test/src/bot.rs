@@ -29,7 +29,7 @@ use pumpkin_protocol::{
     packet::MultiVersionJavaPacket,
     ser::{NetworkReadExt, NetworkReadSliceExt, ReadingError},
 };
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::position::BlockPos;
 use tokio::{
     io::ReadBuf,
     sync::{Semaphore, mpsc::UnboundedSender, watch},
