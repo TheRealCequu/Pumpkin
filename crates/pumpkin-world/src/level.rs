@@ -9,6 +9,7 @@ use crate::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
+            write_failed,
         },
         palette::has_random_ticking_fluid,
     },
@@ -1577,7 +1578,7 @@ impl Level {
             .save_chunks(&level_folder, chunks_to_write)
             .await
         {
-            error!("Failed writing Chunk to disk {error}");
+            write_failed(format_args!("Failed writing Chunk to disk {error}"));
         }
     }
 
@@ -1594,7 +1595,7 @@ impl Level {
             .save_chunks(&level_folder, chunks_to_write)
             .await
         {
-            error!("Failed writing Chunk to disk {error}");
+            write_failed(format_args!("Failed writing Chunk to disk {error}"));
         }
     }
 

@@ -1405,7 +1405,7 @@ impl DatapackManager {
         // Whoever started the function did not write its lines.
         let source = source
             .clone()
-            .with_origin(crate::command::context::command_source::Origin::Program);
+            .with_origin(crate::command::context::command_source::Origin::Function);
         self.visit_function_lines(name, |line| {
             server
                 .command_dispatcher
@@ -3180,6 +3180,58 @@ mod tests {
             .execute_function(&server, &source, "test:self")
             .expect_err("self-recursion must be stopped by the depth limit");
         assert_eq!(error, FunctionRunError::ChainLimitExceeded);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn functions_have_the_rights_of_a_command_block() {
+        use pumpkin_util::{GameMode, PermissionLvl};
+
+        let world_dir = tempfile::tempdir().expect("tempdir");
+        // Offline, so that /op knows everybody.
+        let server = crate::entity::ai::test_support::server(&world_dir)
+            .await
+            .expect("server");
+        let world = server.worlds.load()[0].clone();
+        let (operator, _peer) =
+            crate::entity::ai::test_support::java_sound_recipient(&server, &world, "Operator")
+                .expect("player");
+        operator.permission_lvl.store(PermissionLvl::Four);
+        let manager = &server.datapack_manager;
+        {
+            let mut functions = manager.functions.write().unwrap();
+            let mut add = |name: &str, lines: &[&str]| {
+                let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
+                functions.insert(name.to_string(), lines.into());
+            };
+            add("test:inner", &["op Eve", "execute run op Eve"]);
+            add(
+                "test:outer",
+                &[
+                    "op Eve",
+                    "execute as Operator run op Eve",
+                    "function test:inner",
+                    "defaultgamemode creative",
+                ],
+            );
+        }
+
+        let gamemode = || server.defaultgamemode.lock().unwrap().gamemode;
+        let console = crate::command::CommandSender::Console.into_source(&server);
+        for source in [console.clone(), operator.get_command_source(&server)] {
+            server.defaultgamemode.lock().unwrap().gamemode = GameMode::Survival;
+            manager
+                .execute_function(&server, &source, "test:outer")
+                .expect("function");
+            assert_eq!(gamemode(), GameMode::Creative);
+        }
+        let operators = || server.data.operator_config.read().unwrap().ops.len();
+        assert_eq!(operators(), 0);
+
+        server
+            .command_dispatcher
+            .load()
+            .handle_command(&console, "op Eve");
+        assert_eq!(operators(), 1);
     }
 
     #[test]

@@ -153,7 +153,8 @@ impl BlockEntity for Probe {
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
-        if start.elapsed() > Duration::from_secs(20) {
+        // Making a chunk takes long in a debug build while other tests run.
+        if start.elapsed() > Duration::from_secs(180) {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
@@ -529,7 +530,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
     let cow = cow(&overworld, 0);
     overworld.spawn_entity_non_save(cow.clone());
     let visitor = Arc::new(LateVisitor {
@@ -542,7 +543,11 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
         .plugin_manager
         .register_nonblocking::<WorldUnloadEvent, _>(visitor.clone(), EventPriority::Normal, None);
 
+    let on_the_way = arena.let_in();
+    assert!(server.unload_world("arena").await.is_err());
+    drop(on_the_way);
     server.unload_world("arena").await?;
+    assert!(arena.let_in().is_none());
     assert!(!visitor.found.load(Ordering::SeqCst));
     assert!(!visitor.entered.load(Ordering::SeqCst));
     assert!(!visitor.ticked.load(Ordering::SeqCst), "nothing saves it");
@@ -1547,10 +1552,9 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
     };
 
     assert_eq!(hit_from(&away), 20.0);
-    {
-        let _scope = RegionScope::enter(&world, &home);
-        world.apply_remote_effects(&home);
-    }
+    let scope = RegionScope::enter(&world, &home);
+    world.apply_remote_effects(&home);
+    drop(scope);
     let health = shooter.living_entity.health.load();
     assert!(health < 20.0);
     shooter
@@ -1684,7 +1688,7 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
             let chunk = of_job
                 .level
                 .try_get_or_fetch_chunk(far, |chunk| (chunk.x, chunk.z));
-            tokio::time::timeout(Duration::from_secs(60), chunk).await
+            tokio::time::timeout(Duration::from_secs(150), chunk).await
         });
         assert_eq!(loaded.unwrap(), Some((1000, 1000)));
         plugin

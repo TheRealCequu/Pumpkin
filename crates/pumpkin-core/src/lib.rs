@@ -27,6 +27,7 @@ use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
+use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
 use rustyline::Editor;
 use rustyline::history::FileHistory;
@@ -52,6 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 pub mod block;
 pub mod command;
+pub mod console_output;
 pub mod crash;
 pub mod data;
 pub mod enchantment;
@@ -116,10 +118,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             }
         };
 
-        let (logger, rl): (
-            ConsoleWriter,
-            Option<Editor<PumpkinCommandCompleter, FileHistory>>,
-        ) = if advanced_config.commands.use_tty && stdin().is_terminal() {
+        let rl = if advanced_config.commands.use_tty && stdin().is_terminal() {
             let rl_config = Config::builder()
                 .auto_add_history(true)
                 .completion_type(rustyline::CompletionType::List)
@@ -130,25 +129,24 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             match Editor::with_config(rl_config) {
                 Ok(mut rl) => {
                     rl.set_helper(Some(helper));
-                    let printer = rl.create_external_printer().ok().map(|p| {
-                        let boxed: Box<dyn rustyline::ExternalPrinter + Send> = Box::new(p);
-                        boxed
-                    });
-                    (ConsoleWriter::new(printer), Some(rl))
+                    if let Ok(printer) = rl.create_external_printer() {
+                        console_output::use_printer(Box::new(printer));
+                    }
+                    Some(rl)
                 }
                 Err(e) => {
                     eprintln!(
                         "Failed to initialize console input ({e}); falling back to simple logger"
                     );
-                    (ConsoleWriter::new(None), None)
+                    None
                 }
             }
         } else {
-            (ConsoleWriter::new(None), None)
+            None
         };
 
         let fmt_layer = fmt::layer()
-            .with_writer(std::sync::Mutex::new(logger))
+            .with_writer(|| ConsoleWriter)
             .with_ansi(advanced_config.logging.color)
             .with_ansi_sanitization(false)
             .with_target(advanced_config.logging.target)
@@ -619,13 +617,16 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        WRITE_FAILED.store(false, Ordering::Release);
 
         if let Err(e) = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
         {
-            error!("Error saving all players during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players during shutdown: {e}"
+            ));
         }
 
         if let Err(e) = self
@@ -634,7 +635,9 @@ impl PumpkinServer {
             .save_all_players(&self.server.get_all_players())
             .await
         {
-            error!("Error saving all players advancements during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players advancements during shutdown: {e}"
+            ));
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -652,7 +655,12 @@ impl PumpkinServer {
 
         self.server.shutdown().await;
 
-        info!("Completed save!");
+        if WRITE_FAILED.load(Ordering::Acquire) {
+            error!("The save is incomplete, see the errors above");
+            SERVER_EXIT_CODE.store(1, Ordering::Release);
+        } else {
+            info!("Completed save!");
+        }
     }
 
     #[allow(clippy::too_many_lines)]
