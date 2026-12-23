@@ -1126,7 +1126,10 @@ default_level_name = "my-precious-world"
             ("motd = \"\"\"a\nwhite_list = true\n", "(motd)"),
             ("tps = 20.0\n<<<<<<< mine\nwhite_list = true\n", "line 2"),
             ("white_list = true\nwhite_list = false\n", "line 2"),
-            ("[networking.java]\nkeep_alive_time = 0\n", "keep_alive_time"),
+            (
+                "[networking.java]\nkeep_alive_time = 0\n",
+                "keep_alive_time",
+            ),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
