@@ -48,6 +48,9 @@ const ABILITY_FLYING: i8 = 2;
 /// Vanilla `ClientboundMoveEntityPacket` counts in this part of a block.
 const MOVE_STEP: f64 = 4096.0;
 
+/// How much of a packet is shown that can't be read.
+const SHOWN_BYTES: usize = 400;
+
 pub struct Entity {
     pub uuid: Uuid,
     pub kind: &'static str,
@@ -191,7 +194,8 @@ impl View {
     /// connection goes on.
     pub fn apply(&mut self, packet: &RawPacket, events: Events<'_>) {
         if let Err(err) = self.try_apply(packet, events) {
-            let text = format!("packet {}: {err}", packet.id);
+            let start = &packet.payload[..packet.payload.len().min(SHOWN_BYTES)];
+            let text = format!("packet {}: {err}: {}", packet.id, start.escape_ascii());
             if !self.unreadable.contains(&text) {
                 self.unreadable.push(text);
             }
