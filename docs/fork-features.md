@@ -28,9 +28,11 @@ The region bar, region profiler, health report and everything else about regions
 
 Limits only refuse new entities. Never refused are players, experience orbs, everything with a
 custom name, projectiles of players, villagers with a profession, items with a thrower, items with
-contents, enchantments, a name or similar components, drops of players, containers and equipment,
-and entities that replace another one (conversions, buckets, hatching eggs, trial spawners, the
-dragon fight). Loaded chunks, raids and mobs from chunk generation aren't refused, but they count.
+contents, enchantments, a name or similar components, drops of players, containers, equipment,
+commands and plugins, products of blocks that used up something for them (crafters, campfires,
+composters), and entities that replace another one or a block (conversions, buckets, hatching eggs,
+dried ghasts, trial spawners, the dragon fight). Loaded chunks, raids, structures and mobs from chunk
+generation aren't refused, but they count.
 
 ## Throttling by load
 

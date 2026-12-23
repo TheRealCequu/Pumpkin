@@ -411,6 +411,12 @@ fn any_passenger(entity: &Entity, test: &mut impl FnMut(&dyn EntityBase) -> bool
 }
 
 impl World {
+    /// Runs `spawn` with the limit for items off, for drops that must not get lost.
+    pub fn without_item_limit<T>(spawn: impl FnOnce() -> T) -> T {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        spawn()
+    }
+
     /// Whether the limits leave room for `entity`, which then counts as spawned. A player nearby
     /// is told if they don't.
     pub(crate) fn admits_spawn(&self, entity: &dyn EntityBase) -> bool {
@@ -745,6 +751,9 @@ mod tests {
 
         world.drop_stack(&pos, ItemStack::new(1, &Item::DIRT));
         note("a dropped item");
+        World::without_item_limit(|| world.drop_stack(&pos, ItemStack::new(1, &Item::DIRT)));
+        note("an item dropped by a plugin");
+
         set_with_item(&Block::CRAFTER, &Item::OAK_LOG)?;
         run_scheduled_tick();
         note("crafter");
@@ -821,6 +830,7 @@ mod tests {
 
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
+            ("an item dropped by a plugin", vec!["dirt"]),
             ("crafter", vec!["oak_planks"]),
             ("jukebox", vec!["music_disc_cat"]),
             ("campfire", vec!["cooked_beef"]),

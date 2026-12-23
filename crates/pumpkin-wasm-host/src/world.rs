@@ -2245,7 +2245,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             ));
         let spawned = Arc::clone(&item_entity);
         run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned));
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2275,7 +2275,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             Arc::new(pumpkin_core::entity::item::ItemEntity::new(entity, stack));
         let spawned = Arc::clone(&item_entity);
         run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned));
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2291,7 +2291,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         run_blocking(accessor, move || {
-            world.drop_stack(&internal_pos, stack);
+            pumpkin_core::world::World::without_item_limit(|| {
+                world.drop_stack(&internal_pos, stack);
+            });
         })
         .await
     }
