@@ -169,7 +169,9 @@ impl Painter<'_> {
                     component.style.color = Some(Color::Rgb(self.color()));
                 }
                 if let TextContent::Translate { with, .. } = content {
-                    with.iter_mut().for_each(|arg| self.paint(arg, keep));
+                    for arg in with.iter_mut() {
+                        self.paint(arg, keep);
+                    }
                 }
             }
         }
