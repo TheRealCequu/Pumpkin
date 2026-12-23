@@ -3581,7 +3581,8 @@ async fn an_unload_claims_a_mob_before_it_writes_it() -> Result<(), Box<dyn std:
     let data = records
         .data
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let saved: Vec<_> = data.iter().filter_map(|r| r.get_uuid("UUID")).collect();
     assert_eq!(
         saved,
@@ -3594,7 +3595,6 @@ async fn an_unload_claims_a_mob_before_it_writes_it() -> Result<(), Box<dyn std:
         .collect();
     assert_eq!(riders, [rider.get_entity().entity_uuid]);
     assert!(removal.load() == Some(RemovalReason::UnloadedToChunk));
-    drop(data);
     world.level.shutdown().await;
     Ok(())
 }
