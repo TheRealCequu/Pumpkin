@@ -2056,6 +2056,7 @@ impl Server {
         debug!("Awaiting tasks for server");
         self.wait_for_tasks(&self.tasks).await;
         debug!("Done awaiting tasks for server");
+        self.drop_queued_commands();
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {

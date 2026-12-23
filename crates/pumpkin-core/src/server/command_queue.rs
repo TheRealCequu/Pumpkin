@@ -4,6 +4,7 @@ use std::{pin::pin, sync::Arc, time::Duration};
 
 use crossbeam::queue::SegQueue;
 use tokio::{sync::oneshot, time::timeout};
+use tracing::warn;
 
 use super::Server;
 use crate::{
@@ -37,6 +38,14 @@ impl Server {
             _ran: ran,
         });
         wait
+    }
+
+    /// After the last tick nobody runs them any more.
+    pub(super) fn drop_queued_commands(&self) {
+        let left_out = std::iter::from_fn(|| self.command_queue.0.pop()).count();
+        if left_out > 0 {
+            warn!("Commands that did not run, because the server stops: {left_out}");
+        }
     }
 
     pub(super) fn run_queued_commands(self: &Arc<Self>) {
