@@ -65,6 +65,14 @@ impl ChunkListener {
         rx
     }
 
+    /// Removes the listeners that nobody waits for any more.
+    pub(crate) fn forget_dropped(&self) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(_, sender)| !sender.is_closed());
+    }
+
     pub(super) fn has_pending_requests(&self) -> bool {
         !self
             .single

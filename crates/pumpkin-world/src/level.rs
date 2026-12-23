@@ -153,6 +153,7 @@ type RegionClockSource = Box<dyn Fn(Vector2<i32>) -> Option<TickClock> + Send + 
 #[derive(Clone)]
 pub enum UnloadHoldArea {
     Everything,
+    Chunk(Vector2<i32>),
     /// The block ticking range of these entity ticking chunks, which lies in the sections.
     Region {
         sections: Arc<FxHashSet<Section>>,
@@ -164,6 +165,7 @@ impl UnloadHoldArea {
     fn contains(&self, pos: Vector2<i32>) -> bool {
         match self {
             Self::Everything => true,
+            Self::Chunk(chunk) => *chunk == pos,
             Self::Region {
                 sections,
                 active_chunks,
@@ -177,6 +179,7 @@ impl UnloadHoldArea {
     fn is_same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Everything, Self::Everything) => true,
+            (Self::Chunk(chunk), Self::Chunk(other)) => chunk == other,
             (
                 Self::Region { active_chunks, .. },
                 Self::Region {
@@ -313,10 +316,19 @@ pub struct UnloadHold<'a> {
 
 impl Drop for UnloadHold<'_> {
     fn drop(&mut self) {
-        let mut holds = self.level.lock_ticking_areas();
-        if let Some(index) = holds.iter().position(|hold| hold.is_same(&self.area)) {
-            holds.swap_remove(index);
-        }
+        self.level.release_unloads(&self.area);
+    }
+}
+
+/// Keeps one chunk loaded. See [`Level::hold_chunk`].
+pub struct ChunkHold {
+    level: Arc<Level>,
+    pos: Vector2<i32>,
+}
+
+impl Drop for ChunkHold {
+    fn drop(&mut self) {
+        self.level.release_unloads(&UnloadHoldArea::Chunk(self.pos));
     }
 }
 
@@ -1214,8 +1226,9 @@ impl Level {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
             return Some(res);
         }
+        // The scheduler has it in the map already. Added here, it could stay there after its
+        // unload, and nothing would save it again.
         let chunk = self.fetch_chunk(pos).await?;
-        self.insert_loaded_chunk(pos, chunk.clone());
         Some(f(&chunk))
     }
 
@@ -1275,6 +1288,12 @@ impl Level {
         // Checked after adding it: `shutdown` either cancels this one or is seen here.
         if self.shut_down_chunk_system.load(Ordering::Relaxed) {
             return None;
+        }
+        // It may have arrived since the caller looked. Nobody is told about it a second time.
+        if let Some(chunk) = self.read_chunk_sync(&pos, Arc::clone) {
+            drop(recv);
+            self.chunk_listener.forget_dropped();
+            return Some(chunk);
         }
 
         {
@@ -1628,6 +1647,25 @@ impl Level {
         UnloadHold { level: self, area }
     }
 
+    fn release_unloads(&self, area: &UnloadHoldArea) {
+        let mut holds = self.lock_ticking_areas();
+        if let Some(index) = holds.iter().position(|hold| hold.is_same(area)) {
+            holds.swap_remove(index);
+        }
+    }
+
+    /// Loads the chunk and keeps it until the hold drops. Without that it can be unloaded again
+    /// before the caller has used it. `None` if it cannot load.
+    pub async fn hold_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<ChunkHold> {
+        self.lock_ticking_areas().push(UnloadHoldArea::Chunk(pos));
+        let hold = ChunkHold {
+            level: Arc::clone(self),
+            pos,
+        };
+        self.try_get_or_fetch_chunk(pos, |_| ()).await?;
+        Some(hold)
+    }
+
     /// Whether an [`UnloadHold`] is active.
     pub fn unloads_held(&self) -> bool {
         !self.lock_ticking_areas().is_empty()
@@ -1939,6 +1977,25 @@ mod tests {
     use pumpkin_config::world::LevelConfig;
     use pumpkin_nbt::compound::NbtCompound;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn a_chunk_that_arrived_meanwhile_is_not_waited_for() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        let pos = Vector2::new(3, -2);
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        level.insert_loaded_chunk(pos, chunk.clone());
+
+        let fetched = timeout(Duration::from_secs(5), level.fetch_chunk(pos)).await;
+        assert!(fetched.is_ok_and(|fetched| fetched.is_some_and(|it| Arc::ptr_eq(&it, &chunk))));
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn unload_hold_defers_every_unload_until_dropped() {
