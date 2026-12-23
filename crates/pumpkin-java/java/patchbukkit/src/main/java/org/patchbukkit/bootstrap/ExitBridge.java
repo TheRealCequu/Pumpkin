@@ -1,6 +1,12 @@
 package org.patchbukkit.bootstrap;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.Map;
+import net.bytebuddy.agent.ByteBuddyAgent;
 import net.bytebuddy.asm.Advice;
+import net.bytebuddy.dynamic.ClassFileLocator;
+import net.bytebuddy.dynamic.loading.ClassInjector;
 import net.bytebuddy.matcher.ElementMatchers;
 import org.patchbukkit.bridge.NativeLoop;
 import org.slf4j.LoggerFactory;
@@ -12,13 +18,17 @@ import org.spigotmc.RestartCommand;
  */
 public final class ExitBridge {
 
-    /** The hook in {@link Runtime} can't see our classes, so it finds its {@link Runnable} here. */
-    private static final String STOP = "phynix.stop";
-
     private ExitBridge() {}
 
-    public static void patch() {
-        System.getProperties().put(STOP, (Runnable) ExitBridge::stop);
+    /** @param folder for a jar that Java reads until it ends */
+    public static void patch(File folder) throws IOException {
+        // Runtime only sees classes of Java itself. Nothing may touch the hook before.
+        String hook = "org.patchbukkit.bootstrap.ExitHook";
+        byte[] code = ClassFileLocator.ForClassLoader.of(ExitBridge.class.getClassLoader()).locate(hook).resolve();
+        ClassInjector.UsingInstrumentation
+            .of(folder, ClassInjector.UsingInstrumentation.Target.BOOTSTRAP, ByteBuddyAgent.install())
+            .injectRaw(Map.of(hook, code));
+        ExitHook.stop = ExitBridge::stop;
         BridgePatcher.register(Runtime.class, "ExitBridge", builder -> builder
             .visit(Advice.to(ExitAdvice.class).on(
                 ElementMatchers.named("exit").and(ElementMatchers.takesArguments(int.class))
@@ -61,7 +71,7 @@ public final class ExitBridge {
     public static final class ExitAdvice {
         @Advice.OnMethodEnter
         public static void onEnter() {
-            if (System.getProperties().get("phynix.stop") instanceof Runnable stop) stop.run();
+            ExitHook.stop.run();
         }
     }
 
