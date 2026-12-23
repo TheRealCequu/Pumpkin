@@ -1,0 +1,277 @@
+//! What one client sends must neither stop the tick nor panic in it.
+
+use std::{
+    sync::{Arc, atomic::Ordering, mpsc},
+    time::Duration,
+};
+
+use pumpkin_data::{
+    Block, BlockDirection, entity::EntityType, game_rules::GameRuleValue, item::Item,
+    item_stack::ItemStack,
+};
+use pumpkin_inventory::Inventory;
+use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+use uuid::Uuid;
+
+use crate::{
+    entity::{
+        EntityBase,
+        ai::test_support,
+        player::{ClientMove, ClientMoveOutcome, Player},
+        r#type::from_type,
+    },
+    server::Server,
+    world::World,
+};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Runs `work` on its own thread, so that an endless loop fails the test instead of hanging it.
+fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> TestResult<T> {
+    let (sender, receiver) = mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .stack_size(32 << 20)
+        .spawn(move || {
+            let _runtime = runtime.enter();
+            let _ = sender.send(work());
+        })?;
+    receiver
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|error| format!("endless loop or panic: {error}").into())
+}
+
+struct Fixture {
+    _folder: tempfile::TempDir,
+    server: Arc<Server>,
+    world: Arc<World>,
+    player: Arc<Player>,
+    _peer: tokio::io::DuplexStream,
+}
+
+async fn fixture() -> TestResult<Fixture> {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+    }
+    let (player, peer) = test_support::java_sound_recipient(&server, &world, "Client")?;
+    player.set_client_loaded(true);
+    player.get_entity().set_pos(Vector3::new(8.5, 100.0, 8.5));
+    Ok(Fixture {
+        _folder: folder,
+        server,
+        world,
+        player,
+        _peer: peer,
+    })
+}
+
+const fn move_to(position: Vector3<f64>) -> ClientMove {
+    ClientMove {
+        position: Some(position),
+        yaw: None,
+        pitch: None,
+        head_yaw: None,
+        on_ground: false,
+        horizontal_collision: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_faster_than_vanilla_allows_is_sent_back() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let entity = player.get_entity();
+    let start = entity.pos.load();
+    let try_move = |x: f64| {
+        *player.awaiting_teleport.lock().unwrap() = None;
+        entity.set_pos(start);
+        player.apply_client_move(server, move_to(start.add_raw(x, 0.0, 0.0)))
+    };
+
+    assert_eq!(try_move(9.5), ClientMoveOutcome::Applied);
+    assert_eq!(entity.movement.load().x, 9.5);
+    assert_eq!(try_move(1.0e6), ClientMoveOutcome::Rejected);
+    assert_eq!(entity.pos.load(), start);
+    assert_eq!(entity.movement.load().x, 9.5);
+    assert!(player.is_awaiting_teleport());
+
+    // An explosion may have made the player faster than that.
+    entity.velocity.store(Vector3::new(40.0, 0.0, 0.0));
+    assert_eq!(try_move(40.0), ClientMoveOutcome::Applied);
+    entity.velocity.store(Vector3::default());
+
+    assert_eq!(try_move(17.0), ClientMoveOutcome::Rejected);
+    entity.set_fall_flying(true);
+    assert_eq!(try_move(17.0), ClientMoveOutcome::Applied);
+    assert_eq!(try_move(17.5), ClientMoveOutcome::Rejected);
+
+    fixture.world.set_game_rule(
+        &pumpkin_data::game_rules::GameRule::ElytraMovementCheck,
+        GameRuleValue::Bool(false),
+    );
+    assert_eq!(try_move(100.0), ClientMoveOutcome::Applied);
+    Ok(())
+}
+
+/// Explosions add up on an entity that doesn't tick, so its first tick can be this fast.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_fast_entity_still_lands_on_the_floor() -> TestResult {
+    let fixture = fixture().await?;
+    let world = fixture.world.clone();
+    for x in 0..16 {
+        for z in 0..16 {
+            world.set_block_state(
+                &BlockPos::new(x, 64, z),
+                Block::STONE.default_state.id,
+                BlockFlags::NOTIFY_LISTENERS,
+            );
+        }
+    }
+    let cow = from_type(
+        &EntityType::COW,
+        Vector3::new(8.5, 100.0, 8.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.add_entity_silent(cow.clone()));
+    let landed = finishes(move || {
+        let entity = cow.get_entity();
+        entity.move_entity(cow.as_ref(), Vector3::new(1300.0, -1300.0, 1300.0));
+        (
+            entity.pos.load(),
+            entity.on_ground.load(Ordering::Relaxed),
+            entity.supporting_block_pos.load(),
+        )
+    })?;
+    assert_eq!(landed.0, Vector3::new(1308.5, 65.0, 1308.5));
+    assert!(landed.1);
+    assert_eq!(landed.2, Some(BlockPos::new(8, 64, 8)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_ray_ends() -> TestResult {
+    let fixture = fixture().await?;
+    let world = fixture.world.clone();
+    let snowball = from_type(
+        &EntityType::SNOWBALL,
+        Vector3::new(8.5, 100.0, 8.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    snowball
+        .get_entity()
+        .velocity
+        .store(Vector3::new(3.0e7, 1.0, 3.0e7));
+    let server = fixture.server.clone();
+    assert!(world.add_entity_silent(snowball.clone()));
+    finishes(move || snowball.tick(snowball.as_ref(), &server))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_door_at_the_top_of_the_world_is_refused_and_a_lone_half_still_closes() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, world, player) = (&fixture.server, &fixture.world, &fixture.player);
+    let top = world.get_top_y();
+    let door = BlockPos::new(8, top, 8);
+    world.set_block_state(
+        &door.down(),
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_LISTENERS,
+    );
+    player
+        .get_entity()
+        .set_pos(Vector3::new(8.5, f64::from(top), 10.5));
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::OAK_DOOR));
+    let client = player.client.java().ok_or("not a Java client")?;
+    let click = |position: BlockPos| {
+        let _ = client.handle_use_item_on(
+            player,
+            &SUseItemOn {
+                hand: VarInt(0),
+                position,
+                face: VarInt(BlockDirection::Up.to_index().into()),
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: VarInt(1),
+            },
+            server,
+        );
+    };
+    click(door.down());
+    assert_eq!(world.get_block(&door), &Block::AIR);
+
+    // Older worlds can hold such a door.
+    world.set_block_state(
+        &door,
+        Block::OAK_DOOR.default_state.id,
+        BlockFlags::NOTIFY_LISTENERS,
+    );
+    click(door);
+    let opened = world.get_block_state_id(&door);
+    assert_ne!(opened, Block::OAK_DOOR.default_state.id);
+    click(door);
+    assert_eq!(
+        world.get_block_state_id(&door),
+        Block::OAK_DOOR.default_state.id
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_click_outside_of_the_clicked_block_is_refused() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, world, player) = (&fixture.server, &fixture.world, &fixture.player);
+    let floor = BlockPos::new(8, 99, 8);
+    world.set_block_state(
+        &floor,
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_LISTENERS,
+    );
+    let client = player.client.java().ok_or("not a Java client")?;
+    let rockets = || {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_type == &EntityType::FIREWORK_ROCKET)
+            .count()
+    };
+    let click = |cursor_pos| {
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::FIREWORK_ROCKET));
+        let _ = client.handle_use_item_on(
+            player,
+            &SUseItemOn {
+                hand: VarInt(0),
+                position: floor,
+                face: VarInt(BlockDirection::Up.to_index().into()),
+                cursor_pos,
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: VarInt(1),
+            },
+            server,
+        );
+        rockets()
+    };
+    for bad in [f32::NAN, f32::INFINITY, 3.4e38, 1.6, -0.6] {
+        assert_eq!(click(Vector3::new(0.5, bad, 0.5)), 0, "{bad}");
+    }
+    assert_eq!(click(Vector3::new(0.5, 1.5, 0.5)), 1);
+    Ok(())
+}

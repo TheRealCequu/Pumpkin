@@ -1,3 +1,4 @@
+mod client_input_tests;
 mod entity_store_bench;
 mod late_peaceful_tests;
 mod listener_lock_tests;
