@@ -361,7 +361,15 @@ impl Goal for BowAttackGoal {
             }
             mob.get_mob_entity()
                 .look_at(target.get_entity(), 30.0, 30.0);
-        } else {
+        }
+        // Without this the look control levels the head of a strafing mob again.
+        if self.strafing_time == -1
+            || mob
+                .get_entity()
+                .world
+                .load()
+                .has_vanilla_fix(|fixes| fixes.mc121706)
+        {
             mob.get_mob_entity()
                 .look_control
                 .lock()

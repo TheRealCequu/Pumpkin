@@ -73,7 +73,9 @@ impl HoneyBlock {
     /// Vanilla `maybeDoSlideAchievement`.
     fn maybe_do_slide_achievement(entity: &dyn EntityBase) {
         if let Some(player) = entity.get_player()
-            && player.world().get_world_age() % SLIDE_ADVANCEMENT_CHECK_INTERVAL == 0
+            && player
+                .world()
+                .world_age_passed(SLIDE_ADVANCEMENT_CHECK_INTERVAL)
         {
             player.trigger_advancement(AdvancementTrigger::SlideDownBlock {
                 block_id: "minecraft:honey_block".to_string(),

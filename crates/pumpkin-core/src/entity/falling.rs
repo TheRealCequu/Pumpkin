@@ -15,6 +15,7 @@ use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
+use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex, atomic::Ordering};
@@ -37,6 +38,8 @@ const AIR_DRAG: f64 = 0.98;
 const TIME_OUT_OF_WORLD: i32 = 100;
 /// Vanilla `FallingBlockEntity.tick`: drop after this many ticks while still falling.
 const TIME_MAX: i32 = 600;
+/// Ticks until a block tries to fall again when the entity limits left no room.
+const FULL_AREA_RETRY_DELAY: u8 = 20;
 
 fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
     let block = Block::from_state_id(state_id);
@@ -115,9 +118,17 @@ impl FallingEntity {
         let observed = world.get_block_state_id(&position);
         let spawn_pos = position.0.to_f64().add_raw(0.5, 0.0, 0.5);
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::FALLING_BLOCK);
+        entity
+            .data
+            .store(i32::from(falling_state.as_u16()), Ordering::Relaxed);
+        let falling = Arc::new(Self::new(entity, falling_state));
+        if !world.admits_spawn(falling.as_ref()) {
+            world.schedule_block_tick(block, position, FULL_AREA_RETRY_DELAY, TickPriority::Normal);
+            return None;
+        }
         if world.cancelled_by_plugin(|| {
             EntityChangeBlockEvent::new(
-                entity.entity_id,
+                falling.entity.entity_id,
                 position,
                 Block::from_state_id(leftover).to_resource_location(),
             )
@@ -129,10 +140,6 @@ impl FallingEntity {
         world.set_block_state_if(&position, leftover, BlockFlags::NOTIFY_ALL, |current| {
             current == observed
         })?;
-        entity
-            .data
-            .store(i32::from(falling_state.as_u16()), Ordering::Relaxed);
-        let falling = Arc::new(Self::new(entity, falling_state));
         world.spawn_entity_non_save(falling.clone());
         Some(falling)
     }

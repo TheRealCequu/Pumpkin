@@ -146,6 +146,7 @@ impl Ticker {
         }
 
         server.game_test_driver.set_ticker_running(false);
+        server.stop_regions();
         debug!("Ticker stopped");
     }
 }

@@ -17,6 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::region::threads::RegionThreads;
 use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
@@ -75,6 +76,7 @@ pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
 pub mod session_key_exchange;
+pub mod status;
 pub mod structure_editor;
 mod test_environment;
 pub mod tick_rate_manager;
@@ -202,6 +204,9 @@ pub struct Server {
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<rayon::ThreadPool>,
+    /// Set once [`Self::start_regions`] ran.
+    region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
+    pub status_bars: status::StatusBars,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
     pub compute_pool: Arc<rayon::ThreadPool>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
@@ -430,6 +435,8 @@ impl Server {
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
+            region_threads: std::sync::OnceLock::new(),
+            status_bars: status::StatusBars::default(),
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
@@ -880,7 +887,38 @@ impl Server {
             new_worlds.push(world.clone());
             new_worlds
         });
+        if let Some(threads) = self.region_threads.get() {
+            threads.attach(&world);
+        }
         world
+    }
+
+    /// Lets the regions of all worlds tick on their own threads, as configured. Call it before
+    /// the first server tick.
+    pub(crate) fn start_regions(&self) -> std::io::Result<()> {
+        let config = &self.advanced_config.region_threading;
+        if !config.enabled || self.region_threads.get().is_some() {
+            return Ok(());
+        }
+        let threads = Arc::new(RegionThreads::new(config.threads)?);
+        info!("Ticking regions on {} threads", threads.thread_count());
+        for world in self.worlds.load().iter() {
+            threads.attach(world);
+        }
+        threads.watch()?;
+        let _ = self.region_threads.set(threads);
+        Ok(())
+    }
+
+    /// Waits for the running region ticks and starts no new ones.
+    pub(crate) fn stop_regions(&self) {
+        if let Some(threads) = self.region_threads.get() {
+            threads.stop();
+        }
+    }
+
+    pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
+        self.region_threads.get()
     }
 
     fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
@@ -941,6 +979,7 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        world_to_unload.stop_regions().await;
         world_to_unload.close_storage().await;
         world_to_unload.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
@@ -1932,21 +1971,28 @@ impl Server {
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`. Returns the suspended players.
-    fn suspend_player_flushes(&self) -> Vec<Arc<Player>> {
-        let mut suspended = Vec::new();
-        self.for_each_player(|player| {
+    pub(crate) fn suspend_flushes(players: &[Arc<Player>]) {
+        for player in players {
             if let Some(java) = player.client.java() {
                 java.suspend_flushing();
-                suspended.push(player.clone());
             }
-        });
-        suspended
+        }
+    }
+
+    /// The players the server tick handles, the ones no other region owns.
+    fn root_players(&self) -> Vec<Arc<Player>> {
+        let mut players = Vec::new();
+        for world in self.worlds.load().iter() {
+            players.extend_from_slice(&world.players_of(&world.regions.root));
+            players.extend_from_slice(&world.players_in_credits.load());
+        }
+        players
     }
 
     /// Vanilla `resumeFlushing` / `Connection.flushChannel` at tick end (~50ms).
     /// Resumes the suspended set, not a fresh world scan
     /// off-tick respawn or world change can leave a player in no world's list at tick end.
-    fn resume_player_flushes(suspended: &[Arc<Player>]) {
+    pub(crate) fn resume_flushes(suspended: &[Arc<Player>]) {
         for player in suspended {
             if let Some(java) = player.client.java() {
                 java.resume_flushing();
@@ -1959,7 +2005,8 @@ impl Server {
     pub fn tick(self: &Arc<Self>) {
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
-            let suspended = self.suspend_player_flushes();
+            let suspended = self.root_players();
+            Self::suspend_flushes(&suspended);
             if self.tick_rate_manager.runs_game_elements() {
                 self.tick_worlds();
                 // Always run player and network ticking, even when game is frozen
@@ -1968,7 +2015,10 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
-            Self::resume_player_flushes(&suspended);
+            if self.tick_count.load(Ordering::Relaxed) % 20 == 0 {
+                self.status_bars.update(self);
+            }
+            Self::resume_flushes(&suspended);
         });
     }
 
@@ -1984,18 +2034,7 @@ impl Server {
         let worlds = self.worlds.load();
 
         for world in worlds.iter() {
-            world.flush_block_updates();
-
-            let players = world.players.load();
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            for player in world.players_in_credits.load().iter() {
-                player.process_inbound_packets();
-            }
-            players.par_iter().for_each(|player| {
-                player.tick(self);
-            });
+            world.tick_players_only(self, &world.regions.root);
         }
     }
 

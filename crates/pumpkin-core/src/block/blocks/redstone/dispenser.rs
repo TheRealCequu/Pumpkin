@@ -1,10 +1,12 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
 use pumpkin_data::dispense_behavior::{
     DEFAULT_PROJECTILE, DispenseBehaviorKind, ShootProjectile, behavior_kinds, shoot_projectile,
 };
 use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
 use rand::{Rng, RngExt, rng};
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -118,6 +120,16 @@ struct DispenseContext<'a> {
     world: &'a Arc<World>,
     position: &'a BlockPos,
     facing: Facing,
+    spawn_refused: Cell<bool>,
+}
+
+impl DispenseContext<'_> {
+    /// Spawns `entity`. If that fails, the dispenser keeps the item.
+    fn spawn(&self, entity: Arc<dyn EntityBase>) -> bool {
+        let spawned = self.world.spawn_entity(entity);
+        self.spawn_refused.set(!spawned);
+        spawned
+    }
 }
 
 fn triangle<R: Rng>(rng: &mut R, min: f64, max: f64) -> f64 {
@@ -285,6 +297,7 @@ impl BlockBehaviour for DispenserBlock {
                     world: args.world,
                     position: args.position,
                     facing: props.facing,
+                    spawn_refused: Cell::new(false),
                 };
                 Self::dispense(&ctx, dispenser, &mut item);
                 dispenser.set_stack(slot_index, item);
@@ -353,7 +366,12 @@ impl DispenserBlock {
             .unwrap_or(&[]);
         let shoot_config = Self::shoot_config(item);
         for &kind in kinds {
-            let result = Self::execute(kind, ctx, dispenser, item);
+            let offered = item.clone();
+            let mut result = Self::execute(kind, ctx, dispenser, item);
+            if ctx.spawn_refused.take() {
+                *item = offered;
+                result = DispenseResult::StoppingFailure;
+            }
             if result == DispenseResult::Failure {
                 continue;
             }
@@ -607,7 +625,7 @@ impl DispenserBlock {
             f64::from(config.uncertainty),
         );
 
-        ctx.world.spawn_entity(Arc::new(arrow));
+        ctx.spawn(Arc::new(arrow));
     }
 
     fn target_position(ctx: &DispenseContext<'_>) -> BlockPos {
@@ -659,7 +677,7 @@ impl DispenserBlock {
         entity.set_rotation(facing.x.atan2(facing.z) as f32 * 57.295_776, 0.0);
         let boat = Arc::new(BoatEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, boat.as_ref(), None);
-        ctx.world.spawn_entity(boat);
+        ctx.spawn(boat);
         true
     }
 
@@ -682,7 +700,9 @@ impl DispenserBlock {
 
         let armor_stand = Arc::new(ArmorStandEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, armor_stand.as_ref(), None);
-        ctx.world.spawn_entity(armor_stand);
+        if !ctx.spawn(armor_stand) {
+            return;
+        }
         ctx.world.play_sound_fine(
             Sound::EntityArmorStandPlace,
             SoundCategory::Blocks,
@@ -716,7 +736,9 @@ impl DispenserBlock {
 
         let tnt = TNTEntity::primed(ctx.world, &target, TNTEntity::DEFAULT_FUSE, None);
         let spawn_pos = tnt.get_entity().pos.load();
-        ctx.world.spawn_entity(tnt);
+        if !ctx.spawn(tnt) {
+            return false;
+        }
         ctx.world
             .play_sound(Sound::EntityTntPrimed, SoundCategory::Blocks, &spawn_pos);
         ctx.world
@@ -766,7 +788,7 @@ impl DispenserBlock {
         let snowball = SnowballEntity::new(entity);
         snowball.set_item_stack(projectile);
         Self::launch_thrown(ctx, &snowball.thrown, config);
-        ctx.world.spawn_entity(Arc::new(snowball));
+        ctx.spawn(Arc::new(snowball));
     }
 
     fn dispense_ice_ball(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -780,7 +802,7 @@ impl DispenserBlock {
         let ice_ball = IceBallEntity::new(entity);
         ice_ball.set_item_stack(projectile);
         Self::launch_thrown(ctx, &ice_ball.thrown, config);
-        ctx.world.spawn_entity(Arc::new(ice_ball));
+        ctx.spawn(Arc::new(ice_ball));
     }
 
     fn dispense_egg(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -794,7 +816,7 @@ impl DispenserBlock {
         let egg = EggEntity::new(entity);
         egg.set_item_stack(projectile);
         Self::launch_thrown(ctx, &egg.thrown, config);
-        ctx.world.spawn_entity(Arc::new(egg));
+        ctx.spawn(Arc::new(egg));
     }
 
     fn dispense_splash_potion(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -808,7 +830,7 @@ impl DispenserBlock {
         let potion = SplashPotionEntity::new(entity);
         potion.set_item_stack(projectile);
         Self::launch_thrown(ctx, &potion.thrown, config);
-        ctx.world.spawn_entity(Arc::new(potion));
+        ctx.spawn(Arc::new(potion));
     }
 
     fn dispense_lingering_potion(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -822,7 +844,7 @@ impl DispenserBlock {
         let potion = LingeringPotionEntity::new(entity);
         potion.set_item_stack(projectile);
         Self::launch_thrown(ctx, &potion.thrown, config);
-        ctx.world.spawn_entity(Arc::new(potion));
+        ctx.spawn(Arc::new(potion));
     }
 
     fn dispense_fire_charge(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -842,7 +864,7 @@ impl DispenserBlock {
         )
         .normalize();
         fireball.thrown.assign_directional_movement(dir);
-        ctx.world.spawn_entity(Arc::new(fireball));
+        ctx.spawn(Arc::new(fireball));
     }
 
     fn dispense_wind_charge(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -859,8 +881,7 @@ impl DispenserBlock {
             gravity: WIND_CHARGE_GRAVITY,
         };
         Self::launch_thrown(ctx, &thrown, config);
-        ctx.world
-            .spawn_entity(Arc::new(WindChargeEntity::new_normal(thrown)));
+        ctx.spawn(Arc::new(WindChargeEntity::new_normal(thrown)));
     }
 
     fn dispense_firework_rocket(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
@@ -894,7 +915,7 @@ impl DispenserBlock {
             velocity.y.atan2(velocity.horizontal_length()) as f32 * 57.295_776,
         );
 
-        ctx.world.spawn_entity(Arc::new(rocket));
+        ctx.spawn(Arc::new(rocket));
     }
 
     fn dispense_empty_bucket(
@@ -1094,7 +1115,7 @@ impl DispenserBlock {
             &dispensed,
             None,
         ));
-        ctx.world.spawn_entity(minecart);
+        ctx.spawn(minecart);
         true
     }
 
@@ -1323,7 +1344,7 @@ impl DispenserBlock {
         let bottle = ExperienceBottleEntity::new(entity);
         bottle.set_item_stack(projectile);
         Self::launch_thrown(ctx, &bottle.thrown, config);
-        ctx.world.spawn_entity(Arc::new(bottle));
+        ctx.spawn(Arc::new(bottle));
     }
 
     fn dispense_mob_head(
@@ -1487,6 +1508,7 @@ impl DispenserBlock {
     }
 
     fn drop_at(world: &Arc<World>, position: Vector3<f64>, stack: ItemStack) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let entity = Entity::new(world.clone(), position, &EntityType::ITEM);
         world.spawn_entity(Arc::new(ItemEntity::new(entity, stack)));
     }
@@ -1515,6 +1537,7 @@ impl DispenserBlock {
         );
 
         let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         ctx.world.spawn_entity(item_entity);
     }
 }
@@ -1573,6 +1596,7 @@ mod tests {
             world: &world,
             position: &position,
             facing: Facing::East,
+            spawn_refused: Cell::new(false),
         };
         let mut shears = ItemStack::new(1, &Item::SHEARS);
         DispenserBlock::dispense_shears(&ctx, &mut shears);
@@ -1618,6 +1642,7 @@ mod tests {
             world,
             position: &pos,
             facing,
+            spawn_refused: Cell::new(false),
         };
         DispenserBlock::dispense(&ctx, &dispenser, &mut dispensed);
         dispenser.set_stack(0, dispensed);

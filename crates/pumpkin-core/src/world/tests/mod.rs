@@ -1,3 +1,4 @@
+mod entity_store_bench;
 mod late_peaceful_tests;
 mod tnt_bench;
 
@@ -36,7 +37,11 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     };
     let wait_for_exit = async || {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while world.pending_portal_teleports.is_empty() {
+            while !world
+                .regions
+                .root
+                .take(|mail| !mail.portal_teleports.is_empty())
+            {
                 tokio::task::yield_now().await;
             }
         })
@@ -45,7 +50,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(cow.as_ref());
     wait_for_exit().await?;
     entity.base_tick(cow.as_ref());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports(&world.regions.root);
     assert_eq!(entity.pos.load(), exit.to_f64());
 
     cow.teleport(entry.to_f64(), None, None, world.clone());
@@ -53,7 +58,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     wait_for_exit().await?;
     let other = entry.add(0, 0, 5).to_f64();
     cow.teleport(other, None, None, world.clone());
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports(&world.regions.root);
     assert_eq!(entity.pos.load(), other);
 
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gateway")?;
@@ -61,7 +66,7 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     enter(player.as_ref());
     wait_for_exit().await?;
     player.request_teleport(other, 0.0, 0.0);
-    world.drain_pending_portal_teleports();
+    world.drain_pending_portal_teleports(&world.regions.root);
     assert_eq!(player.position(), other);
 
     // An old pearl result must not release a newer use of the same gateway.
@@ -74,18 +79,22 @@ async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn 
     assert!(world.add_entity_silent(pearl.clone()));
     enter(pearl.as_ref());
     wait_for_exit().await?;
-    let stale = world.pending_portal_teleports.pop().ok_or("missing exit")?;
+    let take_exit = || world.regions.root.take(|mail| mail.portal_teleports.pop());
+    let stale = take_exit().ok_or("missing exit")?;
     enter(pearl.as_ref());
     wait_for_exit().await?;
-    let latest = world
-        .pending_portal_teleports
-        .pop()
-        .ok_or("missing second exit")?;
-    world.pending_portal_teleports.push(stale);
-    world.drain_pending_portal_teleports();
+    let latest = take_exit().ok_or("missing second exit")?;
+    world
+        .regions
+        .root
+        .take(|mail| mail.portal_teleports.push(stale));
+    world.drain_pending_portal_teleports(&world.regions.root);
     assert_eq!(pearl.get_entity().pos.load(), entry.to_f64());
-    world.pending_portal_teleports.push(latest);
-    world.drain_pending_portal_teleports();
+    world
+        .regions
+        .root
+        .take(|mail| mail.portal_teleports.push(latest));
+    world.drain_pending_portal_teleports(&world.regions.root);
     assert_eq!(pearl.get_entity().pos.load(), exit.to_f64());
     Ok(())
 }
@@ -130,7 +139,7 @@ use pumpkin_world::chunk::io::Dirtiable;
 use uuid::Uuid;
 
 use super::{
-    NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
+    NaturalSpawnChunkCache, TickArea, bedrock_block_breaking_rate, bedrock_chest_block_actor,
     merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
 };
 
@@ -690,7 +699,14 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
         None,
     );
     let plan = world
-        .plan_entity_islands(&unrelated, &config, &entities, &tickable, &[])
+        .plan_entity_islands(
+            &world.regions.root,
+            &unrelated,
+            &config,
+            &entities,
+            &tickable,
+            &[],
+        )
         .ok_or("separated free Creaking fixture must plan in parallel")?;
     assert!(plan.islands.len() > 1);
     let relevant = PluginManager::new(Vec::new());
@@ -701,7 +717,14 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
     );
     assert!(
         world
-            .plan_entity_islands(&relevant, &config, &entities, &tickable, &[])
+            .plan_entity_islands(
+                &world.regions.root,
+                &relevant,
+                &config,
+                &entities,
+                &tickable,
+                &[]
+            )
             .is_none()
     );
     world.level.shutdown().await;
@@ -746,7 +769,14 @@ async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
     let plugins = PluginManager::new(Vec::new());
     let joined = || -> Result<bool, &'static str> {
         let plan = world
-            .plan_entity_islands(&plugins, &config, &entities, &tickable, &[])
+            .plan_entity_islands(
+                &world.regions.root,
+                &plugins,
+                &config,
+                &entities,
+                &tickable,
+                &[],
+            )
             .ok_or("fixture should have parallel islands")?;
         Ok(plan
             .islands
@@ -1008,13 +1038,13 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
     world.finish_chunk_veins(&owner, |_| {
         // The last neighbor arrives while the first flow has north reserved.
         world.level.loaded_chunks.insert(loaded, outlet.clone());
-        world.finish_sculk_veins(&FxHashSet::from_iter([loaded]));
+        finish_sculk_veins(&world, &FxHashSet::from_iter([loaded]));
         assert_eq!(
             world.get_block_state_id(&second.down()),
             Block::AIR.default_state.id
         );
     });
-    world.finish_sculk_veins(&FxHashSet::default());
+    finish_sculk_veins(&world, &FxHashSet::default());
     let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
     assert_eq!(world.get_block_state_id(&second.down()), falling);
     assert!(
@@ -1025,7 +1055,12 @@ async fn generated_wet_vein_retries_an_owner_reserved_as_a_neighbor()
             .get_long_array(VeinRules::PENDING_VEINS)
             .is_none()
     );
-    assert!(world.wet_vein_retries.is_empty());
+    assert!(
+        world
+            .regions
+            .root
+            .take(|mail| mail.wet_vein_retries.is_empty())
+    );
     world.level.shutdown().await;
     Ok(())
 }
@@ -1089,7 +1124,7 @@ async fn generated_wet_vein_rechecks_discharged_water_after_reload()
     let saved = chunk.internal_to_pump_bytes()?;
     let resumed = Arc::new(ChunkData::internal_from_bytes(&saved, owner)?);
     world.level.loaded_chunks.insert(owner, resumed.clone());
-    world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+    finish_sculk_veins(&world, &FxHashSet::from_iter([owner]));
     for (y, _, _, expected, outlet) in cases {
         let pos = BlockPos::new(8, y, 8);
         assert_eq!(world.get_block_state_id(&pos), expected);
@@ -1230,7 +1265,7 @@ async fn generated_wet_vein_handles_partial_face_removal_and_discharge()
             VeinRules::PENDING_VEINS,
             NbtTag::LongArray(vec![pos.as_long()]),
         );
-        world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+        finish_sculk_veins(&world, &FxHashSet::from_iter([owner]));
         assert_eq!(world.get_block_state_id(&pos.down()), falling);
         assert_eq!(world.get_block_state_id(&pos), expected);
     }
@@ -1411,7 +1446,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                 NbtTag::LongArray(vec![pos.as_long()]),
             );
             world.level.loaded_chunks.insert(owner, chunk.clone());
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            finish_sculk_veins(&world, &FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             assert_eq!(world.get_block_state_id(&pos.east()), air);
 
@@ -1468,7 +1503,7 @@ async fn generated_wet_vein_ticks_before_shape_update_after_neighbor_load()
                     .is_none()
             );
             resumed.set_block_absolute_y(8, 64, 0, initial);
-            world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
+            finish_sculk_veins(&world, &FxHashSet::from_iter([owner]));
             assert_eq!(world.get_block_state_id(&pos), initial);
             world.forced_chunks.lock().unwrap().remove(&neighbor);
             world.update_active_chunks();
@@ -1667,6 +1702,15 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Finishes the veins that waited for `loaded`, and the ones to retry.
+fn finish_sculk_veins(world: &Arc<super::World>, loaded: &rustc_hash::FxHashSet<Vector2<i32>>) {
+    let retries = world
+        .regions
+        .root
+        .take(|mail| std::mem::take(&mut mail.wet_vein_retries));
+    world.finish_sculk_veins(loaded, retries);
+}
+
 async fn wait_for_entities(
     world: &super::World,
     chunk: Vector2<i32>,
@@ -1712,12 +1756,9 @@ async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::e
     }
     world.flush_synced_block_events();
     let waiting: Vec<_> = world
-        .synced_block_event_queue
-        .lock()
-        .map_err(|_| "block events")?
-        .iter()
-        .map(|event| event.pos)
-        .collect();
+        .regions
+        .root
+        .take(|mail| mail.block_events.iter().map(|event| event.pos).collect());
     assert_eq!(waiting, [beyond]);
 
     let head = ring.offset(facing.to_offset());
@@ -1725,12 +1766,16 @@ async fn pistons_finish_in_the_block_ticking_ring() -> Result<(), Box<dyn std::e
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, head.chunk_position()).await?;
     assert!(world.block_entities_to_tick(&active).is_empty());
-    world
-        .level
-        .get_tick_data(&mut pumpkin_world::level::TickData::default(), &active, 0);
+    world.level.get_tick_data(
+        &mut pumpkin_world::level::TickData::default(),
+        &TickArea::level(world.level.advance_tick_clock(), &active),
+        0,
+    );
     for _ in 0..3 {
         let ticking = world.block_entities_to_tick(&active);
-        world.moving_blocks.tick(&world, ticking.iter().collect());
+        world
+            .moving_blocks
+            .tick(&world, ticking.iter().collect(), |_| true);
     }
     assert_eq!(world.get_block(&head), &Block::PISTON_HEAD);
     world.level.shutdown().await;
@@ -1780,15 +1825,19 @@ async fn saved_moving_blocks_resume_in_the_block_ticking_ring()
     assert!(world.block_entities_to_tick(&active).is_empty());
     wait_for_entities(&world, pos.chunk_position()).await?;
     assert!(world.block_entities_to_tick(&active).is_empty());
-    world
-        .level
-        .get_tick_data(&mut pumpkin_world::level::TickData::default(), &active, 0);
+    world.level.get_tick_data(
+        &mut pumpkin_world::level::TickData::default(),
+        &TickArea::level(world.level.advance_tick_clock(), &active),
+        0,
+    );
     let ticking = world.block_entities_to_tick(&active);
     assert_eq!(ticking.len(), 1);
     assert_eq!(ticking[0].get_position(), pos);
     for _ in 0..3 {
         let ticking = world.block_entities_to_tick(&active);
-        world.moving_blocks.tick(&world, ticking.iter().collect());
+        world
+            .moving_blocks
+            .tick(&world, ticking.iter().collect(), |_| true);
     }
     assert_ne!(world.get_block(&pos), &Block::MOVING_PISTON);
     world.level.shutdown().await;
@@ -1837,7 +1886,9 @@ async fn moving_block_keeps_its_entity_when_the_chunk_unloads()
     world.restore_moving_blocks(chunk_pos);
     for _ in 0..3 {
         let live = world.get_live_block_entity(&pos);
-        world.moving_blocks.tick(&world, live.iter().collect());
+        world
+            .moving_blocks
+            .tick(&world, live.iter().collect(), |_| true);
     }
     assert_eq!(world.get_block(&pos), &Block::STONE);
     assert!(!is_saved());
@@ -2062,9 +2113,14 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         assert!(chunk.is_dirty());
         world.tick_chunks();
         let mut due = pumpkin_world::level::TickData::default();
-        world
-            .level
-            .get_tick_data(&mut due, &std::iter::once(chunk_pos).collect(), 0);
+        world.level.get_tick_data(
+            &mut due,
+            &TickArea::level(
+                world.level.advance_tick_clock(),
+                &std::iter::once(chunk_pos).collect(),
+            ),
+            0,
+        );
         let [check] = due.block_ticks.as_slice() else {
             return Err("expected exactly one heart check".into());
         };
@@ -2453,6 +2509,92 @@ async fn listener_collision_changes_in_ticking_chunks_invalidate_nearby_routes()
     world.level.shutdown().await;
     assert_eq!(index, Some(0));
     assert!(cow.mob_entity.is_no_ai());
+    Ok(())
+}
+
+/// Some goals pass the rider to the navigator of the mob it steers.
+#[tokio::test]
+async fn block_changes_reach_a_route_started_with_the_rider()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase,
+        ai::{
+            pathfinder::{Navigator, node::Node, path::Path},
+            test_support::world,
+        },
+        passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    world
+        .level_time
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .world_age = 21;
+    let near = BlockPos::new(4, 64, 0);
+    let chunk = near.chunk_position();
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk);
+    world.update_active_chunks();
+    let [vehicle, rider] = std::array::from_fn(|_| {
+        CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ))
+    });
+    assert!(world.add_entity_silent(vehicle.clone()));
+    assert!(world.add_entity_silent(rider.clone()));
+    assert!(
+        vehicle
+            .get_entity()
+            .add_passenger_forced(vehicle.clone(), rider.clone())
+    );
+    let navigator = || {
+        vehicle
+            .mob_entity
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    *navigator() = Navigator::flying();
+    let place = |block: &Block| {
+        world.set_block_state(
+            &near,
+            block.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS
+                | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+    };
+    place(&Block::STONE);
+    assert!(world.entities.navigating_mobs().is_empty());
+
+    let target = BlockPos::new(8, 64, 0);
+    let mut route = Path::new(
+        [BlockPos::new(0, 64, 0), near, target]
+            .map(Node::new)
+            .to_vec(),
+        target,
+        true,
+    );
+    route.set_next_node_index(1);
+    navigator().move_to_path(Some(route), 1.0, &rider.mob_entity.living_entity);
+    place(&Block::AIR);
+    let index = navigator().get_path().map(Path::get_next_node_index);
+    world.level.shutdown().await;
+    assert_eq!(index, Some(0));
     Ok(())
 }
 

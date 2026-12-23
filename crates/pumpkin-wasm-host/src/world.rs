@@ -2461,10 +2461,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
                     .push(self.add(player.clone() as Arc<dyn pumpkin_core::entity::EntityBase>)?);
             }
         }
-        for entity in world.entities.load().iter() {
-            if entity.get_entity().chunk_pos.load() == chunk_pos {
-                entities.push(self.add(entity.clone())?);
-            }
+        for entity in world.entities.in_chunk(chunk_pos) {
+            entities.push(self.add(entity)?);
         }
         Ok(entities)
     }

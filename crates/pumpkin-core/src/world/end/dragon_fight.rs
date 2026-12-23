@@ -7,6 +7,7 @@ use crate::entity::{
     ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
     player::advancement::trigger::AdvancementTrigger,
 };
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -448,6 +449,7 @@ impl DragonFight {
                             == &Block::BEDROCK
                     }) && Self::spike_crystals(world, spike).is_empty()
                     {
+                        let _exempt = ExemptionScope::enter(Exemption::All);
                         world.spawn_entity(Self::new_spike_crystal(world, spike));
                     }
                 }
@@ -697,6 +699,7 @@ impl DragonFight {
         uuid.or_else(|| {
             let dragon = Self::create_new_dragon(world, origin, None);
             let uuid = dragon.get_entity().entity_uuid;
+            let _exempt = ExemptionScope::enter(Exemption::All);
             world.spawn_entity(dragon).then_some(uuid)
         })
     }
@@ -970,6 +973,7 @@ impl DragonFight {
             fight.respawn_stage == Some(DragonRespawnStage::SummoningDragon)
                 && fight.respawn_crystals == crystals
         };
+        let _exempt = ExemptionScope::enter(Exemption::All);
         // A spawn handler can destroy a crystal before the dragon is registered.
         if !world.spawn_entity_with(dragon, || {
             let mut fight = lock();
@@ -1362,6 +1366,7 @@ impl DragonFight {
         crystal.summoning_crystal.store(crystals.first().copied());
         crystal.get_entity().set_invulnerable(true);
         crystal.set_beam_target(Some(origin_target));
+        let _exempt = ExemptionScope::enter(Exemption::All);
         if world.spawn_entity_with(crystal, || {
             if !current(&lock()) {
                 return false;

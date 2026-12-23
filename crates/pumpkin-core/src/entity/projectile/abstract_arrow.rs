@@ -295,14 +295,22 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
 ) {
     let entity = arrow.get_entity();
     let world = entity.world.load();
+    let sort_by_hit_location = server
+        .advanced_config
+        .vanilla_fixes
+        .use_hit_location_for_piercing_arrows;
     while entity.is_alive() {
         let initial = entity.pos.load();
         let mut hits = arrow.find_hit_entities(initial, block_hit.location);
-        hits.sort_by(|(a, _), (b, _)| {
-            let a = initial.squared_distance_to_vec(&a.get_entity().pos.load());
-            let b = initial.squared_distance_to_vec(&b.get_entity().pos.load());
-            a.total_cmp(&b)
-        });
+        let distance = |(target, location): &(Arc<dyn EntityBase>, Vector3<f64>)| {
+            let position = if sort_by_hit_location {
+                *location
+            } else {
+                target.get_entity().pos.load()
+            };
+            initial.squared_distance_to_vec(&position)
+        };
+        hits.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         let next = hits
             .first()
             .map_or(block_hit.location, |(_, location)| *location);

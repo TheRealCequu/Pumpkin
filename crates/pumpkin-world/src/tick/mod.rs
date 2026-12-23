@@ -1,13 +1,65 @@
 use std::{cmp::Reverse, collections::BinaryHeap, str::FromStr};
 
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_region::Section;
 use pumpkin_util::{
-    math::position::BlockPos,
+    math::{position::BlockPos, vector2::Vector2},
     resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation},
 };
 
+use rustc_hash::FxHashSet;
+
 pub mod order;
 pub mod scheduler;
+
+/// Counts the ticks of one region. Id 0 is the clock of the level itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TickClock {
+    pub id: u64,
+    pub now: i64,
+}
+
+/// The part of a level one tick covers.
+#[derive(Clone, Copy)]
+pub struct TickArea<'a> {
+    /// Already advanced to the running tick.
+    pub clock: TickClock,
+    pub active_chunks: &'a FxHashSet<Vector2<i32>>,
+    /// The region sections to tick, or `None` for all chunks of the level.
+    pub sections: Option<&'a FxHashSet<Section>>,
+    /// Lets the scheduled ticks in the ring around the entity ticking chunks wait.
+    pub only_entity_ticking_chunks: bool,
+    /// Most block ticks to take, `None` for the vanilla limit. The rest stay queued in order.
+    pub block_tick_budget: Option<usize>,
+}
+
+impl<'a> TickArea<'a> {
+    /// All chunks of the level.
+    #[must_use]
+    pub const fn level(clock: TickClock, active_chunks: &'a FxHashSet<Vector2<i32>>) -> Self {
+        Self {
+            clock,
+            active_chunks,
+            sections: None,
+            only_entity_ticking_chunks: false,
+            block_tick_budget: None,
+        }
+    }
+
+    pub(crate) fn ticks_blocks_in(&self, pos: Vector2<i32>) -> bool {
+        if self.only_entity_ticking_chunks {
+            self.active_chunks.contains(&pos)
+        } else {
+            crate::level::Level::in_block_ticking_range(pos, self.active_chunks)
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, pos: Vector2<i32>) -> bool {
+        self.sections
+            .is_none_or(|sections| sections.contains(&pumpkin_region::section_of(pos.x, pos.y)))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 #[repr(i32)]
@@ -170,13 +222,14 @@ impl ChunkTickMerge {
     pub(crate) fn merge<T>(
         &mut self,
         ticks: &mut Vec<OrderedTick<T>>,
+        budget: usize,
         mut drain: impl FnMut(
             usize,
             Option<(TickPriority, i64)>,
             &mut Vec<OrderedTick<T>>,
         ) -> Option<(TickPriority, i64)>,
     ) {
-        while ticks.len() < MAX_SCHEDULED_TICKS_PER_TICK {
+        while ticks.len() < budget {
             let Some(Reverse((_, _, chunk))) = self.heads.pop() else {
                 break;
             };
@@ -193,7 +246,7 @@ impl ChunkTickMerge {
 }
 
 /// Vanilla `ServerLevel` applies this budget separately to blocks and fluids.
-const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
+pub(crate) const MAX_SCHEDULED_TICKS_PER_TICK: usize = 65_536;
 
 #[cfg(test)]
 mod tests {
@@ -209,13 +262,12 @@ mod tests {
         }
     }
 
-    fn merged(chunks: &[&[OrderedTick<i64>]]) -> Vec<i64> {
-        let mut ticks = Vec::new();
+    /// The order of all ticks when at most `budget` run per level tick.
+    fn merged(chunks: &[&[OrderedTick<i64>]], budget: usize) -> Vec<i64> {
         let mut merge = ChunkTickMerge::default();
         let queues: Vec<_> = chunks
             .iter()
-            .enumerate()
-            .map(|(index, chunk)| {
+            .map(|chunk| {
                 let queue = scheduler::ChunkTickScheduler::default();
                 for tick in *chunk {
                     queue.schedule_tick(
@@ -225,20 +277,33 @@ mod tests {
                             delay: 0,
                             priority: tick.priority,
                         },
-                        tick.trigger_tick,
+                        TickClock {
+                            id: 0,
+                            now: tick.trigger_tick,
+                        },
                         tick.sub_tick_order,
                     );
-                }
-                if let Some(key) = queue.due_head(5) {
-                    merge.push(index, key);
                 }
                 queue
             })
             .collect();
-        merge.merge(&mut ticks, |index, next, out| {
-            queues[index].drain_due(5, next, out)
-        });
-        ticks.iter().map(|tick| *tick.value).collect()
+        let mut order = Vec::new();
+        loop {
+            for (index, queue) in queues.iter().enumerate() {
+                if let Some(key) = queue.due_head(TickClock { id: 0, now: 5 }) {
+                    merge.push(index, key);
+                }
+            }
+            let mut ticks = Vec::new();
+            merge.merge(&mut ticks, budget, |index, next, out| {
+                queues[index].drain_due(5, next, budget, out)
+            });
+            assert!(ticks.len() <= budget);
+            if ticks.is_empty() {
+                return order;
+            }
+            order.extend(ticks.iter().map(|tick| *tick.value));
+        }
     }
 
     #[test]
@@ -246,7 +311,15 @@ mod tests {
         use TickPriority::{High, Normal};
         let a = [tick(5, High, 4), tick(5, Normal, 1), tick(5, Normal, 3)];
         let b = [tick(5, High, 2), tick(5, Normal, 0)];
-        assert_eq!(merged(&[&a, &b]), [2, 4, 0, 1, 3]);
+        assert_eq!(merged(&[&a, &b], usize::MAX), [2, 4, 0, 1, 3]);
+    }
+
+    #[test]
+    fn ticks_over_the_budget_run_later_in_the_same_order() {
+        use TickPriority::{High, Normal};
+        let a = [tick(5, High, 4), tick(5, Normal, 1), tick(5, Normal, 3)];
+        let b = [tick(5, High, 2), tick(5, Normal, 0)];
+        assert_eq!(merged(&[&a, &b], 2), [2, 4, 0, 1, 3]);
     }
 
     #[test]
@@ -255,6 +328,6 @@ mod tests {
         // Chunk a paused and has an overdue tick, which a global sort would run first.
         let a = [tick(1, Normal, 7), tick(5, Normal, 2)];
         let b = [tick(5, Normal, 3)];
-        assert_eq!(merged(&[&a, &b]), [3, 7, 2]);
+        assert_eq!(merged(&[&a, &b], usize::MAX), [3, 7, 2]);
     }
 }

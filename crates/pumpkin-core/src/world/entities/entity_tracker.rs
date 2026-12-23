@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::sync::atomic::{
-    AtomicBool, AtomicU32,
+    AtomicBool, AtomicU32, AtomicU64,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -34,12 +34,12 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
+use pumpkin_region::{SECTION_SHIFT, Section};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{pack_degrees, position::chunk_section_from_pos};
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -50,9 +50,12 @@ use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
+use crate::world::region::{ROOT_REGION, RegionJobs, RegionState};
 
 /// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
+/// Ticks until the root region looked at every player.
+const ROOT_VIEWER_TURNS: i32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -272,12 +275,16 @@ pub struct TrackedEntity {
     pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
+    /// Syncs on every tick the entity moves, not only every `update_interval` ticks.
+    sync_while_moving: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
+    /// The region that updated the viewers last.
+    region: AtomicU64,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
@@ -318,11 +325,13 @@ impl TrackedEntity {
             tracking_range: range,
             update_interval,
             track_deltas,
+            sync_while_moving: false,
             seen_by: RwLock::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
+            region: AtomicU64::new(ROOT_REGION),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
@@ -369,6 +378,7 @@ impl TrackedEntity {
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
             || entity.synched_data.is_dirty()
+            || (self.sync_while_moving && entity.velocity.load().length_squared() > 1.0e-4)
         {
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
@@ -2017,12 +2027,15 @@ impl EntityTracker {
         let track_deltas = entity_type.track_deltas;
         let entity_id = entity.get_entity().entity_id;
 
-        let tracked = Arc::new(TrackedEntity::new(
-            entity.clone(),
-            range,
-            update_interval,
-            track_deltas,
-        ));
+        let mut tracked = TrackedEntity::new(entity.clone(), range, update_interval, track_deltas);
+        tracked.sync_while_moving = entity.get_projectile_owner().is_some()
+            && world.server.upgrade().is_some_and(|server| {
+                server
+                    .advanced_config
+                    .pvp
+                    .track_moving_projectiles_every_tick
+            });
+        let tracked = Arc::new(tracked);
         self.entity_map.insert(entity_id, tracked.clone());
 
         let players = world.players.load();
@@ -2105,9 +2118,18 @@ impl EntityTracker {
         }
     }
 
-    pub fn update_all(&self, world: &World) {
-        let players = world.players.load();
-        let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
+    /// Updates who sees the entities of a region and sends what changed. `players` are the ones
+    /// in the region.
+    pub(in crate::world) fn update_region(
+        &self,
+        world: &World,
+        jobs: &RegionJobs<'_>,
+        entities: &[Arc<dyn EntityBase>],
+        players: &[Arc<Player>],
+    ) {
+        let region = jobs.region;
+        let all_players = world.players.load();
+        let all_snapshots: Vec<PlayerViewSnapshot<'_>> = all_players
             .iter()
             .map(|player| {
                 let entity = player.get_entity();
@@ -2120,55 +2142,145 @@ impl EntityTracker {
                 }
             })
             .collect();
+        let visitors = visitors(world, region, &all_snapshots, players);
 
-        let tracked_entities = self.tracking_snapshot(|_| true);
+        let tracked_entities: Vec<_> = entities
+            .iter()
+            .map(|entity| entity.get_entity().entity_id)
+            .chain(players.iter().map(|player| player.get_entity().entity_id))
+            .filter_map(|id| self.get_tracked_entity(id))
+            .collect();
 
-        let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
+        let moved_players = std::sync::Mutex::new(visitors);
+        let unmoved = std::sync::Mutex::new(Vec::new());
+        jobs.batches(&tracked_entities, 64, 256, |batch| {
+            let mut batch_unmoved = Vec::new();
+            for tracked in batch {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
-                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                    if section_changed {
-                        tracked.last_section_pos.store(new_pos);
-                    }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+                let new_here = tracked.region.swap(region.id, Relaxed) != region.id;
+                if !section_changed && !sub_section_moved && !new_here {
+                    batch_unmoved.push(tracked);
+                    continue;
                 }
-            })
-            .collect();
+                let chunk_changed = new_here || old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                if section_changed {
+                    tracked.last_section_pos.store(new_pos);
+                }
+                if tracked.entity.get_player().is_some() {
+                    moved_players
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(tracked.entity_id);
+                }
+            }
+            unmoved
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .append(&mut batch_unmoved);
+        });
 
-        if !moved_player_ids.is_empty() {
+        let moved_players = moved_players
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !moved_players.is_empty() {
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
                 .iter()
                 .copied()
-                .filter(|snap| moved_player_ids.contains(&snap.entity_id))
+                .filter(|snap| moved_players.contains(&snap.entity_id))
                 .collect();
-            tracked_entities
-                .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+            let unmoved = unmoved.into_inner().unwrap_or_else(PoisonError::into_inner);
+            jobs.batches(&unmoved, 64, 256, |batch| {
+                for tracked in batch {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                }
+            });
         }
 
-        tracked_entities.par_iter().for_each(|tracked| {
-            if tracked.entity.get_player().is_none() {
-                tracked.send_changes(world);
-            } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                tracked.entity.get_entity().send_dirty_entity_data();
+        jobs.batches(&tracked_entities, 64, 256, |batch| {
+            for tracked in batch {
+                if tracked.entity.get_player().is_none() {
+                    tracked.send_changes(world);
+                } else if tracked.entity.get_entity().synched_data.is_dirty() {
+                    tracked.entity.get_entity().send_dirty_entity_data();
+                }
             }
         });
+    }
+}
+
+/// The players of other regions who may see into this one. They move without this region
+/// noticing, so they always count as moved, one last time after they left.
+fn visitors(
+    world: &World,
+    region: &RegionState,
+    snapshots: &[PlayerViewSnapshot<'_>],
+    players: &[Arc<Player>],
+) -> FxHashSet<i32> {
+    if world.regions.regionizer().is_none() {
+        return FxHashSet::default();
+    }
+    let view = region.view();
+    let Some(sections) = &view.sections else {
+        // The root region has the entities that don't tick, all over the world. They stand
+        // still, so it is enough to look at a part of the players every tick.
+        let turn = world
+            .get_world_age()
+            .rem_euclid(i64::from(ROOT_VIEWER_TURNS)) as i32;
+        return snapshots
+            .iter()
+            .map(|snap| snap.entity_id)
+            .filter(|id| id.rem_euclid(ROOT_VIEWER_TURNS) == turn)
+            .collect();
+    };
+    let own: FxHashSet<i32> = players
+        .iter()
+        .map(|player| player.get_entity().entity_id)
+        .collect();
+    let bounds = SectionBounds::of(sections);
+    let mut visitors: FxHashSet<i32> = snapshots
+        .iter()
+        .filter(|snap| !own.contains(&snap.entity_id) && bounds.can_be_seen_by(snap))
+        .map(|snap| snap.entity_id)
+        .collect();
+    let viewers = own.union(&visitors).copied().collect();
+    let mut tick = region.take_tick_state();
+    let previous = std::mem::replace(&mut tick.viewers, viewers);
+    region.put_tick_state(tick);
+    visitors.extend(previous.difference(&own));
+    visitors
+}
+
+/// The chunks around a region's sections.
+struct SectionBounds {
+    min: Vector2<i32>,
+    max: Vector2<i32>,
+}
+
+impl SectionBounds {
+    fn of(sections: &FxHashSet<Section>) -> Self {
+        let mut bounds = Self {
+            min: Vector2::new(i32::MAX, i32::MAX),
+            max: Vector2::new(i32::MIN, i32::MIN),
+        };
+        for &(x, z) in sections {
+            let (x, z) = (x << SECTION_SHIFT, z << SECTION_SHIFT);
+            let last = (1 << SECTION_SHIFT) - 1;
+            bounds.min = Vector2::new(bounds.min.x.min(x), bounds.min.y.min(z));
+            bounds.max = Vector2::new(bounds.max.x.max(x + last), bounds.max.y.max(z + last));
+        }
+        bounds
+    }
+
+    fn can_be_seen_by(&self, snap: &PlayerViewSnapshot<'_>) -> bool {
+        let nearest = Vector2::new(
+            snap.watched.center.x.max(self.min.x).min(self.max.x),
+            snap.watched.center.y.max(self.min.y).min(self.max.y),
+        );
+        self.min.x <= self.max.x && snap.watched.is_within_distance(nearest.x, nearest.y)
     }
 }
 

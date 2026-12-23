@@ -236,7 +236,7 @@ impl BlockEntity for ConduitBlockEntity {
     fn tick(&self, world: &Arc<World>) {
         let game_time = world.get_world_age();
         // Resume a deferred scan on the tick thread without shifting the 40-tick cadence.
-        let scheduled = game_time % (Self::BLOCK_REFRESH_RATE * 20) == 0;
+        let scheduled = world.world_age_passed(Self::BLOCK_REFRESH_RATE * 20);
         let retry = self
             .pending_chunk
             .load()
@@ -264,7 +264,7 @@ impl BlockEntity for ConduitBlockEntity {
             }
         }
         if self.active.load(Ordering::Relaxed) {
-            if game_time % 80 == 0 {
+            if world.world_age_passed(80) {
                 world.play_sound(
                     Sound::BlockConduitAmbient,
                     SoundCategory::Blocks,

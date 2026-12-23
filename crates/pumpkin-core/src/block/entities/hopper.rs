@@ -40,6 +40,8 @@ pub struct HopperBlockEntity {
     pub comparator_dirty: AtomicBool,
     pub cooldown_time: AtomicI32,
     pub ticked_game_time: AtomicI64,
+    /// Failed moves in a row, or minus the ticks left to sleep.
+    idle: AtomicI32,
     pub metadata: super::ContainerMetadata,
 }
 
@@ -89,6 +91,7 @@ impl BlockEntity for HopperBlockEntity {
                     .unwrap_or(Self::NO_COOLDOWN_TIME),
             ),
             ticked_game_time: AtomicI64::new(0),
+            idle: AtomicI32::new(0),
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
@@ -126,10 +129,21 @@ impl BlockEntity for HopperBlockEntity {
             .unwrap_or_else(|current| current);
         if previous.wrapping_sub(1) <= 0
             && properties.enabled
+            && !self.is_asleep()
             && let Some(entity) = world.get_block_entity(&self.position)
             && let Some(hopper) = entity.as_any().downcast_ref::<Self>()
         {
-            hopper.try_move_items(properties, world);
+            let moved = hopper.try_move_items(properties, world);
+            let lazy = world.server.upgrade().is_some_and(|server| {
+                server
+                    .advanced_config
+                    .performance
+                    .block_entities
+                    .lazy_hoppers
+            });
+            if lazy {
+                hopper.count_attempt(moved);
+            }
         }
     }
 
@@ -218,6 +232,9 @@ impl HopperBlockEntity {
     pub const MOVE_ITEM_SPEED: i32 = 8;
     /// Vanilla `HopperBlockEntity.NO_COOLDOWN_TIME`.
     const NO_COOLDOWN_TIME: i32 = -1;
+    /// Failed moves in a row after which a lazy hopper falls asleep.
+    const IDLE_ATTEMPTS: i32 = 5;
+    const SLEEP_TICKS: i32 = 20;
 
     pub(crate) fn cooldown_changed(&self, saved: &NbtCompound) -> bool {
         self.cooldown_time.load(Ordering::Relaxed)
@@ -235,6 +252,7 @@ impl HopperBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             cooldown_time: AtomicI32::new(Self::NO_COOLDOWN_TIME),
             ticked_game_time: AtomicI64::new(0),
+            idle: AtomicI32::new(0),
             metadata: super::ContainerMetadata::default(),
         }
     }
@@ -410,7 +428,28 @@ impl HopperBlockEntity {
         Self::put_back(source, slot, one_item).map_or(Ok(false), Err)
     }
 
-    fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) {
+    fn is_asleep(&self) -> bool {
+        self.idle
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |idle| {
+                (idle < 0).then_some(idle + 1)
+            })
+            .is_ok()
+    }
+
+    fn count_attempt(&self, moved: bool) {
+        if moved {
+            self.wake_up();
+        } else if self.idle.fetch_add(1, Ordering::Relaxed) + 1 >= Self::IDLE_ATTEMPTS {
+            self.idle.store(-Self::SLEEP_TICKS, Ordering::Relaxed);
+        }
+    }
+
+    /// Ends the sleep of a lazy hopper that has something to do again.
+    pub(crate) fn wake_up(&self) {
+        self.idle.store(0, Ordering::Relaxed);
+    }
+
+    fn try_move_items(&self, state: HopperLikeProperties, world: &Arc<World>) -> bool {
         // Emptiness before the cooldown check, so a just inserted item isn't ejected this tick.
         let has_items = !self.is_empty();
         if self.cooldown_time.load(Ordering::Relaxed) <= 0 && state.enabled {
@@ -423,8 +462,10 @@ impl HopperBlockEntity {
                 self.cooldown_time
                     .store(Self::MOVE_ITEM_SPEED, Ordering::Relaxed);
                 self.mark_dirty();
+                return true;
             }
         }
+        false
     }
 
     fn inventory_full(&self) -> bool {
@@ -793,6 +834,7 @@ impl Inventory for HopperBlockEntity {
     fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
         self.comparator_dirty.store(true, Ordering::Relaxed);
+        self.wake_up();
     }
 
     fn as_any(&self) -> &dyn Any {

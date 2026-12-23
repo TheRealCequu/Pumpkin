@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{EntityBase, player::Player, r#type::from_type},
     item::{ItemBehaviour, ItemMetadata},
@@ -658,6 +659,7 @@ fn finish_empty_filled_bucket(
     }
 
     if let Some((entity_type, _)) = get_mob_for_bucket(item) {
+        let _exempt = ExemptionScope::enter(Exemption::All);
         let spawn_coord = Vector3::new(
             f64::from(place_pos.0.x) + 0.5,
             f64::from(place_pos.0.y),

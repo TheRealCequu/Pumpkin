@@ -198,7 +198,10 @@ impl Mob for PufferfishEntity {
             return;
         }
         let state = self.get_puff_state();
+        let may_sting = self.mob_entity.living_entity.is_alive()
+            || !player.world().has_vanilla_fix(|fixes| fixes.mc155509);
         if state > STATE_SMALL
+            && may_sting
             && player.damage_with_context(
                 player.as_ref(),
                 (1 + state) as f32,

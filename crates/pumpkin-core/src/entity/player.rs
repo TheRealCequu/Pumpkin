@@ -1,3 +1,4 @@
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -2185,6 +2186,15 @@ impl Player {
         self.add_exhaustion(0.1);
 
         crate::enchantment::EnchantmentHelper::on_post_piercing_attack(self, &self.living_entity);
+        if config.flush_location_while_knockback
+            && let Some(hit_player) = victim.get_player()
+        {
+            for player in [self, hit_player] {
+                if let Some(client) = player.client.java() {
+                    client.flush_channel();
+                }
+            }
+        }
         if config.swing {}
     }
 
@@ -3472,7 +3482,9 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
+    /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
+    /// caller. The rest waits for the player's new region.
+    pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
         const MAX_PACKETS_PER_TICK: usize = 64;
 
         // Both callers run this after the world's block-update flush. Acknowledge the previous
@@ -3500,7 +3512,10 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        while owned(self.get_entity().chunk_pos.load())
+            && let Some(mut packet) = self.inbound_packets.pop()
+        {
             if self.client.closed() {
                 break;
             }
@@ -3813,16 +3828,31 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
-                        &batch,
-                        &world.encoded_chunk_cache,
-                    );
+                    let region = world.current_region();
+                    let foreign = world.foreign_flushes(&region, &batch.chunks);
+                    // Another region can change its chunks between two uses of the cache.
+                    let encoded = server.simulation_pool.install(|| {
+                        crate::net::ChunkSender::encode_batch_shared(
+                            &batch,
+                            &region.encoded_chunks,
+                            |pos| foreign.iter().all(|chunk| chunk.pos != pos),
+                        )
+                    });
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
+                            let commit =
+                                sender.commit_batch(&batch, &encoded, &self.client, current_epoch);
+                            for chunk in foreign {
+                                // Its region sent block changes while the chunk was on its way,
+                                // and the client may have dropped them.
+                                if chunk.flushed() {
+                                    sender.enqueue_chunk(chunk.pos);
+                                }
+                            }
+                            commit
                         },
                     );
                     self.pair_entities_in_chunks(&world, &commit.sent);
@@ -4420,7 +4450,7 @@ impl Player {
 
     /// Vanilla `playMuffledStepSound`: the block under a carpet or under water, quieter and lower.
     fn play_muffled_step_sound(&self, state: &BlockState) {
-        let sound_type = state.get_sound_type();
+        let sound_type = self.world().sound_type(state);
         if let Some(step_sound) = sound_type.step_sound {
             self.play_entity_sound(step_sound, sound_type.volume * 0.05, sound_type.pitch * 0.8);
         }
@@ -6223,7 +6253,11 @@ impl Player {
                 client.reset_flying_ticks();
                 let keep_delta = cause == TeleportCause::EndGateway
                     || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                        && self.world().dimension == Dimension::THE_END)
+                    || (cause == TeleportCause::EnderPearl
+                        && self.world().server.upgrade().is_some_and(|server| {
+                            server.advanced_config.pvp.keep_ender_pearl_momentum
+                        }));
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
@@ -7145,6 +7179,7 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             let (main_inv, equipment) = {
                 let inventory = self.inventory();
                 let mut main_inv = inventory
@@ -7441,6 +7476,7 @@ impl Player {
             item_stack.item_count as i32,
         );
         let item = self.create_dropped_item(item_stack);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         self.world().spawn_entity(Arc::new(item));
     }
 
@@ -7470,6 +7506,7 @@ impl Player {
     }
 
     fn refund_beacon_payment(&self, mut payment: ItemStack) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let item = self.create_dropped_item(payment.clone());
         let world = self.world();
         if world.fire_item_spawn_event(item.get_entity(), &payment)

@@ -260,6 +260,7 @@ pumpkin-native-wit-macro = { path = "crates/pumpkin-native-wit-macro", default-f
 pumpkin-plugin-api = { path = "crates/pumpkin-plugin-api", default-features = false }
 pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-features = false }
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }
+pumpkin-region = { path = "crates/pumpkin-region" }
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
 pumpkin-wasm-host = { path = "crates/pumpkin-wasm-host", default-features = false }
 pumpkin-world = { path = "crates/pumpkin-world", default-features = false }

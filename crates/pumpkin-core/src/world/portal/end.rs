@@ -168,7 +168,7 @@ impl EndPortal {
         None
     }
 
-    pub(super) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
+    pub(crate) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
 
     pub(crate) fn create_platform(world: &Arc<World>) -> bool {
         let mut complete = true;

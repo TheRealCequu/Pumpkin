@@ -10,6 +10,7 @@ use crate::block::{
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 use crate::block::entities::dropper::DropperBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
@@ -225,6 +226,7 @@ impl BlockBehaviour for DropperBlock {
                 let item_entity = Arc::new(ItemEntity::new_with_velocity(
                     entity, drop_item, velocity, 40,
                 ));
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 args.world.spawn_entity(item_entity);
 
                 args.world

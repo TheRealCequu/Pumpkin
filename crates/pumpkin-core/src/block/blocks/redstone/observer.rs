@@ -35,6 +35,9 @@ impl BlockBehaviour for ObserverBlock {
                 BlockFlags::NOTIFY_LISTENERS,
             );
         } else {
+            if !args.world.admits_activation(args.block, args.position) {
+                return;
+            }
             props.powered = true;
             args.world.set_block_state(
                 args.position,

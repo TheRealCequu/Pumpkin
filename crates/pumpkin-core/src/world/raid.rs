@@ -7,7 +7,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::sound::Sound;
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -583,7 +583,11 @@ impl Raid {
         let sound_pos = pos.to_centered_f64();
         world.play_sound_fine(
             Sound::EventRaidHorn,
-            pumpkin_data::sound::SoundCategory::Neutral,
+            if world.has_vanilla_fix(|fixes| fixes.mc245394) {
+                SoundCategory::Hostile
+            } else {
+                SoundCategory::Neutral
+            },
             &sound_pos,
             64.0,
             1.0,
@@ -619,16 +623,11 @@ impl Raid {
 
     pub fn update_living_raiders(&mut self, world: &World) {
         let center_f64 = self.center.to_f64();
-        let entities = world.entities.load();
 
         for (&wave, raiders) in &mut self.group_raider_map {
             let mut wave_dead = Vec::new();
             for &raider_uuid in raiders.iter() {
-                let entity = entities
-                    .iter()
-                    .find(|e| e.get_entity().entity_uuid == raider_uuid);
-
-                match entity {
+                match world.entities.by_uuid(raider_uuid) {
                     Some(e) => {
                         let health = e
                             .get_living_entity()
@@ -995,9 +994,15 @@ impl Raids {
         Some((id, triggered))
     }
 
-    pub fn tick(&mut self, world: &Arc<World>) {
-        self.tick_counter += 1;
+    /// Moves the raids `which` picks out, to tick them without holding the lock.
+    pub(crate) fn take(&mut self, which: impl Fn(&Raid) -> bool) -> Self {
+        Self {
+            raid_map: self.raid_map.extract_if(|_, raid| which(raid)).collect(),
+            ..Self::default()
+        }
+    }
 
+    pub fn tick(&mut self, world: &Arc<World>) {
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {

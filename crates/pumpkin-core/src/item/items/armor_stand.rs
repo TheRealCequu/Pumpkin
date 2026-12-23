@@ -81,14 +81,6 @@ impl ItemBehaviour for ArmorStandItem {
             entity.set_rotation(rotation, 0.0);
 
             let pos = entity.pos.load();
-            world.play_sound_fine(
-                Sound::EntityArmorStandPlace,
-                SoundCategory::Blocks,
-                &pos,
-                0.75,
-                0.8,
-            );
-
             let armor_stand = Arc::new(ArmorStandEntity::new(entity));
             crate::item::items::spawn_egg::apply_entity_variant(
                 item,
@@ -96,7 +88,16 @@ impl ItemBehaviour for ArmorStandItem {
                 Some(player),
             );
 
-            world.spawn_entity(armor_stand);
+            if !world.spawn_entity(armor_stand) {
+                return BlockActionResult::Fail;
+            }
+            world.play_sound_fine(
+                Sound::EntityArmorStandPlace,
+                SoundCategory::Blocks,
+                &pos,
+                0.75,
+                0.8,
+            );
             world.emit_game_event(GameEvent::EntityPlace.name(), pos);
             item.decrement_unless_creative(player.gamemode.load(), 1);
             BlockActionResult::Success

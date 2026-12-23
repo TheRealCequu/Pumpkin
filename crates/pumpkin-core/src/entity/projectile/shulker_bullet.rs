@@ -236,6 +236,17 @@ fn is_empty_block(world: &crate::world::World, from: &BlockPos, dir: u8) -> bool
 }
 
 impl ShulkerBulletEntity {
+    fn show_impact(&self, world: &crate::world::World) {
+        world.spawn_particle(
+            self.entity.pos.load(),
+            Vector3::new(0.2, 0.2, 0.2),
+            0.0,
+            2,
+            Particle::Explosion,
+        );
+        self.play_entity_sound(Sound::EntityShulkerBulletHit, 1.0, 1.0);
+    }
+
     /// Removes the bullet and lets vibration listeners know.
     fn destroy(&self) {
         let entity = &self.entity;
@@ -395,18 +406,11 @@ impl EntityBase for ShulkerBulletEntity {
                         Some(source),
                     );
                 }
+                if hurt && world.has_vanilla_fix(|fixes| fixes.mc227337) {
+                    self.show_impact(&world);
+                }
             }
-            ProjectileHit::Block { .. } => {
-                let pos = entity.pos.load();
-                world.spawn_particle(
-                    pos,
-                    Vector3::new(0.2, 0.2, 0.2),
-                    0.0,
-                    2,
-                    Particle::Explosion,
-                );
-                self.play_entity_sound(Sound::EntityShulkerBulletHit, 1.0, 1.0);
-            }
+            ProjectileHit::Block { .. } => self.show_impact(&world),
         }
         self.destroy();
     }
@@ -462,6 +466,17 @@ impl EntityBase for ShulkerBulletEntity {
             ClipBlock::Collider,
         );
         entity.set_pos(entity.pos.load() + vel);
+        if entity.touching_water.load(Ordering::Relaxed)
+            && server.advanced_config.vanilla_fixes.mc221257
+        {
+            world.spawn_particle(
+                entity.pos.load() - vel * 0.25,
+                Vector3::new(0.1, 0.1, 0.1),
+                0.0,
+                4,
+                Particle::Bubble,
+            );
+        }
         entity.apply_effects_from_blocks(caller);
         let entered_portal = entity
             .portal_manager

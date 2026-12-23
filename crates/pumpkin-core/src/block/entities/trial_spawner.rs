@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::BlockEntity;
 use crate::entity::EntityBase;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::{World, game_event::GameEventContext};
 
 /// Flame particle type used by trial spawners for world events.
@@ -97,20 +98,19 @@ impl PlayerDetector {
                     })
                     .collect()
             }
-            Self::Sheep => {
-                let entities = world.entities.load();
-                entities
-                    .iter()
-                    .filter_map(|e| {
-                        let ent = e.get_entity();
-                        (ent.entity_type.id == EntityType::SHEEP.id
-                            && ent.is_alive()
-                            && ent.pos.load().squared_distance_to_vec(&center) <= max_dist_sq
-                            && can_see_spawner(e.get_eye_pos()))
-                        .then_some(ent.entity_uuid)
-                    })
-                    .collect()
-            }
+            Self::Sheep => world
+                .entities
+                .near(&center, f64::from(range))
+                .iter()
+                .filter_map(|e| {
+                    let ent = e.get_entity();
+                    (ent.entity_type.id == EntityType::SHEEP.id
+                        && ent.is_alive()
+                        && ent.pos.load().squared_distance_to_vec(&center) <= max_dist_sq
+                        && can_see_spawner(e.get_eye_pos()))
+                    .then_some(ent.entity_uuid)
+                })
+                .collect(),
         }
     }
 }
@@ -936,9 +936,8 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         state: TrialSpawnerState,
-        game_time: i64,
     ) {
-        if spawner_pos.as_long().wrapping_add(game_time) % 20 != 0
+        if !world.world_age_passed_with(spawner_pos.as_long(), 20)
             || (state == TrialSpawnerState::Cooldown && self.is_ominous)
         {
             return;
@@ -1009,7 +1008,7 @@ impl TrialSpawner {
             self.data.next_mob_spawns_at = self
                 .data
                 .next_mob_spawns_at
-                .max(game_time + Self::DETECT_PLAYER_SPAWN_BUFFER);
+                .max(world.get_world_age() + Self::DETECT_PLAYER_SPAWN_BUFFER);
             if !became_ominous {
                 let event = if self.is_ominous {
                     WorldEvent::ParticlesTrialSpawnerDetectPlayerOminous
@@ -1212,8 +1211,11 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        if !super::mob_spawner::spawn_with_passengers(world, &entities) {
-            return None;
+        {
+            let _exempt = ExemptionScope::enter(Exemption::All);
+            if !super::mob_spawner::spawn_with_passengers(world, &entities) {
+                return None;
+            }
         }
 
         let flame_data = i32::from(self.is_ominous);
@@ -1385,6 +1387,7 @@ impl TrialSpawner {
         spawner_pos: BlockPos,
         ejecting_loot_table: Option<&str>,
     ) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let mut dropped_any = false;
         if let Some(key) = ejecting_loot_table
             && let Some(loot_table) = world.get_loot_table(key)
@@ -1486,7 +1489,7 @@ impl TrialSpawner {
                     return TrialSpawnerState::Inactive;
                 }
 
-                self.try_detect_players(world, spawner_pos, current_state, game_time);
+                self.try_detect_players(world, spawner_pos, current_state);
 
                 if self.data.registered_players.is_empty() {
                     TrialSpawnerState::WaitingForPlayers
@@ -1499,7 +1502,7 @@ impl TrialSpawner {
                     return TrialSpawnerState::Inactive;
                 }
 
-                self.try_detect_players(world, spawner_pos, current_state, game_time);
+                self.try_detect_players(world, spawner_pos, current_state);
                 if self.is_ominous {
                     self.spawn_ominous_item_spawner(world, spawner_pos, game_time);
                 }
@@ -1580,7 +1583,7 @@ impl TrialSpawner {
             }
             TrialSpawnerState::Cooldown => {
                 if !self.is_ominous {
-                    self.try_detect_players(world, spawner_pos, current_state, game_time);
+                    self.try_detect_players(world, spawner_pos, current_state);
                     if self.is_ominous {
                         self.data.total_mobs_spawned = 0;
                         self.data.next_mob_spawns_at = 0;

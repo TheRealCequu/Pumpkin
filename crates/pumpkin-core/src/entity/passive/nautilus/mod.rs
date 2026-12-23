@@ -133,7 +133,7 @@ pub(super) fn tick_abstract_nautilus(
         let has_effect = player
             .living_entity
             .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
-        if !has_effect || world.get_world_age() % EFFECT_REFRESH_RATE == 0 {
+        if !has_effect || world.world_age_passed(EFFECT_REFRESH_RATE) {
             player.add_effect(Effect {
                 effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
                 duration: EFFECT_DURATION,

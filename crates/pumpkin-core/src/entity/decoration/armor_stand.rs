@@ -2,6 +2,7 @@ use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
@@ -212,6 +213,7 @@ impl ArmorStandEntity {
 
         //TODO: i am stupid! let armor_stand_item = ItemStack::new_with_component(1, &Item::ARMOR_STAND, vec![(DataComponent::CustomName, self.get_custom_name())]);
         let armor_stand_item = ItemStack::new(1, &Item::ARMOR_STAND);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         entity
             .world
             .load()
@@ -398,6 +400,9 @@ impl EntityBase for ArmorStandEntity {
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             Self::on_break(entity);
+            if world.has_vanilla_fix(|fixes| fixes.mc132878) {
+                Self::spawn_break_particles(entity);
+            }
             super::kill_with_damage(self, &self.last_damage, cause);
             return false;
         }

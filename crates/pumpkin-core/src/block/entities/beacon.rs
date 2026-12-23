@@ -390,7 +390,7 @@ impl BlockEntity for BeaconBlockEntity {
         let previous = self.levels.load(Ordering::Relaxed);
         let mut levels = previous;
         // The 80-tick update sees the previous scan, even on a completion tick.
-        if world.get_world_age() % 80 == 0 && !self.beam().completed.is_empty() {
+        if world.world_age_passed(80) && !self.beam().completed.is_empty() {
             levels = self.update_base(world).unwrap_or(previous);
             if previous != levels {
                 self.levels.store(levels, Ordering::Relaxed);

@@ -922,9 +922,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
 
+    /// The flight of a fireball, wither skull or wind charge.
+    fn hurting_projectile(&self) -> Option<&projectile::HurtingProjectile> {
+        None
+    }
+
     /// Returns the acceleration sent with Java motion updates for hurting projectiles.
     fn projectile_acceleration_power(&self) -> Option<f64> {
-        None
+        self.hurting_projectile()
+            .map(projectile::HurtingProjectile::acceleration_power)
     }
 
     /// The horizontal direction a living entity hit by this projectile is pushed away from.
@@ -1032,7 +1038,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// The base `Entity.playStepSound`: the step sound of the block walked on.
     fn play_block_step_sound(&self, state: &BlockState) {
-        let sound_type = state.get_sound_type();
+        let sound_type = self.get_entity().world.load().sound_type(state);
         if let Some(step_sound) = sound_type.step_sound {
             self.play_entity_sound(step_sound, sound_type.volume * 0.15, sound_type.pitch);
         }
@@ -1638,6 +1644,15 @@ impl RemovalReason {
 // IMPORTANT: have that 1 and not 0 because fetch_add returns previous value and 0 would be invalid
 static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
 
+/// Ends when it is dropped, see [`Entity::claim_tick`].
+pub(crate) struct TickClaim<'a>(&'a AtomicBool);
+
+impl Drop for TickClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Position, motion and packed rotation for spawn packets.
 struct SpawnState {
     pos: Vector3<f64>,
@@ -1880,7 +1895,7 @@ pub struct Entity {
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
-    pub chunk_pos: AtomicCell<Vector2<i32>>,
+    pub chunk_pos: EntityChunkPos,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -1972,6 +1987,8 @@ pub struct Entity {
     pub age: AtomicI32,
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
+    /// Held by the thread that ticks the entity right now. See [`Self::claim_tick`].
+    ticking: AtomicBool,
 
     pub current_biome: ArcSwap<&'static Biome>,
     pub last_biome_update_pos: AtomicCell<BlockPos>,
@@ -2093,11 +2110,26 @@ impl EntityVelocity {
     }
 }
 
+/// Where a world looks up an entity by its position.
+enum SpatialIndex {
+    Entities(Arc<crate::world::EntityStore>),
+    Players(Arc<crate::world::PlayerIndex>),
+}
+
+impl SpatialIndex {
+    fn of(world: &World, entity_type: &EntityType) -> Self {
+        if entity_type == &EntityType::PLAYER {
+            Self::Players(world.player_index.clone())
+        } else {
+            Self::Entities(world.entities.clone())
+        }
+    }
+}
+
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
     value: AtomicCell<BoundingBox>,
-    index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
-    is_player: bool,
+    index: std::sync::RwLock<SpatialIndex>,
     entity_id: i32,
 }
 
@@ -2105,8 +2137,7 @@ impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
-            index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
-            is_player: entity_type == &EntityType::PLAYER,
+            index: std::sync::RwLock::new(SpatialIndex::of(world, entity_type)),
             entity_id,
         }
     }
@@ -2119,31 +2150,47 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
-        let index = self
-            .index
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
+        match &*self.index() {
+            SpatialIndex::Entities(store) => {
+                store.set_bounds(self.entity_id, &self.value, bounds);
+            }
+            SpatialIndex::Players(index) => {
                 index.set_bounds(self.entity_id, &self.value, bounds);
             }
-        } else {
-            self.value.store(bounds);
         }
     }
 
-    fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
-        let mut owner = self
+    fn index(&self) -> std::sync::RwLockReadGuard<'_, SpatialIndex> {
+        self.index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_index(&self, index: SpatialIndex) {
+        *self
             .index
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *owner = Arc::downgrade(index);
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, self.value.load());
-        } else {
-            index.set_bounds(self.entity_id, &self.value, self.value.load());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = index;
+    }
+}
+
+/// An entity's chunk, which keeps the world's sections current when written.
+pub struct EntityChunkPos(AtomicCell<Vector2<i32>>);
+
+impl EntityChunkPos {
+    /// Returns the current chunk.
+    #[must_use]
+    pub fn load(&self) -> Vector2<i32> {
+        self.0.load()
+    }
+
+    /// Publishes the chunk and the entity's section together, in the index that `bounds` uses.
+    fn store(&self, chunk: Vector2<i32>, bounds: &EntityBoundingBox) {
+        match &*bounds.index() {
+            SpatialIndex::Entities(store) => {
+                store.set_chunk_pos(bounds.entity_id, &self.0, chunk);
+            }
+            SpatialIndex::Players(_) => self.0.store(chunk),
         }
     }
 }
@@ -2285,10 +2332,10 @@ impl Entity {
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: AtomicCell::new(Vector2::new(
+            chunk_pos: EntityChunkPos(AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
-            )),
+            ))),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -2343,6 +2390,7 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
+            ticking: AtomicBool::new(false),
             current_biome: ArcSwap::new(Arc::new(current_biome)),
             last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
@@ -2389,7 +2437,12 @@ impl Entity {
         let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
-        self.bounding_box.set_index(&world.entity_index);
+        self.bounding_box
+            .set_index(SpatialIndex::of(&world, self.entity_type));
+        // The entity may already be listed in the new world.
+        self.bounding_box.store(self.bounding_box.load());
+        self.chunk_pos
+            .store(self.chunk_pos.load(), &self.bounding_box);
         self.world.store(world);
     }
 
@@ -2817,10 +2870,13 @@ impl Entity {
                 if get_section_cord(floor_x) != chunk_pos.x
                     || get_section_cord(floor_z) != chunk_pos.y
                 {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                    self.chunk_pos.store(
+                        Vector2::new(
+                            get_section_cord(new_block_pos.x),
+                            get_section_cord(new_block_pos.z),
+                        ),
+                        &self.bounding_box,
+                    );
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -4214,6 +4270,11 @@ impl Entity {
                 caller,
                 caller.can_use_portal(),
             ) {
+                if !self.world.load().admits_transfer(caller, portal_processor) {
+                    // Tries again next tick.
+                    self.portal_cooldown.store(0, Ordering::Relaxed);
+                    return;
+                }
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
 
@@ -5801,17 +5862,12 @@ impl Entity {
 
         // Tear down `source_world` registration in the same order as `World::discard_entity`.
         source_world
-            .spawn_state
-            .load()
+            .spawn_state_of(self)
             .remove_entity(source_world, old_arc.as_ref());
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
+        source_world.entities.remove(self.entity_id);
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
@@ -5898,6 +5954,13 @@ impl Entity {
             }
         }
         added.then_some(new_entity)
+    }
+
+    /// Claims the entity for a tick on this thread. `None` while another thread ticks it: an
+    /// entity that just teleported into another region skips a tick instead of ticking twice at
+    /// once.
+    pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
+        (!self.ticking.swap(true, Ordering::Acquire)).then_some(TickClaim(&self.ticking))
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
