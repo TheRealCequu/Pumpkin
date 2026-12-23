@@ -86,11 +86,15 @@ impl ActiveChunkTracker {
     pub fn update_player(
         &mut self,
         id: Uuid,
-        area: ActivePlayerArea,
+        mut area: ActivePlayerArea,
         active_chunks: &mut FxHashSet<Vector2<i32>>,
         newly_active: &mut Vec<Vector2<i32>>,
         inactive: &mut Vec<Vector2<i32>>,
     ) {
+        // The offsets of the area end there, so chunks further out would never be given back.
+        area.simulation_distance = area
+            .simulation_distance
+            .min(pumpkin_data::chunk_view_lut::MAX_CHEBYSHEV_RADIUS.into());
         let previous = self.players.insert(id, area);
         match previous {
             None => self.add_area(area, active_chunks, newly_active),
@@ -201,6 +205,20 @@ mod tests {
         assert_eq!(newly_active.len(), 3);
         assert!(!active.contains(&Vector2::new(-1, 0)));
         assert!(active.contains(&Vector2::new(2, 0)));
+    }
+
+    #[test]
+    fn a_far_too_high_distance_gives_every_chunk_back() {
+        let id = Uuid::from_u128(1);
+        let mut tracker = ActiveChunkTracker::default();
+        let mut active = FxHashSet::default();
+        for x in 0..3 {
+            let (mut new, mut old) = (Vec::new(), Vec::new());
+            tracker.update_player(id, area(x, 0, 64), &mut active, &mut new, &mut old);
+            assert_eq!(active.len(), 97 * 97);
+        }
+        tracker.remove_player(id, &mut active, &mut Vec::new());
+        assert!(active.is_empty());
     }
 
     #[test]
