@@ -3483,12 +3483,14 @@ name = "pumpkin-java"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures",
  "hex",
  "jni",
  "prost",
  "prost-build",
  "protoc-bin-vendored",
+ "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",

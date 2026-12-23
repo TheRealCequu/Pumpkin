@@ -6,6 +6,7 @@ import patchbukkit.events.Event;
 /**
  * An event for the plugins.
  *
+ * @param event {@code null} if the plugins have it already
  * @param answer puts what the plugins changed into the answer. {@link Dispatch} does it for the
  *     cancelled state of a {@link org.bukkit.event.Cancellable}.
  */

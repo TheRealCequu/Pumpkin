@@ -17,7 +17,7 @@ use pumpkin_region::Stopped;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use uuid::Uuid;
 
-use super::{ffi::CallResult, server_thread};
+use super::{ffi::CallResult, players, server_thread};
 
 /// What a call does with the thing it asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -190,6 +190,8 @@ pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase
     claim(access, || {
         let worlds = crate::server()?.worlds.load();
         let entity = worlds.iter().find_map(|world| world.get_entity_by_uuid(id));
+        let entity =
+            entity.or_else(|| players::find(id).map(|player| player as Arc<dyn EntityBase>));
         let entity = entity.ok_or_else(|| format!("there is no entity {id}"))?;
         let (world, chunk) = place(entity.as_ref());
         Ok((entity, world, chunk))
@@ -199,6 +201,7 @@ pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase
 pub fn claim_player(id: Uuid, access: Access) -> CallResult<Claim<Player>> {
     claim(access, || {
         let player = crate::server()?.get_player_by_uuid(id);
+        let player = player.or_else(|| players::find(id));
         let player = player.ok_or_else(|| format!("player {id} is not online"))?;
         let (world, chunk) = place(player.as_ref());
         Ok((player, world, chunk))

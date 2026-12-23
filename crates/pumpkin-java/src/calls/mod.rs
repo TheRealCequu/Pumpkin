@@ -15,7 +15,6 @@ macro_rules! not_connected {
     )*};
 }
 
-pub mod abilities;
 pub mod command;
 pub mod config;
 pub mod entity;
@@ -29,7 +28,6 @@ pub mod message;
 pub mod player;
 pub mod scheduler;
 pub mod server;
-pub mod sound;
 pub mod world;
 
 /// Reads an id that a call needs.

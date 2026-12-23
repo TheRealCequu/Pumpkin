@@ -49,6 +49,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.patchbukkit.log.LogBridge;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
 import org.spigotmc.WatchdogThread;
 
@@ -129,7 +130,7 @@ public final class HeadlessPaperServer {
         server.server.waitForAsyncTasksShutdown();
         Mirrors.flushAll();
         Mirrors.end();
-        VirtualChannelManager.getInstance().shutdown();
+        ShadowPlayers.leaveAll();
     }
 
     /** Plugins show such paths and take them apart, and on Paper they start with "plugins". */

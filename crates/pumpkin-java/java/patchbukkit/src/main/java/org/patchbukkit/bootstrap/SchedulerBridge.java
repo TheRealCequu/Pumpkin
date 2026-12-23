@@ -17,6 +17,7 @@ import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
@@ -63,6 +64,7 @@ public final class SchedulerBridge {
         for (Runnable queued; (queued = server.processQueue.poll()) != null; ) {
             run("A queued task", queued);
         }
+        run("The players", ShadowPlayers::tick);
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
         run("The inventories", Mirrors::flushAll);

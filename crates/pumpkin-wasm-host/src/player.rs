@@ -4391,7 +4391,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         options: pumpkin::plugin::player::JavaKickOptions,
     ) -> wasmtime::Result<()> {
-        let (player, reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let (player, mut reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let player = state.get(&player)?.clone();
             let reason = state.take(options.reason)?;
@@ -4414,12 +4414,15 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        reason.clone().to_pretty_console(),
+                        reason.clone(),
+                        pumpkin_core::net::DisconnectReason::Kicked,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
+                reason = event.message;
             }
 
             let send_packet = options.teardown_policy
@@ -4858,12 +4861,14 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        options.message.clone(),
+                        pumpkin_util::text::TextComponent::text(options.message.clone()),
+                        disconnect_reason,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
             }
 
             let send_packet = options.teardown_policy

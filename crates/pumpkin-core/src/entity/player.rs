@@ -384,6 +384,7 @@ use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
+use crate::plugin::player::player_respawn::RespawnPlace;
 use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
@@ -914,6 +915,8 @@ pub struct Player {
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
+    /// What the others read when this player is gone, set by a kick.
+    pub(crate) leave_message_after_kick: Mutex<Option<TextComponent>>,
 }
 
 use base64::prelude::*;
@@ -1132,6 +1135,7 @@ impl Player {
         Self {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
+            leave_message_after_kick: Mutex::new(None),
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
             disconnecting_simulated: AtomicBool::new(false),
@@ -2691,7 +2695,7 @@ impl Player {
 
         let (block, state_id) = world.get_block_and_state_id(pos);
 
-        let (position, yaw, pitch) = if block == &Block::RESPAWN_ANCHOR
+        let (position, yaw, pitch, place) = if block == &Block::RESPAWN_ANCHOR
             && world.dimension.respawn_anchor_works
             && (respawn_point.force || AnchorProperties::from_state_id(state_id).charges > 0)
         {
@@ -2705,11 +2709,8 @@ impl Player {
                     pumpkin_world::world::BlockFlags::NOTIFY_ALL,
                 );
             }
-            (
-                position,
-                super::dismount_helper::look_at_yaw(position, pos),
-                0.0,
-            )
+            let yaw = super::dismount_helper::look_at_yaw(position, pos);
+            (position, yaw, 0.0, RespawnPlace::Anchor)
         } else if block.has_tag(&tag::Block::MINECRAFT_BEDS)
             && world
                 .dimension
@@ -2726,11 +2727,8 @@ impl Player {
                 facing,
                 respawn_point.yaw,
             )?;
-            (
-                position,
-                super::dismount_helper::look_at_yaw(position, pos),
-                0.0,
-            )
+            let yaw = super::dismount_helper::look_at_yaw(position, pos);
+            (position, yaw, 0.0, RespawnPlace::Bed)
         } else if respawn_point.force
             && [*pos, pos.up()].into_iter().all(|at| {
                 let state = world.get_block_state(&at);
@@ -2746,6 +2744,7 @@ impl Player {
                 pos.to_f64() + Vector3::new(0.0, 0.1, 0.0),
                 respawn_point.yaw,
                 respawn_point.pitch,
+                RespawnPlace::Forced,
             )
         } else {
             return None;
@@ -2755,6 +2754,7 @@ impl Player {
             yaw,
             pitch,
             dimension: respawn_point.dimension,
+            place,
         })
     }
 
@@ -5868,7 +5868,7 @@ impl Player {
         let player = self.clone();
         async move {
             player
-                .change_world(transition, cause, mount_vehicle_id, request)
+                .change_world(transition, cause, mount_vehicle_id, request, false)
                 .await
         }
     }
@@ -5888,6 +5888,7 @@ impl Player {
         cause: TeleportCause,
         mount_vehicle_id: Option<i32>,
         request: u32,
+        teleport_event_fired: bool,
     ) -> bool {
         let TeleportTransition {
             new_world,
@@ -5931,11 +5932,22 @@ impl Player {
                 let new_world = event.new_world;
 
                 // Fired before anything moves, so a cancel leaves the player where they are.
-                let Some((position, yaw, pitch)) =
-                    self.fire_teleport_event(position, yaw, pitch, cause)
-                else {
+                let (new_world, position, yaw, pitch) = if teleport_event_fired {
+                    (new_world, position, yaw, pitch)
+                } else if let Some(destination) =
+                    self.fire_teleport_event(&new_world, position, yaw, pitch, cause)
+                {
+                    destination
+                } else {
                     return false;
                 };
+                if Arc::ptr_eq(&new_world, &current_world) {
+                    if self.teleport_requests.load(Ordering::Acquire) != request {
+                        return false;
+                    }
+                    self.send_teleport(position, yaw, pitch, cause);
+                    return true;
+                }
                 if !new_world.can_enter_chunk(self, position).await {
                     return false;
                 }
@@ -6037,9 +6049,9 @@ impl Player {
                             ),
                             CRespawn::KEEP_ALL_DATA,
                         );
-                        if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
-                        }
+                        // Not `send_packet_now`: a plugin may wait for this teleport, and a client
+                        // that reads nothing must not keep it waiting.
+                        java.try_send_packet(&packet);
                     }
                     ClientPlatform::Bedrock(bedrock) => {
                         let bedrock_dimension = if new_world.dimension == Dimension::OVERWORLD {
@@ -6252,11 +6264,12 @@ impl Player {
     /// when a plugin cancelled the teleport.
     fn fire_teleport_event(
         &self,
+        to_world: &Arc<World>,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-    ) -> Option<(Vector3<f64>, Option<f32>, Option<f32>)> {
+    ) -> Option<TeleportTarget> {
         let world = self.world();
         if let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
@@ -6266,6 +6279,7 @@ impl Player {
                 player: player_arc,
                 from: self.living_entity.entity.pos.load(),
                 to: position,
+                to_world: to_world.clone(),
                 yaw,
                 pitch,
                 cause,
@@ -6284,12 +6298,27 @@ impl Player {
             }
             // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
             return Some((
+                event.to_world,
                 event.to,
                 event.yaw.filter(|yaw| yaw.is_finite()),
                 event.pitch.filter(|pitch| pitch.is_finite()),
             ));
         }
-        Some((position, yaw, pitch))
+        Some((to_world.clone(), position, yaw, pitch))
+    }
+
+    /// Takes the player to the world that a plugin chose in the event of a teleport.
+    fn redirect_teleport(&self, transition: TeleportTransition, cause: TeleportCause) -> bool {
+        let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+            return false;
+        };
+        let request = self.count_teleport_request();
+        self.spawn_task(async move {
+            player
+                .change_world(transition, cause, None, request, true)
+                .await
+        })
+        .is_some()
     }
 
     /// Teleports to `position`. A `None` rotation axis is sent as relative, so
@@ -6302,10 +6331,18 @@ impl Player {
         pitch: Option<f32>,
         cause: TeleportCause,
     ) -> bool {
-        let Some((position, yaw, pitch)) = self.fire_teleport_event(position, yaw, pitch, cause)
+        let world = self.world();
+        let Some((to_world, position, yaw, pitch)) =
+            self.fire_teleport_event(&world, position, yaw, pitch, cause)
         else {
             return false;
         };
+        if !Arc::ptr_eq(&to_world, &world) {
+            return self.redirect_teleport(
+                TeleportTransition::absolute(to_world, position, yaw, pitch),
+                cause,
+            );
+        }
         self.count_teleport_request();
         self.send_teleport(position, yaw, pitch, cause);
         true
@@ -6600,17 +6637,21 @@ impl Player {
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
+        let mut message = message.clone();
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             let mut event = crate::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                 player_arc.clone(),
-                message.clone().to_pretty_console(),
+                message,
+                reason,
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
+            message = event.message;
+            self.set_leave_message_after_kick(event.leave_message);
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
                 let server_clone = server.clone();
                 server.spawn_task(async move {
@@ -6621,7 +6662,15 @@ impl Player {
                 return;
             }
         }
-        self.client.try_kick(reason, message);
+        self.client.try_kick(reason, &message);
+    }
+
+    /// Call it after a `PlayerKickEvent` that nobody cancelled, before the connection ends.
+    pub fn set_leave_message_after_kick(&self, message: TextComponent) {
+        *self
+            .leave_message_after_kick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
     }
 
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.
@@ -9757,7 +9806,16 @@ impl EntityBase for Player {
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
             // Same world
-            let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            let (to_world, position, yaw, pitch) =
+                self.fire_teleport_event(&world, position, yaw, pitch, cause)?;
+            if !Arc::ptr_eq(&to_world, &world) {
+                return self
+                    .redirect_teleport(
+                        TeleportTransition::absolute(to_world, position, yaw, pitch),
+                        cause,
+                    )
+                    .then_some(position);
+            }
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
@@ -10395,6 +10453,9 @@ pub struct RespawnPoint {
     pub force: bool,
 }
 
+/// The world, the position, yaw and pitch.
+type TeleportTarget = (Arc<World>, Vector3<f64>, Option<f32>, Option<f32>);
+
 pub struct CalculatedRespawnPoint {
     /// The exact position to spawn at (centered in block).
     pub position: Vector3<f64>,
@@ -10404,6 +10465,7 @@ pub struct CalculatedRespawnPoint {
     pub pitch: f32,
     /// The dimension to spawn in.
     pub dimension: Dimension,
+    pub place: RespawnPlace,
 }
 
 /// Represents the player's chat mode settings.

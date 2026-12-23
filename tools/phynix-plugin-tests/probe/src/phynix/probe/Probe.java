@@ -61,6 +61,15 @@ public final class Probe extends JavaPlugin {
             ((org.bukkit.event.Cancellable) call.event()).setCancelled(true);
             return "cancelled";
         });
+        // Only the first time, for an action that causes the event it runs in.
+        actions.put("once", new Action() {
+            private final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+
+            @Override
+            public Object run(Call call) throws Exception {
+                return done.getAndSet(true) ? "not again" : Probe.this.call(call.event(), call.words(), 0);
+            }
+        });
         new WorldProbe(this).register(actions);
         new EntityProbe(this).register(actions);
         new PlayerProbe().register(actions);
