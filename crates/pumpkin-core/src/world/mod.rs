@@ -179,7 +179,7 @@ use pumpkin_world::{
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
-    level::{ChunkSaveHook, Level},
+    level::{ChunkSaveHook, Level, UnloadHoldArea},
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
@@ -2922,6 +2922,17 @@ impl World {
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
+        if self.regions.regionizer().is_some() {
+            // The chunk scheduler saves the ones of a chunk that unloaded just before this tick.
+            let mut last = None;
+            block_entities.retain(|entity| {
+                let chunk = entity.get_position().chunk_position();
+                if last.is_none_or(|(pos, _)| pos != chunk) {
+                    last = Some((chunk, self.level.is_chunk_loaded(&chunk)));
+                }
+                last.is_some_and(|(_, loaded)| loaded)
+            });
+        }
         if let Some(throttle) = self.throttle(|config| {
             let config = &config.block_entities.tick_throttling;
             config.enabled.then_some((
@@ -2968,6 +2979,13 @@ impl World {
         let start = std::time::Instant::now();
         state.start_world_age(self.shared_world_age());
         self.regions.refresh(region);
+        let view = state.view();
+        let _unloads = view.sections.clone().map(|sections| {
+            self.level.hold_unloads(UnloadHoldArea::Region {
+                sections,
+                active_chunks: view.active_chunks.clone(),
+            })
+        });
         let _scope = RegionScope::enter(self, state);
         // Do not flush mid-tick, as in `Server::tick`.
         let suspended = self.players_of(state);
@@ -3721,8 +3739,11 @@ impl World {
                 block_tick_budget.next(self.utilisation(), config)
             }),
         };
-        // Collected ticks leave their chunk, so it must stay loaded until they ran.
-        let unloads = self.level.hold_unloads(view.sections.clone());
+        // Collected ticks leave their chunk, so it must stay loaded until they ran. The tick of
+        // a threaded region has its own hold.
+        let unloads = region
+            .is_root()
+            .then(|| self.level.hold_unloads(UnloadHoldArea::Everything));
         self.level
             .get_tick_data(tick_data, &area, random_tick_speed);
         block_tick_budget.record(tick_data.block_ticks.len());
@@ -7509,9 +7530,33 @@ impl World {
         true
     }
 
+    /// Locks the active chunks. Until the guard drops, no other chunk starts to tick.
+    fn lock_active_chunks(
+        &self,
+    ) -> (
+        std::sync::MutexGuard<'_, ActiveChunkTracker>,
+        Arc<FxHashSet<Vector2<i32>>>,
+    ) {
+        let tracker = self
+            .active_chunk_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (tracker, active)
+    }
+
+    /// Whether something ticks in the chunk: with the `active` chunks of the world, or in a tick
+    /// that its region started before they changed.
     fn retain_ticking_entities(&self, pos: Vector2<i32>, active: &FxHashSet<Vector2<i32>>) -> bool {
-        active.contains(&pos)
-            || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
+        let ticks = |active: &FxHashSet<Vector2<i32>>| {
+            active.contains(&pos)
+                || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
+        };
+        ticks(active) || ticks(&self.region_at(pos).settled_view().active_chunks)
     }
 
     pub(crate) fn entity_chunks_to_clean(&self) -> Vec<Vector2<i32>> {
@@ -7544,24 +7589,22 @@ impl World {
     ) {
         // A snapshot must see the entities either in the registry or in the chunk records.
         let save_guard = self.dimension_data_save_lock.lock().await;
-        let active = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let chunks_set: FxHashSet<_> = chunks
-            .into_iter()
-            .map(|c| *c.borrow())
-            .filter(|pos| {
-                !self.retain_ticking_entities(*pos, &active) && !self.level.is_chunk_retained(pos)
-            })
-            .collect();
+        let (chunks_set, entities_to_remove) = {
+            let (_tracker, active) = self.lock_active_chunks();
+            let chunks_set: FxHashSet<_> = chunks
+                .into_iter()
+                .map(|c| *c.borrow())
+                .filter(|pos| {
+                    !self.retain_ticking_entities(*pos, &active)
+                        && !self.level.is_chunk_retained(pos)
+                })
+                .collect();
+            let entities = self.take_entities_saved_in(&chunks_set);
+            (chunks_set, entities)
+        };
         if chunks_set.is_empty() {
             return;
         }
-        let entities_to_remove = self
-            .entities
-            .remove_where(|entity| chunks_set.contains(&saved_chunk_pos(entity)));
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
@@ -7596,10 +7639,21 @@ impl World {
                 }
                 continue;
             }
+            // Something may have activated it since.
+            let (_tracker, active) = self.lock_active_chunks();
+            if self.retain_ticking_entities(*chunk_pos, &active) {
+                continue;
+            }
             self.level.read_chunk_sync(chunk_pos, |chunk| {
                 self.sync_block_entities_to_chunk(chunk, true);
             });
         }
+    }
+
+    /// Takes the entities that are saved in these chunks out of the world.
+    fn take_entities_saved_in(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
+        self.entities
+            .remove_where(|entity| chunks.contains(&saved_chunk_pos(entity)))
     }
 
     pub(crate) fn set_block_breaking(

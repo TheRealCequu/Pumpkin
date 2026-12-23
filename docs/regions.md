@@ -45,6 +45,9 @@ A region tick may only change what its region owns. For everything else:
   tick of another region.
 - **Tick an entity only with its claim.** `Entity::claim_tick` keeps an entity that just crossed
   into another region from ticking twice at the same time.
+- **Unload only what nobody ticks.** A region goes on with the chunks it had at the start of its
+  tick, also with those that stopped being active meanwhile. `Level::hold_unloads` keeps such
+  chunks loaded, and `World::retain_ticking_entities` tells whether a chunk is one of them.
 
 Block and chunk data can be read from every thread, like before. Commands run outside the
 regions and see a world that keeps ticking.

@@ -3,13 +3,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
+use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::{ai::test_support, r#type::from_type},
+    server::Server,
+    world::tests::set_test_ticket,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -17,6 +23,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Probe {
     position: BlockPos,
     delay: Duration,
+    /// Keeps a tick from ending.
+    paused: AtomicBool,
     ticks: AtomicU64,
     region: AtomicU64,
     running: AtomicBool,
@@ -24,15 +32,20 @@ struct Probe {
 }
 
 impl Probe {
-    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
-        let probe = Arc::new(Self {
-            position: BlockPos::new(chunk_x * 16, 64, 0),
+    const fn new(position: BlockPos, delay: Duration) -> Self {
+        Self {
+            position,
             delay,
+            paused: AtomicBool::new(false),
             ticks: AtomicU64::new(0),
             region: AtomicU64::new(ROOT_REGION),
             running: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
-        });
+        }
+    }
+
+    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
+        let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
@@ -51,17 +64,12 @@ impl Probe {
 }
 
 impl BlockEntity for Probe {
-    fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("ticks", self.ticks() as i32);
+    }
 
     fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
-        Self {
-            position,
-            delay: Duration::ZERO,
-            ticks: AtomicU64::new(0),
-            region: AtomicU64::new(0),
-            running: AtomicBool::new(false),
-            overlapped: AtomicBool::new(false),
-        }
+        Self::new(position, Duration::ZERO)
     }
 
     fn is_ticking(&self) -> bool {
@@ -73,6 +81,9 @@ impl BlockEntity for Probe {
             self.overlapped.store(true, Ordering::SeqCst);
         }
         sleep(self.delay);
+        while self.paused.load(Ordering::SeqCst) {
+            sleep(Duration::from_millis(1));
+        }
         self.region
             .store(world.current_region().id, Ordering::SeqCst);
         self.ticks.fetch_add(1, Ordering::SeqCst);
@@ -174,6 +185,106 @@ async fn regions_follow_their_chunks() -> TestResult {
     for probe in &probes {
         assert!(!probe.overlapped.load(Ordering::SeqCst));
     }
+    Ok(())
+}
+
+/// The ticks of the probe that its chunk has on record.
+fn saved_ticks(chunk: &ChunkData, probe: &Probe) -> Option<u64> {
+    let saved = lock(&chunk.pending_block_entities);
+    let ticks = saved.get(&probe.position)?.get_int("ticks")?;
+    u64::try_from(ticks).ok()
+}
+
+/// What a region still ticks must not be saved and dropped: an item it moves then would be saved
+/// twice or never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn entities_unload_only_after_the_tick_that_has_them() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    let pos = Vector2::new(0, 0);
+    let entity = from_type(
+        &EntityType::ITEM_DISPLAY,
+        Vector3::new(8.5, 64.0, 8.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.add_entity_silent(entity.clone()));
+    let id = entity.get_entity().entity_id;
+
+    probe.paused.store(true, Ordering::SeqCst);
+    *world.active_chunks.write().map_err(|_| "poisoned")? = Arc::new([pos].into_iter().collect());
+    world.regions.update_active(&[pos], &[]);
+    wait_until("a tick", || probe.running.load(Ordering::SeqCst))?;
+    // The last player leaves, as in `update_tickets`.
+    *world.active_chunks.write().map_err(|_| "poisoned")? = Arc::default();
+    world.regions.update_active(&[], &[pos]);
+    world.remove_entities_in_chunks([pos]).await;
+    let kept = (
+        world.entities.by_id(id).is_some() && !entity.get_entity().is_removed(),
+        world.block_entities.contains_key(&pos),
+    );
+    probe.paused.store(false, Ordering::SeqCst);
+    assert_eq!(kept, (true, true), "unloaded in the middle of a tick");
+
+    wait_until("the region to end", || world.region_at(pos).is_root())?;
+    world.remove_entities_in_chunks([pos]).await;
+    threads.stop();
+    assert!(world.entities.by_id(id).is_none());
+    assert!(!world.block_entities.contains_key(&pos));
+    let records = world.level.get_entity_chunk(pos).await;
+    assert_eq!(lock(&records.data).len(), 1);
+    let saved = world
+        .level
+        .read_chunk_sync(&pos, |chunk| saved_ticks(chunk, &probe));
+    assert_eq!(saved.flatten(), Some(probe.ticks()));
+    Ok(())
+}
+
+/// The same for whole chunks, which the chunk scheduler unloads on its own thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    world.attach_level_hooks();
+    let (near, far) = (Vector2::new(0, 0), Vector2::new(100, 0));
+    for pos in [near, far] {
+        set_test_ticket(&world, pos, true);
+        world.level.get_or_fetch_chunk(pos, |_| ()).await;
+    }
+    let probe = Arc::new(Probe::new(BlockPos::new(0, 64, 0), Duration::ZERO));
+    world.add_block_entity(probe.clone());
+    let chunk = world.level.read_chunk_sync(&near, Arc::clone);
+    let chunk = chunk.ok_or("the chunk is not loaded")?;
+    let unload = || {
+        world.level.should_unload.store(true, Ordering::Relaxed);
+        world.level.level_channel.notify();
+    };
+
+    probe.paused.store(true, Ordering::SeqCst);
+    world.regions.update_active(&[near], &[]);
+    wait_until("a tick", || probe.running.load(Ordering::SeqCst))?;
+    for pos in [near, far] {
+        set_test_ticket(&world, pos, false);
+    }
+    unload();
+    wait_until("the far chunk to unload", || {
+        !world.level.is_chunk_loaded(&far)
+    })?;
+    // Both chunks were in the same pass.
+    sleep(Duration::from_millis(100));
+    let kept = world.level.is_chunk_loaded(&near) && world.block_entities.contains_key(&near);
+    probe.paused.store(false, Ordering::SeqCst);
+    assert!(kept, "unloaded in the middle of a tick");
+
+    world.regions.update_active(&[], &[near]);
+    unload();
+    wait_until("the near chunk to unload", || {
+        !world.level.is_chunk_loaded(&near) && !world.block_entities.contains_key(&near)
+    })?;
+    wait_until("the region to end", || world.region_at(near).is_root())?;
+    threads.stop();
+    assert_eq!(saved_ticks(&chunk, &probe), Some(probe.ticks()));
     Ok(())
 }
 
