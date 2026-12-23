@@ -231,7 +231,8 @@ fn configured_connection(server: &Arc<Server>, profile: &GameProfile) -> Pending
     connection
 }
 
-/// Nobody finds a player who is leaving in a world, but their data is not saved yet.
+/// Nobody finds a player who is leaving in a world, but their data is not saved yet. Of several
+/// logins that wait for it, only one may load it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -260,18 +261,21 @@ async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
     assert!(server.get_player_by_uuid(profile.id).is_none());
 
     let mut connection = configured_connection(&server, &profile);
+    let mut second = configured_connection(&server, &profile);
     {
         let mut login = std::pin::pin!(connection.handle_packet(&server, &finish));
+        let mut second_login = std::pin::pin!(second.handle_packet(&server, &finish));
         assert!(futures::poll!(&mut login).is_pending());
+        assert!(futures::poll!(&mut second_login).is_pending());
         player.save_on_disconnect(&server).await;
         assert!(futures::poll!(&mut login).is_pending());
         server.remove_player(&player);
-        assert!(matches!(
-            login.await?,
-            Some(PacketHandlerResult::ReadyToPlay(..))
-        ));
+        for result in [login.await?, second_login.await?] {
+            assert!(matches!(result, Some(PacketHandlerResult::ReadyToPlay(..))));
+        }
     }
     let (player, _) = join(connection)?;
+    assert!(join(second).is_err());
     let stack = player.inventory.get_stack(0);
     assert_eq!((stack.item.id, stack.item_count), (Item::DIAMOND.id, 5));
 
