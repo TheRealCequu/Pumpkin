@@ -18,10 +18,12 @@ import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.WorldType;
 import org.bukkit.craftbukkit.CraftServer;
+import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.world.WorldSettings;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ChangeTicksRequest;
 import patchbukkit.server.CreateWorldRequest;
@@ -222,6 +224,7 @@ public final class ServerBridge {
                 world.getName()
             );
         }
+        WorldSettings.detach(((CraftWorld) world).getHandle());
         ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
     }
 
