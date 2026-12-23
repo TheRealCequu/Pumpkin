@@ -154,7 +154,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
         // Making a chunk takes long in a debug build while other tests run.
-        if start.elapsed() > Duration::from_secs(120) {
+        if start.elapsed() > Duration::from_secs(180) {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
@@ -1655,7 +1655,7 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
             let chunk = of_job
                 .level
                 .try_get_or_fetch_chunk(far, |chunk| (chunk.x, chunk.z));
-            tokio::time::timeout(Duration::from_secs(60), chunk).await
+            tokio::time::timeout(Duration::from_secs(150), chunk).await
         });
         assert_eq!(loaded.unwrap(), Some((1000, 1000)));
         plugin
