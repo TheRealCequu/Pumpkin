@@ -435,7 +435,7 @@ pub struct World {
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub(crate) regions: region::WorldRegions,
-    /// `Server::unload_world` returned, but a region tick still holds the world up.
+    /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
     entity_limiter: entities::entity_limits::EntityLimiter,
     activation_limiter: redstone::activation_limit::ActivationLimiter,
@@ -1302,7 +1302,7 @@ impl World {
     }
 
     /// Whether the world is about to go. Nobody may enter it any more.
-    pub(crate) fn is_unloading(&self) -> bool {
+    pub fn is_unloading(&self) -> bool {
         self.unloading.load(Ordering::Acquire)
     }
 
@@ -6035,7 +6035,7 @@ impl World {
                     let worlds = s.worlds.load();
                     worlds
                         .iter()
-                        .find(|w| w.dimension == respawn_dimension)
+                        .find(|w| w.dimension == respawn_dimension && !w.is_unloading())
                         .cloned()
                 },
             )

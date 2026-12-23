@@ -18,6 +18,7 @@ use crate::{
         BoxFuture, EventRoHandler,
         api::events::{
             EventPriority,
+            player::player_teleport::TeleportCause,
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
@@ -278,6 +279,60 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     let cows: Vec<_> = cows.iter().map(|cow| uuid(cow.as_ref())).collect();
     assert_eq!(cows, [uuid(born.as_ref())]);
     server.stop_regions();
+    Ok(())
+}
+
+/// What the server still lets happen to a world while its unload handlers run.
+struct LateVisitor {
+    cow: Arc<dyn EntityBase>,
+    found: AtomicBool,
+    entered: AtomicBool,
+}
+
+impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a WorldUnloadEvent,
+    ) -> BoxFuture<'a, ()> {
+        let created = server.create_world("arena".into(), Dimension::OVERWORLD);
+        let found = created.is_ok() || server.get_world_by_name("arena").is_some();
+        self.found.store(found, Ordering::SeqCst);
+        let cow = self.cow.get_entity();
+        let entered = cow.teleport_and_return(
+            Vector3::new(8.5, 64.0, 8.5),
+            None,
+            None,
+            &event.world,
+            TeleportCause::Unknown,
+        );
+        self.entered.store(entered.is_some(), Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let cow = cow(&overworld, 0);
+    overworld.spawn_entity_non_save(cow.clone());
+    let visitor = Arc::new(LateVisitor {
+        cow,
+        found: AtomicBool::new(false),
+        entered: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_nonblocking::<WorldUnloadEvent, _>(visitor.clone(), EventPriority::Normal, None);
+
+    server.unload_world("arena").await?;
+    assert!(!visitor.found.load(Ordering::SeqCst));
+    assert!(!visitor.entered.load(Ordering::SeqCst));
+    assert_eq!(overworld.entities.load().len(), 1);
+    server.create_world("arena".into(), Dimension::OVERWORLD)?;
     Ok(())
 }
 

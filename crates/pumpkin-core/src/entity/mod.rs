@@ -5763,6 +5763,7 @@ impl Entity {
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
             || self.entity_type == &EntityType::PLAYER
+            || dest_world.is_unloading()
             || self.entity_type == &EntityType::ENDER_DRAGON
             || self.entity_type == &EntityType::FISHING_BOBBER
             || self.entity_type == &EntityType::LIGHTNING_BOLT

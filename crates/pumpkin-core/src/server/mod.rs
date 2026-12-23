@@ -964,13 +964,17 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let player_count =
-            world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
-        if player_count > 0 {
-            return Err(format!(
+        let check_empty = || {
+            let player_count = world_to_unload.players.load().len()
+                + world_to_unload.players_in_credits.load().len();
+            if player_count == 0 {
+                return Ok(());
+            }
+            Err(format!(
                 "Cannot unload world '{name}': {player_count} players are still in this world"
-            ));
-        }
+            ))
+        };
+        check_empty()?;
 
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
@@ -978,13 +982,21 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            // Another call for the same world ends it.
+            return Ok(());
+        }
+        // Somebody can have entered during the save.
+        if let Err(err) = check_empty() {
+            world_to_unload.unloading.store(false, Ordering::Release);
+            return Err(err);
+        }
         let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
             .await
             .is_ok();
-        // Another call for the same world can have started the task below already.
-        if stopped && !world_to_unload.is_unloading() {
+        if stopped {
             self.finish_unload(&world_to_unload).await;
-        } else if !world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+        } else {
             let server = self.clone();
             self.spawn_task(async move {
                 world_to_unload.stop_regions().await;
@@ -2698,7 +2710,9 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD)?;
+            let world = server
+                .create_world("arena".to_owned(), Dimension::OVERWORLD)
+                .unwrap();
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
