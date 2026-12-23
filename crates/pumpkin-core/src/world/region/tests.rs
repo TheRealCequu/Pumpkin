@@ -529,7 +529,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
     let cow = cow(&overworld, 0);
     overworld.spawn_entity_non_save(cow.clone());
     let visitor = Arc::new(LateVisitor {
@@ -542,7 +542,11 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
         .plugin_manager
         .register_nonblocking::<WorldUnloadEvent, _>(visitor.clone(), EventPriority::Normal, None);
 
+    let on_the_way = arena.let_in();
+    assert!(server.unload_world("arena").await.is_err());
+    drop(on_the_way);
     server.unload_world("arena").await?;
+    assert!(arena.let_in().is_none());
     assert!(!visitor.found.load(Ordering::SeqCst));
     assert!(!visitor.entered.load(Ordering::SeqCst));
     assert!(!visitor.ticked.load(Ordering::SeqCst), "nothing saves it");

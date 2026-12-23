@@ -5937,9 +5937,9 @@ impl Player {
                 else {
                     return false;
                 };
-                if !new_world.can_enter_chunk(self, position).await {
+                let Some(_entering) = new_world.can_enter_chunk(self, position).await else {
                     return false;
-                }
+                };
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if self.teleport_requests.load(Ordering::Acquire) != request
