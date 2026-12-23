@@ -335,14 +335,17 @@ mod tests {
         (handler, player)
     }
 
-    /// A plugin can still make such a stack.
+    /// A plugin can still make such a stack, and its items go into slots of their own.
     #[test]
-    fn offering_a_stack_that_fits_nowhere_ends() {
+    fn offering_a_stack_with_a_max_size_of_zero_ends() {
         let (_, player) = make_handler(true);
         let mut stack = ItemStack::new(5, &Item::STONE);
         stack.set_data_component(MaxStackSizeImpl { size: 0 });
         player.inventory.offer(stack, true, &player);
-        assert!(player.inventory.is_empty());
+        let counts: Vec<_> = (0..6)
+            .map(|slot| player.inventory.get_stack(slot).item_count)
+            .collect();
+        assert_eq!(counts, [1, 1, 1, 1, 1, 0]);
     }
 
     #[test]
