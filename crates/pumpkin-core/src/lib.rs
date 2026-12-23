@@ -684,6 +684,20 @@ impl PumpkinServer {
                             warn!("Failed to set TCP_NODELAY: {e}");
                         }
 
+                        let behind_proxy =
+                            self.server.advanced_config.networking.proxy.enabled;
+                        let Some(slot) = self
+                            .server
+                            .pending_slots
+                            .take(client_addr.ip(), behind_proxy)
+                        else {
+                            debug!(
+                                "Too many connections before joining, refused {}",
+                                net::logged(client_addr)
+                            );
+                            return true;
+                        };
+
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
@@ -697,13 +711,14 @@ impl PumpkinServer {
                             let packet_limiter = PacketRateLimiter::from_config(
                                 &server_clone.advanced_config.networking.java.packet_limiter,
                             );
-                            let pending = PendingConnection::new(
+                            let mut pending = PendingConnection::new(
                                 connection,
                                 client_addr,
                                 client_id,
                                 packet_limiter,
                                 Arc::downgrade(&server_clone),
                             );
+                            pending.slot = Some(slot);
                             serve_java_connection(server_clone, pending).await;
                         });
                     }

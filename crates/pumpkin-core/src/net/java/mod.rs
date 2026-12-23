@@ -245,11 +245,14 @@ pub struct JavaClient {
 impl JavaClient {
     #[must_use]
     pub fn from_pending(
-        pending: PendingConnection,
+        mut pending: PendingConnection,
         gameprofile: GameProfile,
         config: PlayerConfig,
     ) -> Self {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        pending
+            .network_reader
+            .set_max_packet_size(pumpkin_protocol::MAX_PACKET_SIZE);
 
         Self {
             id: pending.id,

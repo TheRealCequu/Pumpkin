@@ -272,6 +272,8 @@ pub struct Server {
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
+    /// The connections that have not joined yet.
+    pub pending_slots: Arc<crate::net::PendingSlots>,
     /// Every tick passes through it, see [`Self::stop_others`].
     pub gate: Arc<Gate>,
     /// See [`Self::tick_in_order`].
@@ -514,6 +516,7 @@ impl Server {
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
+            pending_slots: Arc::default(),
             gate: Arc::default(),
             ticks_in_order: AtomicBool::new(false),
             region_threads: std::sync::OnceLock::new(),

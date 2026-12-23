@@ -50,6 +50,8 @@ pub mod java;
 pub mod lan_broadcast;
 pub mod packet_limiter;
 pub use packet_limiter::PacketRateLimiter;
+mod pending_slots;
+pub use pending_slots::{PendingSlot, PendingSlots};
 pub mod management;
 mod proxy;
 pub mod query;
