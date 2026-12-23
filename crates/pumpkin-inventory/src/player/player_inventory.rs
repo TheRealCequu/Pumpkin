@@ -532,10 +532,6 @@ impl PlayerInventory {
                 present.item_count
             };
             let items_fit = stack.get_max_stack_size().saturating_sub(present);
-            if items_fit == 0 {
-                player.drop_item(stack, false);
-                break;
-            }
             if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
