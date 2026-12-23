@@ -13,7 +13,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// The same for the start, when Paper loads all its classes.
 const START_PATIENCE: Duration = Duration::from_mins(1);
 
-pub fn start(bridge: &'static Bridge) {
+pub(crate) fn start(bridge: &'static Bridge) {
     let main = &bridge.main;
     let started = thread::Builder::new()
         .name("Java-Watchdog".to_owned())
