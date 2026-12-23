@@ -400,7 +400,6 @@ impl DataComponentCodec<Self> for ItemNameImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
         // Not rendered: placeholders can make a long text out of the few bytes of a client.
         fn plain(tag: &NbtTag) -> &str {
             match tag {
@@ -412,6 +411,7 @@ impl DataComponentCodec<Self> for ItemNameImpl {
                 _ => "",
             }
         }
+        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
         let name = match tag {
             Some(NbtTag::List(parts)) => parts.iter().map(plain).collect(),
             Some(tag) => plain(&tag).to_owned(),

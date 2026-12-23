@@ -956,7 +956,6 @@ impl TextComponentBase {
 
     #[expect(clippy::wrong_self_convention)]
     fn to_pretty_console_inner(self, current_styles: &Style) -> String {
-        let _scope = SubstitutionScope::enter();
         fn osc8_link(url: &str, text: &str) -> String {
             // The id keeps a link whole whose letters have different colors.
             format!("\x1b]8;id=1;{url}\x1b\\{text}\x1b]8;;\x1b\\")
@@ -997,6 +996,7 @@ impl TextComponentBase {
             style
         }
 
+        let _scope = SubstitutionScope::enter();
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
