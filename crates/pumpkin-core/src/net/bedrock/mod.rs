@@ -1641,8 +1641,7 @@ impl BedrockClient {
     async fn teardown_sub_client_player(&self, server: &Arc<Server>, player: &Arc<Player>) {
         self.close().await;
         self.await_tasks().await;
-        player.remove().await;
-        player.save_on_disconnect(server).await;
+        player.leave(server).await;
         server.remove_player(player);
     }
 
