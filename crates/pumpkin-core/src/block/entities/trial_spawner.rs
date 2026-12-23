@@ -832,13 +832,15 @@ impl TrialSpawnerStateData {
 }
 
 /// Core Trial Spawner engine and state machine logic.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TrialSpawner {
     pub data: TrialSpawnerStateData,
-    pub config: TrialSpawnerFullConfig,
+    pub config: Arc<TrialSpawnerFullConfig>,
     pub player_detector: PlayerDetector,
     pub override_peaceful_and_mob_spawn_rule: bool,
     pub is_ominous: bool,
+    /// Counts changes from outside the tick, which the tick must not overwrite.
+    edits: u32,
 }
 
 pub(crate) struct TrialSpawnerSpawn {
@@ -858,15 +860,16 @@ impl TrialSpawner {
     pub fn new(config: TrialSpawnerFullConfig, player_detector: PlayerDetector) -> Self {
         Self {
             data: TrialSpawnerStateData::default(),
-            config,
+            config: Arc::new(config),
             player_detector,
             override_peaceful_and_mob_spawn_rule: false,
             is_ominous: false,
+            edits: 0,
         }
     }
 
     #[must_use]
-    pub const fn active_config(&self) -> &TrialSpawnerConfig {
+    pub fn active_config(&self) -> &TrialSpawnerConfig {
         if self.is_ominous {
             &self.config.ominous
         } else {
@@ -875,12 +878,12 @@ impl TrialSpawner {
     }
 
     #[must_use]
-    pub const fn normal_config(&self) -> &TrialSpawnerConfig {
+    pub fn normal_config(&self) -> &TrialSpawnerConfig {
         &self.config.normal
     }
 
     #[must_use]
-    pub const fn ominous_config(&self) -> &TrialSpawnerConfig {
+    pub fn ominous_config(&self) -> &TrialSpawnerConfig {
         &self.config.ominous
     }
 
@@ -890,7 +893,7 @@ impl TrialSpawner {
         } else {
             self.data = TrialSpawnerStateData::from_nbt(nbt);
         }
-        self.config = TrialSpawnerFullConfig::from_nbt(nbt);
+        self.config = Arc::new(TrialSpawnerFullConfig::from_nbt(nbt));
     }
 
     pub fn store(&self, nbt: &mut NbtCompound) {
@@ -1031,12 +1034,12 @@ impl TrialSpawner {
     }
 
     #[must_use]
-    pub const fn target_cooldown_length(&self) -> i64 {
+    pub fn target_cooldown_length(&self) -> i64 {
         self.config.target_cooldown_length
     }
 
     #[must_use]
-    pub const fn required_player_range(&self) -> i32 {
+    pub fn required_player_range(&self) -> i32 {
         self.config.required_player_range
     }
 
@@ -1604,17 +1607,6 @@ impl TrialSpawner {
         }
     }
 
-    pub fn override_entity_to_spawn(
-        &mut self,
-        entity_type: &'static EntityType,
-        world: &Arc<World>,
-        spawner_pos: BlockPos,
-    ) {
-        self.data.reset();
-        self.config = self.config.override_entity(entity_type);
-        self.set_state(world, spawner_pos, TrialSpawnerState::Inactive);
-    }
-
     pub const fn set_player_detector(&mut self, player_detector: PlayerDetector) {
         self.player_detector = player_detector;
     }
@@ -1651,11 +1643,16 @@ impl BlockEntity for TrialSpawnerBlockEntity {
             false
         };
 
-        let spawned = self
-            .trial_spawner
-            .lock()
-            .ok()
-            .and_then(|mut spawner| spawner.tick_server(world, self.position, is_ominous));
+        // Ticks a copy: spawning and setting blocks fire events, whose listeners may need the
+        // spawner.
+        let mut ticked = self.lock_spawner().clone();
+        let spawned = ticked.tick_server(world, self.position, is_ominous);
+        {
+            let mut spawner = self.lock_spawner();
+            if spawner.edits == ticked.edits {
+                *spawner = ticked;
+            }
+        }
         if let Some(spawned) = spawned {
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),
@@ -1720,18 +1717,34 @@ impl TrialSpawnerBlockEntity {
         Self::with_config(position, TrialSpawnerFullConfig::from_key(key))
     }
 
+    fn lock_spawner(&self) -> std::sync::MutexGuard<'_, TrialSpawner> {
+        self.trial_spawner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Replaces the config of the spawner and starts it over.
+    fn edit_config(
+        &self,
+        world: &Arc<World>,
+        edit: impl FnOnce(&TrialSpawnerFullConfig) -> TrialSpawnerFullConfig,
+    ) {
+        let edited = {
+            let mut spawner = self.lock_spawner();
+            spawner.config = Arc::new(edit(&spawner.config));
+            spawner.data.reset();
+            spawner.edits = spawner.edits.wrapping_add(1);
+            spawner.clone()
+        };
+        edited.set_state(world, self.position, TrialSpawnerState::Inactive);
+    }
+
     pub fn set_entity_type(&self, entity_type: &'static EntityType, world: &Arc<World>) {
-        if let Ok(mut spawner) = self.trial_spawner.lock() {
-            spawner.override_entity_to_spawn(entity_type, world, self.position);
-        }
+        self.edit_config(world, |config| config.override_entity(entity_type));
     }
 
     pub fn set_trial_spawner_key(&self, key: &TrialSpawnerKey, world: &Arc<World>) {
-        if let Ok(mut spawner) = self.trial_spawner.lock() {
-            spawner.config = TrialSpawnerFullConfig::from_key(key);
-            spawner.data.reset();
-            spawner.set_state(world, self.position, TrialSpawnerState::Inactive);
-        }
+        self.edit_config(world, |_| TrialSpawnerFullConfig::from_key(key));
     }
 }
 
@@ -1924,8 +1937,9 @@ mod tests {
         original.data.registered_players.insert(test_uuid);
         original.data.total_mobs_spawned = 3;
         original.data.cooldown_ends_at = 12345;
-        original.config.target_cooldown_length = 36000;
-        original.config.required_player_range = 14;
+        let config = Arc::make_mut(&mut original.config);
+        config.target_cooldown_length = 36000;
+        config.required_player_range = 14;
 
         let mut nbt = NbtCompound::new();
         original.store(&mut nbt);
