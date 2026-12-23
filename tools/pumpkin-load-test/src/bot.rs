@@ -29,7 +29,7 @@ use pumpkin_protocol::{
     packet::MultiVersionJavaPacket,
     ser::{NetworkReadExt, NetworkReadSliceExt, ReadingError},
 };
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::position::BlockPos;
 use tokio::{
     io::ReadBuf,
     sync::{Semaphore, mpsc::UnboundedSender, watch},
@@ -637,6 +637,7 @@ mod tests {
     };
 
     use super::*;
+    use pumpkin_util::math::vector3::Vector3;
 
     const WARM_UP: Duration = Duration::from_millis(300);
     const MEASURED: Duration = Duration::from_millis(1000);
