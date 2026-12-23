@@ -1,6 +1,7 @@
 use crate::containment::IgnorePoison;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::scoreboard::NameTagVisibility;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3552,7 +3553,7 @@ impl LivingEntity {
         caller.damage(caller, damage as f32, DamageType::OUTSIDE_BORDER);
     }
 
-    fn broadcast_death_message(
+    pub(crate) fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
         damage_type: DamageType,
@@ -3585,10 +3586,28 @@ impl LivingEntity {
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {
+                let team = dyn_self
+                    .get_player()
+                    .and_then(|player| world.scoreboard.player_team(&player.gameprofile.name));
+                let players = server.player_list();
+                let may_see = |player: &&Arc<super::player::Player>| {
+                    let Some(team) = &team else {
+                        return true;
+                    };
+                    let is_member = || team.players.contains(&player.gameprofile.name);
+                    match team.death_message_visibility {
+                        NameTagVisibility::Always => true,
+                        NameTagVisibility::Never => false,
+                        NameTagVisibility::HideForOtherTeams => {
+                            is_member() && player.entity_id() != self.entity.entity_id
+                        }
+                        NameTagVisibility::HideForOwnTeam => !is_member(),
+                    }
+                };
                 World::announce(
                     &final_death_message,
                     &death_message,
-                    server.player_list().iter(),
+                    players.iter().filter(may_see),
                 );
             }
             return;

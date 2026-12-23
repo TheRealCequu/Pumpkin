@@ -441,6 +441,9 @@ impl Scoreboard {
 
         self.objectives.remove(name);
         self.sources.objectives.remove(name);
+        self.sources
+            .scores
+            .retain(|(objective, _), _| objective != name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
     }
@@ -528,6 +531,8 @@ impl Scoreboard {
 
         if let Some(objective_scores) = self.scores.get_mut(objective_name) {
             objective_scores.remove(entity_name);
+            let key = (objective_name.to_owned(), entity_name.to_owned());
+            self.sources.scores.remove(&key);
         }
     }
 
@@ -552,6 +557,9 @@ impl Scoreboard {
         for obj_scores in self.scores.values_mut() {
             obj_scores.remove(entity_name);
         }
+        self.sources
+            .scores
+            .retain(|(_, entity), _| entity != entity_name);
     }
 
     pub fn add_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
@@ -565,7 +573,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -595,7 +603,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -787,7 +795,7 @@ impl Scoreboard {
                 options: team.options,
                 nametag_visibility: team.nametag_visibility.to_str(),
                 collision_rule: team.collision_rule.to_str(),
-                color: team.color as i32,
+                color: team.color.map_or(-1, |color| color as i32),
                 player_prefix: &team.player_prefix,
                 player_suffix: &team.player_suffix,
             };
@@ -917,8 +925,9 @@ pub struct Team {
     pub display_name: TextComponent,
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
+    pub death_message_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
-    pub color: NamedColor,
+    pub color: Option<NamedColor>,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,
     pub players: Vec<String>,
