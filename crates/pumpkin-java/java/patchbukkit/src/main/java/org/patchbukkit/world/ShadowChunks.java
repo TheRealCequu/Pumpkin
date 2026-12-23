@@ -41,6 +41,7 @@ public final class ShadowChunks {
             block -> Block.getId(block.defaultBlockState())));
         set(level, "fluidTicks", new ShadowTicks<net.minecraft.world.level.material.Fluid>(
             level, NativeFastPathFfi.SCHEDULE_FLUID_TICK, NativeFastPathFfi.HAS_FLUID_TICK, ShadowTicks::fluid));
+        WorldSettings.attach(level);
     }
 
     private static void set(ServerLevel level, String name, Object value) {

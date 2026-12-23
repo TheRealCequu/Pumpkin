@@ -16,6 +16,7 @@ import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.PluginCommand;
 import patchbukkit.command.RegisterCommandsRequest;
@@ -99,6 +100,8 @@ public final class CommandBridge {
         } catch (RuntimeException e) {
             LOGGER.log(Level.SEVERE, "The command " + commandLabel(line) + " failed", redacted(e));
             return true;
+        } finally {
+            ShadowBlockEntities.flush();
         }
     }
 

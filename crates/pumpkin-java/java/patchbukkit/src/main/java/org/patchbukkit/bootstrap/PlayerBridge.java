@@ -23,7 +23,6 @@ import net.minecraft.world.level.GameType;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.Particle;
 import org.bukkit.SoundCategory;
 import org.bukkit.WeatherType;
 import org.bukkit.block.data.BlockData;
@@ -42,7 +41,6 @@ import patchbukkit.inventory.InventoryCalls;
 import patchbukkit.message.MessageCalls;
 import patchbukkit.player.PlayerCalls;
 import patchbukkit.sound.SoundCalls;
-import patchbukkit.world.WorldCalls;
 import patchbukkit.player.GetCooldownRequest;
 import patchbukkit.player.GetCooldownResponse;
 import patchbukkit.player.GetExperienceResponse;
@@ -83,7 +81,6 @@ import patchbukkit.message.SendMessageRequest;
 import patchbukkit.sound.PlayerEntityPlaySoundRequest;
 import patchbukkit.sound.PlayerPlaySoundRequest;
 import patchbukkit.sound.Sound;
-import patchbukkit.world.SpawnParticleRequest;
 
 /**
  * Bridges authentic Paper {@link CraftPlayer}, {@link CraftHumanEntity}, and {@link ServerBossEvent}
@@ -309,9 +306,6 @@ public final class PlayerBridge {
             ))
             .visit(Advice.to(OnStopAllSoundsAdvice.class).on(
                 ElementMatchers.named("stopAllSounds").and(ElementMatchers.takesNoArguments())
-            ))
-            .visit(Advice.to(OnSpawnParticleAdvice.class).on(
-                ElementMatchers.named("spawnParticle").and(ElementMatchers.takesArgument(0, Particle.class)).and(ElementMatchers.takesArgument(1, double.class))
             ))
             .visit(Advice.to(OnSendBlockChangeAdvice.class).on(
                 ElementMatchers.named("sendBlockChange").and(ElementMatchers.takesArguments(Location.class, BlockData.class))
@@ -1283,46 +1277,6 @@ public final class PlayerBridge {
         }
     }
 
-    public static void pushSpawnParticleToPumpkin(
-        CraftPlayer player,
-        Particle particle,
-        double x,
-        double y,
-        double z,
-        int count,
-        double offsetX,
-        double offsetY,
-        double offsetZ,
-        double extra,
-        Object data
-    ) {
-        if (player == null || particle == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
-        SYNCING.set(true);
-        try {
-            byte[] encodedData = WorldBridge.encodeParticleData(particle, data);
-            // Pass player UUID so Pumpkin delivers the particle ONLY to this player
-            WorldCalls.spawnParticle(
-                SpawnParticleRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(player.getUniqueId()))
-                    .setParticle(particle.getKey().asString())
-                    .setX(x)
-                    .setY(y)
-                    .setZ(z)
-                    .setCount(count)
-                    .setOffsetX(offsetX)
-                    .setOffsetY(offsetY)
-                    .setOffsetZ(offsetZ)
-                    .setExtra(extra)
-                    .setForce(true)
-                    .setData(ByteString.copyFrom(encodedData))
-                    .build()
-            );
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-    }
-
     public static void pushBlockChangeToPumpkin(CraftPlayer player, Location loc, BlockData data) {
         if (player == null || loc == null || data == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         ServerPlayer sp = player.getHandle();
@@ -2010,25 +1964,6 @@ public final class PlayerBridge {
         @Advice.OnMethodExit
         public static void onExit(@Advice.This CraftPlayer player) {
             PlayerBridge.pushStopSoundToPumpkin(player, "", null);
-        }
-    }
-
-    public static final class OnSpawnParticleAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(
-            @Advice.This CraftPlayer player,
-            @Advice.Argument(0) Particle particle,
-            @Advice.Argument(1) double x,
-            @Advice.Argument(2) double y,
-            @Advice.Argument(3) double z,
-            @Advice.Argument(4) int count,
-            @Advice.Argument(5) double offsetX,
-            @Advice.Argument(6) double offsetY,
-            @Advice.Argument(7) double offsetZ,
-            @Advice.Argument(8) double extra,
-            @Advice.Argument(11) Object data
-        ) {
-            PlayerBridge.pushSpawnParticleToPumpkin(player, particle, x, y, z, count, offsetX, offsetY, offsetZ, extra, data);
         }
     }
 

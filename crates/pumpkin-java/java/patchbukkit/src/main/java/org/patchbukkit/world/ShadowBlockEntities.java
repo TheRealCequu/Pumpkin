@@ -9,7 +9,10 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -27,6 +30,7 @@ import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.TagValueInput;
+import org.bukkit.Bukkit;
 import org.patchbukkit.bridge.BridgeUtils;
 import patchbukkit.world.GetBlockEntityNbtRequest;
 import patchbukkit.world.GetBlockEntityNbtResponse;
@@ -36,7 +40,8 @@ import patchbukkit.world.WorldCalls;
 /**
  * The block entities that plugins have. A plugin gets the same object for a place as long as
  * somebody holds it. Each time one asks, the object takes over what the server has changed, and
- * {@code setChanged} sends the server what the plugin has changed.
+ * {@code setChanged} sends the server what the plugin has changed. Some changes come without it,
+ * like a new amount of a stack in a chest, so {@link #flush} looks at the end of each job.
  */
 public final class ShadowBlockEntities {
 
@@ -51,7 +56,46 @@ public final class ShadowBlockEntities {
     private static final Map<Place, BlockEntity> LIVE = new MapMaker().weakValues().makeMap();
     private static final Map<BlockEntity, Base> BASES = new MapMaker().weakKeys().makeMap();
 
+    /** What the plugins got in the current job of the main thread. */
+    private static final Map<Place, BlockEntity> USED = new LinkedHashMap<>();
+    private static final Set<ShadowChunk> USED_CHUNKS = Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Whoever walks over that many does not keep them to change them later. */
+    private static final int MOST_USED = 512;
+
     private ShadowBlockEntities() {}
+
+    private static BlockEntity use(Place place, BlockEntity blockEntity) {
+        if (blockEntity != null && Bukkit.isPrimaryThread()) {
+            if (USED.size() >= MOST_USED) flush();
+            USED.put(place, blockEntity);
+        }
+        return blockEntity;
+    }
+
+    /** Keeps a chunk until the job is over. */
+    static void keep(ShadowChunk chunk) {
+        if (Bukkit.isPrimaryThread()) USED_CHUNKS.add(chunk);
+    }
+
+    /** Sends the changes of which nobody has told. */
+    public static void flush() {
+        if (!Bukkit.isPrimaryThread()) return;
+        if (!USED_CHUNKS.isEmpty()) {
+            ChunkValues.flush();
+            USED_CHUNKS.clear();
+        }
+        Map<Place, BlockEntity> used = new LinkedHashMap<>(USED);
+        USED.clear();
+        used.forEach((place, blockEntity) -> {
+            if (LIVE.get(place) != blockEntity || blockEntity.isRemoved()) return;
+            try {
+                // The plugin or somebody else may have put another block there.
+                if (fetch(place).getExists()) changed(blockEntity.getLevel(), place.pos());
+            } catch (RuntimeException e) {
+                LogUtils.getLogger().error("The changes of a plugin at {} are lost", place.pos(), e);
+            }
+        });
+    }
 
     private static Place place(ServerLevel level, BlockPos pos) {
         return new Place(level.getWorld().getUID(), pos.immutable());
@@ -61,8 +105,16 @@ public final class ShadowBlockEntities {
     static BlockEntity get(ServerLevel level, BlockPos pos, boolean create) {
         if (level.isOutsideBuildHeight(pos)) return null;
         Place place = place(level, pos);
+        // Otherwise the data of the server would replace the change.
+        if (USED.containsKey(place) && Bukkit.isPrimaryThread()) changed(level, pos);
+        return use(place, get(level, pos, place, create));
+    }
+
+    private static BlockEntity get(ServerLevel level, BlockPos pos, Place place, boolean create) {
         GetBlockEntityNbtResponse answer = fetch(place);
         BlockState state = Block.stateById(answer.getState());
+        // The server keeps one for a bed, Java knows none.
+        if (!(state.getBlock() instanceof EntityBlock)) return null;
         BlockEntity live = LIVE.get(place);
         if (live != null && (live.isRemoved() || !live.isValidBlockState(state))) {
             drop(place, live);
@@ -225,16 +277,20 @@ public final class ShadowBlockEntities {
     }
 
     private static void store(Place place, CompoundTag data) {
+        WorldCalls.setBlockEntityNbt(request(place).setNbt(write(data)).build());
+    }
+
+    static ByteString write(CompoundTag data) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
             NbtIo.write(data, new DataOutputStream(bytes));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        WorldCalls.setBlockEntityNbt(request(place).setNbt(ByteString.copyFrom(bytes.toByteArray())).build());
+        return ByteString.copyFrom(bytes.toByteArray());
     }
 
-    private static CompoundTag read(ByteString data) {
+    static CompoundTag read(ByteString data) {
         try {
             return NbtIo.read(new DataInputStream(new ByteArrayInputStream(data.toByteArray())));
         } catch (IOException e) {

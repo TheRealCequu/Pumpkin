@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+bytes.workspace = true
 pumpkin-core.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-nbt.workspace = true

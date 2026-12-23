@@ -1,10 +1,19 @@
 //! Worlds, their settings and their chunks. Single blocks are in `fast_path`.
 
-use std::{collections::BTreeSet, io::Cursor, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    io::Cursor,
+    sync::{Arc, atomic::Ordering},
+    thread,
+    time::{Duration, Instant},
+};
 
+use bytes::Bytes;
 use pumpkin_core::{
     block::entities::{BlockEntity, block_entity_from_nbt},
-    world::World,
+    net::ClientPlatform,
+    plugin::world::{lightning_strike::LightningCause, weather_change::WeatherCause},
+    world::{BlockInteraction, ExplosionInteraction, World, explosion::Explosion},
 };
 use pumpkin_data::{
     biome::Biome,
@@ -15,11 +24,16 @@ use pumpkin_nbt::{
     deserializer::{NbtReadHelperJava, NbtStreamReader},
     tag::NbtTag,
 };
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_util::{
+    Difficulty,
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+};
 use pumpkin_world::chunk::io::Dirtiable;
+use tracing::error;
 
 use crate::{
     calls,
+    events::world::{LIGHTNING_CAUSES, WEATHER_CAUSES, named},
     host::{
         access::{Access, claim_block, claim_chunk, claim_world},
         ffi::CallResult,
@@ -30,29 +44,16 @@ use crate::{
 
 /// Where Bukkit keeps what plugins store on a block entity: `{"plugin:key": value}`.
 const BUKKIT_DATA: &str = "PublicBukkitValues";
+/// Only this server has a block entity for beds.
+const BED: &str = "minecraft:bed";
+/// The same on a chunk.
+const BUKKIT_CHUNK_DATA: &str = "ChunkBukkitValues";
+/// How long a plugin may wait for the unloading of a chunk.
+const UNLOAD_PATIENCE: Duration = Duration::from_millis(250);
 
 not_connected! {
-    spawn_particle(world::SpawnParticleRequest) -> ();
-    get_world_border(world::GetWorldBorderRequest) -> world::WorldBorderData;
-    set_world_border(world::SetWorldBorderRequest) -> ();
-    set_world_time(world::SetWorldTimeRequest) -> ();
-    set_world_weather(world::SetWorldWeatherRequest) -> ();
-    set_world_spawn(world::SetWorldSpawnRequest) -> ();
-    set_world_difficulty(world::SetWorldDifficultyRequest) -> ();
-    set_world_pvp(world::SetWorldPvpRequest) -> ();
-    set_world_gamerule(world::SetWorldGameruleRequest) -> ();
-    get_world_gamerules(world::GetWorldGamerulesRequest) -> world::GetWorldGamerulesResponse;
     get_world_entities(world::GetWorldEntitiesRequest) -> world::GetWorldEntitiesResponse;
     spawn_world_entity(world::SpawnWorldEntityRequest) -> world::SpawnWorldEntityResponse;
-    create_world_explosion(world::CreateWorldExplosionRequest) -> ();
-    play_world_sound(world::PlayWorldSoundRequest) -> ();
-    set_chunk_force_loaded(world::SetChunkForceLoadedRequest) -> ();
-    get_force_loaded_chunks(world::GetForceLoadedChunksRequest) -> world::GetForceLoadedChunksResponse;
-    save_world(world::SaveWorldRequest) -> ();
-    get_biome(world::GetBiomeRequest) -> world::GetBiomeResponse;
-    get_highest_block_y(world::GetHighestBlockYRequest) -> world::GetHighestBlockYResponse;
-    get_light_level(world::GetLightLevelRequest) -> world::GetLightLevelResponse;
-    strike_lightning(world::StrikeLightningRequest) -> ();
 }
 
 pub fn get_worlds(_: common::EmptyRequest) -> CallResult<world::GetWorldsResponse> {
@@ -62,40 +63,387 @@ pub fn get_worlds(_: common::EmptyRequest) -> CallResult<world::GetWorldsRespons
     })
 }
 
+/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one.
+fn bukkit_name(level: &str, dimension: &str) -> String {
+    match dimension {
+        "minecraft:overworld" => level.to_owned(),
+        "minecraft:the_nether" => format!("{level}_nether"),
+        "minecraft:the_end" => format!("{level}_the_end"),
+        other => format!("{level}_{}", other.replace(':', "_")),
+    }
+}
+
 pub fn get_world_info(
     request: world::GetWorldInfoRequest,
 ) -> CallResult<world::GetWorldInfoResponse> {
     let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
     let dimension = &world.dimension;
-    let (spawn, spawn_angle, _) = world.get_spawn_location();
+    let info = world.level_info.load();
+    let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
     Ok(world::GetWorldInfoResponse {
         min_height: world.min_y,
         max_height: world.min_y + dimension.height,
         height: dimension.height,
         seed: world.level.seed.0.cast_signed(),
-        name: world.get_world_name().to_owned(),
+        name: bukkit_name(world.get_world_name(), dimension.minecraft_name),
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,
-        difficulty: format!("{:?}", world.level_info.load().difficulty),
+        difficulty: format!("{:?}", info.difficulty),
         hardcore: crate::server()?.basic_config.hardcore,
         pvp: matches!(
             world.get_game_rule(&GameRule::Pvp),
             GameRuleValue::Bool(true)
         ),
-        spawn_x: spawn.0.x,
-        spawn_y: spawn.0.y,
-        spawn_z: spawn.0.z,
-        spawn_angle,
-        time: world.get_time_of_day(),
-        full_time: world.get_world_age(),
+        spawn_x: info.spawn_x,
+        spawn_y: info.spawn_y,
+        spawn_z: info.spawn_z,
+        spawn_angle: info.spawn_yaw,
+        spawn_pitch: info.spawn_pitch,
+        has_spawn: info.spawn_dimension == dimension.minecraft_name,
+        clock_ticks: clock.time_of_day,
+        clock_partial_tick: clock.partial_tick,
+        clock_rate: clock.rate,
+        clock_paused: clock.paused,
+        game_time: clock.world_age,
         is_storm: weather.raining,
         is_thundering: weather.thundering,
         weather_duration: weather.rain_time,
         thunder_duration: weather.thunder_time,
         clear_weather_duration: weather.clear_weather_time,
     })
+}
+
+/// Without an event, which Java has fired already.
+pub fn set_world_time(request: world::SetWorldTimeRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    let clock = {
+        let mut clock = lock(&world.level_time);
+        if clock.time_of_day != request.clock_ticks {
+            clock.set_time(request.clock_ticks);
+        }
+        clock.set_rate(request.clock_rate);
+        clock.set_paused(request.clock_paused);
+        clock.clone()
+    };
+    clock.send_time(&world);
+    Ok(())
+}
+
+pub fn set_world_weather(request: world::SetWorldWeatherRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    {
+        let mut weather = lock(&world.weather);
+        if let Some(ticks) = request.weather_duration {
+            weather.rain_time = ticks;
+        }
+        if let Some(ticks) = request.thunder_duration {
+            weather.thunder_time = ticks;
+        }
+        if let Some(ticks) = request.clear_weather_duration {
+            weather.clear_weather_time = ticks;
+        }
+    }
+    let cause = named(&WEATHER_CAUSES, &request.cause).unwrap_or(WeatherCause::Unknown);
+    if let Some(raining) = request.storm {
+        world.change_rain(raining, cause);
+    }
+    if let Some(thundering) = request.thundering {
+        world.change_thunder(thundering, cause);
+    }
+    Ok(())
+}
+
+pub fn get_world_border(
+    request: world::GetWorldBorderRequest,
+) -> CallResult<world::WorldBorderData> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let border = *lock(&world.worldborder);
+    Ok(world::WorldBorderData {
+        center_x: border.center_x,
+        center_z: border.center_z,
+        size: border.new_diameter,
+        target_size: border.target_diameter(),
+        lerp_ticks: border.lerp_ticks(),
+        warning_time: border.warning_time,
+        warning_blocks: border.warning_blocks,
+        damage_per_block: border.damage_per_block,
+        damage_buffer: border.buffer,
+    })
+}
+
+pub fn set_world_border(request: world::SetWorldBorderRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    let mut border = lock(&world.worldborder);
+    if let (Some(x), Some(z)) = (request.center_x, request.center_z) {
+        border.set_center(&world, x, z);
+    }
+    if let Some(size) = request.size {
+        border.set_diameter(&world, size, Some(request.lerp_ticks));
+    }
+    if let Some(ticks) = request.warning_time {
+        border.set_warning_delay(&world, ticks);
+    }
+    if let Some(blocks) = request.warning_blocks {
+        border.set_warning_distance(&world, blocks);
+    }
+    if let Some(damage) = request.damage_per_block {
+        border.set_damage_per_block(damage);
+    }
+    if let Some(blocks) = request.damage_buffer {
+        border.set_damage_buffer(blocks);
+    }
+    Ok(())
+}
+
+pub fn set_world_spawn(request: world::SetWorldSpawnRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    world.set_spawn_location(
+        BlockPos::new(request.x, request.y, request.z),
+        request.angle,
+        request.pitch,
+    );
+    Ok(())
+}
+
+/// The server has one difficulty for all worlds.
+pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallResult<()> {
+    let difficulty = match request.difficulty.as_str() {
+        "PEACEFUL" => Difficulty::Peaceful,
+        "EASY" => Difficulty::Easy,
+        "NORMAL" => Difficulty::Normal,
+        "HARD" => Difficulty::Hard,
+        other => return Err(format!("there is no difficulty {other}").into()),
+    };
+    crate::server()?.set_difficulty(difficulty, request.ignore_lock);
+    Ok(())
+}
+
+pub fn get_world_gamerules(
+    request: world::GetWorldGamerulesRequest,
+) -> CallResult<world::GetWorldGamerulesResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let info = world.level_info.load();
+    Ok(world::GetWorldGamerulesResponse {
+        gamerules: GameRule::all()
+            .iter()
+            .filter(|rule| info.is_game_rule_enabled(rule))
+            .map(|rule| (rule.to_string(), world.get_game_rule(rule).to_string()))
+            .collect(),
+    })
+}
+
+pub fn set_world_gamerule(request: world::SetWorldGameruleRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    let name = plain(&request.rule);
+    let rule = GameRule::all()
+        .iter()
+        .find(|rule| rule.to_string() == name)
+        .ok_or_else(|| format!("there is no game rule {name}"))?;
+    let wrong = || format!("{} is no value for {name}", request.value);
+    let value = match world.get_game_rule(rule) {
+        GameRuleValue::Int(_) => GameRuleValue::Int(request.value.parse().map_err(|_| wrong())?),
+        GameRuleValue::Bool(_) => GameRuleValue::Bool(request.value.parse().map_err(|_| wrong())?),
+    };
+    if world.set_game_rule(rule, value) {
+        Ok(())
+    } else {
+        Err(wrong().into())
+    }
+}
+
+pub fn create_world_explosion(
+    request: world::CreateWorldExplosionRequest,
+) -> CallResult<world::DoneResponse> {
+    let center = Vector3::new(request.x, request.y, request.z);
+    let world = claim_block(
+        calls::id(request.world_uuid.as_ref())?,
+        &BlockPos::floored_v(center),
+        Access::Write,
+    )?;
+    let interaction = match request.interaction.as_str() {
+        // Without a game rule that keeps some of the drops back.
+        "STANDARD" => BlockInteraction::Destroy,
+        "NONE" => world.get_block_interaction(ExplosionInteraction::None),
+        "BLOCK" => world.get_block_interaction(ExplosionInteraction::Block),
+        "MOB" => world.get_block_interaction(ExplosionInteraction::Mob),
+        "TNT" => world.get_block_interaction(ExplosionInteraction::Tnt),
+        "TRIGGER" => world.get_block_interaction(ExplosionInteraction::Trigger),
+        other => return Err(format!("there is no explosion of the kind {other}").into()),
+    };
+    // One that only Java has can't take part.
+    let source = request
+        .source
+        .as_ref()
+        .map(|id| calls::id(Some(id)))
+        .transpose()?
+        .and_then(|id| world.get_entity_by_uuid(id));
+    let mut explosion = Explosion::new(request.power, center, interaction)
+        .with_fire(request.set_fire)
+        .hurting_source(request.hurt_source);
+    if let Some(source) = &source {
+        explosion = explosion.with_source(source.as_ref());
+    }
+    Ok(world::DoneResponse {
+        done: world.run_explosion(&explosion),
+    })
+}
+
+pub fn strike_lightning(request: world::StrikeLightningRequest) -> CallResult<world::DoneResponse> {
+    let position = Vector3::new(request.x, request.y, request.z);
+    let world = claim_block(
+        calls::id(request.world_uuid.as_ref())?,
+        &BlockPos::floored_v(position),
+        Access::Write,
+    )?;
+    let cause = named(&LIGHTNING_CAUSES, &request.cause).unwrap_or(LightningCause::Unknown);
+    Ok(world::DoneResponse {
+        done: world.strike_lightning_by(position, request.effect_only, cause),
+    })
+}
+
+pub fn broadcast_packet(
+    request: world::BroadcastPacketRequest,
+) -> CallResult<world::BroadcastPacketResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let center = Vector3::new(request.x, request.y, request.z);
+    let player = |id: Option<&common::Uuid>| id.map(|id| calls::id(Some(id))).transpose();
+    let except = player(request.except.as_ref())?;
+    let only = player(request.only.as_ref())?;
+    let packet = Bytes::from(request.packet);
+    let mut players = 0;
+    for player in world.players.load().iter() {
+        let id = player.gameprofile.id;
+        if Some(id) == except
+            || only.is_some_and(|only| only != id)
+            || player.position().squared_distance_to_vec(&center) >= request.range * request.range
+        {
+            continue;
+        }
+        if let ClientPlatform::Java(client) = player.client.as_ref()
+            && client.try_enqueue_packet_data(packet.clone())
+        {
+            players += 1;
+        }
+    }
+    Ok(world::BroadcastPacketResponse { players })
+}
+
+pub fn hold_chunk(request: world::HoldChunkRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    world.hold_chunk(Vector2::new(request.x, request.z), request.hold);
+    Ok(())
+}
+
+pub fn get_chunk_data(request: world::ChunkRequest) -> CallResult<world::GetChunkDataResponse> {
+    let chunk = Vector2::new(request.x, request.z);
+    let world = claim_chunk(calls::id(request.world_uuid.as_ref())?, chunk, Access::Read)?;
+    let (values, inhabited_time) = world
+        .level
+        .read_chunk_sync(&chunk, |chunk| {
+            let values = match lock(&chunk.preserved_tags).get(BUKKIT_CHUNK_DATA) {
+                Some(NbtTag::Compound(values)) => Nbt::from(values.clone()).write(),
+                _ => Bytes::new(),
+            };
+            (values, chunk.inhabited_time.load(Ordering::Relaxed))
+        })
+        .ok_or("the chunk was unloaded again")?;
+    Ok(world::GetChunkDataResponse {
+        values: values.into(),
+        inhabited_time: inhabited_time.cast_signed(),
+    })
+}
+
+pub fn set_chunk_data(request: world::SetChunkDataRequest) -> CallResult<()> {
+    let at = request.chunk.ok_or("there is no chunk")?;
+    let chunk = Vector2::new(at.x, at.z);
+    let world = claim_chunk(calls::id(at.world_uuid.as_ref())?, chunk, Access::Write)?;
+    let values = request.values.as_deref().map(read_nbt).transpose()?;
+    world
+        .level
+        .read_chunk_sync(&chunk, |chunk| {
+            if let Some(values) = &values {
+                let mut tags = lock(&chunk.preserved_tags);
+                if values.is_empty() {
+                    tags.child_tags.remove(BUKKIT_CHUNK_DATA);
+                } else {
+                    tags.put(BUKKIT_CHUNK_DATA, NbtTag::Compound(values.clone()));
+                }
+            }
+            if let Some(time) = request.inhabited_time {
+                chunk
+                    .inhabited_time
+                    .store(time.cast_unsigned(), Ordering::Relaxed);
+            }
+            chunk.mark_dirty(true);
+        })
+        .ok_or_else(|| "the chunk was unloaded again".into())
+}
+
+pub fn resend_chunk(request: world::ChunkRequest) -> CallResult<world::DoneResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    Ok(world::DoneResponse {
+        done: world.resend_chunk(Vector2::new(request.x, request.z)),
+    })
+}
+
+/// The server unloads a chunk by itself soon after nobody needs it any more, so this only waits.
+pub fn unload_chunk(request: world::ChunkRequest) -> CallResult<world::DoneResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let chunk = Vector2::new(request.x, request.z);
+    // Otherwise it looks for chunks that nobody needs once a second.
+    world.level.should_unload.store(true, Ordering::Relaxed);
+    world.level.level_channel.notify();
+    let end = Instant::now() + UNLOAD_PATIENCE;
+    while world.level.is_chunk_loaded(&chunk)
+        && !world.level.is_chunk_retained(&chunk)
+        && Instant::now() < end
+    {
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(world::DoneResponse {
+        done: !world.level.is_chunk_loaded(&chunk),
+    })
+}
+
+pub fn set_chunk_force_loaded(
+    request: world::SetChunkForceLoadedRequest,
+) -> CallResult<world::SetChunkForceLoadedResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    Ok(world::SetChunkForceLoadedResponse {
+        changed: world.set_chunk_forced(Vector2::new(request.x, request.z), request.forced),
+    })
+}
+
+pub fn get_force_loaded_chunks(
+    request: world::GetForceLoadedChunksRequest,
+) -> CallResult<world::GetForceLoadedChunksResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let chunks = lock(&world.forced_chunks);
+    Ok(world::GetForceLoadedChunksResponse {
+        chunks: chunks
+            .iter()
+            .map(|chunk| world::ChunkCoordProto {
+                x: chunk.x,
+                z: chunk.y,
+            })
+            .collect(),
+    })
+}
+
+/// Begins to save and doesn't wait for the end, because the save asks the plugins on this thread.
+pub fn save_world(request: world::SaveWorldRequest) -> CallResult<()> {
+    let world: Arc<World> = Arc::clone(&*claim_world(
+        calls::id(request.world_uuid.as_ref())?,
+        Access::Read,
+    )?);
+    crate::server()?.runtime.spawn(async move {
+        if let Err(error) = world.save().await {
+            error!("Failed to save a world for a plugin: {error}");
+        }
+    });
+    Ok(())
 }
 
 /// The biomes in the order of their numbers.
@@ -135,15 +483,17 @@ pub fn get_chunk_block_entities(
         .level
         .read_chunk_sync(&chunk, |chunk| {
             lock(&chunk.pending_block_entities)
-                .keys()
-                .map(|position| (position.0.x, position.0.y, position.0.z))
+                .iter()
+                .filter(|(_, nbt)| nbt.get_string("id") != Some(BED))
+                .map(|(position, _)| (position.0.x, position.0.y, position.0.z))
                 .collect()
         })
         .unwrap_or_default();
     if let Some(live) = world.block_entities.get(&chunk) {
         positions.extend(
-            live.keys()
-                .map(|position| (position.0.x, position.0.y, position.0.z)),
+            live.iter()
+                .filter(|(_, entity)| entity.resource_location() != BED)
+                .map(|(position, _)| (position.0.x, position.0.y, position.0.z)),
         );
     }
     Ok(world::GetChunkBlockEntitiesResponse {
@@ -186,6 +536,13 @@ pub fn get_block_entity_nbt(
     })
 }
 
+fn read_nbt(bytes: &[u8]) -> CallResult<NbtCompound> {
+    let mut cursor = Cursor::new(bytes);
+    Nbt::read(&mut NbtReadHelperJava::new(NbtStreamReader(&mut cursor)))
+        .map(|nbt| nbt.root_tag)
+        .map_err(|error| format!("the data can't be read: {error}").into())
+}
+
 pub fn set_block_entity_nbt(request: world::SetBlockEntityNbtRequest) -> CallResult<()> {
     let position = BlockPos::new(request.x, request.y, request.z);
     let world = claim_block(
@@ -198,10 +555,7 @@ pub fn set_block_entity_nbt(request: world::SetBlockEntityNbtRequest) -> CallRes
         return Ok(());
     }
 
-    let mut cursor = Cursor::new(request.nbt.as_slice());
-    let mut nbt = Nbt::read(&mut NbtReadHelperJava::new(NbtStreamReader(&mut cursor)))
-        .map_err(|error| format!("the data of the block entity can't be read: {error}"))?
-        .root_tag;
+    let mut nbt = read_nbt(&request.nbt)?;
     let data = match nbt.child_tags.remove(BUKKIT_DATA) {
         Some(NbtTag::Compound(data)) => from_bukkit_data(data),
         _ => NbtCompound::new(),

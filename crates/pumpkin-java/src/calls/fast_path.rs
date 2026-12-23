@@ -99,7 +99,9 @@ extern "C" fn set_block_state_id(
         if !world.is_in_build_limit(position) {
             return Ok(0);
         }
-        let before = world.set_block_state(&position, state, block_flags(flags));
+        let before = world
+            .set_block_state_if(&position, state, block_flags(flags), |_| true)
+            .ok_or_else(|| format!("the chunk of {position} was unloaded again"))?;
         Ok((before != state).into())
     })
 }
@@ -446,8 +448,7 @@ extern "C" fn update_block(
                 );
             }
             5 | 6 => {
-                let delay = u8::try_from(more >> 3)
-                    .map_err(|_| format!("a tick can't be {} ticks away", more >> 3))?;
+                let delay = more >> 3;
                 let priority = TickPriority::by_value((more & 7) - 3);
                 if kind == 5 {
                     world.schedule_block_tick(block()?, position, delay, priority);

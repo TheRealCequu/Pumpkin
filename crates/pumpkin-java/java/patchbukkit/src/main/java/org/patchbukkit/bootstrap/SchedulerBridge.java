@@ -17,6 +17,9 @@ import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.ChunkValues;
+import org.patchbukkit.world.ShadowBlockEntities;
+import org.patchbukkit.world.WorldSettings;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
 public final class SchedulerBridge {
@@ -47,6 +50,8 @@ public final class SchedulerBridge {
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
 
+        run("The time of the worlds", WorldSettings::tick);
+        run("The data of the chunks", ChunkValues::flush);
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
         run("The Bukkit scheduler", () -> ((CraftScheduler) Bukkit.getScheduler()).mainThreadHeartbeat());
@@ -81,6 +86,7 @@ public final class SchedulerBridge {
     private static void run(String what, Runnable work) {
         try {
             work.run();
+            ShadowBlockEntities.flush();
         } catch (Throwable t) {
             LOGGER.log(Level.SEVERE, what + " failed", t);
         }
