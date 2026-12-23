@@ -432,6 +432,9 @@ pub(crate) struct AfterDeath {
 const PLAYED: &str = "bukkit";
 const FIRST_PLAYED: &str = "firstPlayed";
 const LAST_PLAYED: &str = "lastPlayed";
+const KEEP_LEVEL: &str = "keepLevel";
+const NEW_LEVEL: &str = "newLevel";
+const NEW_EXP: &str = "newExp";
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -906,6 +909,9 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    pub(crate) respawning: AtomicBool,
+    /// What the player file has under [`PLAYED`].
+    played: std::sync::Mutex<NbtCompound>,
     /// When the player first came here, in milliseconds since 1970.
     pub first_played: AtomicI64,
     /// When the player was saved before this session, 0 if never.
@@ -1278,6 +1284,8 @@ impl Player {
             has_played_before: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            respawning: AtomicBool::new(false),
+            played: std::sync::Mutex::default(),
             first_played: AtomicI64::new(now_millis()),
             last_played: AtomicI64::new(0),
             root_vehicle_uuid: AtomicCell::new(None),
@@ -7478,6 +7486,16 @@ impl Player {
         );
     }
 
+    /// What the player drops if a death takes the inventory.
+    #[must_use]
+    pub fn death_drops(&self) -> Vec<ItemStack> {
+        let inventory = self.inventory();
+        (0..inventory.size())
+            .map(|slot| inventory.get_stack(slot))
+            .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
+            .collect()
+    }
+
     /// Asks listeners about a death. If the player lives on, the error is their health.
     pub(crate) fn death_event(
         self: &Arc<Self>,
@@ -7488,15 +7506,7 @@ impl Player {
     ) -> Result<PlayerDeathEvent, f32> {
         let rules = &self.world().level_info.load().game_rules;
         let keep = rules.keep_inventory || self.is_spectator();
-        let inventory = self.inventory();
-        let drops = if keep {
-            Vec::new()
-        } else {
-            (0..inventory.size())
-                .map(|slot| inventory.get_stack(slot))
-                .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
-                .collect()
-        };
+        let drops = if keep { Vec::new() } else { self.death_drops() };
         let mut event = PlayerDeathEvent {
             player: self.clone(),
             death_message,
@@ -10271,7 +10281,16 @@ impl EntityBase for Player {
             "HasPlayedBefore",
             self.has_played_before.load(Ordering::Relaxed),
         );
-        let mut played = NbtCompound::new();
+        let mut played = self
+            .played
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(after) = self.after_death.load() {
+            played.put_bool(KEEP_LEVEL, after.keep_level);
+            played.put_int(NEW_LEVEL, after.level);
+            played.put_int(NEW_EXP, after.exp);
+        }
         played.put_long(FIRST_PLAYED, self.first_played.load(Ordering::Relaxed));
         played.put_long(LAST_PLAYED, now_millis());
         nbt.put_compound(PLAYED, played);
@@ -10485,6 +10504,19 @@ impl EntityBase for Player {
             if let Some(last) = played.get_long(LAST_PLAYED) {
                 self.last_played.store(last, Ordering::Relaxed);
             }
+            if nbt.get_float("Health").is_some_and(|health| health <= 0.0)
+                && let Some(keep_level) = played.get_bool(KEEP_LEVEL)
+            {
+                self.after_death.store(Some(AfterDeath {
+                    keep_level,
+                    level: played.get_int(NEW_LEVEL).unwrap_or(0),
+                    exp: played.get_int(NEW_EXP).unwrap_or(0),
+                }));
+            }
+            *self
+                .played
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = played.clone();
         }
 
         self.hunger_manager.read_nbt_non_mut(nbt);

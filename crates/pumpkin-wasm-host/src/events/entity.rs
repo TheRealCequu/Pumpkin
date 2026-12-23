@@ -208,6 +208,7 @@ impl ToFromWasmEvent for PlayerDeathEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         self.player = consume_player(state, &data.player);
         self.death_message = consume_text_component(state, &data.death_message);
+        let same_exp = data.dropped_exp == self.dropped_exp;
         self.dropped_exp = data.dropped_exp;
         // The guest has one answer for the items and the levels, like the game rule.
         if data.keep_inventory != self.keep_inventory {
@@ -215,6 +216,11 @@ impl ToFromWasmEvent for PlayerDeathEvent {
             self.keep_level = data.keep_inventory;
             if data.keep_inventory {
                 self.drops.clear();
+                if same_exp {
+                    self.dropped_exp = 0;
+                }
+            } else {
+                self.drops = self.player.death_drops();
             }
         }
         self.cancelled = data.cancelled;

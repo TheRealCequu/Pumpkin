@@ -118,6 +118,13 @@ message RespawnPoint {
   bool forced = 2;
 }
 
+message PersistentDataChange {
+  // Like PlayerProfile.persistent_data, only what is new.
+  bytes set = 1;
+  // "plugin:key"
+  repeated string removed = 2;
+}
+
 message ChangePlayerRequest {
   patchbukkit.common.UUID uuid = 1;
   oneof change {
@@ -139,8 +146,7 @@ message ChangePlayerRequest {
     bool sleeping_ignored = 15;
     // Without a time, the player has the one of the world.
     PlayerTime time = 16;
-    // Like PlayerProfile.persistent_data.
-    bytes persistent_data = 17;
+    PersistentDataChange persistent_data = 17;
     Skin skin = 18;
     // Makes the client build its own player anew.
     bool reload_client = 19;

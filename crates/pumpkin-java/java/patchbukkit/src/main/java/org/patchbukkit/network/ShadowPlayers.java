@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import patchbukkit.player.ChangePlayerRequest;
+import patchbukkit.player.PersistentDataChange;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.net.InetAddresses;
@@ -143,6 +144,7 @@ public final class ShadowPlayers {
         ONLINE.put(id, player);
         refresh(player);
         channel(player).open();
+        player.getBukkitEntity().taskScheduler.registerTo(server.entitySchedulerTickList);
 
         player.getBukkitEntity().sendSupportedChannels();
         list.updateEntireScoreboard(server.overworld().getScoreboard(), player);
@@ -207,15 +209,22 @@ public final class ShadowPlayers {
         PatchBukkitVirtualChannel channel = channel(player);
         CompoundTag data = player.getBukkitEntity().getPersistentDataContainer().toTagCompound();
         if (data.equals(channel.data)) return;
+        // Other plugins of the server write to the same data.
+        CompoundTag set = data.copy();
+        set.keySet().removeIf(key -> set.get(key).equals(channel.data.get(key)));
+        PersistentDataChange.Builder change = PersistentDataChange.newBuilder();
+        for (String key : channel.data.keySet()) {
+            if (!data.contains(key)) change.addRemoved(key);
+        }
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
-            NbtIo.write(data, new DataOutputStream(bytes));
+            NbtIo.write(set, new DataOutputStream(bytes));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
         PlayerCalls.changePlayer(ChangePlayerRequest.newBuilder()
             .setUuid(BridgeUtils.convertUuid(player.getUUID()))
-            .setPersistentData(ByteString.copyFrom(bytes.toByteArray()))
+            .setPersistentData(change.setSet(ByteString.copyFrom(bytes.toByteArray())))
             .build());
         channel.data = data.copy();
     }

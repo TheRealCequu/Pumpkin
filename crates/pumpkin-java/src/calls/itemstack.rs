@@ -28,8 +28,11 @@ pub fn from_java(item: &itemstack::ItemStack) -> CallResult<ItemStack> {
         item.item_nbt.as_slice(),
     )))
     .map_err(|error| format!("an item can't be read: {error}"))?;
-    ItemStack::read_item_stack(&nbt.root_tag)
-        .ok_or_else(|| format!("there is no item {}", item.r#type).into())
+    let mut stack = ItemStack::read_item_stack(&nbt.root_tag)
+        .ok_or_else(|| format!("there is no item {}", item.r#type))?;
+    // Java leaves the count out of the NBT, which can't have every count.
+    stack.item_count = u8::try_from(item.amount.max(0)).unwrap_or(u8::MAX);
+    Ok(stack)
 }
 
 #[cfg(test)]
@@ -40,12 +43,12 @@ mod tests {
 
     #[test]
     fn an_item_keeps_what_is_stored_on_it() {
-        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        let mut sword = ItemStack::new(3, &Item::DIAMOND_SWORD);
         sword.set_custom_name("Excalibur".to_owned());
         sword.set_damage(7);
 
         let back = from_java(&to_java(&sword)).expect("the item");
-        assert!(back.are_items_and_components_equal(&sword));
+        assert!(back.are_equal(&sword));
         assert!(from_java(&to_java(ItemStack::EMPTY)).is_ok_and(|item| item.is_empty()));
     }
 }

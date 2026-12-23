@@ -34,6 +34,34 @@ pub fn write(ours: &NbtCompound) -> Vec<u8> {
     Nbt::from(data).write().to_vec()
 }
 
+/// Changes only what a plugin changed. Others may have written in the meantime.
+pub fn change(data: &mut NbtCompound, set: NbtCompound, removed: &[String]) {
+    for name in removed {
+        data.child_tags.remove(name.as_str());
+        if let Some((plugin, key)) = name.split_once(':')
+            && let Some(NbtTag::Compound(keys)) = data.child_tags.get_mut(plugin)
+        {
+            keys.child_tags.remove(key);
+            if keys.is_empty() {
+                data.child_tags.remove(plugin);
+            }
+        }
+    }
+    for (plugin, value) in set.child_tags {
+        let NbtTag::Compound(new) = value else {
+            continue;
+        };
+        for key in new.child_tags.keys() {
+            data.child_tags.remove(format!("{plugin}:{key}").as_str());
+        }
+        if let Some(NbtTag::Compound(keys)) = data.child_tags.get_mut(&plugin) {
+            keys.child_tags.extend(new.child_tags);
+        } else {
+            data.put(&plugin, NbtTag::Compound(new));
+        }
+    }
+}
+
 pub fn read(bytes: &[u8]) -> CallResult<NbtCompound> {
     let mut data = NbtCompound::new();
     if bytes.is_empty() {

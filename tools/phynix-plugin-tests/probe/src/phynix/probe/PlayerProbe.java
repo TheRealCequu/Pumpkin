@@ -198,6 +198,21 @@ final class PlayerProbe {
             event.deathMessage(Component.text("what a pity"));
             return Map.of("drops", drops, "cause", event.getDamageSource().getDamageType().getKey().asString(), "exp", event.getDroppedExp());
         });
+        // Players who never get hungry.
+        actions.put("feed", call -> {
+            var event = (org.bukkit.event.entity.FoodLevelChangeEvent) call.event();
+            Player player = (Player) event.getEntity();
+            event.setCancelled(true);
+            player.setFoodLevel(20);
+            player.setSaturation(20);
+            return event.getFoodLevel();
+        });
+        actions.put("too-many", call -> {
+            PlayerDeathEvent event = (PlayerDeathEvent) call.event();
+            event.getDrops().add(new ItemStack(Material.GOLD_NUGGET, 150));
+            event.deathMessage(Component.text("so much gold"));
+            return event.getDrops().size();
+        });
         actions.put("echo-channel", call -> {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("Probe");
             Messenger messenger = Bukkit.getMessenger();

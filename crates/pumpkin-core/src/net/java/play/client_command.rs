@@ -20,6 +20,10 @@ impl JavaClient {
                 let Some(server) = player.world().server.upgrade() else {
                     return;
                 };
+                // The client may ask again while listeners still decide about the place.
+                if player.respawning.swap(true, Ordering::AcqRel) {
+                    return;
+                }
                 let hardcore = server.basic_config.hardcore;
                 player.spawn_task(async move {
                     player_c
@@ -27,6 +31,7 @@ impl JavaClient {
                         .clone()
                         .respawn_player(&player_c, false)
                         .await;
+                    player_c.respawning.store(false, Ordering::Release);
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }

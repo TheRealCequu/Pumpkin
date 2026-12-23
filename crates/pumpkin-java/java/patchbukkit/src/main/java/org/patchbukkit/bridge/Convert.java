@@ -76,7 +76,8 @@ public final class Convert {
         if (item.isEmpty()) return patchbukkit.itemstack.ItemStack.getDefaultInstance();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
-            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item).getOrThrow(), new DataOutputStream(bytes));
+            // Plugins make stacks that are too big to be saved. The count is only in the amount.
+            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item.copyWithCount(1)).getOrThrow(), new DataOutputStream(bytes));
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

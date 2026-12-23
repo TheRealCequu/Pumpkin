@@ -5593,6 +5593,7 @@ impl LivingEntity {
             return;
         }
         let exchanged = !event.item.are_equal(item);
+        let used = item;
         let item = event.item;
 
         self.consume_food_and_effects(caller, &item);
@@ -5602,23 +5603,26 @@ impl LivingEntity {
             },
         );
 
-        let stack = if exchanged {
-            item.clone()
-        } else {
-            inventory.get_stack_in_hand(hand)
-        };
-        // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-        let rest = Self::apply_use_remainder(
-            &item,
-            stack,
-            player.gamemode.load() == GameMode::Creative,
-            |mut extra| {
-                if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
-                    player.drop_item(extra);
-                }
-            },
-        );
-        inventory.set_stack_in_hand(hand, event.replacement.unwrap_or(rest));
+        let in_hand = inventory.get_stack_in_hand(hand);
+        // A listener may have put something else there.
+        let still_held = in_hand.are_items_and_components_equal(used);
+        let stack = if exchanged { item.clone() } else { in_hand };
+        if let Some(replacement) = event.replacement {
+            inventory.set_stack_in_hand(hand, replacement);
+        } else if exchanged || still_held {
+            // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
+            let rest = Self::apply_use_remainder(
+                &item,
+                stack,
+                player.gamemode.load() == GameMode::Creative,
+                |mut extra| {
+                    if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                        player.drop_item(extra);
+                    }
+                },
+            );
+            inventory.set_stack_in_hand(hand, rest);
+        }
 
         if let Some(cooldown) = item.get_use_cooldown() {
             let group = cooldown

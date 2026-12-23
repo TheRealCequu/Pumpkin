@@ -131,57 +131,72 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture writeAndFlush(Object msg) {
-        pipelineDepth++;
-        try {
-            return super.writeAndFlush(msg);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture writeAndFlush(Object msg) {
+        if (QUIET.get() > 0) return skipped(msg, newPromise());
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.writeAndFlush(msg);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture writeAndFlush(Object msg, ChannelPromise promise) {
-        pipelineDepth++;
-        try {
-            return super.writeAndFlush(msg, promise);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture writeAndFlush(Object msg, ChannelPromise promise) {
+        if (QUIET.get() > 0) return skipped(msg, promise);
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.writeAndFlush(msg, promise);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture write(Object msg) {
-        pipelineDepth++;
-        try {
-            return super.write(msg);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture write(Object msg) {
+        if (QUIET.get() > 0) return skipped(msg, newPromise());
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.write(msg);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture write(Object msg, ChannelPromise promise) {
-        pipelineDepth++;
-        try {
-            return super.write(msg, promise);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture write(Object msg, ChannelPromise promise) {
+        if (QUIET.get() > 0) return skipped(msg, promise);
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.write(msg, promise);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.Channel flush() {
-        pipelineDepth++;
-        try {
-            return super.flush();
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.Channel flush() {
+        if (QUIET.get() > 0) return this;
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.flush();
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
@@ -220,6 +235,12 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
 
     public static void loud() {
         QUIET.set(QUIET.get() - 1);
+    }
+
+    /** Whoever is quiet holds the state of the player, so it must not wait for a thread that is sending. */
+    private static io.netty.channel.ChannelFuture skipped(Object msg, ChannelPromise promise) {
+        io.netty.util.ReferenceCountUtil.release(msg);
+        return promise.setSuccess();
     }
 
     private void setupPipeline() {

@@ -47,10 +47,13 @@ impl HungerManager {
             exhaustion -= EXHAUSTION_COST;
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
-            } else if difficulty != Difficulty::Peaceful
-                && let Some(changed) = player.food_level_event(level.saturating_sub(1), None)
-            {
-                level = changed;
+            } else if difficulty != Difficulty::Peaceful {
+                self.exhaustion.store(exhaustion);
+                let changed = player.food_level_event(level.saturating_sub(1), None);
+                // Listeners may have fed the player.
+                level = changed.unwrap_or_else(|| self.level.load());
+                saturation = self.saturation.load();
+                exhaustion = self.exhaustion.load();
             }
             needs_sync = true;
         }
