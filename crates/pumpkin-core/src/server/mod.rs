@@ -28,6 +28,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_region::Pause;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -915,6 +916,15 @@ impl Server {
         if let Some(threads) = self.region_threads.get() {
             threads.stop();
         }
+    }
+
+    /// Keeps every region from ticking until the guard is dropped, for commands that read
+    /// something and write it back later.
+    ///
+    /// Only for the server tick. A plugin call must not wait here: a running region tick can
+    /// wait for that call.
+    pub(crate) fn pause_regions(&self) -> Option<Pause<'_>> {
+        self.region_threads.get()?.pause()
     }
 
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
@@ -2073,12 +2083,16 @@ impl Server {
 
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
     pub fn tick_worlds(self: &Arc<Self>) {
-        let source = crate::command::CommandSender::Console
-            .into_source(self)
-            .with_silent();
-        let _ = self
-            .datapack_manager
-            .execute_function(self, &source, "#minecraft:tick");
+        const TICK_FUNCTIONS: &str = "#minecraft:tick";
+        if self.datapack_manager.has_commands(TICK_FUNCTIONS) {
+            let source = crate::command::CommandSender::Console
+                .into_source(self)
+                .with_silent();
+            let _pause = self.pause_regions();
+            let _ = self
+                .datapack_manager
+                .execute_function(self, &source, TICK_FUNCTIONS);
+        }
 
         self.plugin_manager.tick_loaders(self);
         self.scheduled_functions.tick(

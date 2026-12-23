@@ -14,7 +14,12 @@ use crate::{
     entity::ai::test_support,
     plugin::{
         BoxFuture, EventRoHandler,
-        api::events::{EventPriority, server::server_tick_start::ServerTickStartEvent},
+        api::events::{
+            EventPriority,
+            server::{
+                server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
+            },
+        },
     },
     server::{Server, ticker::Ticker},
 };
@@ -219,6 +224,82 @@ async fn no_region_ticks_on_after_a_panic_in_the_server_tick() -> TestResult {
     let ticks = probe.ticks();
     sleep(Duration::from_millis(200));
     assert_eq!(probe.ticks(), ticks);
+    Ok(())
+}
+
+/// Looks for ticks of the probe while the server broadcasts something.
+struct Watch {
+    probe: Arc<Probe>,
+    broadcasts: AtomicU64,
+    ticked: AtomicBool,
+}
+
+impl EventRoHandler<ServerBroadcastEvent> for Watch {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a ServerBroadcastEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let ticks = self.probe.ticks();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if self.probe.running.load(Ordering::SeqCst) || self.probe.ticks() != ticks {
+                self.ticked.store(true, Ordering::SeqCst);
+            }
+            self.broadcasts.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_region_ticks_during_a_datapack_function() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let data = folder.path().join("datapacks/test/data");
+    for (file, content) in [
+        ("../pack.mcmeta", r#"{"pack":{"description":""}}"#),
+        ("test/function/say.mcfunction", "say hi"),
+        (
+            "minecraft/tags/function/tick.json",
+            r#"{"values":["test:say"]}"#,
+        ),
+    ] {
+        let path = data.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+        std::fs::write(path, content)?;
+    }
+    let server = test_support::server(&folder).await?;
+    server.datapack_manager.load_all(
+        folder.path(),
+        &["file/test".to_owned()],
+        &server.recipe_manager,
+    );
+    server.start_regions()?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let watch = Arc::new(Watch {
+        probe: Probe::add(&world, 0, Duration::from_millis(10)),
+        broadcasts: AtomicU64::new(0),
+        ticked: AtomicBool::new(false),
+    });
+    world.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick", || watch.probe.ticks() > 0)?;
+    server
+        .plugin_manager
+        .register_nonblocking::<ServerBroadcastEvent, _>(
+            watch.clone(),
+            EventPriority::Normal,
+            None,
+        );
+
+    let id = "test:say".to_owned();
+    server
+        .scheduled_functions
+        .schedule(id.clone(), 0, id, false, false);
+    server.tick_worlds();
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 2);
+    assert!(!watch.ticked.load(Ordering::SeqCst));
+    let ticks = watch.probe.ticks();
+    wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
+    server.stop_regions();
     Ok(())
 }
 
