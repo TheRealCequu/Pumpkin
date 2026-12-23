@@ -2,9 +2,6 @@
 
 use std::fs::{self, File};
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 use pumpkin_nbt::{
     NbtCompound,
     nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag},
@@ -154,9 +151,8 @@ fn write_world_info_reports_backup_failure_and_keeps_previous_level_dat() {
     assert_eq!(reloaded.level_name, "Original World");
 }
 
-#[cfg(unix)]
 #[test]
-fn write_world_info_reports_final_rename_failure() {
+fn a_failed_save_keeps_the_old_level_dat() {
     let temp_dir = TempDir::new().unwrap();
 
     let mut original = LevelData::default(Seed(3510));
@@ -164,27 +160,18 @@ fn write_world_info_reports_final_rename_failure() {
     AnvilLevelInfo
         .write_world_info(&original, temp_dir.path())
         .unwrap();
-
-    let path_new = temp_dir.path().join("level.dat_new");
-    let path_old = temp_dir.path().join(LEVEL_DAT_BACKUP_FILE_NAME);
-
-    fs::write(&path_new, []).unwrap();
-    fs::write(&path_old, []).unwrap();
-
-    fs::set_permissions(&path_new, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::set_permissions(&path_old, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    // Unlike missing permissions, this stops root too.
+    fs::create_dir(temp_dir.path().join(LEVEL_DAT_BACKUP_FILE_NAME)).unwrap();
+    let files = || fs::read_dir(temp_dir.path()).unwrap().count();
+    let files_before = files();
 
     let mut updated = original;
     updated.level_name = "Updated World".to_string();
-
     let result = AnvilLevelInfo.write_world_info(&updated, temp_dir.path());
 
-    fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-
-    let error = result.expect_err("a failed final level.dat rename must make the save fail");
+    let error = result.expect_err("a failed replacement of level.dat must make the save fail");
     assert!(matches!(error, WorldInfoError::IoError(_)));
-
+    assert_eq!(files(), files_before, "no temporary file is left");
     let reloaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
     assert_eq!(reloaded.level_name, "Original World");
 }
