@@ -194,7 +194,7 @@ pub struct ConsumedArgsResource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pumpkin_core::command::{
         CommandDispatcher, CommandSender, CommandSource,
@@ -205,7 +205,7 @@ mod tests {
     };
 
     /// A source without server, world or entity
-    fn source() -> Arc<CommandSource> {
+    pub(crate) fn source() -> Arc<CommandSource> {
         Arc::new(CommandSource {
             output: CommandSender::Dummy,
             world: None,
