@@ -6,7 +6,7 @@
 //! 1. the entity's own lock on its index (`EntityBoundingBox`),
 //! 2. `Entry::placement`, one entry at a time,
 //! 3. shards in ascending index order, all shards of one operation together,
-//! 4. the maps and lists, never held while taking another lock.
+//! 4. the maps and lists, one at a time, except that `navigating` is held to look at `entries`.
 //!
 //! `EntityStore::ordered` is only taken on its own. No lock is held while entity code runs, apart
 //! from reading an entity's bounds and chunk.
@@ -197,7 +197,8 @@ impl<G: DerefMut<Target = Shard>> Shards<G> {
 /// A change to the entity list that the snapshot does not have yet.
 struct Change {
     removed: Option<u64>,
-    added: Option<(u64, Arc<dyn EntityBase>)>,
+    /// Weak, so the queue does not keep an entity alive that is already removed again.
+    added: Option<(u64, Weak<dyn EntityBase>)>,
 }
 
 struct Snapshot {
@@ -228,7 +229,11 @@ impl Ordered {
                     }
                 }
             }
-            added.extend(change.added);
+            if let Some((order, entity)) = change.added
+                && let Some(entity) = entity.upgrade()
+            {
+                added.insert(order, entity);
+            }
         }
         if added.is_empty() && removed.is_empty() {
             return dropped;
@@ -476,7 +481,7 @@ impl EntityStore {
         }
         self.record(Change {
             removed: None,
-            added: Some((entry.order(), entity)),
+            added: Some((entry.order(), Arc::downgrade(&entity))),
         });
         drop(placement);
         true
@@ -541,7 +546,7 @@ impl EntityStore {
             let previous = entry.order.swap(order, Ordering::Relaxed);
             self.record(Change {
                 removed: Some(previous),
-                added: Some((order, entry.entity.clone())),
+                added: Some((order, Arc::downgrade(&entry.entity))),
             });
         }
     }
@@ -760,7 +765,7 @@ impl EntityStore {
     #[must_use]
     pub fn near(&self, center: &Vector3<f64>, radius: f64) -> EntityList {
         // The margin covers rounding in the caller's distance.
-        let area = BoundingBox::new(*center, *center).expand_all(radius + 1.0);
+        let area = BoundingBox::new(*center, *center).expand_all(radius.abs() + 1.0);
         match CellRange::of(&area).map(CellRange::sections) {
             Some(sections) if sections.count() <= SHARD_COUNT as u64 => {
                 self.homes(&sections.iter().collect::<Vec<_>>())
