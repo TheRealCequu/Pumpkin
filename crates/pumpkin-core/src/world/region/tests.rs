@@ -3,13 +3,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::dimension::Dimension;
+use pumpkin_config::performance::EntityLimitsConfig;
+use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
+use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::{EntityBase, ai::test_support, r#type::from_type},
+    server::Server,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -187,16 +193,21 @@ impl RegionHooks<RegionCell> for RootInherits {
     }
 }
 
+/// Lets the world have regions, which nothing ticks.
+fn attach_idle_regions(world: &World) {
+    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
+    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
+    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
+    assert!(world.regions.threaded.set(regionizer).is_ok());
+}
+
 /// Every piece of mail ends in exactly one mailbox, whatever happens to the regions meanwhile.
 #[tokio::test]
 async fn no_mail_gets_lost_or_doubled() -> TestResult {
     const PER_THREAD: i32 = 20_000;
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);
-    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
-    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
-    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
-    assert!(world.regions.threaded.set(regionizer).is_ok());
+    attach_idle_regions(&world);
 
     let posted = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -248,5 +259,53 @@ async fn no_mail_gets_lost_or_doubled() -> TestResult {
         .for_each_mailbox(|mail| arrived.extend(mail.mounts.iter().map(|(id, _)| *id)));
     arrived.sort_unstable();
     assert_eq!(arrived, (0..3 * PER_THREAD).collect::<Vec<_>>());
+    Ok(())
+}
+
+const LEFT: i32 = 0;
+const RIGHT: i32 = 100;
+
+/// A world with regions at the chunks [`LEFT`] and [`RIGHT`].
+async fn two_limited_regions(
+    folder: &tempfile::TempDir,
+    limits: EntityLimitsConfig,
+) -> Result<(Arc<Server>, Arc<World>, [Arc<RegionState>; 2]), Box<dyn std::error::Error>> {
+    let server = test_support::server_with(folder, |config| {
+        config.performance.entities.limits = limits;
+    })
+    .await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    attach_idle_regions(&world);
+    world.regions.update_active(&chunks([LEFT, RIGHT]), &[]);
+    let regions = [LEFT, RIGHT].map(|x| world.region_at(Vector2::new(x, 0)));
+    assert_ne!(regions[0].id, regions[1].id);
+    Ok((server, world, regions))
+}
+
+fn cow(world: &Arc<World>, chunk_x: i32) -> Arc<dyn EntityBase> {
+    let position = Vector3::new(f64::from(chunk_x * 16) + 8.0, 64.0, 8.0);
+    from_type(&EntityType::COW, position, world, Uuid::new_v4())
+}
+
+/// A lagging root leaves the regions with world ages far apart.
+#[tokio::test]
+async fn regions_with_other_world_ages_share_one_entity_count() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        animals: 1,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, [left, right]) = two_limited_regions(&folder, limits).await?;
+    left.start_world_age(1000);
+    right.start_world_age(1040);
+    world.hold_entity_count();
+    let admits = |region, x| {
+        let _scope = RegionScope::enter(&world, region);
+        world.admits_spawn(cow(&world, x).as_ref())
+    };
+    // No cow is ever added to the world, so a new count would forget the first one.
+    assert!(admits(&left, LEFT));
+    assert!(admits(&right, RIGHT));
+    assert!(!admits(&left, LEFT));
     Ok(())
 }

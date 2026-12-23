@@ -4,9 +4,10 @@
 //! With [`EntityLimitScope::Player`] players whose simulation areas are close to each other share
 //! one budget, so one player's farm doesn't use up the budget of someone far away.
 //!
-//! Counting every entity is too expensive for each spawn. [`Tally`] is counted anew at most once
-//! per tick, and only while a limit is reached or the last count is old. In between it adds up
-//! the spawns it let through, so it can count too many but hardly ever too few.
+//! Counting every entity is too expensive for each spawn. The regions of a world share a [`Tally`],
+//! which is counted anew at most once per tick, and only while a limit is reached or the last count
+//! is old. In between it adds up the spawns it let through, so it can count too many but hardly ever
+//! too few.
 
 use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -33,8 +34,11 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::portal::{PortalProcessor, PortalType};
 
-/// Ticks after which entities that were loaded, moved or removed show up in the count.
-const RECOUNT_INTERVAL: i64 = 20;
+/// Time after which entities that were loaded, moved or removed show up in the count. Not in world
+/// ages, which differ between regions.
+const RECOUNT_INTERVAL: Duration = Duration::from_secs(1);
+/// The same while a limit is reached. Just under a tick, as ticks don't start at exact intervals.
+const FULL_RECOUNT_INTERVAL: Duration = Duration::from_millis(45);
 /// Distance at which a player hears about a blocked spawn.
 const WARNING_DISTANCE: f64 = 16.0;
 
@@ -53,8 +57,23 @@ enum Category {
     Items,
 }
 
-const CATEGORIES: usize = Category::Items as usize + 1;
-type Counts = [u32; CATEGORIES];
+/// Index of all entities together in [`Counts`].
+const GLOBAL: usize = Category::Items as usize + 1;
+/// Entities of every [`Category`] and in total.
+type Counts = [u32; GLOBAL + 1];
+
+fn count(counts: &mut Counts, category: Option<Category>) {
+    counts[GLOBAL] += 1;
+    if let Some(category) = category {
+        counts[category as usize] += 1;
+    }
+}
+
+fn add_up(sums: &mut Counts, counts: &Counts) {
+    for (sum, count) in sums.iter_mut().zip(counts) {
+        *sum += count;
+    }
+}
 
 impl Category {
     /// `None` for entities that only count towards the global limit.
@@ -153,20 +172,32 @@ fn group_areas(centers: &[Vector2<i32>], radius: i32, merge_distance: i32) -> (V
     (areas, numbers.len())
 }
 
+/// What a spawn counts towards.
+#[derive(Clone, Copy)]
+struct Spawn {
+    chunk: Vector2<i32>,
+    /// Id of the region that owns the chunk.
+    region: u64,
+    category: Option<Category>,
+}
+
 #[derive(Default)]
 struct Tally {
-    counted_at: Option<i64>,
-    global: u32,
+    counted_at: Option<Instant>,
     total: Counts,
     chunks: FxHashMap<Vector2<i32>, Counts>,
+    regions: FxHashMap<u64, Counts>,
     radius: i32,
     areas: Vec<Area>,
     groups: Vec<Counts>,
+    /// Let through since the last count started, which may have missed them.
+    spawned: Vec<Spawn>,
 }
 
 impl Tally {
     fn new(
         entities: impl Iterator<Item = (Vector2<i32>, Option<Category>)>,
+        region_of: impl Fn(Vector2<i32>) -> u64,
         players: &[Vector2<i32>],
         radius: i32,
         merge_distance: i32,
@@ -178,18 +209,14 @@ impl Tally {
             ..Self::default()
         };
         for (chunk, category) in entities {
-            tally.global += 1;
-            if let Some(category) = category {
-                tally.total[category as usize] += 1;
-                tally.chunks.entry(chunk).or_default()[category as usize] += 1;
-            }
+            count(tally.chunks.entry(chunk).or_default(), category);
         }
         let mut groups = vec![Counts::default(); group_count];
         for (chunk, counts) in &tally.chunks {
+            add_up(&mut tally.total, counts);
+            add_up(tally.regions.entry(region_of(*chunk)).or_default(), counts);
             if let Some(group) = tally.group_at(*chunk) {
-                for (sum, count) in groups[group].iter_mut().zip(counts) {
-                    *sum += count;
-                }
+                add_up(&mut groups[group], counts);
             }
         }
         tally.groups = groups;
@@ -203,54 +230,68 @@ impl Tally {
             .map(|area| area.group)
     }
 
-    fn add(&mut self, chunk: Vector2<i32>, category: Option<Category>) {
-        self.global += 1;
-        if let Some(category) = category {
-            self.total[category as usize] += 1;
-            self.chunks.entry(chunk).or_default()[category as usize] += 1;
-            if let Some(group) = self.group_at(chunk) {
-                self.groups[group][category as usize] += 1;
-            }
+    fn add(&mut self, spawn: Spawn) {
+        let Spawn {
+            chunk,
+            region,
+            category,
+        } = spawn;
+        count(&mut self.total, category);
+        count(self.chunks.entry(chunk).or_default(), category);
+        count(self.regions.entry(region).or_default(), category);
+        if let Some(group) = self.group_at(chunk) {
+            count(&mut self.groups[group], category);
         }
+        self.spawned.push(spawn);
     }
 
-    fn count_in(&self, category: Category, area: impl Fn(Vector2<i32>) -> bool) -> u32 {
-        self.chunks
-            .iter()
-            .filter(|(chunk, _)| area(**chunk))
-            .map(|(_, counts)| counts[category as usize])
-            .sum()
+    /// Puts a new count in place of this one.
+    fn replace(&mut self, counted: Self) {
+        let old = std::mem::replace(self, counted);
+        self.counted_at = Some(Instant::now());
+        for spawn in old.spawned {
+            self.add(spawn);
+        }
     }
 
     /// Entities of `category` in the area around `chunk`. Where no player is near, the area is
     /// the one a player standing there would have.
     fn count_around(&self, chunk: Vector2<i32>, category: Category) -> u32 {
         self.group_at(chunk).map_or_else(
-            || self.count_in(category, |other| is_within(other, chunk, self.radius)),
+            || {
+                self.chunks
+                    .iter()
+                    .filter(|(other, _)| is_within(**other, chunk, self.radius))
+                    .map(|(_, counts)| counts[category as usize])
+                    .sum()
+            },
             |group| self.groups[group][category as usize],
         )
     }
 
-    fn is_full(
-        &self,
-        limits: &EntityLimitsConfig,
-        chunk: Vector2<i32>,
-        category: Option<Category>,
-        in_same_region: impl Fn(Vector2<i32>) -> bool,
-    ) -> bool {
-        if self.global >= limits.global {
+    fn is_full(&self, limits: &EntityLimitsConfig, spawn: Spawn) -> bool {
+        let in_region = self.regions.get(&spawn.region).copied().unwrap_or_default();
+        if self.total[GLOBAL] >= limits.global {
             return true;
         }
-        let Some((category, limit)) =
-            category.and_then(|category| Some((category, category.limit(limits)?)))
+        let Some((category, limit)) = spawn
+            .category
+            .and_then(|category| Some((category, category.limit(limits)?)))
         else {
             return false;
         };
         self.total[category as usize] >= limit
             && match limits.scope {
-                EntityLimitScope::Player => self.count_around(chunk, category),
-                EntityLimitScope::Region => self.count_in(category, in_same_region),
+                EntityLimitScope::Player => self.count_around(spawn.chunk, category),
+                EntityLimitScope::Region => in_region[category as usize],
             } >= limit
+    }
+
+    fn is_outdated(&self, limits: &EntityLimitsConfig, spawn: Spawn, now: Instant) -> bool {
+        self.counted_at.is_none_or(|counted_at| {
+            let age = now.saturating_duration_since(counted_at);
+            age >= RECOUNT_INTERVAL || (age >= FULL_RECOUNT_INTERVAL && self.is_full(limits, spawn))
+        })
     }
 }
 
@@ -286,8 +327,8 @@ impl ExemptTypes {
 pub struct EntityLimiter {
     tally: Mutex<Tally>,
     exempt: OnceLock<ExemptTypes>,
-    /// World age of the last warning to a player.
-    warned: Mutex<FxHashMap<Uuid, i64>>,
+    /// Time of the last warning to a player.
+    warned: Mutex<FxHashMap<Uuid, Instant>>,
     /// Start of the current second and the dimension changes in it.
     transfers: Mutex<Option<(Instant, u32)>>,
 }
@@ -446,26 +487,29 @@ impl World {
         if !limits.enabled {
             return true;
         }
-        let category = Category::of(entity);
-        let region = self.region_at(chunk);
-        let in_same_region = |other| self.owns(&region, other);
-        let now = self.get_world_age();
+        let spawn = Spawn {
+            chunk,
+            region: self.region_at(chunk).id,
+            category: Category::of(entity),
+        };
+        let now = Instant::now();
         let mut tally = lock(&self.entity_limiter.tally);
-        let age = tally.counted_at.map_or(i64::MAX, |then| now - then);
-        // The world age can be set back.
-        if !(0..RECOUNT_INTERVAL).contains(&age)
-            || (age != 0 && tally.is_full(limits, chunk, category, in_same_region))
-        {
+        if tally.is_outdated(limits, spawn, now) {
+            // The other regions go on with the old count meanwhile.
+            tally.counted_at = Some(now);
+            tally.spawned.clear();
+            drop(tally);
             let simulation_distance = server
                 .advanced_config
                 .networking
                 .java
                 .simulation_distance
                 .get();
-            *tally = self.count_entities(limits, i32::from(simulation_distance));
-            tally.counted_at = Some(now);
+            let counted = self.count_entities(limits, i32::from(simulation_distance));
+            tally = lock(&self.entity_limiter.tally);
+            tally.replace(counted);
         }
-        let mut full = tally.is_full(limits, chunk, category, in_same_region);
+        let mut full = tally.is_full(limits, spawn);
         if full {
             // Looking at the entity takes locks of its own.
             drop(tally);
@@ -477,7 +521,7 @@ impl World {
             tally = lock(&self.entity_limiter.tally);
         }
         if spawns && !full {
-            tally.add(chunk, category);
+            tally.add(spawn);
         }
         !full
     }
@@ -496,6 +540,7 @@ impl World {
                     Category::of(entity.as_ref()),
                 )
             }),
+            |chunk| self.region_at(chunk).id,
             &players,
             simulation_distance,
             i32::try_from(limits.merge_distance).unwrap_or(i32::MAX),
@@ -577,19 +622,13 @@ impl World {
         let Some(server) = self.server.upgrade() else {
             return;
         };
-        let cooldown = i64::from(
-            server
-                .advanced_config
-                .performance
-                .entities
-                .limits
-                .warning_cooldown_ticks,
-        );
-        let now = self.get_world_age();
+        let limits = &server.advanced_config.performance.entities.limits;
+        let cooldown = Duration::from_millis(50) * limits.warning_cooldown_ticks;
+        let now = Instant::now();
         let position = entity.pos.load();
         let player = {
             let mut warned = lock(&self.entity_limiter.warned);
-            warned.retain(|_, then| (0..cooldown).contains(&(now - *then)));
+            warned.retain(|_, then| now.saturating_duration_since(*then) < cooldown);
             self.players.load().iter().find_map(|player| {
                 let is_near = player.position().squared_distance_to_vec(&position)
                     <= WARNING_DISTANCE * WARNING_DISTANCE;
@@ -630,6 +669,35 @@ mod tests {
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
+    impl World {
+        /// Keeps the entities from being counted, so only what the limits let through counts.
+        pub(crate) fn hold_entity_count(&self) {
+            let later = Instant::now() + Duration::from_hours(1);
+            lock(&self.entity_limiter.tally).counted_at = Some(later);
+        }
+    }
+
+    fn spawn(x: i32, category: Category) -> Spawn {
+        Spawn {
+            chunk: Vector2::new(x, 0),
+            region: 0,
+            category: Some(category),
+        }
+    }
+
+    #[test]
+    fn a_new_count_includes_what_spawned_meanwhile() {
+        let limits = EntityLimitsConfig {
+            animals: 1,
+            ..EntityLimitsConfig::default()
+        };
+        let cow = spawn(0, Category::Animals);
+        let mut tally = Tally::default();
+        tally.add(cow);
+        tally.replace(Tally::default());
+        assert!(tally.is_full(&limits, cow));
+    }
+
     #[test]
     fn players_share_a_budget_only_with_areas_nearby() {
         let limits = EntityLimitsConfig {
@@ -642,10 +710,10 @@ mod tests {
         // the last ones.
         let players = [chunk(0), chunk(7), chunk(16)];
         let animals = |x, count| (0..count).map(move |_| (chunk(x), Some(Category::Animals)));
-        let tally = Tally::new(animals(0, 6).chain(animals(7, 4)), &players, 2, 3);
+        let tally = Tally::new(animals(0, 6).chain(animals(7, 4)), |_| 0, &players, 2, 3);
 
         assert_eq!(tally.groups.len(), 2);
-        let is_full = |x, category| tally.is_full(&limits, chunk(x), Some(category), |_| false);
+        let is_full = |x, category| tally.is_full(&limits, spawn(x, category));
         assert!(is_full(2, Category::Animals));
         assert!(is_full(9, Category::Animals));
         assert!(!is_full(16, Category::Animals));
@@ -660,6 +728,7 @@ mod tests {
         let server = test_support::server(&folder).await?;
         let limits = &server.advanced_config.performance.entities.limits;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.hold_entity_count();
         let position = Vector3::new(8.0, 64.0, 8.0);
         let cow = || from_type(&EntityType::COW, position, &world, Uuid::new_v4());
         let item = |item: &'static Item| {
