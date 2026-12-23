@@ -1,6 +1,9 @@
 use crate::state::PluginHostState;
 use crate::{
-    events::{ToFromWasmEvent, consume_player, from_wasm_block_position, to_wasm_block_position},
+    events::{
+        CleanupEvent, ToFromWasmEvent, consume_player, from_wasm_block_position,
+        to_wasm_block_position,
+    },
     pumpkin::plugin::event::{
         BrewEvent as BrewEventData, BrewingStandFuelEvent as BrewingStandFuelEventData,
         CraftItemEvent as CraftItemEventData, FurnaceBurnEvent as FurnaceBurnEventData,
@@ -34,6 +37,7 @@ use pumpkin_core::plugin::inventory::{
     prepare_item_craft::PrepareItemCraftEvent, prepare_smithing::PrepareSmithingEvent,
     smith_item::SmithItemEvent, trade_select::TradeSelectEvent,
 };
+use pumpkin_data::item_stack::ItemStack;
 
 impl ToFromWasmEvent for InventoryOpenEvent {
     type Wit = InventoryOpenEventData;
@@ -337,11 +341,20 @@ impl ToFromWasmEvent for InventoryMoveItemEvent {
         Self {
             world: crate::events::consume_world(state, &data.target_world),
             source_pos: from_wasm_block_position(data.source_pos),
+            source_entity_id: None,
             target_pos: from_wasm_block_position(data.target_pos),
+            target_entity_id: None,
+            source_is_initiator: true,
             item_id: data.item_id,
             item_amount: data.item_amount,
+            item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
     }
 }
 
@@ -359,11 +372,18 @@ impl ToFromWasmEvent for InventoryPickupItemEvent {
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
+            world: None,
             block_pos: from_wasm_block_position(data.block_pos),
+            container_entity_id: None,
             item_entity_id: data.item_entity_id,
             item_id: data.item_id,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
     }
 }
 

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::block::entities::hopper::HopperBlockEntity;
 use crate::entity::{Entity, player::Player};
+use crate::plugin::api::events::inventory::inventory_move_item::ItemContainer;
 use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -43,16 +44,24 @@ impl HopperMinecart {
         let pos = entity.pos.load();
         let source_pos = BlockPos::floored(pos.x, pos.y + 1.5, pos.z);
         let inventory = &self.inventory;
+        let container = ItemContainer {
+            position: entity.block_pos.load(),
+            entity_id: Some(entity.entity_id),
+        };
         let cart_box = entity.bounding_box.load().expand(0.25, 0.0, 0.25);
 
-        if let Some(source) = HopperBlockEntity::get_container_at_coords(
+        if let Some((source, at)) = HopperBlockEntity::get_container_at_coords(
             &world,
             &source_pos,
             pos.x,
             pos.y + 1.5,
             pos.z,
         ) {
-            match HopperBlockEntity::try_take_from_source(inventory.as_ref(), source.as_ref()) {
+            match HopperBlockEntity::try_take_from_source(
+                inventory.as_ref(),
+                source.as_ref(),
+                |item| world.item_move(at, container, false, item, 1),
+            ) {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(leftover) => {
@@ -67,17 +76,18 @@ impl HopperMinecart {
                 Vector3::new(pos.x - 0.5, pos.y + 0.6875, pos.z - 0.5),
                 Vector3::new(pos.x + 0.5, pos.y + 2.0, pos.z + 0.5),
             );
-            if Self::pick_up_item_internal(&world, inventory, &suction_box) {
+            if Self::pick_up_item_internal(&world, inventory, container, &suction_box) {
                 return;
             }
         }
         // Vanilla `MinecartHopper.suckInItems` falls back to its own box either way.
-        Self::pick_up_item_internal(&world, inventory, &cart_box);
+        Self::pick_up_item_internal(&world, inventory, container, &cart_box);
     }
 
     fn pick_up_item_internal(
         world: &Arc<crate::world::World>,
         inventory: &Arc<MinecartInventory>,
+        container: ItemContainer,
         search_box: &BoundingBox,
     ) -> bool {
         for entity in world.get_entities_at_box(search_box) {
@@ -87,7 +97,7 @@ impl HopperMinecart {
             let Some(item) = entity.get_item_entity() else {
                 continue;
             };
-            if HopperBlockEntity::pickup_item_entity(inventory.as_ref(), item) {
+            if HopperBlockEntity::pickup_item_entity(world, inventory.as_ref(), container, item) {
                 return true;
             }
         }

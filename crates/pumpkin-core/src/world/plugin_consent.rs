@@ -5,8 +5,8 @@
 
 use std::{cell::Cell, sync::Arc};
 
-use pumpkin_data::{Block, BlockStateId};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_data::{Block, BlockStateId, item_stack::ItemStack};
+use pumpkin_util::{Hand, math::position::BlockPos};
 use pumpkin_world::world::BlockFlags;
 
 use super::{ChangedBlock, World};
@@ -16,11 +16,13 @@ use crate::{
         Cancellable, Payload,
         block::{
             block_fade::BlockFadeEvent, block_form::BlockFormEvent, block_grow::BlockGrowEvent,
-            block_spread::BlockSpreadEvent,
+            block_spread::BlockSpreadEvent, entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_interact::EntityInteractEvent,
         },
+        inventory::inventory_move_item::{InventoryMoveItemEvent, ItemContainer},
+        player::player_interact_event::{InteractAction, PlayerInteractEvent},
         world::{
             portal_create::{PortalCreateEvent, PortalCreateReason, PortalType},
             structure_grow::{StructureGrowEvent, TreeType},
@@ -33,7 +35,45 @@ std::thread_local! {
     static LIGHTER: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
+/// What the plugins say about items on their way from one container into another.
+pub enum ItemMove {
+    Unchanged,
+    /// The target gets this instead, and the source still gives what it wanted to give.
+    Replaced(ItemStack),
+    Refused,
+}
+
 impl World {
+    /// Asks about `count` items of the stack.
+    pub(crate) fn item_move(
+        self: &Arc<Self>,
+        source: ItemContainer,
+        target: ItemContainer,
+        source_is_initiator: bool,
+        stack: &ItemStack,
+        count: u8,
+    ) -> ItemMove {
+        let Some(event) = self.plugin_event(|| {
+            InventoryMoveItemEvent::new(
+                self.clone(),
+                source,
+                target,
+                source_is_initiator,
+                stack.copy_with_count(count),
+            )
+        }) else {
+            return ItemMove::Unchanged;
+        };
+        if event.cancelled {
+            ItemMove::Refused
+        } else if event.item.item_count == count && event.item.are_items_and_components_equal(stack)
+        {
+            ItemMove::Unchanged
+        } else {
+            ItemMove::Replaced(event.item)
+        }
+    }
+
     /// Places fire in the name of an entity, so that the event of a portal can name it.
     pub(crate) fn lit_by<R>(entity_id: i32, place: impl FnOnce() -> R) -> R {
         let outer = LIGHTER.replace(Some(entity_id));
@@ -100,6 +140,63 @@ impl World {
         )
     }
 
+    /// Lets a plant grow, if the plugins allow it. Whether they do.
+    pub fn grow_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        new: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.grown_state(position, new)
+            .inspect(|state| {
+                self.set_block_state(position, *state, flags);
+            })
+            .is_some()
+    }
+
+    /// Like [`Self::grow_block`] for a block that spreads from `source` to `position`.
+    pub fn spread_block(
+        self: &Arc<Self>,
+        source: &BlockPos,
+        position: &BlockPos,
+        new: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.spread_state(source, position, new)
+            .inspect(|state| {
+                self.set_block_state(position, *state, flags);
+            })
+            .is_some()
+    }
+
+    /// Like [`Self::grow_block`] for a block that the world forms.
+    pub fn form_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        new: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.formed_state(position, new)
+            .inspect(|state| {
+                self.set_block_state(position, *state, flags);
+            })
+            .is_some()
+    }
+
+    /// Like [`Self::grow_block`] for a block that melts, dries out, dies or goes out.
+    pub fn fade_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        new: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        let fades = self.may_fade(position, new);
+        if fades {
+            self.set_block_state(position, new, flags);
+        }
+        fades
+    }
+
     /// The state that a block gets when it spreads from `source` to `position`.
     pub fn spread_state(
         self: &Arc<Self>,
@@ -125,6 +222,21 @@ impl World {
             position,
             new,
             |_| BlockFormEvent::new(self.clone(), *position, new.to_block(), new),
+            |event| event.new_state_id,
+        )
+    }
+
+    /// Like [`Self::formed_state`] for a block that forms because of what `entity` does.
+    pub fn entity_formed_state(
+        self: &Arc<Self>,
+        entity: &Arc<dyn EntityBase>,
+        position: &BlockPos,
+        new: BlockStateId,
+    ) -> Option<BlockStateId> {
+        self.ask_about_block(
+            position,
+            new,
+            |_| EntityBlockFormEvent::new(entity.clone(), *position, self.clone(), new),
             |event| event.new_state_id,
         )
     }
@@ -177,7 +289,48 @@ impl World {
 
     /// An entity that is no player steps on a block or touches it, and something happens.
     pub fn entity_may_use_block(&self, entity_id: i32, position: &BlockPos) -> bool {
-        !self.cancelled_by_plugin(|| EntityInteractEvent::new(entity_id, *position))
+        self.unchanged_after_event(position, || EntityInteractEvent::new(entity_id, *position))
+    }
+
+    /// Anyone steps on a block or touches it without a click, and something happens.
+    pub fn may_trigger_block(&self, entity: &dyn EntityBase, position: &BlockPos) -> bool {
+        let Some(player) = entity.get_player() else {
+            return self.entity_may_use_block(entity.get_entity().entity_id, position);
+        };
+        if !self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<PlayerInteractEvent>())
+        {
+            return true;
+        }
+        let Some(player) = self.get_player_by_uuid(player.gameprofile.id) else {
+            return true;
+        };
+        self.unchanged_after_event(position, || {
+            PlayerInteractEvent::new(
+                &player,
+                InteractAction::Physical,
+                self.get_block(position),
+                Some(*position),
+                None,
+                Hand::Right,
+            )
+        })
+    }
+
+    /// Whether the plugins allow the event and the block is still the one that they were asked about.
+    pub(crate) fn unchanged_after_event<E: Payload + Cancellable + 'static>(
+        &self,
+        position: &BlockPos,
+        event: impl FnOnce() -> E,
+    ) -> bool {
+        let mut old = None;
+        self.plugin_event(|| {
+            old = Some(self.get_block_state_id(position));
+            event()
+        })
+        .is_none_or(|event| !event.cancelled() && old == Some(self.get_block_state_id(position)))
     }
 
     /// Lets a tree or a huge mushroom grow, if the plugins allow it. Whether it stands.

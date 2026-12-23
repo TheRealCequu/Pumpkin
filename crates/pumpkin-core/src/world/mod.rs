@@ -46,7 +46,7 @@ pub(crate) use game_event::vibration;
 pub mod load;
 pub mod loot;
 pub mod map;
-mod plugin_consent;
+pub(crate) mod plugin_consent;
 pub mod poi;
 pub use poi::poi_scan;
 pub mod portal;

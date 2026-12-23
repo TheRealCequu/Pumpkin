@@ -10,7 +10,9 @@ use crate::block::{
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::block_dispense::BlockDispenseEvent;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::plugin_consent::ItemMove;
 
 use crate::block::entities::dropper::DropperBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
@@ -178,24 +180,27 @@ impl BlockBehaviour for DropperBlock {
                 let direction = props.facing.to_block_direction();
                 let target_pos = args.position.offset(direction.to_offset());
 
-                if let Some(container) =
+                if let Some((container, at)) =
                     HopperBlockEntity::get_container_at(args.world, &target_pos)
                 {
+                    let replacement =
+                        match args
+                            .world
+                            .item_move((*args.position).into(), at, true, &item, 1)
+                        {
+                            ItemMove::Unchanged => None,
+                            ItemMove::Replaced(replacement) => Some(replacement),
+                            ItemMove::Refused => return,
+                        };
                     // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
-                    let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
-                    else {
-                        return;
-                    };
-                    if !HopperBlockEntity::add_item(
-                        Some(dropper),
+                    if let Err(leftover) = HopperBlockEntity::transfer_one(
+                        dropper,
+                        slot_index,
+                        &item,
+                        replacement,
                         container.as_ref(),
-                        one_item.clone(),
                         Some(direction.opposite()),
-                    )
-                    .is_empty()
-                        && let Some(leftover) =
-                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
-                    {
+                    ) {
                         let _exempt = ExemptionScope::enter(Exemption::Items);
                         args.world.drop_stack(args.position, leftover);
                     }
@@ -203,11 +208,34 @@ impl BlockBehaviour for DropperBlock {
                 }
 
                 // No container found, dispense item into the world
-                let Some(drop_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
+                let facing = to_normal(props.facing);
+                let rd = rng().random::<f64>().mul_add(0.1, 0.2);
+                let mut velocity = Vector3::new(
+                    triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
+                    triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
+                    triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
+                );
+                let event = args.world.plugin_event(|| {
+                    BlockDispenseEvent::new(
+                        *args.position,
+                        args.world.clone(),
+                        item.copy_with_count(1),
+                        velocity,
+                    )
+                });
+                if event.as_ref().is_some_and(|event| event.cancelled) {
+                    args.world
+                        .sync_world_event(WorldEvent::SoundDispenserFail, *args.position, 0);
+                    return;
+                }
+                let Some(mut drop_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
                 else {
                     return;
                 };
-                let facing = to_normal(props.facing);
+                if let Some(event) = event {
+                    drop_item = event.item;
+                    velocity = event.velocity;
+                }
                 let mut pos = args.position.to_centered_f64().add(&(facing * 0.7));
 
                 pos.y -= match props.facing {
@@ -216,14 +244,6 @@ impl BlockBehaviour for DropperBlock {
                 };
 
                 let entity = Entity::new(args.world.clone(), pos, &EntityType::ITEM);
-                let rd = rng().random::<f64>().mul_add(0.1, 0.2);
-
-                let velocity = Vector3::new(
-                    triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
-                    triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
-                    triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
-                );
-
                 let item_entity = Arc::new(ItemEntity::new_with_velocity(
                     entity, drop_item, velocity, 40,
                 ));

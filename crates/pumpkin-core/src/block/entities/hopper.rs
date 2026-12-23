@@ -5,9 +5,10 @@ use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::inventory::hopper_inventory_search::HopperInventorySearchEvent;
-use crate::plugin::api::events::inventory::inventory_move_item::InventoryMoveItemEvent;
+use crate::plugin::api::events::inventory::inventory_move_item::ItemContainer;
 use crate::plugin::api::events::inventory::inventory_pickup_item::InventoryPickupItemEvent;
 use crate::world::World;
+use crate::world::plugin_consent::ItemMove;
 use pumpkin_data::block_properties::{
     BlockProperties, ChestLikeProperties, FacingHopper, HopperLikeProperties,
 };
@@ -271,7 +272,10 @@ impl HopperBlockEntity {
 
     /// Vanilla `HopperBlockEntity.getContainerAt`: the container hoppers, droppers and crafters see.
     #[must_use]
-    pub fn get_container_at(world: &Arc<World>, pos: &BlockPos) -> Option<Arc<dyn Inventory>> {
+    pub fn get_container_at(
+        world: &Arc<World>,
+        pos: &BlockPos,
+    ) -> Option<(Arc<dyn Inventory>, ItemContainer)> {
         Self::get_container_at_coords(
             world,
             pos,
@@ -289,8 +293,10 @@ impl HopperBlockEntity {
         x: f64,
         y: f64,
         z: f64,
-    ) -> Option<Arc<dyn Inventory>> {
-        Self::get_block_container(world, pos).or_else(|| Self::get_entity_container(world, x, y, z))
+    ) -> Option<(Arc<dyn Inventory>, ItemContainer)> {
+        Self::get_block_container(world, pos)
+            .map(|container| (container, (*pos).into()))
+            .or_else(|| Self::get_entity_container(world, x, y, z))
     }
 
     /// Vanilla `HopperBlockEntity.getBlockContainer`.
@@ -320,7 +326,12 @@ impl HopperBlockEntity {
 
     /// Vanilla `HopperBlockEntity.getEntityContainer`: a random one of the container entities
     /// (chest boat, chest or hopper minecart) in the box around the point.
-    fn get_entity_container(world: &World, x: f64, y: f64, z: f64) -> Option<Arc<dyn Inventory>> {
+    fn get_entity_container(
+        world: &World,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Option<(Arc<dyn Inventory>, ItemContainer)> {
         let search_box = BoundingBox::new(
             Vector3::new(x - 0.5, y - 0.5, z - 0.5),
             Vector3::new(x + 0.5, y + 0.5, z + 0.5),
@@ -334,7 +345,12 @@ impl HopperBlockEntity {
             return None;
         }
         let index = rand::rng().random_range(0..candidates.len());
-        candidates[index].get_container_inventory()
+        let entity = candidates[index].get_entity();
+        let container = ItemContainer {
+            position: entity.block_pos.load(),
+            entity_id: Some(entity.entity_id),
+        };
+        Some((candidates[index].get_container_inventory()?, container))
     }
 
     /// Vanilla `getSlots`: a `WorldlyContainer` names the slots of a face, any other container
@@ -389,38 +405,59 @@ impl HopperBlockEntity {
     }
 
     /// Vanilla `suckInItems` from a container: the first slot of its bottom face that gives an item.
+    /// `ask` gets each item before it moves. Asking stops at the first refusal, which counts as a move.
     ///
     /// `Err` is an item that could not go back into a full slot after a failed offer, the caller
     /// drops it so it is never lost.
     pub fn try_take_from_source(
         into: &dyn Inventory,
         source: &dyn Inventory,
+        ask: impl Fn(&ItemStack) -> ItemMove,
     ) -> Result<bool, ItemStack> {
         let direction = BlockDirection::Down;
+        // An empty container has nothing to take, skip reading every slot.
+        if source.is_empty() {
+            return Ok(false);
+        }
         for n in 0..Self::slot_count(source, direction) {
             let slot = Self::slot_at(source, direction, n);
             let item = source.get_stack(slot);
-            if !item.is_empty()
-                && Self::can_take_item_from_container(into, source, &item, slot, direction)
-                && Self::transfer_one(source, slot, &item, into)?
-            {
+            let can_take =
+                || Self::can_take_item_from_container(into, source, &item, slot, direction);
+            if item.is_empty() || !can_take() {
+                continue;
+            }
+            let replacement = match ask(&item) {
+                ItemMove::Unchanged => None,
+                ItemMove::Replaced(replacement) => Some(replacement),
+                ItemMove::Refused => return Ok(true),
+            };
+            // Again: a plugin may have filled the target, and taking a record that can't fit would
+            // stop the song for nothing.
+            if can_take() && Self::transfer_one(source, slot, &item, replacement, into, None)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// Takes one `approved` item out of `source` and offers it to `into`, restoring it on failure.
-    fn transfer_one(
+    /// Takes one `approved` item out of `source` and offers it to `into`, or `replacement` in its
+    /// place. It goes back if the target takes nothing.
+    pub(crate) fn transfer_one(
         source: &dyn Inventory,
         slot: usize,
         approved: &ItemStack,
+        replacement: Option<ItemStack>,
         into: &dyn Inventory,
+        direction: Option<BlockDirection>,
     ) -> Result<bool, ItemStack> {
         let Some(one_item) = Self::take_one(source, slot, approved) else {
             return Ok(false);
         };
-        if Self::add_one_item(source, into, &one_item) {
+        let offered = replacement.unwrap_or_else(|| one_item.clone());
+        let count = offered.item_count;
+        let rest = Self::add_item(Some(source), into, offered, direction);
+        if count == 0 || rest.item_count < count {
             // Furnace XP stays stored: vanilla only pays it out to a player or on break.
             source.mark_dirty();
             return Ok(true);
@@ -474,66 +511,22 @@ impl HopperBlockEntity {
             .all(|item| !item.is_empty() && item.item_count == item.get_max_stack_size())
     }
 
-    #[allow(clippy::too_many_lines)]
     fn suck_in_items(&self, world: &Arc<World>) -> bool {
         let pos_up = &self.position.up();
         if world.cancelled_by_plugin(|| HopperInventorySearchEvent::new(self.position, *pos_up)) {
             return false;
         }
 
-        if let Some(container) = Self::get_container_at(world, pos_up) {
-            // An empty container has nothing to take, skip reading every slot.
-            if container.is_empty() {
-                return false;
-            }
-            let direction = BlockDirection::Down;
-            for n in 0..Self::slot_count(container.as_ref(), direction) {
-                let i = Self::slot_at(container.as_ref(), direction, n);
-                let item = container.get_stack(i);
-                if item.is_empty()
-                    || !Self::can_take_item_from_container(
-                        self,
-                        container.as_ref(),
-                        &item,
-                        i,
-                        direction,
-                    )
-                {
-                    continue;
-                }
-                if world.cancelled_by_plugin(|| {
-                    InventoryMoveItemEvent::new(
-                        world.clone(),
-                        *pos_up,
-                        self.position,
-                        item.item.registry_key.to_string(),
-                        1,
-                    )
-                }) {
-                    continue;
-                }
-                // Again after the event: a handler may have filled this hopper, and taking a
-                // record that can't fit would stop the song for nothing.
-                if !Self::can_take_item_from_container(
-                    self,
-                    container.as_ref(),
-                    &item,
-                    i,
-                    direction,
-                ) {
-                    continue;
-                }
-                match Self::transfer_one(container.as_ref(), i, &item, self) {
-                    Ok(true) => return true,
-                    Ok(false) => {}
-                    Err(leftover) => {
-                        // Concurrent insert filled the slot, drop the item, never void it.
-                        let pos = pos_up.to_centered_f64();
-                        world.scatter_stack(pos.x, pos.y, pos.z, leftover);
-                    }
-                }
-            }
-            return false;
+        if let Some((container, at)) = Self::get_container_at(world, pos_up) {
+            return Self::try_take_from_source(self, container.as_ref(), |item| {
+                world.item_move(at, self.position.into(), false, item, 1)
+            })
+            .unwrap_or_else(|leftover| {
+                // Concurrent insert filled the slot, drop the item, never void it.
+                let pos = pos_up.to_centered_f64();
+                world.scatter_stack(pos.x, pos.y, pos.z, leftover);
+                false
+            });
         }
         let (block, state) = world.get_block_and_state(pos_up);
         if !state.is_full_cube() || block.has_tag(&tag::Block::MINECRAFT_DOES_NOT_BLOCK_HOPPERS) {
@@ -542,25 +535,7 @@ impl HopperBlockEntity {
                 let Some(item_entity) = entity_base.get_item_entity() else {
                     continue;
                 };
-                let (is_empty, item_id) = {
-                    let stack = item_entity
-                        .get_item_stack()
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    (stack.is_empty(), stack.item.registry_key)
-                };
-                if is_empty
-                    || world.cancelled_by_plugin(|| {
-                        InventoryPickupItemEvent::new(
-                            self.position,
-                            item_entity.get_entity().entity_id,
-                            item_id.to_string(),
-                        )
-                    })
-                {
-                    continue;
-                }
-                if Self::pickup_item_entity(self, item_entity) {
+                if Self::pickup_item_entity(world, self, self.position.into(), item_entity) {
                     return true;
                 }
             }
@@ -623,7 +598,7 @@ impl HopperBlockEntity {
         let direction = to_direction(facing);
         let opposite_dir = direction.opposite();
         let target_pos = self.position.offset(direction.to_offset());
-        let Some(container) = Self::get_container_at(world, &target_pos) else {
+        let Some((container, at)) = Self::get_container_at(world, &target_pos) else {
             return false;
         };
         if Self::is_full_container(container.as_ref(), opposite_dir) {
@@ -634,46 +609,62 @@ impl HopperBlockEntity {
             if item.is_empty() {
                 continue;
             }
-            if world.cancelled_by_plugin(|| {
-                InventoryMoveItemEvent::new(
-                    world.clone(),
-                    self.position,
-                    target_pos,
-                    item.item.registry_key.to_string(),
-                    1,
-                )
-            }) {
-                continue;
-            }
-            // Vanilla `ejectItems`: remove the item before offering it to the target, restore it on failure.
-            let Some(one_item) = Self::take_one(self, slot, &item) else {
-                continue;
+            let replacement = match world.item_move(self.position.into(), at, true, &item, 1) {
+                ItemMove::Unchanged => None,
+                ItemMove::Replaced(replacement) => Some(replacement),
+                ItemMove::Refused => {
+                    self.cooldown_time
+                        .store(Self::MOVE_ITEM_SPEED, Ordering::Relaxed);
+                    return false;
+                }
             };
-            if Self::add_item(
-                Some(self),
+            match Self::transfer_one(
+                self,
+                slot,
+                &item,
+                replacement,
                 container.as_ref(),
-                one_item.clone(),
                 Some(opposite_dir),
-            )
-            .is_empty()
-            {
-                return true;
-            }
-            if let Some(leftover) = Self::put_back(self, slot, one_item) {
-                // Slot is someone else's now and full -> drop as an item entity, never void.
-                let pos = self.position.to_centered_f64();
-                world.scatter_stack(pos.x, pos.y, pos.z, leftover);
+            ) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(leftover) => {
+                    // Slot is someone else's now and full -> drop as an item entity, never void.
+                    let pos = self.position.to_centered_f64();
+                    world.scatter_stack(pos.x, pos.y, pos.z, leftover);
+                }
             }
         }
         false
     }
 
-    pub fn add_one_item(from: &dyn Inventory, to: &dyn Inventory, item: &ItemStack) -> bool {
-        Self::add_item(Some(from), to, item.copy_with_count(1), None).is_empty()
-    }
-
     /// Moves a whole item stack of an item entity into `into`, true once all of it moved.
-    pub fn pickup_item_entity(into: &dyn Inventory, item_entity: &ItemEntity) -> bool {
+    pub fn pickup_item_entity(
+        world: &Arc<World>,
+        into: &dyn Inventory,
+        container: ItemContainer,
+        item_entity: &ItemEntity,
+    ) -> bool {
+        let stack = item_entity.get_item_stack();
+        let item_id = {
+            let stack = stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if stack.is_empty() {
+                return false;
+            }
+            stack.item.registry_key
+        };
+        if world.cancelled_by_plugin(|| {
+            InventoryPickupItemEvent::new(
+                world.clone(),
+                container,
+                item_entity.get_entity().entity_id,
+                item_id.to_string(),
+            )
+        }) {
+            return false;
+        }
         item_entity.insert_into(|stack| Self::add_item(None, into, stack, None))
     }
 
@@ -1087,14 +1078,18 @@ mod tests {
 
         // DOWN does NOT pull coal out of fuel slot 1
         assert!(matches!(
-            HopperBlockEntity::try_take_from_source(&dest_hopper, &furnace),
+            HopperBlockEntity::try_take_from_source(&dest_hopper, &furnace, |_| {
+                ItemMove::Unchanged
+            }),
             Ok(false)
         ));
 
         // DOWN DOES pull an empty bucket out of fuel slot 1 (after lava bucket consumed)
         furnace.set_stack(1, ItemStack::new(1, &Item::BUCKET));
         assert!(matches!(
-            HopperBlockEntity::try_take_from_source(&dest_hopper, &furnace),
+            HopperBlockEntity::try_take_from_source(&dest_hopper, &furnace, |_| {
+                ItemMove::Unchanged
+            }),
             Ok(true)
         ));
         assert!(furnace.get_stack(1).is_empty());
@@ -1159,13 +1154,13 @@ mod tests {
         stand.set_stack(1, ItemStack::EMPTY.clone());
         stand.set_stack(2, ItemStack::EMPTY.clone());
         assert!(matches!(
-            HopperBlockEntity::try_take_from_source(&dest_hopper, &stand),
+            HopperBlockEntity::try_take_from_source(&dest_hopper, &stand, |_| ItemMove::Unchanged),
             Ok(false)
         ));
 
         stand.set_stack(3, ItemStack::new(1, &Item::GLASS_BOTTLE));
         assert!(matches!(
-            HopperBlockEntity::try_take_from_source(&dest_hopper, &stand),
+            HopperBlockEntity::try_take_from_source(&dest_hopper, &stand, |_| ItemMove::Unchanged),
             Ok(true)
         ));
         assert!(stand.get_stack(3).is_empty());

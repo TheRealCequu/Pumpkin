@@ -850,7 +850,10 @@ const fn to_wasm_interact_action(action: &InteractAction) -> WasmInteractAction 
         InteractAction::LeftClickBlock => WasmInteractAction::LeftClickBlock,
         InteractAction::LeftClickAir => WasmInteractAction::LeftClickAir,
         InteractAction::RightClickAir => WasmInteractAction::RightClickAir,
-        InteractAction::RightClickBlock => WasmInteractAction::RightClickBlock,
+        // `Physical` never gets here, see `handle_dyn`.
+        InteractAction::RightClickBlock | InteractAction::Physical => {
+            WasmInteractAction::RightClickBlock
+        }
     }
 }
 
