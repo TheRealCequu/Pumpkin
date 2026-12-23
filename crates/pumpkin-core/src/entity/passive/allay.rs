@@ -36,6 +36,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     player::{Player, advancement::trigger::AdvancementTrigger},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 
 use crate::world::game_event::GameEventListener;
 
@@ -165,7 +166,7 @@ impl AllayEntity {
             .persistence_required
             .store(true, Ordering::Relaxed);
         child.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
-        if !world.spawn_entity(child) {
+        if !world.spawn_entity_for(child, CreatureSpawnReason::Duplication) {
             return false;
         }
         self.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);

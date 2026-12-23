@@ -33,6 +33,7 @@ use crate::entity::passive::villager::{ReputationEventType, VillagerEntity};
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -293,7 +294,7 @@ impl ZombieVillagerEntity {
         convert_to(
             self,
             &EntityType::VILLAGER,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, CreatureSpawnReason::Cured),
             |converted| {
                 let Some(villager) = converted.cast_any().downcast_ref::<VillagerEntity>() else {
                     return;

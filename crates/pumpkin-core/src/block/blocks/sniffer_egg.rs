@@ -12,6 +12,7 @@ use crate::block::{
     BlockBehaviour, OnPlaceArgs, OnScheduledTickArgs, PathComputationType, PlacedArgs,
 };
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 #[pumpkin_block("minecraft:sniffer_egg")]
@@ -87,7 +88,8 @@ impl BlockBehaviour for SnifferEggBlock {
                 mob.spawn_as_baby();
             }
             let _exempt = ExemptionScope::enter(Exemption::All);
-            args.world.spawn_entity(sniffer);
+            args.world
+                .spawn_entity_for(sniffer, CreatureSpawnReason::Egg);
         }
     }
 

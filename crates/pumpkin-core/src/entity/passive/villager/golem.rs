@@ -8,6 +8,7 @@ use crate::entity::ai::brain::memory::types;
 use crate::entity::ai::brain::sensing::golem::golem_detected;
 use crate::entity::passive::iron_golem::IronGolemEntity;
 use crate::entity::spawn_util::{SpawnStrategy, try_spawn_mob};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 use super::VillagerEntity;
@@ -81,6 +82,7 @@ impl VillagerEntity {
             GOLEM_SPAWN_RANGE_Y,
             SpawnStrategy::LegacyIronGolem,
             false,
+            CreatureSpawnReason::VillageDefense,
         )
         .is_none()
         {

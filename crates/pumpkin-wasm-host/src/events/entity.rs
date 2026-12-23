@@ -246,16 +246,19 @@ impl ToFromWasmEvent for EntitySpawnEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let world = consume_world(state, &data.target_world);
         Self {
-            entity_id: data.entity_id,
-            entity_type: data.entity_type,
-            position: pumpkin_util::math::vector3::Vector3::new(
-                data.position.0,
-                data.position.1,
-                data.position.2,
-            ),
-            world,
             cancelled: data.cancelled,
+            ..Self::new(
+                data.entity_id,
+                data.entity_type,
+                from_wasm_position(data.position),
+                world,
+            )
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 

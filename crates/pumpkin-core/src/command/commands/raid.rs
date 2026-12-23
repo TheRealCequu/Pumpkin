@@ -20,6 +20,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::raid::RaidStatus;
 
 const DESCRIPTION: &str = "Controls or queries village raids.";
@@ -264,7 +265,7 @@ impl CommandExecutor for SpawnLeaderExecutor {
             living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
         }
 
-        world.spawn_entity(raider_entity);
+        world.spawn_entity_for(raider_entity, CreatureSpawnReason::Command);
         context
             .source
             .send_feedback(TextComponent::text("Spawned a raid captain"), true);

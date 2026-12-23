@@ -27,6 +27,7 @@ use crate::entity::{
     ageable::{AgeableData, AgeableMob},
     mob::{Mob, MobEntity},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 pub struct HoglinEntity {
@@ -126,7 +127,7 @@ impl HoglinEntity {
         conversion::convert_to(
             self,
             &EntityType::ZOGLIN,
-            ConversionParams::single(true, false),
+            ConversionParams::single(true, false, CreatureSpawnReason::PiglinZombified),
             |zoglin| {
                 zoglin.get_mob_entity().living_entity.add_effect(Effect {
                     effect_type: &StatusEffect::NAUSEA,

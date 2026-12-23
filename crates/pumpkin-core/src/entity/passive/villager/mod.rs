@@ -37,6 +37,7 @@ use crate::entity::{
     experience_orb::ExperienceOrbEntity,
     mob::{Mob, MobEntity},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use rand::RngExt;
 
@@ -1871,7 +1872,7 @@ impl Mob for VillagerEntity {
                 convert_to(
                     self,
                     &pumpkin_data::entity::EntityType::WITCH,
-                    ConversionParams::single(false, false),
+                    ConversionParams::single(false, false, CreatureSpawnReason::Lightning),
                     |witch| {
                         witch.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
                         witch

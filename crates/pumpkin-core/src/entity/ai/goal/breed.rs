@@ -12,6 +12,7 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::passive::animal::Animal;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, ai::pathfinder::NavigatorGoal, mob::Mob, r#type::from_type};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 
 use super::{Controls, Goal, GoalReach};
 
@@ -156,7 +157,7 @@ impl BreedGoal {
         mate.set_breeding_cooldown(6000);
 
         if let Some(baby) = baby {
-            world_full.spawn_entity(baby);
+            world_full.spawn_entity_for(baby, CreatureSpawnReason::Breeding);
         } else if let Some(animal) = animal {
             on_no_offspring(animal);
         }

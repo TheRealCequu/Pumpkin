@@ -18,6 +18,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 
@@ -497,6 +498,9 @@ impl Raid {
                     raider.apply_raid_buffs(self, group_number, false);
                 }
 
+                if !world.approves_spawn(&entity_base, CreatureSpawnReason::Raid) {
+                    continue;
+                }
                 self.join_raid(group_number, uuid, &entity_base);
                 world.spawn_entity_non_save(entity_base.clone());
 
@@ -520,6 +524,9 @@ impl Raid {
                             && let Some(raider) = mob.as_raider()
                         {
                             raider.apply_raid_buffs(self, group_number, false);
+                        }
+                        if !world.approves_spawn(&rider_base, CreatureSpawnReason::Raid) {
+                            continue;
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
                         world.spawn_entity_non_save(rider_base.clone());

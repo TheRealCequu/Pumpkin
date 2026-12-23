@@ -16,6 +16,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::mob::spawn::finalize_spawn;
 use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -95,7 +96,7 @@ impl CommandExecutor for SummonExecutor {
         }
         let exempt = ExemptionScope::enter(Exemption::Items);
         for entity in entities {
-            world.spawn_entity(entity);
+            world.spawn_entity_for(entity, CreatureSpawnReason::Command);
         }
         drop(exempt);
 
