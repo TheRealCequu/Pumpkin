@@ -915,6 +915,20 @@ impl Server {
         self.region_threads.get()?.pause()
     }
 
+    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
+    /// on in the meantime.
+    pub(crate) fn age_worlds(&self, ticks: i64) {
+        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+            return;
+        }
+        for world in self.worlds.load().iter() {
+            world
+                .regions
+                .dropped_ticks
+                .fetch_add(ticks, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
         self.region_threads.get()
     }
@@ -1713,22 +1727,24 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            Arc::new(new_info)
+        });
+        let locked = previous_info.difficulty_locked;
+        if locked && !force_update {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1743,11 +1759,12 @@ impl Server {
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            new_info
+        });
+        let difficulty = previous_info.difficulty;
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(
@@ -2048,7 +2065,14 @@ impl Server {
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);
-        if self.tick_rate_manager.runs_game_elements() {
+        let manager = &self.tick_rate_manager;
+        let runs_game = if self.region_threads().is_some() {
+            // The regions only run the ticks of a sprint that this one was counted for.
+            manager.runs_normally() || manager.is_sprint_tick()
+        } else {
+            manager.runs_game_elements()
+        };
+        if runs_game {
             self.tick_worlds();
             // Always run player and network ticking, even when game is frozen
         } else {

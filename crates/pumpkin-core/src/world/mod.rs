@@ -208,6 +208,7 @@ pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{Cancellable, Payload};
+use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
 use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, TickState};
@@ -221,6 +222,8 @@ use weather::Weather;
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+/// Ticks between two cleanups of the chunks nobody needs.
+const CLEANUP_INTERVAL: i64 = 100;
 /// How far a world event reaches, in blocks.
 const WORLD_EVENT_RANGE: f64 = 64.0;
 /// How far from a player a global world event is placed at most, in blocks.
@@ -1364,8 +1367,9 @@ impl World {
 
     pub(crate) fn place_portal_ticket(&self, pos: BlockPos) {
         let center = pos.chunk_position();
+        // The root region ends the tickets, by its own clock.
         let expires = self
-            .get_world_age()
+            .shared_world_age()
             .saturating_add(Self::PORTAL_TICKET_TIMEOUT);
         let mut tickets = self
             .portal_tickets
@@ -1389,7 +1393,7 @@ impl World {
     }
 
     fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
-        let now = self.get_world_age();
+        let now = self.shared_world_age();
         let tickets = self
             .portal_tickets
             .lock()
@@ -1399,7 +1403,7 @@ impl World {
     }
 
     fn collect_portal_chunks(&self, active: &mut FxHashSet<Vector2<i32>>) {
-        let now = self.get_world_age();
+        let now = self.shared_world_age();
         self.portal_tickets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1932,29 +1936,32 @@ impl World {
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
+        if let GameRuleValue::Int(val) = value
+            && rule
+                .int_bounds()
+                .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+        {
+            warn!("Game rule {rule} value {val} is out of range");
+            return false;
+        }
+        let mut applied = false;
+        self.level_info.rcu(|current_info| {
+            applied = current_info.is_game_rule_enabled(rule);
+            if !applied {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            match (new_info.game_rules.get_mut(rule), &value) {
+                (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+                (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
+                _ => applied = false,
+            }
+            Arc::new(new_info)
+        });
+        if !applied {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
         }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
-                    return false;
-                }
-                *target = val;
-            }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
-            _ => return false,
-        }
-        self.level_info.store(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
@@ -3001,10 +3008,11 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
         region: &region::WorldRegion,
+        turn: RegionTurn,
     ) {
         let state = &region.data.0;
         let start = std::time::Instant::now();
-        state.start_world_age(self.shared_world_age());
+        state.start_world_age(turn, self.shared_world_age());
         self.regions.refresh(region);
         let view = state.view();
         let _unloads = view.sections.clone().map(|sections| {
@@ -3017,10 +3025,10 @@ impl World {
         // Do not flush mid-tick, as in `Server::tick`.
         let suspended = self.players_of(state);
         Server::suspend_flushes(&suspended);
-        if server.tick_rate_manager.runs_game_elements() {
-            self.tick_region(server, state);
-        } else {
+        if turn == RegionTurn::Frozen {
             self.tick_players_only(server, state);
+        } else {
+            self.tick_region(server, state);
         }
         self.flush_block_updates_of(state);
         Server::resume_flushes(&suspended);
@@ -3150,7 +3158,7 @@ impl World {
             Arc::ptr_eq(&entity.world.load(), self) && self.owns(region, entity.chunk_pos.load())
         };
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
-        if server.tick_rate_manager.runs_normally() {
+        if !region.is_root() || server.tick_rate_manager.runs_normally() {
             for player in players.iter().filter(|player| still_here(player)) {
                 player.push_entities();
             }
@@ -3664,21 +3672,24 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let (time_of_day, clean_up) = {
+        let advance_time = self.level_info.load().game_rules.advance_time;
+        let dropped_ticks = self.regions.dropped_ticks.swap(0, Relaxed);
+        // Every region needs this lock to start a tick, so the cleanup comes after it.
+        let (previous_age, world_age, time_of_day) = {
             let mut level_time = self
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let advance_time = self.level_info.load().game_rules.advance_time;
+            let previous_age = level_time.world_age;
+            level_time.world_age += dropped_ticks;
             // Vanilla `ServerLevel.tickTime`. Periodic `CUpdateTime` is
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.
             level_time.tick(advance_time);
-            (level_time.time_of_day, level_time.world_age % 100 == 0)
+            (previous_age, level_time.world_age, level_time.time_of_day)
         };
 
-        // Every region locks the time when its tick starts, so this runs without that lock.
-        if clean_up {
+        if previous_age.div_euclid(CLEANUP_INTERVAL) != world_age.div_euclid(CLEANUP_INTERVAL) {
             self.level.should_unload.store(true, Relaxed);
             let mut cleaned_chunks = self.entity_chunks_to_clean();
             if !cleaned_chunks.is_empty() {

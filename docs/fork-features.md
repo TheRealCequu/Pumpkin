@@ -51,7 +51,10 @@ maximum. Scheduled block ticks over the budget keep their order and run in one o
 
 Never throttled are players, projectiles, items, orbs, vehicles, everything that rides or is
 ridden, TNT, falling blocks, bosses, mobs with a target or recently hurt, area effect clouds,
-evoker fangs, eyes of ender, lightning and ominous item spawners.
+evoker fangs, eyes of ender, lightning and ominous item spawners. Of the block entities, hoppers,
+pistons, bells, enchanting tables, end gateways and sculk are left out too, and so is everything
+that waits for a certain world age: beacons, conduits, daylight detectors, potent sulfur and both
+spawners.
 
 ## Items and hoppers
 

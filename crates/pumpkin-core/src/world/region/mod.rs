@@ -36,7 +36,9 @@ use std::{
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_data::BlockStateId;
-use pumpkin_region::{Region, RegionData, Regionizer, Section, SectionMap, section_of};
+use pumpkin_region::{
+    MAX_CATCH_UP_TICKS, Region, RegionData, Regionizer, Section, SectionMap, section_of,
+};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::{chunk::ChunkData, tick::TickClock};
 use ringmap::RingSet;
@@ -47,7 +49,10 @@ use super::{
     BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingPortalTeleport, World,
     entities::entity_islands, natural_spawner::SpawnState,
 };
-use crate::net::chunk_sender::{EncodedChunk, PreparedChunk};
+use crate::{
+    net::chunk_sender::{EncodedChunk, PreparedChunk},
+    server::tick_rate_manager::RegionTurn,
+};
 
 /// Id of the root region and of the level's own tick clock.
 pub const ROOT_REGION: u64 = 0;
@@ -116,6 +121,8 @@ pub struct RegionState {
     /// The world age this tick sees, and the one the previous tick saw.
     world_age: AtomicI64,
     previous_world_age: AtomicI64,
+    /// How many of the ticks counted by `ServerTickRateManager` this region ran.
+    counted_ticks: AtomicI64,
     pub handling_tick: AtomicBool,
     /// Block ticks of the running tick, for `will_block_tick_this_tick`.
     pub(super) block_ticks_this_tick: Mutex<BlockTicksThisTick>,
@@ -152,6 +159,7 @@ impl RegionState {
             clock: AtomicI64::new(clock),
             world_age: AtomicI64::new(world_age),
             previous_world_age: AtomicI64::new(world_age - 1),
+            counted_ticks: AtomicI64::new(0),
             handling_tick: AtomicBool::new(false),
             block_ticks_this_tick: Mutex::default(),
             tick_spawns: Mutex::default(),
@@ -258,13 +266,19 @@ impl RegionState {
         }
     }
 
-    /// Fixes the world age for one tick. It never stands still between two ticks, which block
-    /// entities rely on, and jumps when the region ran slower than the world.
-    pub fn start_world_age(&self, world_age: i64) {
+    /// Fixes the world age for one tick. It never stands still between two ticks of the game,
+    /// which block entities rely on. A region that is behind the world catches up tick by tick,
+    /// and only jumps when the scheduler drops the ticks it missed.
+    pub(super) fn start_world_age(&self, turn: RegionTurn, world_age: i64) {
         let previous = self.world_age.load(Ordering::Relaxed);
+        let next = previous + 1;
+        let age = match turn {
+            RegionTurn::Frozen => previous,
+            RegionTurn::Free if world_age - next > i64::from(MAX_CATCH_UP_TICKS) => world_age,
+            _ => next,
+        };
         self.previous_world_age.store(previous, Ordering::Relaxed);
-        self.world_age
-            .store(world_age.max(previous + 1), Ordering::Relaxed);
+        self.world_age.store(age, Ordering::Relaxed);
     }
 }
 
@@ -280,9 +294,11 @@ impl RegionData for RegionCell {
         lock(&into.tick)
             .viewers
             .extend(lock(&from.tick).viewers.iter());
-        for age in [&into.world_age, &into.previous_world_age] {
-            age.fetch_max(from.world_age.load(Ordering::Relaxed), Ordering::Relaxed);
-        }
+        // No chunk runs a counted tick twice. Otherwise the world age stays, even when `from` is
+        // ahead: `into` still runs the ticks it is behind.
+        let counted = from.counted_ticks.load(Ordering::Relaxed);
+        let missed = counted - into.counted_ticks.fetch_max(counted, Ordering::Relaxed);
+        into.world_age.fetch_add(missed.max(0), Ordering::Relaxed);
         into.active_changed.store(true, Ordering::Release);
     }
 
@@ -294,6 +310,7 @@ impl RegionData for RegionCell {
                 (&part.clock, &self.0.clock),
                 (&part.world_age, &self.0.world_age),
                 (&part.previous_world_age, &self.0.previous_world_age),
+                (&part.counted_ticks, &self.0.counted_ticks),
             ] {
                 into.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
             }
@@ -314,6 +331,8 @@ pub struct WorldRegions {
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
     closed: AtomicBool,
+    /// Ticks the server tick dropped since its last one, while the regions went on.
+    pub dropped_ticks: AtomicI64,
 }
 
 /// The chunks of a section whose bit is set.
@@ -335,6 +354,7 @@ impl WorldRegions {
             threaded: OnceLock::new(),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
+            dropped_ticks: AtomicI64::new(0),
         }
     }
 

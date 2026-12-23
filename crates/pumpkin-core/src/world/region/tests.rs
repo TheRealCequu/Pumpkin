@@ -12,7 +12,7 @@ use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
 use crate::{
-    block::entities::BlockEntity,
+    block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
     plugin::{
         BoxFuture, EventRoHandler,
@@ -103,7 +103,8 @@ impl BlockEntity for Probe {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:probe"
+        // One that ticks under every load.
+        "minecraft:bell"
     }
 
     fn get_position(&self) -> BlockPos {
@@ -510,6 +511,123 @@ async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
     wait_until("the region to end", || world.region_at(near).is_root())?;
     threads.stop();
     assert_eq!(saved_ticks(&chunk, &probe), Some(probe.ticks()));
+    Ok(())
+}
+
+/// Runs the server tick during `test`.
+fn with_ticker(server: &Arc<Server>, test: impl FnOnce() -> TestResult) -> TestResult {
+    let ticker = std::thread::spawn({
+        let server = server.clone();
+        move || Ticker::run(&server)
+    });
+    let result = test();
+    server.stop();
+    assert!(ticker.join().is_ok());
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_region_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let manager = &server.tick_rate_manager;
+    manager.set_frozen(&server, true);
+    server.start_regions()?;
+    let slow = Probe::add(&world, 0, Duration::from_millis(100));
+    Probe::add(&world, 100, Duration::ZERO);
+    // The game ticks and the world age of both regions, and the age of the world.
+    let ticks = || {
+        let [slow, quick] = [0, 100].map(|x| {
+            let region = world.region_at(Vector2::new(x, 0));
+            (region.clock().now, region.world_age.load(Ordering::Relaxed))
+        });
+        (slow, quick, world.shared_world_age())
+    };
+    let ran = |ticks| ((ticks, ticks), (ticks, ticks), ticks);
+
+    with_ticker(&server, || {
+        wait_until("the freeze", || !manager.runs_normally())?;
+        world.regions.update_active(&chunks([0, 100]), &[]);
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(0));
+
+        assert!(manager.step_game_if_paused(&server, 3));
+        wait_until("three steps", || ticks() == ran(3))?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(3));
+
+        manager.request_game_to_sprint(&server, 20);
+        wait_until("the sprint", || ticks() == ran(23))?;
+        wait_until("the freeze after it", || manager.is_frozen())?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(23));
+
+        manager.set_frozen(&server, false);
+        wait_until("normal ticks", || slow.ticks() > 25)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regions_do_not_stay_ahead_of_a_server_tick_that_hung() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    server.start_regions()?;
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    world.regions.update_active(&chunks([0]), &[]);
+    let ahead = || {
+        let region = world.region_at(Vector2::new(0, 0));
+        region.world_age.load(Ordering::Relaxed) - world.shared_world_age()
+    };
+    with_ticker(&server, || {
+        wait_until("the region to tick", || probe.ticks() > 2)?;
+        // Only the server tick takes this lock. It drops ticks from two seconds on.
+        let held = lock(&world.forced_chunks);
+        wait_until("the region to run ahead", || ahead() > 45)?;
+        drop(held);
+        wait_until("the world to follow", || ahead().abs() < 5)
+    })
+}
+
+#[test]
+fn the_world_age_of_a_region_follows_the_world() {
+    let region = RegionState::new(1, 100, 100);
+    let start = |turn, world_age| {
+        region.start_world_age(turn, world_age);
+        region.world_age.load(Ordering::Relaxed)
+    };
+    for _ in 0..5 {
+        assert_eq!(start(RegionTurn::Frozen, 100), 100);
+    }
+    // The ticks a region makes up for after a lag spike are not ahead of the world.
+    let made_up: Vec<_> = (0..10).map(|_| start(RegionTurn::Free, 110)).collect();
+    assert_eq!(made_up, (101..=110).collect::<Vec<_>>());
+    assert_eq!(start(RegionTurn::Free, 200), 200);
+    assert_eq!(start(RegionTurn::Counted, 300), 201);
+}
+
+/// The age of a region is not the one of the world, so a timer needs one of them for both ends.
+#[tokio::test]
+async fn timers_end_by_the_clock_they_started_with() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    let position = BlockPos::new(0, 64, 0);
+    let region = Arc::new(RegionState::new(1, 1000, 1000));
+    let _scope = RegionScope::enter(&world, &region);
+    assert_eq!((world.get_world_age(), world.shared_world_age()), (1000, 0));
+
+    // The spawner ticks in the region.
+    let spawner = TrialSpawnerBlockEntity::new(position);
+    let mut spawner = lock(&spawner.trial_spawner);
+    spawner.apply_ominous(&world, position);
+    assert!(spawner.data.next_mob_spawns_at >= 1000);
+
+    // The root region ends the tickets.
+    world.place_portal_ticket(position);
+    let expires = lock(&world.portal_tickets)[&position.chunk_position()];
+    assert_eq!(expires, World::PORTAL_TICKET_TIMEOUT);
+    threads.stop();
     Ok(())
 }
 
