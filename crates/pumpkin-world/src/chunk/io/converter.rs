@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
@@ -70,6 +71,56 @@ pub struct ConversionStats {
     pub chunks_converted: usize,
 }
 
+/// What became of the chunks of one region file.
+#[derive(Default)]
+struct Transcoded {
+    count: usize,
+    damaged: usize,
+    /// One of the damaged chunks and what is wrong with it.
+    example: Option<(Vector2<i32>, ChunkReadingError)>,
+}
+
+/// Whether only this chunk is lost. The disk may still give the others after any other error, and
+/// a version that can't be read must stay as it is.
+fn is_damage(error: &ChunkReadingError) -> bool {
+    use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
+    match error {
+        ChunkReadingError::IoError(error) => {
+            matches!(error.kind(), InvalidData | NotFound | UnexpectedEof)
+        }
+        error => !error.is_unsupported_version(),
+    }
+}
+
+const fn chunk_position(region: Vector2<i32>, index: usize) -> Vector2<i32> {
+    Vector2::new(
+        region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
+        region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+    )
+}
+
+/// Leaves out the damaged ones of `chunks`.
+fn sort_out_damaged<T>(
+    region: Vector2<i32>,
+    chunks: impl IntoIterator<Item = (usize, Result<T, ChunkConversionError>)>,
+    result: &mut Transcoded,
+) -> Result<Vec<(usize, T)>, ChunkConversionError> {
+    let mut readable = Vec::new();
+    for (index, chunk) in chunks {
+        match chunk {
+            Ok(chunk) => readable.push((index, chunk)),
+            Err(ChunkConversionError::Read(error)) if is_damage(&error) => {
+                result.damaged += 1;
+                result
+                    .example
+                    .get_or_insert((chunk_position(region, index), error));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(readable)
+}
+
 impl ConversionStats {
     const fn add(&mut self, other: Self) {
         self.regions_converted += other.regions_converted;
@@ -111,9 +162,14 @@ fn transcode_payload(
                     Err(err @ ChunkParsingError::UnsupportedDataVersion(_)) => {
                         return Err(ChunkReadingError::ParsingError(err).into());
                     }
-                    Err(_) => {
+                    Err(chunk_err) => {
+                        let is_chunk = matches!(
+                            chunk_err,
+                            ChunkParsingError::ChunkNotGenerated
+                                | ChunkParsingError::MissingCustomBiome(_)
+                        );
                         if let Err(err) = ChunkEntityData::from_bytes(&payload, chunk_pos)
-                            && err.is_unsupported_version()
+                            && (err.is_unsupported_version() || !is_chunk)
                         {
                             return Err(err.into());
                         }
@@ -138,39 +194,40 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     dst_format: RegionFormat,
     dst_config: &Dst::Config,
     src_overwrites_dst: bool,
-) -> Result<usize, ChunkConversionError> {
+) -> Result<Transcoded, ChunkConversionError> {
+    let mut result = Transcoded::default();
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
-        if !src_overwrites_dst && dst.read_chunk(index)?.is_some() {
+        if !src_overwrites_dst && matches!(dst.read_chunk(index), Ok(Some(_))) {
             continue;
         }
-        if let Some(raw) = src.read_chunk(index)? {
-            raw_chunks.push((index, raw));
+        if let Some(raw) = src.read_chunk(index).transpose() {
+            raw_chunks.push((index, raw.map_err(ChunkConversionError::Read)));
         }
     }
+    let raw_chunks = sort_out_damaged(region, raw_chunks, &mut result)?;
 
-    let encoded: Result<Vec<(usize, Dst::Encoded)>, ChunkConversionError> = raw_chunks
+    let encoded: Vec<_> = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let decoded = Src::decode_chunk(raw)?;
-            let payload = transcode_payload(decoded, chunk_pos, dst_format)?;
-            let encoded = Dst::encode_chunk(payload, dst_config)?;
-            Ok((index, encoded))
+            let encode = || {
+                let decoded = Src::decode_chunk(raw)?;
+                let payload =
+                    transcode_payload(decoded, chunk_position(region, index), dst_format)?;
+                Ok(Dst::encode_chunk(payload, dst_config)?)
+            };
+            (index, encode())
         })
         .collect();
-    let encoded = encoded?;
-    let count = encoded.len();
+    let encoded = sort_out_damaged(region, encoded, &mut result)?;
+    result.count = encoded.len();
     for (index, chunk) in encoded {
         dst.stage_chunk(index, chunk);
     }
     if dst.has_staged() {
         dst.flush(true).map_err(ChunkWritingError::IoError)?;
     }
-    Ok(count)
+    Ok(result)
 }
 
 fn convert_into_dst<Dst: RegionFile>(
@@ -195,7 +252,7 @@ fn convert_into_dst<Dst: RegionFile>(
 
     let mut dst = Dst::open(dst_path, region)?;
     let mut external_files = Vec::new();
-    let count = match src_format {
+    let result = match src_format {
         RegionFormat::Anvil => {
             let src = AnvilRegion::open(src_path, region)?;
             if remove_source {
@@ -235,7 +292,25 @@ fn convert_into_dst<Dst: RegionFile>(
     };
     drop(dst);
 
-    if remove_source {
+    if let Some((chunk, error)) = &result.example {
+        warn!(
+            "{} chunks in {} are damaged and are made anew, for example {} {}: {error}",
+            result.damaged,
+            src_path.display(),
+            chunk.x,
+            chunk.y
+        );
+    }
+    if remove_source && result.damaged > 0 {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut kept = src_path.as_os_str().to_owned();
+        kept.push(format!(".damaged_{seconds}"));
+        std::fs::rename(src_path, &kept)?;
+        warn!("The old file was kept as {}", kept.display());
+    } else if remove_source {
         std::fs::remove_file(src_path)?;
         for external in external_files {
             if let Err(err) = std::fs::remove_file(&external)
@@ -249,7 +324,7 @@ fn convert_into_dst<Dst: RegionFile>(
         }
     }
 
-    Ok(count)
+    Ok(result.count)
 }
 
 /// Converts a single region file at `src_path` into the format configured by `target`.
@@ -631,6 +706,9 @@ mod tests {
 
     #[test]
     fn converts_regions_across_anvil_linear_and_pump() {
+        use crate::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION;
+        use pumpkin_nbt::tag::NbtTag;
+
         let dir = TempDir::new().unwrap();
         let region_dir = dir.path().join("region");
         std::fs::create_dir_all(&region_dir).unwrap();
@@ -639,8 +717,15 @@ mod tests {
         let mca_path = region_dir.join(AnvilRegion::file_name(coords));
         let anvil_cfg = AnvilChunkConfig::default();
         let mut anvil = AnvilRegion::open(&mca_path, coords).unwrap();
-        let payload_a = Bytes::from(vec![0xAA; 512]);
-        let payload_b = Bytes::from(vec![0xBB; 1024]);
+        let entity_chunk = |x, z| {
+            let mut root = pumpkin_nbt::compound::NbtCompound::new();
+            root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+            root.put("Position", NbtTag::IntArray(vec![x, z]));
+            root.put_list("Entities", Vec::new());
+            pumpkin_nbt::Nbt::new(String::new(), root).write()
+        };
+        let payload_a = entity_chunk(32, -64);
+        let payload_b = entity_chunk(63, -49);
         anvil.stage_chunk(
             0,
             AnvilRegion::encode_chunk(payload_a.clone(), &anvil_cfg).unwrap(),
@@ -820,6 +905,42 @@ mod tests {
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
         let root = pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag;
         assert_eq!(root.get("carving_mask"), Some(&carving_mask));
+    }
+
+    #[test]
+    fn a_damaged_chunk_is_left_out_and_its_file_is_kept() {
+        let dir = TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(AnvilRegion::file_name(region));
+        let config = AnvilChunkConfig::default();
+        let good = ChunkData::empty_sync(1, 0).internal_to_bytes();
+        let mut anvil = AnvilRegion::open(&path, region).unwrap();
+        let mut stage = |index, bytes| {
+            anvil.stage_chunk(index, AnvilRegion::encode_chunk(bytes, &config).unwrap());
+        };
+        stage(0, Bytes::from_static(b"\x0a\x00\x00no chunk"));
+        stage(1, good.clone());
+        stage(2, good);
+        anvil.flush(true).unwrap();
+        drop(anvil);
+        // The bytes of the third chunk can't even be unpacked.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let start = 4096 * bytes[4 * 2 + 2] as usize;
+        bytes[start + 5..start + 40].fill(0xff);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let stats = convert_folder(dir.path(), &ChunkConfig::Pump, true).unwrap();
+        assert_eq!(stats.chunks_converted, 1);
+        let pump = PumpFile::open(&dir.path().join(PumpFile::file_name(region)), region).unwrap();
+        let there = [0, 1, 2].map(|index| pump.read_chunk(index).unwrap().is_some());
+        assert_eq!(there, [false, true, false]);
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains(".mca.damaged_"))
+            .unwrap();
+        assert_eq!(std::fs::read(kept).unwrap(), bytes);
+        assert!(!path.exists());
     }
 
     #[test]
