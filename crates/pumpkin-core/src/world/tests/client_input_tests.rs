@@ -19,7 +19,7 @@ use crate::{
     entity::{
         EntityBase,
         ai::test_support,
-        player::{ClientMove, ClientMoveOutcome, Player},
+        player::{ClientMove, ClientMoveOutcome, MovesThisTick, Player},
         r#type::from_type,
     },
     server::Server,
@@ -98,6 +98,7 @@ async fn a_move_faster_than_vanilla_allows_is_sent_back() -> TestResult {
     let try_move = |x: f64| {
         *player.awaiting_teleport.lock().unwrap() = None;
         entity.set_pos(start);
+        player.moves_this_tick.store(MovesThisTick::default());
         player.apply_client_move(server, move_to(start.add_raw(x, 0.0, 0.0)))
     };
 
@@ -123,6 +124,37 @@ async fn a_move_faster_than_vanilla_allows_is_sent_back() -> TestResult {
         GameRuleValue::Bool(false),
     );
     assert_eq!(try_move(100.0), ClientMoveOutcome::Applied);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_moves_in_one_tick_cover_no_more_than_vanilla_allows() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let entity = player.get_entity();
+    let start = entity.pos.load();
+    let move_by = |blocks: f64| {
+        let target = entity.pos.load().add_raw(blocks, 0.0, 0.0);
+        player.apply_client_move(server, move_to(target))
+    };
+
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+    assert_eq!(entity.pos.load(), start.add_raw(9.0, 0.0, 0.0));
+
+    // Being sent back does not start a new count.
+    *player.awaiting_teleport.lock().unwrap() = None;
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+
+    // A client that catches up after a lag sprints on.
+    *player.awaiting_teleport.lock().unwrap() = None;
+    player.tick(server);
+    for _ in 0..30 {
+        assert_eq!(move_by(0.3), ClientMoveOutcome::Applied);
+    }
+    // So does one that the server teleported far away in between.
+    entity.set_pos(start);
+    assert_eq!(move_by(0.3), ClientMoveOutcome::Applied);
     Ok(())
 }
 
