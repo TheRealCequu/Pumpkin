@@ -511,6 +511,7 @@ impl HurtingProjectile {
     fn read_nbt_with_default(&self, nbt: &NbtCompound, default_power: f64) {
         self.set_acceleration_power(
             nbt.get_double("acceleration_power")
+                .filter(|power| power.is_finite())
                 .unwrap_or(default_power),
         );
     }
@@ -609,6 +610,9 @@ fn rotate_towards_movement(entity: &Entity, speed: f32) {
 
 /// Shifts `previous` by whole turns until it is within half a turn of `rotation`.
 fn wrap_towards(previous: f32, rotation: f32) -> f32 {
+    if (-180.0..180.0).contains(&(rotation - previous)) {
+        return previous;
+    }
     rotation - wrap_degrees(rotation - previous)
 }
 
@@ -848,13 +852,6 @@ mod tests {
     use pumpkin_world::chunk::ChunkData;
     use uuid::Uuid;
 
-    #[test]
-    fn any_angle_is_wrapped() {
-        assert_eq!(wrap_towards(350.0, 10.0), -10.0);
-        assert_eq!(wrap_towards(-10.0, 200.0), 350.0);
-        assert!((wrap_towards(1e30, 10.0) - 10.0).abs() <= 180.0);
-    }
-
     #[tokio::test]
     async fn a_pearl_catches_a_wind_charge_that_flies_past_it_within_the_tick()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -905,5 +902,12 @@ mod tests {
         entity.set_pos(start.add_raw(4.0, 0.0, 0.0));
         assert!(catch().is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_rotation_of_many_turns_is_wrapped_at_once() {
+        assert_eq!(wrap_towards(350.0, 10.0), -10.0);
+        assert_eq!(wrap_towards(-170.0, 180.0), 190.0);
+        assert!((wrap_towards(1.0e30, 0.0)).abs() <= 180.0);
     }
 }

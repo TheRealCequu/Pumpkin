@@ -10,7 +10,7 @@ mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
 
-pub use client_move::{ClientMove, ClientMoveOutcome};
+pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -414,6 +414,9 @@ const MAX_INBOUND_BYTES: usize = 2 * pumpkin_protocol::MAX_PACKET_DATA_SIZE + (1
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
+/// How long the save of a leaving player waits for the tick that still has them.
+const LAST_TICK_WAIT: Duration = Duration::from_secs(10);
+
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
 
@@ -752,6 +755,15 @@ impl PendingTransfer {
     }
 }
 
+/// Ends when it is dropped, see [`Player::begin_respawn`].
+pub(crate) struct Respawning(Arc<Player>);
+
+impl Drop for Respawning {
+    fn drop(&mut self) {
+        self.0.respawning.store(false, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -834,6 +846,7 @@ pub struct Player {
     /// Set while a dimension change awaits its teleport confirmation.
     // TODO: vanilla also skips the portal cooldown countdown while this is set.
     pub is_changing_dimension: AtomicBool,
+    pub moves_this_tick: AtomicCell<MovesThisTick>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
@@ -922,6 +935,8 @@ pub struct Player {
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
     pub won_game: AtomicBool,
+    /// See [`Self::begin_respawn`].
+    respawning: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1181,6 +1196,7 @@ impl Player {
             teleport_id_count: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
+            moves_this_tick: AtomicCell::new(MovesThisTick::default()),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -1279,6 +1295,7 @@ impl Player {
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
+            respawning: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -1733,11 +1750,32 @@ impl Player {
     // The connection task waits for in-flight rewards. A reward callback
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
+        self.end_ticks().await;
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
             pumpkin_world::chunk::io::write_failed(format_args!(
                 "Failed to save player on disconnect: {error}"
             ));
+        }
+    }
+
+    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
+    /// player could pick up an item after the save, and it would be gone.
+    async fn end_ticks(&self) {
+        let claimed = async {
+            loop {
+                if let Some(claim) = self.get_entity().claim_tick() {
+                    std::mem::forget(claim);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if tokio::time::timeout(LAST_TICK_WAIT, claimed).await.is_err() {
+            warn!(
+                "Saving {} while a tick still has them: it takes too long",
+                self.gameprofile.name
+            );
         }
     }
 
@@ -3742,6 +3780,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        self.moves_this_tick.store(MovesThisTick::default());
         crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
@@ -7248,7 +7287,17 @@ impl Player {
         self.client.address().to_string()
     }
 
+    /// Keeps a second respawn from starting until the result is dropped: it would clear the
+    /// inventory again. `None` while one runs. Check only after this whether the player is dead.
+    pub(crate) fn begin_respawn(self: &Arc<Self>) -> Option<Respawning> {
+        // Not `then_some`: a value made for nothing would end the respawn that runs.
+        (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
+        let Some(_respawning) = self.begin_respawn() else {
+            return;
+        };
         self.reset_mining();
         self.world().respawn_player(self, false).await;
         // The client rebuilt its attribute state on respawn, so send the held

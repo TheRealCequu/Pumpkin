@@ -274,8 +274,6 @@ pub struct BedrockClient {
     pub(super) entered_world: AtomicBool,
     /// Held while resource packs are read, so that each is read once.
     pub(super) staging_packs: tokio::sync::Mutex<()>,
-    /// A respawn of the player is under way.
-    respawning: AtomicBool,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
@@ -347,7 +345,6 @@ impl BedrockClient {
             client_cache_supported: AtomicBool::new(false),
             entered_world: AtomicBool::new(false),
             staging_packs: tokio::sync::Mutex::new(()),
-            respawning: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -415,7 +412,6 @@ impl BedrockClient {
             client_cache_supported: AtomicBool::new(false),
             entered_world: AtomicBool::new(false),
             staging_packs: tokio::sync::Mutex::new(()),
-            respawning: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -1706,11 +1702,8 @@ impl BedrockClient {
                         if self.is_closed() || !self.is_registered_in_parent() {
                             None
                         } else {
-                            server.add_player(
-                                Arc::new(ClientPlatform::Bedrock(self.clone())),
-                                profile,
-                                Some(config),
-                            )
+                            let platform = Arc::new(ClientPlatform::Bedrock(self.clone()));
+                            server.add_player_contained(platform, profile, config).await
                         }
                     }
                     Err(err) => {

@@ -12,7 +12,9 @@ impl JavaClient {
                 if player.finish_end_credits() {
                     return;
                 }
-                // Perform respawn
+                let Some(respawning) = player.begin_respawn() else {
+                    return;
+                };
                 if player.living_entity.health.load() > 0.0 {
                     return;
                 }
@@ -22,6 +24,7 @@ impl JavaClient {
                 };
                 let hardcore = server.basic_config.hardcore;
                 player.spawn_task(async move {
+                    let _respawning = respawning;
                     player_c
                         .world()
                         .clone()

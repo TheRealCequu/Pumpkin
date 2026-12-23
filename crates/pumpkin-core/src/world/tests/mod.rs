@@ -3581,7 +3581,8 @@ async fn an_unload_claims_a_mob_before_it_writes_it() -> Result<(), Box<dyn std:
     let data = records
         .data
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
     let saved: Vec<_> = data.iter().filter_map(|r| r.get_uuid("UUID")).collect();
     assert_eq!(
         saved,
@@ -3594,7 +3595,6 @@ async fn an_unload_claims_a_mob_before_it_writes_it() -> Result<(), Box<dyn std:
         .collect();
     assert_eq!(riders, [rider.get_entity().entity_uuid]);
     assert!(removal.load() == Some(RemovalReason::UnloadedToChunk));
-    drop(data);
     world.level.shutdown().await;
     Ok(())
 }
@@ -4086,5 +4086,72 @@ async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::e
     }
     assert_eq!(dropped, [1, 1, 1]);
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::{Entity, EntityBase, ai::test_support, item::ItemEntity},
+        world::touch_entities,
+    };
+    use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+    let drop_diamond = || {
+        let entity = Entity::new(world.clone(), player.position(), &EntityType::ITEM);
+        let diamond = ItemStack::new(1, &Item::DIAMOND);
+        let item = ItemEntity::new_with_velocity(entity, diamond, Vector3::default(), 0);
+        assert!(world.add_entity_silent(Arc::new(item)));
+    };
+    let diamonds = || player.inventory.get_stack(0).item_count;
+    drop_diamond();
+    touch_entities(&world, &player);
+    assert_eq!(diamonds(), 1);
+
+    player.remove().await;
+    // The tick that still has the player ends before the save.
+    let last_tick = player.get_entity().claim_tick();
+    let mut save = std::pin::pin!(player.save_on_disconnect(&server));
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut save).await.is_err());
+    drop(last_tick);
+    save.await;
+
+    drop_diamond();
+    touch_entities(&world, &player);
+    assert_eq!(diamonds(), 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::entity::ai::test_support;
+    use pumpkin_world::world_info::data_files::read_forced_chunks;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let first = world.forced_chunks_save.lock().await;
+    let mut second = std::pin::pin!(world.save_forced_chunks());
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+    // Forced while the second save waits.
+    let chunk = Vector2::new(3, -4);
+    world.forced_chunks.lock().unwrap().insert(chunk);
+    drop(first);
+    second.await;
+    let saved: Vec<_> = read_forced_chunks(&world.level.level_folder.dim_folder)
+        .into_iter()
+        .collect();
+    assert_eq!(saved, [chunk]);
+    world.level.shutdown().await;
     Ok(())
 }
