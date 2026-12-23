@@ -1,14 +1,20 @@
 //! Spreads the work of one region's tick over several threads.
 
-use std::sync::{
-    Arc, Mutex, PoisonError,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use rayon::prelude::*;
 
 use super::{RegionScope, RegionState};
 use crate::{server::Server, world::World};
+
+/// A quarter of the time a tick has.
+const BUSY_TICK: Duration = Duration::from_micros(12_500);
 
 /// The threads for the parallel parts of a tick.
 pub struct SimulationPool {
@@ -83,6 +89,12 @@ impl<'a> RegionJobs<'a> {
             region: &world.regions.root,
             pool: None,
         }
+    }
+
+    /// Whether it pays to look for work that can run at the same time. A region with time to
+    /// spare only takes it from the others.
+    pub fn pays_to_plan(&self) -> bool {
+        self.pool.is_none() || self.region.average_tick() > BUSY_TICK
     }
 
     /// Calls `work` with every number below `count`, the low ones first.
@@ -173,7 +185,7 @@ impl<'a> RegionJobs<'a> {
 mod tests {
     use std::{
         thread::{self, sleep},
-        time::{Duration, Instant},
+        time::Instant,
     };
 
     use pumpkin_data::dimension::Dimension;

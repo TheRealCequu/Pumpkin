@@ -3113,7 +3113,7 @@ impl World {
         // Discarding a mob can dismount riders and release a leash at a saved position.
         // Entities that can affect each other tick in list order; separate islands run in
         // parallel.
-        let islands = if needs_ordered_entity_ticks {
+        let islands = if needs_ordered_entity_ticks || !jobs.pays_to_plan() {
             None
         } else {
             self.plan_entity_islands(
