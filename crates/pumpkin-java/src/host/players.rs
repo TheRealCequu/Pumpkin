@@ -66,6 +66,15 @@ pub fn find(id: Uuid) -> Option<Arc<Player>> {
     lock(&KNOWN).get(&id)?.player.upgrade()
 }
 
+/// Like [`find`], by the number of the entity.
+#[must_use]
+pub fn find_entity(id: i32) -> Option<Arc<Player>> {
+    lock(&KNOWN)
+        .values()
+        .filter_map(|known| known.player.upgrade())
+        .find(|player| player.entity_id() == id)
+}
+
 fn is(known: &Weak<Player>, player: &Arc<Player>) -> bool {
     std::ptr::eq(known.as_ptr(), Arc::as_ptr(player))
 }

@@ -152,6 +152,7 @@ impl JavaEvent for PlayerCommandSendEvent {
 
 impl JavaEvent for PlayerTabCompleteEvent {
     fn to_java(&self) -> Option<Event> {
+        players::find(self.player.gameprofile.id)?;
         let completions = self
             .completions
             .iter()
