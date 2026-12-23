@@ -215,16 +215,15 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
+                    let made_up = level.chunk_source.get().and_then(|source| source(pos));
+                    let chunk = made_up.map_or_else(
+                        || {
+                            let world_gen = level.world_gen.load();
+                            Chunk::Proto(Box::new(ProtoChunk::new(pos.x, pos.y, &world_gen)))
+                        },
+                        Chunk::Level,
+                    );
+                    if send.send((pos, RecvChunk::IO(chunk))).is_err()
                     {
                         break;
                     }

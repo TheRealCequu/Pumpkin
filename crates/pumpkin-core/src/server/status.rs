@@ -1,10 +1,14 @@
 //! Numbers about the regions for the people who run the server, and the bars that show them.
 
-use std::{sync::Mutex, time::Duration};
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use dashmap::DashMap;
 use pumpkin_protocol::java::client::play::CActionBar;
 use pumpkin_region::TickStats;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::{
     TextComponent,
     color::RGBColor,
@@ -20,7 +24,7 @@ use crate::{
     world::{
         World,
         bossbar::{Bossbar, BossbarColor, BossbarDivisions},
-        region::RegionState,
+        region::{RegionState, threads::RegionReport},
     },
 };
 
@@ -259,6 +263,17 @@ fn regions_text(server: &Server) -> (TextComponent, f64) {
     (text, ratio)
 }
 
+/// The ticks of a region or of the server since a point in time.
+pub struct TickLog {
+    /// Middle of the region as chunk position, `None` for the server tick.
+    pub center: Option<Vector2<i32>>,
+    pub chunks: usize,
+    pub players: usize,
+    pub entities: usize,
+    /// Start and duration.
+    pub ticks: Vec<(Instant, Duration)>,
+}
+
 /// How busy the region threads are.
 #[derive(Clone, Copy)]
 pub struct RegionLoad {
@@ -288,6 +303,20 @@ impl Server {
                     utilisation: mspt * target / 1000.0,
                 }
             })
+    }
+
+    /// The ticks of every region, at most a minute back. Empty without region threads.
+    #[must_use]
+    pub fn region_ticks_since(&self, since: Instant) -> Vec<TickLog> {
+        let regions = self.region_threads().map(|threads| threads.ticks_since(since));
+        let log = |(region, ticks): (RegionReport, _)| TickLog {
+            center: Some(region.center),
+            chunks: region.chunks,
+            players: region.players,
+            entities: region.entities,
+            ticks,
+        };
+        regions.unwrap_or_default().into_iter().map(log).collect()
     }
 
     #[must_use]

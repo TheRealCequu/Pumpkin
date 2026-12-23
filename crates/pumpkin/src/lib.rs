@@ -1,12 +1,18 @@
 use std::path::PathBuf;
 
+use benchmark::BenchmarkOptions;
 use clap::Parser;
+
+pub mod benchmark;
 
 /// Selects the server startup path.
 #[derive(Debug, Eq, PartialEq)]
 pub enum StartupCommand {
     DedicatedServer(DedicatedServerOptions),
     GameTestServer(GameTestOptions),
+    Benchmark(BenchmarkOptions),
+    /// The test server of a benchmark, which starts it itself.
+    BenchmarkServer,
 }
 
 /// Holds the options for a `GameTest` server run.
@@ -88,13 +94,21 @@ fn parse_dedicated_args(
     DedicatedServerOptions::try_parse_from(known)
 }
 
-/// Selects `GameTest` mode when `--tests` is present and parses its options.
+/// Selects the benchmark for `--benchmark` and `GameTest` mode when `--tests` is
+/// present and parses its options.
 /// Unknown dedicated server arguments are reported through `warn_unknown`.
 pub fn parse_startup_command(
     args: impl IntoIterator<Item = String>,
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
+    if args.iter().any(|arg| arg == benchmark::SERVER_FLAG) {
+        return Ok(StartupCommand::BenchmarkServer);
+    }
+    if args.iter().any(|arg| arg == "--benchmark") {
+        let args = std::iter::once("phynix".to_string()).chain(args);
+        return BenchmarkOptions::try_parse_from(args).map(StartupCommand::Benchmark);
+    }
     if !args.iter().any(|arg| {
         arg == "--tests" || arg.starts_with("--tests=") || matches!(arg.as_str(), "-h" | "--help")
     }) {

@@ -27,7 +27,7 @@ use pumpkin_core::{
     stop_or_exit_server, stop_server,
 };
 
-use pumpkin::{StartupCommand, parse_startup_command};
+use pumpkin::{StartupCommand, benchmark, parse_startup_command};
 use pumpkin_util::text::TextComponent;
 use tracing::warn;
 
@@ -85,6 +85,8 @@ async fn main() {
                 exit(1);
             }
         }
+        StartupCommand::Benchmark(options) => exit(benchmark::run(options).await),
+        StartupCommand::BenchmarkServer => benchmark::server::run().await,
     }
 }
 

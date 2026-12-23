@@ -484,6 +484,23 @@ pub trait LoadConfiguration {
         config
     }
 
+    /// Reads the configuration and changes nothing on disk. `None` if there is no readable file.
+    /// Unlike [`Self::load`] it doesn't validate.
+    #[must_use]
+    fn read(config_dir: &Path) -> Option<Self>
+    where
+        Self: Sized + Default + Serialize + for<'de> FromToml<'de>,
+    {
+        let paths = [Some(Self::get_path()), Self::old_path()];
+        let path = paths
+            .into_iter()
+            .flatten()
+            .map(|path| config_dir.join(path))
+            .find(|path| path.exists())?;
+        let content = fs::read_to_string(&path).ok()?;
+        Some(parse_configuration::<Self>(&content, &path).0)
+    }
+
     /// Returns the path to the configuration file relative to the config directory.
     fn get_path() -> &'static Path;
 

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin::DedicatedServerOptions;
+use pumpkin::{DedicatedServerOptions, benchmark::RunFolder};
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
@@ -175,6 +175,8 @@ pub async fn run(options: DedicatedServerOptions) {
     .await
     .unwrap_or_else(|error| fail(error.to_string()));
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+
+    RunFolder::remove_leftovers(&exec_dir);
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
