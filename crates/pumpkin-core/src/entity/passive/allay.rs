@@ -11,6 +11,7 @@ use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::{
@@ -150,7 +151,8 @@ impl AllayEntity {
                 && stored.item_count < stored.get_max_stack_size())
     }
 
-    fn duplicate_allay(&self) {
+    /// `false` if the new allay could not spawn, this one can try again then.
+    fn duplicate_allay(&self) -> bool {
         let entity = self.get_entity();
         let world = entity.world.load();
         let child = Self::new(Entity::new(
@@ -163,8 +165,11 @@ impl AllayEntity {
             .persistence_required
             .store(true, Ordering::Relaxed);
         child.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
+        if !world.spawn_entity(child) {
+            return false;
+        }
         self.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
-        world.spawn_entity(child);
+        true
     }
 
     fn add_item(&self, stack: &mut ItemStack) {
@@ -282,7 +287,15 @@ impl AllayEntity {
             && self.can_duplicate()
             && stack.item.has_tag(&tag::Item::MINECRAFT_DUPLICATES_ALLAYS)
         {
-            self.duplicate_allay();
+            if !self.duplicate_allay() {
+                // The client already used up the shard.
+                let slot_index = match hand {
+                    Hand::Right => player.inventory.get_selected_slot() as usize,
+                    Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+                };
+                player.sync_hand_slot(slot_index, stack.clone());
+                return true;
+            }
             world.send_entity_status(
                 entity,
                 EntityStatus::InLoveHearts,
@@ -650,7 +663,8 @@ impl Mob for AllayEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
+    use crate::entity::ai::test_support::{self, world};
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -664,7 +678,7 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::ALLAY,
         ));
-        allay.duplicate_allay();
+        assert!(allay.duplicate_allay());
         let entities = world.entities.load_full();
         assert_eq!(entities.len(), 1);
         let child = entities[0]
@@ -693,6 +707,31 @@ mod tests {
         restored.post_tick();
         assert!(restored.can_duplicate());
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_duplicate_costs_neither_the_shard_nor_the_cooldown() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.performance.entities.limits.global = 0;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Duplicator")?;
+        let allay = AllayEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ALLAY,
+        ));
+        allay.set_dancing(true);
+        let mut shards = ItemStack::new(2, &Item::AMETHYST_SHARD);
+        assert!(allay.interact_with_item(&player, &mut shards, Hand::Right));
+
+        assert!(world.entities.load().is_empty());
+        assert_eq!(shards.item_count, 2);
+        assert!(allay.can_duplicate());
+        server.shutdown().await;
         Ok(())
     }
 
