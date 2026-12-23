@@ -750,8 +750,9 @@ def pickup_events(t):
     t.equal("no room", (64, 10, ["attempt 10 stone left 10"]), (has, left, log))
 
     arrow = f"summon minecraft:arrow {x}.5 {y} {z}.5 {{pickup:1b,inGround:1b}}"
-    # The event of an arrow is one of the event of a player, too.
-    t.equal("an arrow", (1, 0, ["player-pickup left 0", "arrow ARROW 1 arrow left 0"]), pick(entity=arrow, kind="arrow"))
+    # The event of an arrow is one of the event of a player, too. The two listeners have no order.
+    has, left, log = pick(entity=arrow, kind="arrow")
+    t.equal("an arrow", (1, 0, ["arrow ARROW 1 arrow left 0", "player-pickup left 0"]), (has, left, sorted(log)))
     t.equal("the plugin gives another item for it", (5, 0), pick("item dirt 5", entity=arrow, kind="arrow")[:2])
     t.equal("a cancelled arrow", 0, pick("cancel", entity=arrow, kind="arrow")[0])
 

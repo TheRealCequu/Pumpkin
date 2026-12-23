@@ -322,8 +322,11 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{
     Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
 };
+use pumpkin_inventory::anvil::AnvilScreenHandler;
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
-use pumpkin_inventory::enchanting::enchanting_screen_handler::EnchantingTableScreenHandler;
+use pumpkin_inventory::enchanting::enchanting_screen_handler::{
+    EnchantingTableScreenHandler, OfferedEnchantment,
+};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
     player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
@@ -389,6 +392,8 @@ use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::api::events::player::player_open_sign::SignOpenCause;
+use crate::plugin::inventory::furnace_extract::FurnaceExtractEvent;
+use crate::plugin::inventory::menu_result::MenuResultEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_close::InventoryCloseReason;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
@@ -9067,6 +9072,7 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let _held = HeldCalls::start(self);
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9634,26 +9640,6 @@ impl Player {
             }
         }
 
-        if (window_type == Some(WindowType::Furnace)
-            || window_type == Some(WindowType::BlastFurnace)
-            || window_type == Some(WindowType::Smoker))
-            && slot == 2
-            && let Some(ref stack) = clicked_item
-            && !stack.is_empty()
-        {
-            let extract_event =
-                crate::plugin::api::events::inventory::furnace_extract::FurnaceExtractEvent::new(
-                    self.clone(),
-                    self.open_container_pos.load().unwrap_or(BlockPos::ZERO),
-                    stack.item.registry_key.to_string(),
-                    stack.item_count as u32,
-                    0.0,
-                );
-            if let Some(server) = self.world().server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, extract_event);
-            }
-        }
-
         if window_type == Some(WindowType::Grindstone)
             && let Some(ref stack) = clicked_item
         {
@@ -9715,7 +9701,7 @@ impl Player {
             return;
         }
 
-        let _held = HeldCalls::start(self);
+        let held = HeldCalls::start(self);
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9732,8 +9718,26 @@ impl Player {
                 .revision
                 .load(Ordering::Relaxed) as i32);
 
+        // The plugins are asked about each result once the menu is not locked any more.
+        let result_slot = screen_handler
+            .result_slot()
+            .filter(|_| self.has_result_listeners());
+        let result = result_slot
+            .filter(|result| usize::try_from(slot).is_ok_and(|slot| slot == *result))
+            .filter(|_| {
+                mode == SlotActionType::QuickMove || mode == SlotActionType::Throw && button == 1
+            })
+            .map(|slot| screen_handler.get_behaviour().slots[slot].get_cloned_stack());
+        screen_handler.get_behaviour_mut().asks_for_results = result_slot.is_some();
+        let version = screen_handler.get_behaviour().result.version();
+
         screen_handler.disable_sync();
-        screen_handler.on_slot_click(i32::from(slot), i32::from(button), mode, self.as_ref());
+        screen_handler.on_slot_click(
+            i32::from(slot),
+            i32::from(button),
+            mode.clone(),
+            self.as_ref(),
+        );
         if let Some(cursor) = new_cursor {
             *screen_handler
                 .get_behaviour()
@@ -9749,6 +9753,118 @@ impl Player {
         } else {
             screen_handler.send_content_updates();
         }
+        let is_taken = screen_handler.get_behaviour().result.version() != version;
+        drop(screen_handler);
+        drop(held);
+        if let Some(result) = result.filter(|_| is_taken) {
+            self.take_more_results(&screen_handler_arc, &result, slot, button, &mode);
+        }
+    }
+
+    /// Goes on with a click that takes a result as often as it can, now that the plugins know the
+    /// next one.
+    fn take_more_results(
+        &self,
+        menu: &SharedScreenHandler,
+        result: &ItemStack,
+        slot: i16,
+        button: i8,
+        mode: &SlotActionType,
+    ) {
+        loop {
+            if !self.is_current_screen(menu) {
+                return;
+            }
+            let _held = HeldCalls::start(self);
+            let mut menu = menu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let version = menu.get_behaviour().result.version();
+            if !menu.can_use(self)
+                || !menu.get_behaviour().slots[slot as usize]
+                    .get_cloned_stack()
+                    .are_items_and_components_equal(result)
+            {
+                return;
+            }
+            menu.on_slot_click(i32::from(slot), i32::from(button), mode.clone(), self);
+            menu.send_content_updates();
+            if menu.get_behaviour().result.version() == version {
+                return;
+            }
+        }
+    }
+
+    fn has_result_listeners(&self) -> bool {
+        self.world()
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<MenuResultEvent>())
+    }
+
+    /// Lets the plugins see and change what a menu has worked out since they were asked last.
+    pub fn ask_about_result(&self) {
+        if !self.has_result_listeners() {
+            return;
+        }
+        let menu = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let (version, result, anvil) = {
+            let menu = menu
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(slot) = menu.result_slot() else {
+                return;
+            };
+            let behaviour = menu.get_behaviour();
+            if behaviour.is_closed {
+                return;
+            }
+            let Some(version) = behaviour.result.take_new_version() else {
+                return;
+            };
+            let anvil = menu.as_any().downcast_ref::<AnvilScreenHandler>();
+            (
+                version,
+                behaviour.slots[slot].get_cloned_stack(),
+                anvil.map(|anvil| (anvil.get_cost(), anvil.item_name().map(str::to_owned))),
+            )
+        };
+        let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+            return;
+        };
+        let (cost, name) = anvil.unwrap_or_default();
+        let Some(event) = self
+            .world()
+            .plugin_event(|| MenuResultEvent::new(player, result.clone(), cost, name))
+        else {
+            return;
+        };
+        if event.result.are_equal(&result) && event.repair_cost == cost {
+            return;
+        }
+        let _held = HeldCalls::start(self);
+        let mut menu = menu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let behaviour = menu.get_behaviour();
+        // It belongs to what was in the menu before the event.
+        if behaviour.is_closed || behaviour.result.version() != version {
+            return;
+        }
+        if let Some(slot) = menu.result_slot() {
+            menu.get_behaviour().slots[slot].update_stack(&mut |stack| {
+                stack.clone_from(&event.result);
+                true
+            });
+        }
+        if let Some(anvil) = menu.as_any_mut().downcast_mut::<AnvilScreenHandler>() {
+            anvil.set_repair_cost(event.repair_cost);
+        }
+        menu.send_content_updates();
     }
 
     /// Handles when the player clicks a button in a container (e.g. Enchantment Table)
@@ -9836,12 +9952,7 @@ impl Player {
         else {
             return false;
         };
-        if self.fire_enchant_item_event(
-            &offer.item,
-            button,
-            offer.level_requirement,
-            &mut offer.enchantments,
-        ) {
+        if self.fire_enchant_item_event(button, &mut offer) {
             return false;
         }
         let is_still_open = {
@@ -11895,6 +12006,22 @@ impl InventoryPlayer for Player {
         }
     }
 
+    fn award_furnace_experience(&self, item: &ItemStack, amount: i32) {
+        // Taken now: a listener may close the screen before the held back calls run.
+        let position = self.open_container_pos.load();
+        let item = item.clone();
+        call_or_hold(self, move |player| {
+            let event = position.and_then(|position| {
+                let world = player.world();
+                let player = world.get_player_by_uuid(player.gameprofile.id)?;
+                world.plugin_event(|| {
+                    FurnaceExtractEvent::new(player, position, item, amount as f32)
+                })
+            });
+            player.award_experience(event.map_or(amount, |event| event.exp_gained as i32));
+        });
+    }
+
     fn increment_stat(&self, category: StatisticCategory, stat_id: i32, amount: i32) {
         call_or_hold(self, move |player| {
             player.increment_stat(category, stat_id, amount);
@@ -11953,13 +12080,7 @@ impl InventoryPlayer for Player {
         false
     }
 
-    fn fire_enchant_item_event(
-        &self,
-        item: &ItemStack,
-        option: i32,
-        exp_level_cost: i32,
-        enchantments_to_add: &mut Vec<(&'static pumpkin_data::Enchantment, i32)>,
-    ) -> bool {
+    fn fire_enchant_item_event(&self, option: i32, offer: &mut OfferedEnchantment) -> bool {
         let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) else {
             return false;
         };
@@ -11968,16 +12089,19 @@ impl InventoryPlayer for Player {
         };
         let mut event = EnchantItemEvent::new(
             player_arc,
-            item.clone(),
+            offer.item.clone(),
             option,
-            exp_level_cost,
-            enchantments_to_add.clone(),
+            offer.cost,
+            offer.enchantments.clone(),
+            offer.hint,
         );
         event = server.plugin_manager.fire_blocking(&server, event);
         if event.cancelled {
             return true;
         }
-        *enchantments_to_add = event.enchantments_to_add;
+        offer.enchantments = event.enchantments_to_add;
+        offer.cost = event.exp_level_cost;
+        offer.enchanted = event.item;
         false
     }
 

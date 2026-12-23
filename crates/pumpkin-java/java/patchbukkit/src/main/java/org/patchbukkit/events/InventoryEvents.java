@@ -1,37 +1,71 @@
 package org.patchbukkit.events;
 
+import com.destroystokyo.paper.event.inventory.PrepareResultEvent;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import net.kyori.adventure.text.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.AbstractCraftingMenu;
+import net.minecraft.world.inventory.AnvilMenu;
+import net.minecraft.world.inventory.GrindstoneMenu;
+import net.minecraft.world.inventory.SmithingMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.RepairItemRecipe;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.block.Block;
+import org.bukkit.block.BrewingStand;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.inventory.CraftInventoryCrafting;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.enchantments.EnchantmentOffer;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event.Result;
+import org.bukkit.event.enchantment.EnchantItemEvent;
+import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.inventory.BrewEvent;
+import org.bukkit.event.inventory.BrewingStandFuelEvent;
+import org.bukkit.event.inventory.FurnaceBurnEvent;
+import org.bukkit.event.inventory.FurnaceExtractEvent;
+import org.bukkit.event.inventory.FurnaceSmeltEvent;
+import org.bukkit.event.inventory.FurnaceStartSmeltEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCreativeEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType.SlotType;
+import org.bukkit.event.inventory.PrepareAnvilEvent;
+import org.bukkit.event.inventory.PrepareGrindstoneEvent;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
+import org.bukkit.event.inventory.PrepareSmithingEvent;
 import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerPickupArrowEvent;
 import org.bukkit.event.player.PlayerPickupItemEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.inventory.CookingRecipe;
+import org.bukkit.inventory.view.AnvilView;
+import org.bukkit.inventory.view.EnchantmentView;
 import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Screens;
 import patchbukkit.entity.EntityState;
+import patchbukkit.events.EnchantmentLevel;
 import patchbukkit.events.Event;
+import patchbukkit.events.MenuResultEvent;
+import patchbukkit.inventory.BlockPlace;
 import patchbukkit.inventory.Slot;
 
 /** Events of inventories. src/events/inventory.rs is the other half. */
@@ -60,6 +94,15 @@ final class InventoryEvents {
             case ENTITY_PICKUP_ITEM -> pickup(event.getEntityPickupItem(), event.getCancelled());
             case PLAYER_PICKUP_ARROW -> pickupArrow(event.getPlayerPickupArrow());
             case PLAYER_SWAP_HAND_ITEMS -> swapHands(event.getPlayerSwapHandItems());
+            case MENU_RESULT -> menuResult(event.getMenuResult());
+            case PREPARE_ITEM_ENCHANT -> prepareEnchant(event.getPrepareItemEnchant());
+            case ENCHANT_ITEM -> enchant(event.getEnchantItem());
+            case FURNACE_BURN -> burn(event.getFurnaceBurn());
+            case FURNACE_START_SMELT -> startSmelt(event.getFurnaceStartSmelt());
+            case FURNACE_SMELT -> smelt(event.getFurnaceSmelt());
+            case FURNACE_EXTRACT -> extract(event.getFurnaceExtract());
+            case BREW -> brew(event.getBrew());
+            case BREWING_STAND_FUEL -> brewingFuel(event.getBrewingStandFuel());
             default -> null;
         };
     }
@@ -182,5 +225,164 @@ final class InventoryEvents {
             answer.setCancelled(event.getResult() == Result.DENY);
             answer.getInventoryCreativeBuilder().setItem(Convert.item(CraftItemStack.asNMSCopy(event.getCursor())));
         });
+    }
+
+    private static org.bukkit.inventory.ItemStack mirror(patchbukkit.itemstack.ItemStack item) {
+        return CraftItemStack.asBukkitMirror(Convert.item(item));
+    }
+
+    private static patchbukkit.itemstack.ItemStack item(org.bukkit.inventory.ItemStack item) {
+        return Convert.item(CraftItemStack.asNMSCopy(item));
+    }
+
+    private static Block block(BlockPlace place) {
+        return Convert.world(place.getWorld()).getBlockAt(place.getX(), place.getY(), place.getZ());
+    }
+
+    /** As in CraftEventFactory.callPreCraftEvent and callPrepareResultEvent. */
+    private static Fired menuResult(MenuResultEvent data) {
+        ServerPlayer player = player(data.getPlayerUuid());
+        AbstractContainerMenu menu = Screens.current(player, data.getWindow());
+        if (menu instanceof AbstractCraftingMenu crafting) {
+            CraftingRecipe recipe = Screens.findRecipe(player.level(), crafting.craftSlots);
+            PrepareItemCraftEvent event = new PrepareItemCraftEvent(
+                new CraftInventoryCrafting(crafting.craftSlots, crafting.resultSlots),
+                menu.getBukkitView(),
+                recipe instanceof RepairItemRecipe);
+            return new Fired(event, answer -> answer.getMenuResultBuilder().setResult(item(event.getInventory().getResult())));
+        }
+        org.bukkit.inventory.ItemStack result = CraftItemStack.asBukkitCopy(Convert.item(data.getResult()));
+        if (result.isEmpty()) result = null;
+        PrepareResultEvent event = switch (menu) {
+            case AnvilMenu anvil -> {
+                anvil.itemName = data.hasItemName() ? data.getItemName() : null;
+                anvil.cost.set(data.getRepairCost());
+                yield new PrepareAnvilEvent((AnvilView) menu.getBukkitView(), result);
+            }
+            case GrindstoneMenu grindstone -> new PrepareGrindstoneEvent(menu.getBukkitView(), result);
+            case SmithingMenu smithing -> new PrepareSmithingEvent(menu.getBukkitView(), result);
+            default -> throw new IllegalStateException("No event for the result of " + menu.getClass().getName());
+        };
+        return new Fired(event, answer -> {
+            MenuResultEvent.Builder changed = answer.getMenuResultBuilder().setResult(item(event.getResult()));
+            if (menu instanceof AnvilMenu anvil) changed.setRepairCost(anvil.cost.get());
+        });
+    }
+
+    private static Enchantment enchantment(EnchantmentLevel level) {
+        return Registry.ENCHANTMENT.getOrThrow(NamespacedKey.fromString(level.getEnchantment()));
+    }
+
+    private static EnchantmentLevel level(Enchantment enchantment, int level) {
+        return EnchantmentLevel.newBuilder().setEnchantment(enchantment.getKey().toString()).setLevel(level).build();
+    }
+
+    /** As in EnchantmentMenu.slotsChanged. */
+    private static Fired prepareEnchant(patchbukkit.events.PrepareItemEnchantEvent data) {
+        ServerPlayer player = player(data.getPlayerUuid());
+        AbstractContainerMenu menu = Screens.current(player, data.getWindow());
+        EnchantmentOffer[] offers = new EnchantmentOffer[data.getOffersCount()];
+        for (int i = 0; i < offers.length; i++) {
+            var offer = data.getOffers(i);
+            if (!offer.hasEnchantment()) continue;
+            EnchantmentLevel shown = offer.getEnchantment();
+            offers[i] = new EnchantmentOffer(enchantment(shown), shown.getLevel(), offer.getCost());
+        }
+        PrepareItemEnchantEvent event = new PrepareItemEnchantEvent(
+            player.getBukkitEntity(),
+            (EnchantmentView) menu.getBukkitView(),
+            block(data.getWindow().getPlace()),
+            mirror(data.getItem()),
+            offers,
+            data.getBookshelfCount());
+        return new Fired(event, answer -> {
+            var changed = answer.getPrepareItemEnchantBuilder();
+            for (int i = 0; i < offers.length; i++) {
+                EnchantmentOffer offer = event.getOffers()[i];
+                if (offer != null) {
+                    changed.setOffers(i, patchbukkit.events.EnchantmentOffer.newBuilder()
+                        .setCost(offer.getCost())
+                        .setEnchantment(level(offer.getEnchantment(), offer.getEnchantmentLevel())));
+                } else if (changed.getOffers(i).hasEnchantment()) {
+                    changed.setOffers(i, patchbukkit.events.EnchantmentOffer.getDefaultInstance());
+                }
+            }
+        });
+    }
+
+    /** As in EnchantmentMenu.clickMenuButton. */
+    private static Fired enchant(patchbukkit.events.EnchantItemEvent data) {
+        ServerPlayer player = player(data.getPlayerUuid());
+        AbstractContainerMenu menu = Screens.current(player, data.getWindow());
+        Map<Enchantment, Integer> enchantments = new HashMap<>();
+        for (EnchantmentLevel added : data.getEnchantmentsList()) enchantments.put(enchantment(added), added.getLevel());
+        EnchantItemEvent event = new EnchantItemEvent(
+            player.getBukkitEntity(),
+            menu.getBukkitView(),
+            block(data.getWindow().getPlace()),
+            mirror(data.getItem()),
+            data.getExpLevelCost(),
+            enchantments,
+            enchantment(data.getHint()),
+            data.getHint().getLevel(),
+            data.getOption());
+        return new Fired(event, answer -> {
+            var changed = answer.getEnchantItemBuilder()
+                .setItem(item(event.getItem()))
+                .setExpLevelCost(event.getExpLevelCost())
+                .clearEnchantments();
+            event.getEnchantsToAdd().forEach((added, level) -> changed.addEnchantments(level(added, level)));
+        });
+    }
+
+    private static Fired burn(patchbukkit.events.FurnaceBurnEvent data) {
+        FurnaceBurnEvent event = new FurnaceBurnEvent(block(data.getBlock()), mirror(data.getFuel()), data.getBurnTime());
+        return new Fired(event, answer -> answer.getFurnaceBurnBuilder()
+            .setBurnTime(Math.max(0, event.getBurnTime()))
+            .setIsBurning(event.isBurning())
+            .setConsumesFuel(event.willConsumeFuel()));
+    }
+
+    private static CookingRecipe<?> cooking(String id) {
+        return (CookingRecipe<?>) Bukkit.getRecipe(NamespacedKey.fromString(id));
+    }
+
+    private static Fired startSmelt(patchbukkit.events.FurnaceStartSmeltEvent data) {
+        FurnaceStartSmeltEvent event = new FurnaceStartSmeltEvent(
+            block(data.getBlock()), mirror(data.getSource()), cooking(data.getRecipe()), data.getCookingTime());
+        return new Fired(event, answer -> answer.getFurnaceStartSmeltBuilder().setCookingTime(Math.max(0, event.getTotalCookTime())));
+    }
+
+    private static Fired smelt(patchbukkit.events.FurnaceSmeltEvent data) {
+        FurnaceSmeltEvent event = new FurnaceSmeltEvent(
+            block(data.getBlock()), mirror(data.getSource()), mirror(data.getResult()), cooking(data.getRecipe()));
+        return new Fired(event, answer -> answer.getFurnaceSmeltBuilder().setResult(item(event.getResult())));
+    }
+
+    private static Fired extract(patchbukkit.events.FurnaceExtractEvent data) {
+        ItemStack item = Convert.item(data.getItem());
+        FurnaceExtractEvent event = new FurnaceExtractEvent(
+            Convert.player(data.getPlayerUuid()), block(data.getBlock()), CraftItemStack.asBukkitCopy(item), item.getCount(), data.getExperience());
+        return new Fired(event, answer -> answer.getFurnaceExtractBuilder().setExperience(event.getExpToDrop()));
+    }
+
+    private static Fired brew(patchbukkit.events.BrewEvent data) {
+        List<org.bukkit.inventory.ItemStack> results = new ArrayList<>();
+        for (var result : data.getResultsList()) results.add(mirror(result));
+        Block block = block(data.getBlock());
+        BrewEvent event = new BrewEvent(
+            block, ((BrewingStand) block.getState(false)).getInventory(), results, data.getFuelLevel());
+        return new Fired(event, answer -> {
+            var changed = answer.getBrewBuilder().clearResults();
+            for (var result : results) changed.addResults(item(result));
+        });
+    }
+
+    private static Fired brewingFuel(patchbukkit.events.BrewingStandFuelEvent data) {
+        BrewingStandFuelEvent event = new BrewingStandFuelEvent(
+            block(data.getBlock()), mirror(data.getFuel()), data.getFuelPower());
+        return new Fired(event, answer -> answer.getBrewingStandFuelBuilder()
+            .setFuelPower(Math.max(0, event.getFuelPower()))
+            .setConsumesFuel(event.isConsuming()));
     }
 }

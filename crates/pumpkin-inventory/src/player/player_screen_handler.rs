@@ -136,6 +136,10 @@ impl ScreenHandler for PlayerScreenHandler {
         self.drop_inventory(player, self.crafting_inventory.clone());
     }
 
+    fn result_slot(&self) -> Option<usize> {
+        Some(0)
+    }
+
     /// Performs quick move (shift-click) for the given slot.
     ///
     /// The quick move logic depends on the source slot:

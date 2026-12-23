@@ -1,5 +1,6 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+use crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent;
 use crate::plugin::api::events::player::player_attempt_pickup_item::PlayerAttemptPickupItemEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
@@ -947,12 +948,8 @@ impl EntityBase for ItemEntity {
         };
         let world = self.entity.world.load();
         if world.cancelled_by_plugin(|| {
-            crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent::new(
-                player.entity_id(),
-                item_name,
-                count - remaining,
-            )
-            .with_item(world.get_entity_by_id(self.entity.entity_id), remaining)
+            EntityPickupItemEvent::new(player.entity_id(), item_name, count - remaining)
+                .with_item(world.get_entity_by_id(self.entity.entity_id), remaining)
         }) {
             return;
         }

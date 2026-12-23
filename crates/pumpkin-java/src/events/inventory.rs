@@ -5,10 +5,14 @@ use std::sync::{Arc, PoisonError};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{
+        enchantment::{EnchantItemEvent, PrepareItemEnchantEvent},
         entity::entity_pickup_item::EntityPickupItemEvent,
         inventory::{
+            brew::BrewEvent, brewing_stand_fuel::BrewingStandFuelEvent,
+            furnace_burn::FurnaceBurnEvent, furnace_extract::FurnaceExtractEvent,
+            furnace_smelt::FurnaceSmeltEvent, furnace_start_smelt::FurnaceStartSmeltEvent,
             inventory_creative::InventoryCreativeEvent, inventory_drag::InventoryDragEvent,
-            inventory_open::InventoryOpenEvent,
+            inventory_open::InventoryOpenEvent, menu_result::MenuResultEvent,
         },
         player::{
             inventory_close::{InventoryCloseEvent, InventoryCloseReason},
@@ -19,8 +23,11 @@ use pumpkin_core::{
             player_swap_hands::PlayerSwapHandItemsEvent,
         },
     },
+    world::World,
 };
-use pumpkin_data::{item_stack::ItemStack, packet::CURRENT_MC_VERSION, screen::WindowType};
+use pumpkin_data::{
+    Enchantment, item_stack::ItemStack, packet::CURRENT_MC_VERSION, screen::WindowType,
+};
 use pumpkin_protocol::java::server::play::SlotActionType;
 use pumpkin_util::math::position::BlockPos;
 use tracing::warn;
@@ -93,6 +100,51 @@ pub const EVENTS: &[Connection] = &[
         "org.bukkit.event.player.PlayerSwapHandItemsEvent",
         listen::<PlayerSwapHandItemsEvent>,
     ),
+    (
+        "org.bukkit.event.inventory.PrepareItemCraftEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.PrepareAnvilEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.PrepareGrindstoneEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.PrepareSmithingEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.enchantment.PrepareItemEnchantEvent",
+        listen::<PrepareItemEnchantEvent>,
+    ),
+    (
+        "org.bukkit.event.enchantment.EnchantItemEvent",
+        listen::<EnchantItemEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.FurnaceBurnEvent",
+        listen::<FurnaceBurnEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.FurnaceStartSmeltEvent",
+        listen::<FurnaceStartSmeltEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.FurnaceSmeltEvent",
+        listen::<FurnaceSmeltEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.FurnaceExtractEvent",
+        listen::<FurnaceExtractEvent>,
+    ),
+    ("org.bukkit.event.inventory.BrewEvent", listen::<BrewEvent>),
+    (
+        "org.bukkit.event.inventory.BrewingStandFuelEvent",
+        listen::<BrewingStandFuelEvent>,
+    ),
 ];
 
 /// Java has the screens that players have open, even if no plugin wants the events.
@@ -110,12 +162,16 @@ fn window(
     events::Window {
         id: id.into(),
         r#type: window_type.map(|window_type| window_type as u32),
-        place: position.map(|position| BlockPlace {
-            world: Some(player.world().uuid.into()),
-            x: position.0.x,
-            y: position.0.y,
-            z: position.0.z,
-        }),
+        place: position.map(|position| place(&player.world(), position)),
+    }
+}
+
+fn place(world: &World, position: BlockPos) -> BlockPlace {
+    BlockPlace {
+        world: Some(world.uuid.into()),
+        x: position.0.x,
+        y: position.0.y,
+        z: position.0.z,
     }
 }
 
@@ -385,6 +441,254 @@ impl JavaEvent for InventoryCreativeEvent {
         self.cancelled = cancelled;
         if let Data::InventoryCreative(data) = data {
             take_item(&mut self.item, data.item.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for MenuResultEvent {
+    fn to_java(&self) -> Option<Event> {
+        players::has_joined(&self.player).then(|| Event {
+            cancelled: false,
+            data: Some(Data::MenuResult(events::MenuResultEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                window: Some(current_window(&self.player)),
+                result: Some(itemstack::to_java(&self.result)),
+                repair_cost: self.repair_cost,
+                item_name: self.item_name.clone(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, data: Data) {
+        if let Data::MenuResult(data) = data {
+            take_item(&mut self.result, data.result.as_ref());
+            self.repair_cost = data.repair_cost;
+        }
+    }
+}
+
+fn level(enchantment: &Enchantment, level: i32) -> events::EnchantmentLevel {
+    events::EnchantmentLevel {
+        enchantment: enchantment.name.to_owned(),
+        level,
+    }
+}
+
+/// Fails for enchantments of data packs, which the server does not know.
+fn enchantment(name: &str) -> Option<&'static Enchantment> {
+    let enchantment = Enchantment::from_name(name);
+    if enchantment.is_none() {
+        warn!("A Java plugin wants an enchantment that is not there: {name}");
+    }
+    enchantment
+}
+
+/// The window of an enchanting table. Bukkit's events name its block, so there has to be one.
+fn enchanting_table(player: &Player) -> Option<events::Window> {
+    let window = current_window(player);
+    (window.r#type == Some(WindowType::Enchantment as u32) && window.place.is_some())
+        .then_some(window)
+}
+
+impl JavaEvent for PrepareItemEnchantEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PrepareItemEnchant(events::PrepareItemEnchantEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                window: Some(enchanting_table(&self.player)?),
+                item: Some(itemstack::to_java(&self.item)),
+                offers: (0..3)
+                    .map(|button| events::EnchantmentOffer {
+                        cost: self.level_requirements[button],
+                        enchantment: u8::try_from(self.enchantment_id[button])
+                            .ok()
+                            .and_then(Enchantment::from_id)
+                            .map(|shown| level(shown, self.enchantment_level[button])),
+                    })
+                    .collect(),
+                bookshelf_count: self.bookshelf_count,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        let Data::PrepareItemEnchant(data) = data else {
+            return;
+        };
+        for (button, offer) in data.offers.iter().take(3).enumerate() {
+            let shown = offer
+                .enchantment
+                .as_ref()
+                .and_then(|shown| Some((enchantment(&shown.enchantment)?, shown.level)));
+            self.level_requirements[button] = offer.cost;
+            self.enchantment_id[button] = shown.map_or(-1, |(shown, _)| shown.id.into());
+            self.enchantment_level[button] = shown.map_or(-1, |(_, level)| level);
+        }
+    }
+}
+
+impl JavaEvent for EnchantItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        let (hint, hint_level) = self.hint?;
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::EnchantItem(events::EnchantItemEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                window: Some(enchanting_table(&self.player)?),
+                item: Some(itemstack::to_java(&self.item)),
+                option: self.option,
+                exp_level_cost: self.exp_level_cost,
+                enchantments: self
+                    .enchantments_to_add
+                    .iter()
+                    .map(|(added, of)| level(added, *of))
+                    .collect(),
+                hint: Some(level(hint, hint_level)),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::EnchantItem(data) = data {
+            take_item(&mut self.item, data.item.as_ref());
+            self.exp_level_cost = data.exp_level_cost;
+            self.enchantments_to_add = data
+                .enchantments
+                .iter()
+                .filter_map(|added| Some((enchantment(&added.enchantment)?, added.level)))
+                .collect();
+        }
+    }
+}
+
+impl JavaEvent for FurnaceBurnEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::FurnaceBurn(events::FurnaceBurnEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                fuel: Some(itemstack::to_java(&self.fuel)),
+                burn_time: self.burn_time,
+                is_burning: self.is_burning,
+                consumes_fuel: self.consumes_fuel,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::FurnaceBurn(data) = data {
+            self.burn_time = data.burn_time;
+            self.is_burning = data.is_burning;
+            self.consumes_fuel = data.consumes_fuel;
+        }
+    }
+}
+
+impl JavaEvent for FurnaceStartSmeltEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::FurnaceStartSmelt(events::FurnaceStartSmeltEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                source: Some(itemstack::to_java(&self.source)),
+                recipe: self.recipe_id.to_owned(),
+                cooking_time: self.cooking_time,
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, data: Data) {
+        if let Data::FurnaceStartSmelt(data) = data {
+            self.cooking_time = data.cooking_time;
+        }
+    }
+}
+
+impl JavaEvent for FurnaceSmeltEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::FurnaceSmelt(events::FurnaceSmeltEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                source: Some(itemstack::to_java(&self.source)),
+                result: Some(itemstack::to_java(&self.result)),
+                recipe: self.recipe_id.to_owned(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::FurnaceSmelt(data) = data {
+            take_item(&mut self.result, data.result.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for FurnaceExtractEvent {
+    fn to_java(&self) -> Option<Event> {
+        players::has_joined(&self.player).then(|| Event {
+            cancelled: false,
+            data: Some(Data::FurnaceExtract(events::FurnaceExtractEvent {
+                block: Some(place(&self.player.world(), self.block_pos)),
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                item: Some(itemstack::to_java(&self.item)),
+                experience: self.exp_gained as i32,
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, data: Data) {
+        if let Data::FurnaceExtract(data) = data {
+            self.exp_gained = data.experience as f32;
+        }
+    }
+}
+
+impl JavaEvent for BrewEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::Brew(events::BrewEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                fuel_level: self.fuel_level.into(),
+                results: self.results.iter().map(itemstack::to_java).collect(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::Brew(data) = data {
+            for (slot, result) in self.results.iter_mut().enumerate() {
+                take_item(result, data.results.get(slot));
+            }
+        }
+    }
+}
+
+impl JavaEvent for BrewingStandFuelEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BrewingStandFuel(events::BrewingStandFuelEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                fuel: Some(itemstack::to_java(&self.fuel)),
+                fuel_power: self.fuel_power.into(),
+                consumes_fuel: self.consumes_fuel,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::BrewingStandFuel(data) = data {
+            self.fuel_power = u16::try_from(data.fuel_power).unwrap_or(u16::MAX);
+            self.consumes_fuel = data.consumes_fuel;
         }
     }
 }
