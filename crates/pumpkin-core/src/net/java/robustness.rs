@@ -48,7 +48,7 @@ use crate::{
         node::{CommandExecutor, CommandExecutorResult},
     },
     containment,
-    entity::{EntityBase, ai::test_support, player::Player},
+    entity::{ai::test_support, player::Player},
     net::PacketRateLimiter,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,

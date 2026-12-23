@@ -188,3 +188,84 @@ impl ScreenHandler for FurnaceLikeScreenHandler {
 pub type FurnaceScreenHandler = FurnaceLikeScreenHandler;
 pub type SmokerScreenHandler = FurnaceLikeScreenHandler;
 pub type BlastFurnaceScreenHandler = FurnaceLikeScreenHandler;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    use pumpkin_data::item::Item;
+
+    use super::*;
+    use crate::{
+        SimpleInventory, brewing::brewing_screen_handler::BrewingScreenHandler,
+        crafting::crafting_screen_handler::tests::TestPlayer, entity_equipment::EntityEquipment,
+        mount_screen_handler::MountScreenHandler, slot::Slot,
+    };
+
+    struct Nothing;
+    impl PropertyDelegate for Nothing {
+        fn get_property(&self, _index: i32) -> i32 {
+            0
+        }
+        fn set_property(&self, _index: i32, _value: i32) {}
+        fn get_properties_size(&self) -> i32 {
+            4
+        }
+    }
+    impl ExperienceContainer for Nothing {
+        fn extract_experience(&self) -> i32 {
+            0
+        }
+    }
+
+    /// Shift-clicks dirt, which none of these menus takes, so it goes to the hotbar.
+    fn quick_moves_dirt_to_the_hotbar<H: ScreenHandler + 'static>(
+        open: impl FnOnce(&Arc<PlayerInventory>) -> H,
+    ) -> bool {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(rustc_hash::FxHashMap::default()),
+        ));
+        inventory.set_stack(9, ItemStack::new(5, &Item::DIRT));
+        let mut handler = open(&inventory);
+        let player = TestPlayer::new(inventory.clone());
+        let (done, moved) = mpsc::channel();
+        std::thread::spawn(move || {
+            let slots = &handler.get_behaviour().slots;
+            let is_dirt = |slot: &Arc<dyn Slot>| slot.get_stack().item.id == Item::DIRT.id;
+            let clicked = slots.iter().position(is_dirt).unwrap();
+            handler.quick_move(&player, clicked as i32);
+            let _ = done.send((0..9).any(|slot| inventory.get_stack(slot).item_count == 5));
+        });
+        moved.recv_timeout(Duration::from_secs(10)).unwrap_or(false)
+    }
+
+    #[test]
+    fn dirt_moves_within_the_inventory_of_the_player() {
+        let container = |size| Arc::new(SimpleInventory::new(size)) as Arc<dyn Inventory>;
+        let properties: Arc<dyn PropertyDelegate> = Arc::new(Nothing);
+        assert!(quick_moves_dirt_to_the_hotbar(|inventory| {
+            FurnaceLikeScreenHandler::new(
+                1,
+                inventory,
+                container(3),
+                &properties,
+                Arc::new(Nothing),
+                WindowType::Furnace,
+            )
+        }));
+        assert!(quick_moves_dirt_to_the_hotbar(|inventory| {
+            BrewingScreenHandler::new(1, inventory, container(5), &properties)
+        }));
+        let equipped = |item| {
+            let slot = container(1);
+            slot.set_stack(0, ItemStack::new(1, item));
+            slot
+        };
+        let (saddle, armor) = (equipped(&Item::SADDLE), equipped(&Item::IRON_HORSE_ARMOR));
+        assert!(quick_moves_dirt_to_the_hotbar(|inventory| {
+            MountScreenHandler::new(1, inventory, container(0), saddle, armor, 0)
+        }));
+    }
+}

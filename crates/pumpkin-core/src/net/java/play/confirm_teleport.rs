@@ -568,6 +568,16 @@ mod view_tests {
                 respawns.fetch_add(1, Ordering::Relaxed);
             }
         });
+        // The centre chunk goes out once the player is alive, who can die again from then on.
+        let respawns_again = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let (respawns_again, player) = (respawns_again.clone(), player.clone());
+            move |_: &mut crate::plugin::api::events::world::chunk_send::ChunkSend| {
+                if player.begin_respawn().is_some() {
+                    respawns_again.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
         load_spawn_chunk(&server);
         player.living_entity.health.store(0.0);
         perform_respawn(&player)?;
@@ -581,6 +591,7 @@ mod view_tests {
         // Time for a second one.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(respawns.load(Ordering::Relaxed), 1);
+        assert_eq!(respawns_again.load(Ordering::Relaxed), 1);
         Ok(())
     }
 

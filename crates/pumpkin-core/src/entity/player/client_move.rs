@@ -261,6 +261,9 @@ impl Player {
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
+        if self.is_sleeping() {
+            return ClientMoveOutcome::Ignored;
+        }
 
         if self.moved_too_quickly(server, last_pos, target.unwrap_or(last_pos)) {
             debug!("{} moved too quickly!", self.gameprofile.name);
@@ -268,6 +271,7 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
+        let asked = target;
         if let Some(pos) = target
             && pos != last_pos
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
@@ -297,6 +301,10 @@ impl Player {
         entity.set_pos(pos);
         let mut moves = self.moves_this_tick.load();
         moves.last = entity.pos.load();
+        if target != asked {
+            // A listener put the player somewhere else.
+            moves.start = moves.last;
+        }
         self.moves_this_tick.store(moves);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);

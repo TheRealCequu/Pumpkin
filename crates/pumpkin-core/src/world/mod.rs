@@ -68,7 +68,7 @@ use crate::{
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
-        player::Player,
+        player::{Player, Respawning},
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -6327,7 +6327,12 @@ impl World {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+    pub(crate) async fn respawn_player(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+        respawning: Respawning,
+    ) {
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6594,6 +6599,8 @@ impl World {
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
+        // What follows can wait for other clients, and the player can die again meanwhile.
+        drop(respawning);
 
         player.send_permission_lvl_update();
 

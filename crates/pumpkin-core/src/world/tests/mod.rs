@@ -4092,7 +4092,7 @@ async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::e
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
-        entity::{Entity, EntityBase, ai::test_support, item::ItemEntity},
+        entity::{Entity, EntityBase, ai::test_support, item::ItemEntity, player::Player},
         world::touch_entities,
     };
     use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
@@ -4103,29 +4103,36 @@ async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::
     let server = test_support::server(&folder).await?;
     let world = server.worlds.load()[0].clone();
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
-    let drop_diamond = || {
+    let drop_diamond = |player: &Player| {
         let entity = Entity::new(world.clone(), player.position(), &EntityType::ITEM);
         let diamond = ItemStack::new(1, &Item::DIAMOND);
         let item = ItemEntity::new_with_velocity(entity, diamond, Vector3::default(), 0);
         assert!(world.add_entity_silent(Arc::new(item)));
     };
-    let diamonds = || player.inventory.get_stack(0).item_count;
-    drop_diamond();
+    let diamonds = |player: &Player| player.inventory.get_stack(0).item_count;
+    drop_diamond(&player);
     touch_entities(&world, &player);
-    assert_eq!(diamonds(), 1);
+    assert_eq!(diamonds(&player), 1);
 
-    player.remove().await;
-    // The tick that still has the player ends before the save.
+    // The tick that still has the player ends before the removal and the save.
     let last_tick = player.get_entity().claim_tick();
-    let mut save = std::pin::pin!(player.save_on_disconnect(&server));
+    let mut save = std::pin::pin!(crate::end_session(&server, &player));
     let wait = std::time::Duration::from_millis(300);
     assert!(tokio::time::timeout(wait, &mut save).await.is_err());
+    assert!(!player.get_entity().is_removed());
     drop(last_tick);
     save.await;
 
-    drop_diamond();
+    drop_diamond(&player);
     touch_entities(&world, &player);
-    assert_eq!(diamonds(), 1);
+    assert_eq!(diamonds(&player), 1);
+
+    // A tick that hung for too long goes on after the removal.
+    let (late, _peer) = test_support::java_sound_recipient(&server, &world, "Late")?;
+    late.remove().await;
+    drop_diamond(&late);
+    touch_entities(&world, &late);
+    assert_eq!(diamonds(&late), 0);
     world.level.shutdown().await;
     Ok(())
 }
