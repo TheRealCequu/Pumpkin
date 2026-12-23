@@ -93,15 +93,15 @@ fn get_random_village_section(mob: &dyn Mob) -> Option<SectionPos> {
     let world = mob.get_entity().world.load();
     let center = SectionPos::of(&mob.get_entity().block_pos.load());
     let radius = POI_SECTION_SCAN_RADIUS;
-    let village_sections: Vec<SectionPos> = (-radius..=radius)
-        .flat_map(|dz| {
-            (-radius..=radius).flat_map(move |dy| {
-                (-radius..=radius)
-                    .map(move |dx| SectionPos::new(center.x + dx, center.y + dy, center.z + dz))
-            })
-        })
-        .filter(|section| world.sections_to_village(*section) == 0)
-        .collect();
+    let mut village_sections = world.village_sections(center, 3 * radius);
+    village_sections.retain(|section| {
+        let offsets = [
+            section.x - center.x,
+            section.y - center.y,
+            section.z - center.z,
+        ];
+        offsets.iter().all(|offset| offset.abs() <= radius)
+    });
     if village_sections.is_empty() {
         return None;
     }

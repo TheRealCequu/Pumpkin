@@ -1,7 +1,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::poi::SectionPos;
+use pumpkin_world::poi::{PoiStorage, SectionPos};
 
 use super::super::OneShot;
 use crate::entity::ai::brain::memory::{MemoryStatus, types, walk_target::WalkTarget};
@@ -68,12 +68,24 @@ pub fn find_section_closest_to_village(
     center: SectionPos,
     radius: i32,
 ) -> SectionPos {
-    let center_distance = world.sections_to_village(center);
+    let max_distance = PoiStorage::MAX_VILLAGE_DISTANCE;
+    let villages = world.village_sections(center, max_distance + 3 * radius);
+    let sections_to_village = |section: SectionPos| {
+        let distances = villages
+            .iter()
+            .map(|village| village.manhattan_distance(section));
+        distances.min().unwrap_or(i32::MAX).min(max_distance + 1)
+    };
+    let center_distance = sections_to_village(center);
+    if villages.is_empty() || center_distance == 0 {
+        return center;
+    }
+    let sections_to_village = &sections_to_village;
     let candidates = (-radius..=radius).flat_map(|dz| {
         (-radius..=radius).flat_map(move |dy| {
             (-radius..=radius).map(move |dx| {
                 let section = SectionPos::new(center.x + dx, center.y + dy, center.z + dz);
-                (section, world.sections_to_village(section))
+                (section, sections_to_village(section))
             })
         })
     });

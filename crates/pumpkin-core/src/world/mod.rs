@@ -4564,6 +4564,14 @@ impl World {
             .sections_to_village(section)
     }
 
+    /// The village sections up to `distance` sections away from `section`.
+    pub fn village_sections(&self, section: SectionPos, distance: i32) -> Vec<SectionPos> {
+        self.portal_poi
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .village_sections(section, distance)
+    }
+
     pub fn is_close_to_village(&self, pos: &BlockPos, section_distance: i32) -> bool {
         section_distance <= PoiStorage::MAX_VILLAGE_DISTANCE
             && self.sections_to_village(SectionPos::of(pos)) <= section_distance
