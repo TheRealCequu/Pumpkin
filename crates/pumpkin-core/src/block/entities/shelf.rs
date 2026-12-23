@@ -1,4 +1,5 @@
 use crate::block::entities::BlockEntity;
+use crate::containment::IgnorePoison;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -86,7 +87,7 @@ impl BlockEntity for ShelfBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
+        if let Ok(items) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(items.as_slice(), &mut nbt);
         }
         if self.align_items_to_bottom.load(Ordering::Relaxed) {
@@ -99,7 +100,7 @@ impl BlockEntity for ShelfBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let items = self.items.try_read().ok()?;
+        let items = self.items.try_read().ignore_poison().ok()?;
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("Shelf", self.position)
                 .put_list(

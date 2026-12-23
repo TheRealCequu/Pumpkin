@@ -91,18 +91,17 @@ fn serverbound<P: ClientPacket + MultiVersionJavaPacket>(
 }
 
 /// Clients before 26.4 log in with RSA and a verify token, in the 26.3 layout.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = encrypting_server(&folder).await?;
-    let (mut connection, mut client) = login_connection(&server, JavaMinecraftVersion::V_26_3);
+async fn log_in_with_rsa(
+    server: &Arc<Server>,
+) -> Result<(PendingConnection, TCPNetworkDecoder<DuplexStream>), Box<dyn std::error::Error>> {
+    let (mut connection, mut client) = login_connection(server, JavaMinecraftVersion::V_26_3);
 
     let start = SLoginStart {
         name: "Steve".into(),
         uuid: Uuid::from_u128(1),
     };
     let start = serverbound(&start, CURRENT_MC_VERSION)?;
-    assert!(connection.handle_packet(&server, &start).await?.is_none());
+    assert!(connection.handle_packet(server, &start).await?.is_none());
 
     let packet = receive(&mut client).await?;
     assert_eq!(packet.id, CEncryptionRequest::to_id(CURRENT_MC_VERSION));
@@ -118,12 +117,15 @@ async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
         verify_token: encrypt(request.verify_token)?.into_boxed_slice(),
     };
     let response = serverbound(&response, JavaMinecraftVersion::V_26_3)?;
-    assert!(
-        connection
-            .handle_packet(&server, &response)
-            .await?
-            .is_none()
-    );
+    connection.handle_packet(server, &response).await?;
+    Ok((connection, client))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_before_26_4_log_in_with_rsa() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    let (connection, mut client) = log_in_with_rsa(&server).await?;
     assert!(!connection.is_closed());
     assert!(connection.login_success_sent);
 
@@ -315,6 +317,36 @@ async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
     let stack = player.inventory.get_stack(0);
     assert_eq!((stack.item.id, stack.item_count), (Item::DIAMOND.id, 5));
 
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// Players whose connection broke get back in at once. Others can't take the name of a player.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_same_account_can_log_in_twice() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    for (id, accepted) in [(offline_uuid("Steve"), true), (Uuid::from_u128(2), false)] {
+        let profile = GameProfile {
+            id,
+            name: "Steve".into(),
+            properties: ArcSwap::default(),
+            profile_actions: None,
+        };
+        let online = configured_connection(&server, &profile);
+        let online = JavaClient::from_pending(online, profile.clone(), PlayerConfig::default());
+        let online = Arc::new(ClientPlatform::Java(online));
+        let (player, _) = server
+            .add_player(online, profile, None)
+            .ok_or("the server did not admit the player")?;
+
+        let (connection, _client) = log_in_with_rsa(&server).await?;
+        assert_eq!(connection.login_success_sent, accepted);
+        assert_eq!(connection.is_closed(), !accepted);
+        crate::end_session(&server, &player).await;
+    }
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
     }

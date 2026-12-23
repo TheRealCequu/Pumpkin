@@ -3,7 +3,8 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
-use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::block::entities::{BlockEntity, block_entity_from_nbt, is_block_entity_of};
+use crate::containment::IgnorePoison;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -1293,7 +1294,7 @@ impl World {
 
     fn process_poi_chunks(&self) {
         let mut chunks = Vec::new();
-        if let Ok(receiver) = self.poi_chunk_receiver.try_lock() {
+        if let Ok(receiver) = self.poi_chunk_receiver.try_lock().ignore_poison() {
             for _ in 0..poi_scan::MAX_CHUNKS_PER_TICK {
                 let Ok((_, chunk)) = receiver.try_recv() else {
                     break;
@@ -3231,6 +3232,17 @@ impl World {
                 && Level::in_block_ticking_range(chunk, active_chunks))
     }
 
+    /// Vanilla `BoundTickingBlockEntity.tick`: an entity that outlived its block must not take the
+    /// new one for its own.
+    fn tick_block_entity(self: &Arc<Self>, entity: &dyn BlockEntity) {
+        if self
+            .get_block_state_id_if_loaded(&entity.get_position())
+            .is_some_and(|state| is_block_entity_of(entity, state.to_block()))
+        {
+            entity.tick(self);
+        }
+    }
+
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
     // TODO: vanilla also ticks other block entities in the ring.
@@ -3659,7 +3671,7 @@ impl World {
             jobs.batches(&ticking_block_entities, 16, 64, |batch| {
                 for be in batch {
                     if be.game_event_listener().is_none() {
-                        be.tick(self);
+                        self.tick_block_entity(be.as_ref());
                     }
                 }
             });
@@ -3670,7 +3682,7 @@ impl World {
             jobs.batches(&other_block_entities, 16, 64, |batch| {
                 for be in batch {
                     if be.game_event_listener().is_none() {
-                        be.tick(self);
+                        self.tick_block_entity(be.as_ref());
                     }
                 }
             });
@@ -3680,7 +3692,7 @@ impl World {
         }
         for be in &ticking_block_entities {
             if be.game_event_listener().is_some() {
-                be.tick(self);
+                self.tick_block_entity(be.as_ref());
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
@@ -10672,7 +10684,7 @@ impl World {
         context: &pumpkin_world::clip::ClipContext,
     ) -> (pumpkin_world::clip::BlockHitResult, bool) {
         let hit = self.clip(context);
-        let Ok(border) = self.worldborder.lock() else {
+        let Ok(border) = self.worldborder.lock().ignore_poison() else {
             return (hit, false);
         };
         let from = context.from;

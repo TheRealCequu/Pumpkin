@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -25,7 +26,12 @@ const ERROR_BAN_FAILED: CommandErrorType<0> = CommandErrorType::new(
 
 fn ban_profile(source: &CommandSource, profile: &GameProfile, reason: Option<String>) -> bool {
     let server = source.server();
-    let mut banned_players = server.data.banned_player_list.write().unwrap();
+    let mut banned_players = server
+        .data
+        .banned_player_list
+        .write()
+        .ignore_poison()
+        .unwrap();
 
     let reason = reason.unwrap_or_else(|| "Banned by an operator.".to_string());
 

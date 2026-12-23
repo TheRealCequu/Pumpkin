@@ -7,6 +7,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
+use crate::containment::IgnorePoison;
 use crate::data::SaveJSONConfiguration;
 use crate::data::op::OperatorConfig;
 use pumpkin_config::op::Op;
@@ -45,7 +46,7 @@ impl CommandExecutor for OpCommandExecutor {
         GameProfileArgumentType::with_profiles(context, ARG_TARGETS, move |source, profiles| {
             let server = source.server();
 
-            let mut config = server.data.operator_config.write().unwrap();
+            let mut config = server.data.operator_config.write().ignore_poison().unwrap();
             let mut opped = Vec::new();
             // Nobody makes somebody more powerful than they are.
             let new_level = server
@@ -112,7 +113,13 @@ impl SuggestionProvider for OpSuggestionProvider {
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
         // Suggest every non-opped player.
-        let ops = context.server().data.operator_config.read().unwrap();
+        let ops = context
+            .server()
+            .data
+            .operator_config
+            .read()
+            .ignore_poison()
+            .unwrap();
         for player in context.source.server().get_all_players() {
             if ops.ops.iter().all(|op| op.uuid != player.gameprofile.id) {
                 builder = builder.suggest(player.gameprofile.name.clone());

@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -25,7 +26,12 @@ impl CommandExecutor for PardonExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
             let server = source.server();
-            let mut lock = server.data.banned_player_list.write().unwrap();
+            let mut lock = server
+                .data
+                .banned_player_list
+                .write()
+                .ignore_poison()
+                .unwrap();
             let mut successes = 0;
 
             for target in targets {

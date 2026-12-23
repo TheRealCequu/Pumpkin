@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use bytes::Bytes;
 use std::io::{Error, Write};
 use xxhash_rust::xxh64::xxh64;
@@ -82,6 +83,7 @@ impl CLevelChunk<'_> {
             .section
             .block_sections
             .read()
+            .ignore_poison()
             .map_err(|_| Error::other("block_sections read lock poisoned"))?;
         // all-air sub-chunks above the highest non-air one are not sent.
         let sub_chunk_count = block_sections
@@ -118,6 +120,7 @@ impl CLevelChunk<'_> {
             .section
             .biome_sections
             .read()
+            .ignore_poison()
             .map_err(|_| Error::other("biome_sections read lock poisoned"))?;
 
         let mut biome_buf = Vec::new();

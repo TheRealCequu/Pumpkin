@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::containment::IgnorePoison;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
@@ -2497,7 +2498,7 @@ impl Entity {
         if self.has_vehicle() {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
-        if let Ok(leash_guard) = self.leashed_to.try_lock()
+        if let Ok(leash_guard) = self.leashed_to.try_lock().ignore_poison()
             && let Some(holder) = leash_guard.as_ref().and_then(Weak::upgrade)
         {
             metadata.set(
@@ -2535,7 +2536,7 @@ impl Entity {
 
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
-        let Ok(passengers) = self.passengers.try_lock() else {
+        let Ok(passengers) = self.passengers.try_lock().ignore_poison() else {
             return Vec::new();
         };
         passengers
@@ -4301,7 +4302,7 @@ impl Entity {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
-        let Ok(mut manager_guard) = self.portal_manager.try_lock() else {
+        let Ok(mut manager_guard) = self.portal_manager.try_lock().ignore_poison() else {
             return;
         };
         let mut should_remove = false;
@@ -6680,7 +6681,7 @@ impl Entity {
         }
 
         let holder = {
-            let Ok(guard) = self.leashed_to.try_lock() else {
+            let Ok(guard) = self.leashed_to.try_lock().ignore_poison() else {
                 return LeashTick::NotLeashed;
             };
             let Some(holder) = guard.as_ref() else {
@@ -7814,10 +7815,10 @@ impl Entity {
         {
             let [x, y, z] = [0, 1, 2].map(|axis| {
                 let motion = velocity[axis].extract_double().unwrap_or(0.0);
-                if motion.abs() > MAX_LOADED_MOTION {
-                    0.0
-                } else {
+                if motion.abs() <= MAX_LOADED_MOTION {
                     motion
+                } else {
+                    0.0
                 }
             });
             self.velocity.store(Vector3::new(x, y, z));

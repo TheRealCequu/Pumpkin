@@ -486,7 +486,7 @@ pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemS
         .collect();
     if !contents.is_empty() {
         stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
+            items: contents.into(),
         });
     }
 }
@@ -725,6 +725,16 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
     Some((factory.from_nbt)(nbt, BlockPos::new(x, y, z)))
 }
 
+/// Whether `entity` is of the type that belongs to `block`. One that isn't from vanilla has no block
+/// of its own, so it can be anywhere.
+#[must_use]
+pub fn is_block_entity_of(entity: &dyn BlockEntity, block: &Block) -> bool {
+    let Some(name) = entity.resource_location().strip_prefix("minecraft:") else {
+        return true;
+    };
+    BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type)) == Some(&name)
+}
+
 #[must_use]
 pub fn create_block_entity_for_state(
     state_id: BlockStateId,
@@ -758,13 +768,30 @@ pub fn create_block_entity(
 #[cfg(test)]
 mod test {
     use super::{
-        BlockEntity, block_entity_from_nbt, create_block_entity, furnace::FurnaceBlockEntity,
+        BlockEntity, block_entity_from_nbt, create_block_entity, create_block_entity_for_state,
+        furnace::FurnaceBlockEntity, is_block_entity_of,
     };
-    use pumpkin_data::{block_properties::BLOCK_ENTITY_TYPES, item::Item, item_stack::ItemStack};
+    use pumpkin_data::{
+        BlockStateId, block_properties::BLOCK_ENTITY_TYPES, item::Item, item_stack::ItemStack,
+    };
     use pumpkin_inventory::Inventory;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
     use std::sync::Arc;
+
+    /// Otherwise they would never tick.
+    #[test]
+    fn block_entities_belong_to_their_blocks() {
+        let mut checked = 0;
+        for state in (0..BlockStateId::COUNT).map(BlockStateId::new_or_air) {
+            if let Some(entity) = create_block_entity_for_state(state, BlockPos::new(0, 0, 0)) {
+                let block = state.to_block();
+                assert!(is_block_entity_of(entity.as_ref(), block), "{}", block.name);
+                checked += 1;
+            }
+        }
+        assert!(checked > 100);
+    }
 
     /// A loaded block entity is serialized back into its chunk with
     /// `write_internal`, so whatever it holds has to survive that round trip or

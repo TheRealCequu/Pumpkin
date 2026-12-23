@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::game_event::GameEvent;
@@ -1507,14 +1508,17 @@ impl LivingEntity {
 
     #[must_use]
     pub fn is_wearing_freeze_immune_wearables(&self) -> bool {
-        self.entity_equipment.try_lock().is_ok_and(|equipment| {
-            equipment.equipment.iter().any(|(slot, stack)| {
-                slot.is_armor_slot()
-                    && stack
-                        .get_item()
-                        .has_tag(&tag::Item::MINECRAFT_FREEZE_IMMUNE_WEARABLES)
+        self.entity_equipment
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|equipment| {
+                equipment.equipment.iter().any(|(slot, stack)| {
+                    slot.is_armor_slot()
+                        && stack
+                            .get_item()
+                            .has_tag(&tag::Item::MINECRAFT_FREEZE_IMMUNE_WEARABLES)
+                })
             })
-        })
     }
 
     pub fn set_health(&self, health: f32) {
@@ -1933,7 +1937,7 @@ impl LivingEntity {
     }
 
     pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
-        let Ok(active) = self.active_effects.try_lock() else {
+        let Ok(active) = self.active_effects.try_lock().ignore_poison() else {
             return Vec::new();
         };
         let mut identities = self
@@ -3700,7 +3704,7 @@ impl LivingEntity {
 
     fn tick_effects(&self) {
         let effect_types: Vec<&'static StatusEffect> = {
-            let Ok(effects) = self.active_effects.try_lock() else {
+            let Ok(effects) = self.active_effects.try_lock().ignore_poison() else {
                 return;
             };
             if effects.is_empty() {

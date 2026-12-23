@@ -84,13 +84,20 @@ impl Probe {
         }
     }
 
+    /// Adds it to a loaded chunk, with the block that [`BlockEntity::resource_location`] belongs to.
+    fn install(self: &Arc<Self>, world: &Arc<World>) {
+        let bell = Block::BELL.default_state.id;
+        world.write_block_state_if(&self.position, bell, |_| true);
+        world.add_block_entity(self.clone());
+    }
+
     fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
         let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
             .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk_x, 0));
-        world.add_block_entity(probe.clone());
+        probe.install(world);
         probe
     }
 
@@ -599,7 +606,7 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             if let Some(arena) = arena
                 && !Arc::ptr_eq(&arena, &event.player.world())
             {
-                event.player.inbound_packets.push(command("list"));
+                assert!(event.player.queue_inbound(command("list")));
                 let _ = arena.add_player(&event.player);
                 event.player.get_entity().set_world(arena);
             }
@@ -664,7 +671,7 @@ async fn commands_run_in_the_tick_of_the_player() -> TestResult {
         for world in [&spawn, &arena] {
             world.regions.update_active(&[chunk], &[]);
         }
-        player.inbound_packets.push(command("list"));
+        assert!(player.queue_inbound(command("list")));
         wait_until("both commands", || lock(&threads.0).len() == 2)?;
         assert_eq!(*lock(&threads.0), expected);
         server.stop_regions();
@@ -855,7 +862,7 @@ async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
         world.level.get_or_fetch_chunk(pos, |_| ()).await;
     }
     let probe = Arc::new(Probe::new(BlockPos::new(0, 64, 0), Duration::ZERO));
-    world.add_block_entity(probe.clone());
+    probe.install(&world);
     let chunk = world.level.read_chunk_sync(&near, Arc::clone);
     let chunk = chunk.ok_or("the chunk is not loaded")?;
     let unload = || {
@@ -1713,7 +1720,7 @@ impl BlockEntity for Caller {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:caller"
+        "test:caller"
     }
 
     fn get_position(&self) -> BlockPos {

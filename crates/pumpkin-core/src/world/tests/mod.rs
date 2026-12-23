@@ -4116,7 +4116,7 @@ async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::
 
     // The tick that still has the player ends before the removal and the save.
     let last_tick = player.get_entity().claim_tick();
-    let mut save = std::pin::pin!(player.leave(&server));
+    let mut save = std::pin::pin!(crate::end_session(&server, &player));
     let wait = std::time::Duration::from_millis(300);
     assert!(tokio::time::timeout(wait, &mut save).await.is_err());
     assert!(!player.get_entity().is_removed());

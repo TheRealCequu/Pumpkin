@@ -1,3 +1,4 @@
+use std::panic::Location;
 pub mod nethernet;
 pub mod play;
 pub(crate) mod recipe;
@@ -74,6 +75,7 @@ pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
 use crate::command::commands::phynix;
+use crate::containment::{contain_future, contain_job, contain_task};
 use crate::net::logged;
 use crate::{
     entity::player::Player,
@@ -248,7 +250,7 @@ pub struct BedrockClient {
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
-    close_token: CancellationToken,
+    pub(crate) close_token: CancellationToken,
     last_seen: Arc<AtomicCell<std::time::Instant>>,
     incoming_game_packet_send: Sender<RawPacket>,
     incoming_game_packet_recv: Mutex<Option<Receiver<RawPacket>>>,
@@ -726,7 +728,8 @@ impl BedrockClient {
 
         let world = player.world();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        server.compute_pool.spawn(move || {
+        let cause = format!("the chunks for connection {}", self.id);
+        server.compute_pool.spawn(contain_job(cause, move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
             let mut new_blobs = Vec::new();
             for chunk in valid_chunks {
@@ -748,7 +751,7 @@ impl BedrockClient {
                 }
             }
             let _ = tx.send((encoded_payloads, new_blobs));
-        });
+        }));
 
         let Ok((encoded_payloads, new_blobs)) = rx.await else {
             // Encoding task died -> counts as an encode failure for every chunk
@@ -1626,10 +1629,14 @@ impl BedrockClient {
 
         if let Some((player, world)) = admission_result {
             if !self.is_closed() {
-                world
-                    .spawn_bedrock_player(&server.basic_config, player.clone(), &server)
-                    .await;
-                self.progress_player_packets(&player).await;
+                let play = async {
+                    world
+                        .spawn_bedrock_player(&server.basic_config, player.clone(), &server)
+                        .await;
+                    self.progress_player_packets(&player).await;
+                };
+                let cause = format!("the connection of {}", player.gameprofile.name);
+                let _ = contain_future(cause, Box::pin(play)).await;
             }
             self.teardown_sub_client_player(&server, &player).await;
         } else {
@@ -1641,8 +1648,7 @@ impl BedrockClient {
     async fn teardown_sub_client_player(&self, server: &Arc<Server>, player: &Arc<Player>) {
         self.close().await;
         self.await_tasks().await;
-        player.leave(server).await;
-        server.remove_player(player);
+        crate::end_session(server, player).await;
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {
@@ -1749,7 +1755,10 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
-            player.inbound_packets.push(packet);
+            if !player.queue_inbound(packet) {
+                self.try_kick(DisconnectReason::BadPacket, "Too many packets".into());
+                break;
+            }
         }
     }
 
@@ -1777,21 +1786,21 @@ impl BedrockClient {
                 let packet = SResourcePackClientResponse::read(reader)?;
                 let client = self.clone();
                 let server_c = server.clone();
-                server.spawn_task(async move {
+                server.spawn_task(player.contained("a resource pack response", async move {
                     client
                         .handle_resource_pack_response(packet, &server_c)
                         .await;
-                });
+                }));
             }
             SResourcePackChunkRequest::PACKET_ID => {
                 let packet = SResourcePackChunkRequest::read(reader)?;
                 let client = self.clone();
                 let server_c = server.clone();
-                server.spawn_task(async move {
+                server.spawn_task(player.contained("a resource pack request", async move {
                     client
                         .handle_resource_pack_chunk_request(packet, &server_c)
                         .await;
-                });
+                }));
             }
             SPlayerAuthInput::PACKET_ID => {
                 let packet = SPlayerAuthInput::read(reader)?;
@@ -1822,9 +1831,9 @@ impl BedrockClient {
                 let client = self.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                player.spawn_task(async move {
+                player.spawn_task(player.contained("a chat message", async move {
                     client.handle_chat_message(&server_c, &player_c, text).await;
-                });
+                }));
             }
             SCommandRequest::PACKET_ID => {
                 let req = SCommandRequest::read(reader)?;
@@ -1990,6 +1999,7 @@ impl BedrockClient {
         }
     }
 
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -1998,6 +2008,9 @@ impl BedrockClient {
         if self.close_token.is_cancelled() {
             None
         } else {
+            let cause = format!("a task of connection {} ({})", self.id, Location::caller());
+            let close_token = self.close_token.clone();
+            let task = contain_task(cause, move || close_token.cancel(), task);
             Some(self.tasks.spawn_on(task, &self.rt_handle))
         }
     }
