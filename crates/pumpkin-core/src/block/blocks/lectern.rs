@@ -8,6 +8,7 @@ use crate::block::{
     GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs,
     OnStateReplacedArgs, PathComputationType, UseWithItemArgs,
 };
+use crate::entity::player::{Player, held_calls::call_or_hold};
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
 use pumpkin_data::game_event::GameEvent;
@@ -41,6 +42,15 @@ impl LecternPageController {
     fn entity(&self) -> Option<&LecternBlockEntity> {
         self.inventory.as_any().downcast_ref::<LecternBlockEntity>()
     }
+
+    /// Changes the block once the screen handler of `player` is unlocked.
+    fn after_click(&self, player: &dyn InventoryPlayer, change: fn(&Arc<World>, &BlockPos)) {
+        let (world, position) = (self.world.clone(), self.position);
+        match player.as_any().downcast_ref::<Player>() {
+            Some(player) => call_or_hold(player, move |_| change(&world, &position)),
+            None => change(&world, &position),
+        }
+    }
 }
 
 impl LecternController for LecternPageController {
@@ -49,7 +59,7 @@ impl LecternController for LecternPageController {
             .map_or(0, |entity| entity.page.load(Ordering::Relaxed) as i32)
     }
 
-    fn set_page(&self, page: i32) {
+    fn set_page(&self, player: &dyn InventoryPlayer, page: i32) {
         let Some(entity) = self.entity() else {
             return;
         };
@@ -60,7 +70,7 @@ impl LecternController for LecternPageController {
         }
         entity.page.store(page as usize, Ordering::Relaxed);
         entity.mark_dirty();
-        LecternBlock::pulse(&self.world, &self.position);
+        self.after_click(player, LecternBlock::pulse);
     }
 
     fn on_take_book(&self, player: &dyn InventoryPlayer, book: &ItemStack) -> bool {
@@ -87,11 +97,13 @@ impl LecternController for LecternPageController {
         !event.cancelled
     }
 
-    fn on_book_taken(&self) {
+    fn on_book_taken(&self, player: &dyn InventoryPlayer) {
         if let Some(entity) = self.entity() {
             entity.page.store(0, Ordering::Relaxed);
         }
-        LecternBlock::set_has_book(&self.world, &self.position, false);
+        self.after_click(player, |world, position| {
+            LecternBlock::set_has_book(world, position, false);
+        });
     }
 }
 

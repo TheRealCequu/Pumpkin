@@ -957,9 +957,13 @@ impl World {
         }
         true
     }
+    /// Lets chunks tick that something loaded since the last tick, or no longer needs. In a whole
+    /// world the next tick does it if another thread calls this.
     pub fn update_active_chunks(self: &Arc<Self>) {
-        self.update_tickets();
-        self.activate_chunks(&self.regions.root);
+        if self.may_help_region() {
+            self.update_tickets();
+            self.activate_chunks(&self.regions.root);
+        }
     }
 
     /// Recalculates which chunks tick and tells the regions what changed.
@@ -1227,6 +1231,15 @@ impl World {
         Arc::new(self.players.load().iter().filter(owned).cloned().collect())
     }
 
+    /// The players whose packets the tick of a region handles.
+    pub(crate) fn players_handled_by(&self, region: &RegionState) -> Vec<Arc<Player>> {
+        let mut players = Arc::unwrap_or_clone(self.players_of(region));
+        if region.is_root() {
+            players.extend_from_slice(&self.players_in_credits.load());
+        }
+        players
+    }
+
     /// The entities of a region in tick order, without players.
     #[expect(clippy::rc_buffer, reason = "most calls share an existing list")]
     pub(crate) fn entities_of(&self, region: &RegionState) -> Arc<Vec<Arc<dyn EntityBase>>> {
@@ -1288,6 +1301,24 @@ impl World {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("world")
+    }
+
+    /// The name of this world for the people who run the server. The dimensions of the main world
+    /// share its folder, so only the overworld goes by the folder and the others by their key.
+    pub(crate) fn own_name(&self) -> &str {
+        let key = self.dimension.minecraft_name;
+        if self.is_in_main_folder() && key != Dimension::OVERWORLD.minecraft_name {
+            key.strip_prefix("minecraft:").unwrap_or(key)
+        } else {
+            self.get_world_name()
+        }
+    }
+
+    /// Whether this is a dimension of the main world and not one that a plugin created.
+    pub(crate) fn is_in_main_folder(&self) -> bool {
+        self.server
+            .upgrade()
+            .is_some_and(|server| Arc::ptr_eq(&self.level_info, &server.level_info))
     }
 
     /// Returns the configured shared world spawn block position and rotation.
@@ -3109,17 +3140,20 @@ impl World {
         self.tick_region(server, &self.regions.root);
     }
 
-    /// The tick of a region that runs on a region thread.
+    /// The tick of a region that runs on a region thread. `None` stands for a whole world, whose
+    /// root region ticks on its own thread.
     pub(crate) fn tick_threaded_region(
         self: &Arc<Self>,
         server: &Arc<Server>,
-        region: &region::WorldRegion,
+        region: Option<&region::WorldRegion>,
         turn: RegionTurn,
     ) {
-        let state = &region.data.0;
         let start = std::time::Instant::now();
-        state.start_world_age(turn, self.shared_world_age());
-        self.regions.refresh(region);
+        let state = region.map_or(&self.regions.root, |region| &region.data.0);
+        if let Some(region) = region {
+            state.start_world_age(turn, self.shared_world_age());
+            self.regions.refresh(region);
+        }
         let view = state.view();
         let _unloads = view.sections.clone().map(|sections| {
             self.level.hold_unloads(UnloadHoldArea::Region {
@@ -3129,7 +3163,7 @@ impl World {
         });
         let _scope = RegionScope::enter(self, state);
         // Do not flush mid-tick, as in `Server::tick`.
-        let suspended = self.players_of(state);
+        let suspended = self.players_handled_by(state);
         Server::suspend_flushes(&suspended);
         if turn == RegionTurn::Frozen {
             self.tick_players_only(server, state);
@@ -3163,16 +3197,19 @@ impl World {
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
         self.apply_remote_effects(region);
+        let is_here = |player: &Player| std::ptr::eq(Arc::as_ptr(&player.world()), self);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
-                    player.process_inbound_packets(|chunk| self.owns(region, chunk));
+                    player.process_inbound_packets(|chunk| {
+                        is_here(player) && self.owns(region, chunk)
+                    });
                 }
             }
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| true);
+                player.process_inbound_packets(|_| is_here(player));
             }
         }
     }
@@ -3187,18 +3224,23 @@ impl World {
         if !region.is_root() && !lock_raids().raid_map.values().any(owned) {
             return;
         }
-        let _raids_tick = self
+        let raids_tick = self
             .raids_tick_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Raids of other regions stay visible while these tick.
         let mut raids = lock_raids().take(owned);
-        raids.tick(self);
+        let effects = raids.tick(self);
         let mut guard = lock_raids();
         if region.is_root() {
             guard.tick_counter += 1;
         }
         guard.raid_map.extend(raids.raid_map);
+        drop(guard);
+        drop(raids_tick);
+        for effect in effects {
+            effect.apply();
+        }
     }
 
     #[expect(clippy::too_many_lines)]
@@ -3265,7 +3307,8 @@ impl World {
             Arc::ptr_eq(&entity.world.load(), self) && self.owns(region, entity.chunk_pos.load())
         };
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
-        if !region.is_root() || server.tick_rate_manager.runs_normally() {
+        if !region.is_root() || self.regions.is_whole() || server.tick_rate_manager.runs_normally()
+        {
             for player in players.iter().filter(|player| still_here(player)) {
                 player.push_entities();
             }
@@ -3645,9 +3688,12 @@ impl World {
         }
     }
 
-    /// Sends the queued block changes, one packet per chunk section.
+    /// Sends the queued block changes, one packet per chunk section. Those of a whole world wait
+    /// for its next tick if another thread calls this.
     pub fn flush_block_updates(&self) {
-        self.flush_block_updates_of(&self.current_region());
+        if self.may_help_region() {
+            self.flush_block_updates_of(&self.current_region());
+        }
     }
 
     fn flush_block_updates_of(&self, region: &RegionState) {

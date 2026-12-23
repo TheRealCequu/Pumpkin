@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use pumpkin_region::TickStats;
 use pumpkin_util::PermissionLvl;
@@ -14,6 +14,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::server::Server;
 use crate::server::status::{gigabytes, load_color, tps_color, value};
+use crate::world::World;
 use crate::world::region::threads::RegionReport;
 
 const DESCRIPTION: &str = "Displays the server TPS and MSPT.";
@@ -37,24 +38,9 @@ impl CommandExecutor for TpsExecutor {
             DEFAULT_REGIONS
         };
         let target = f64::from(server.tick_rate_manager.tickrate());
-        let server_tps = server.get_tps().min(target);
-        let Some(threads) = server.region_threads() else {
-            context.source.send_message(
-                TextComponent::text("TPS: ")
-                    .add_child(value(
-                        format!("{server_tps:.1}"),
-                        tps_color(server_tps, target),
-                    ))
-                    .add_child(TextComponent::text(" MSPT: "))
-                    .add_child(value(
-                        format!("{:.2}ms", server.get_mspt()),
-                        load_color(server.get_mspt() * target / 1000.0),
-                    )),
-            );
-            return Ok(server_tps as i32);
-        };
-
-        let mut regions = threads.reports(WINDOW);
+        let mut regions = server
+            .region_threads()
+            .map_or_else(Vec::new, |threads| threads.reports(WINDOW));
         regions.sort_by(|a, b| b.stats.utilisation.total_cmp(&a.stats.utilisation));
         context.source.send_message(summary(server, &regions));
         for region in regions.iter().take(limit) {
@@ -66,21 +52,42 @@ impl CommandExecutor for TpsExecutor {
     }
 }
 
+/// Of everything that ticks: the regions, and the server tick if worlds share it.
 fn lowest_and_median_tps(server: &Server, regions: &[RegionReport]) -> [f64; 2] {
     let mut tps: Vec<_> = regions.iter().map(|region| region.stats.tps).collect();
-    tps.sort_by(f64::total_cmp);
-    let of_the_server = || {
+    if tps.is_empty() || !server.splits_worlds() {
         let target = f64::from(server.tick_rate_manager.tickrate());
-        server.get_tps().min(target)
-    };
-    [0, tps.len() / 2].map(|index| tps.get(index).copied().unwrap_or_else(of_the_server))
+        tps.push(server.get_tps().min(target));
+    }
+    tps.sort_by(f64::total_cmp);
+    [tps[0], tps[tps.len() / 2]]
+}
+
+/// The tick that the worlds share without region threading.
+fn shared_tick(server: &Server) -> TextComponent {
+    let target = f64::from(server.tick_rate_manager.tickrate());
+    let tps = server.get_tps().min(target);
+    TextComponent::text("TPS: ")
+        .add_child(value(format!("{tps:.1}"), tps_color(tps, target)))
+        .add_child(TextComponent::text(" MSPT: "))
+        .add_child(value(
+            format!("{:.2}ms", server.get_mspt()),
+            load_color(server.get_mspt() * target / 1000.0),
+        ))
 }
 
 pub(super) fn summary(server: &Server, regions: &[RegionReport]) -> TextComponent {
+    let memory = server.status_bars.memory();
+    let memory = TextComponent::text("\nMemory: ")
+        .add_child(value(gigabytes(memory.used), load_color(memory.ratio())))
+        .add_child(TextComponent::text(" of "))
+        .add_child(value(gigabytes(memory.limit), SPARK));
+    if !server.splits_worlds() {
+        return shared_tick(server).add_child(memory);
+    }
     let [lowest, median] = lowest_and_median_tps(server, regions);
     let target = f64::from(server.tick_rate_manager.tickrate());
     let load = server.region_load(WINDOW);
-    let memory = server.status_bars.memory();
     let tps = |tps: f64| value(format!("{tps:.2}"), tps_color(tps, target));
     TextComponent::text("Regions: ")
         .add_child(value(regions.len().to_string(), SPARK))
@@ -99,10 +106,7 @@ pub(super) fn summary(server: &Server, regions: &[RegionReport]) -> TextComponen
         .add_child(value(format!("{}%", load.threads * 100), SPARK))
         .add_child(TextComponent::text("  Server tick: "))
         .add_child(value(format!("{:.2}ms", server.get_mspt()), SPARK))
-        .add_child(TextComponent::text("\nMemory: "))
-        .add_child(value(gigabytes(memory.used), load_color(memory.ratio())))
-        .add_child(TextComponent::text(" of "))
-        .add_child(value(gigabytes(memory.limit), SPARK))
+        .add_child(memory)
 }
 
 pub(super) fn stats_text(stats: &TickStats, target: f64) -> TextComponent {
@@ -122,25 +126,36 @@ pub(super) fn stats_text(stats: &TickStats, target: f64) -> TextComponent {
     ))
 }
 
-pub(super) fn region_line(server: &Server, region: &RegionReport, target: f64) -> TextComponent {
-    let (x, z) = ((region.center.x << 4) | 7, (region.center.y << 4) | 7);
-    let world = &region.world;
-    let teleport = format!(
-        "/execute in {} run tp @s {x} {TELEPORT_Y} {z}",
-        world.dimension.minecraft_name
-    );
+pub(super) fn region_name(server: &Server, world: &Arc<World>, id: u64) -> TextComponent {
+    if world.regions.is_whole() {
+        return TextComponent::text("Whole world ").add_child(value(world.own_name(), SPARK));
+    }
     TextComponent::text("Region ")
-        .add_child(value(region.id.to_string(), SPARK))
+        .add_child(value(id.to_string(), SPARK))
         .add_child(TextComponent::text(" in "))
         .add_child(value(server.name_of_world(world), SPARK))
-        .add_child(TextComponent::text(" at "))
-        .add_child(value(format!("{x}, {z}"), SPARK))
-        .add_child(TextComponent::text("\n  "))
+}
+
+pub(super) fn region_line(server: &Server, region: &RegionReport, target: f64) -> TextComponent {
+    let world = &region.world;
+    let numbers = TextComponent::text("\n  ")
         .add_child(stats_text(&region.stats, target))
         .add_child(TextComponent::text(format!(
             "\n  {} chunks, {} players, {} entities",
             region.chunks, region.players, region.entities
-        )))
+        )));
+    let name = region_name(server, world, region.id);
+    if world.regions.is_whole() {
+        return name.add_child(numbers);
+    }
+    let (x, z) = ((region.center.x << 4) | 7, (region.center.y << 4) | 7);
+    let teleport = format!(
+        "/execute in {} run tp @s {x} {TELEPORT_Y} {z}",
+        world.dimension.minecraft_name
+    );
+    name.add_child(TextComponent::text(" at "))
+        .add_child(value(format!("{x}, {z}"), SPARK))
+        .add_child(numbers)
         .hover_event(HoverEvent::show_text(TextComponent::text(
             "Click to teleport",
         )))
@@ -165,4 +180,29 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                     .executes(TpsExecutor { has_count: true }),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::dimension::Dimension;
+
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_whole_world_goes_by_its_name() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.region_threading.whole_worlds = vec!["*".to_owned()];
+        });
+        let server = server.await?;
+        server.start_regions()?;
+        let threads = server.region_threads().ok_or("no threads")?;
+        let line = region_line(&server, &threads.reports(WINDOW)[0], 20.0).get_text();
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let name = format!("Whole world {}\n", world.get_world_name());
+        assert!(line.starts_with(&name), "{line}");
+        server.stop_regions();
+        Ok(())
+    }
 }

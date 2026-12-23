@@ -5,6 +5,10 @@
 //! own tick on one of the region threads. The root then keeps what no region owns, and its tick
 //! does the work for the world as a whole: time, weather, tickets, autosave.
 //!
+//! A whole world (`region_threading.whole_worlds`) is not split either. Its root region owns
+//! everything and does the same as without region threading, but on a thread of its own instead
+//! of in the server tick.
+//!
 //! # Rules
 //! - Block and entity data stays in the chunks and in the entity store. A region only stores what
 //!   waits for its next tick ([`Mailbox`]) and what one tick needs, so merges and splits move
@@ -369,6 +373,8 @@ pub struct WorldRegions {
     pub root: Arc<RegionState>,
     /// Set once region threading runs for this world.
     threaded: OnceLock<Regionizer<RegionCell>>,
+    /// The world is never split, and its root region ticks on a thread of its own.
+    whole: AtomicBool,
     /// The active chunks of every section, one bit per chunk. Only kept for region threading.
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
@@ -394,6 +400,7 @@ impl WorldRegions {
         Self {
             root: Arc::new(RegionState::new(ROOT_REGION, 0, world_age)),
             threaded: OnceLock::new(),
+            whole: AtomicBool::new(false),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
             dropped_ticks: AtomicI64::new(0),
@@ -403,6 +410,19 @@ impl WorldRegions {
     #[must_use]
     pub fn regionizer(&self) -> Option<&Regionizer<RegionCell>> {
         self.threaded.get()
+    }
+
+    /// Whether the active chunks of the world belong to regions of their own.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        self.regionizer().is_some()
+    }
+
+    /// Whether the root region owns the whole world and has a thread of its own, which the server
+    /// tick must leave alone.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Acquire)
     }
 
     pub fn for_each_mailbox(&self, mut visit: impl FnMut(&mut Mailbox)) {
@@ -568,8 +588,15 @@ impl ForeignChunk {
 
 impl World {
     /// Takes the world from the region threads and waits for their ticks. The root region ticks
-    /// everything from then on.
+    /// everything from then on. A whole world doesn't tick any more.
     pub(crate) async fn stop_regions(&self) {
+        if self.regions.is_whole() {
+            let server = self.server.upgrade();
+            if let Some(threads) = server.as_ref().and_then(|server| server.region_threads()) {
+                threads.stop_whole(self).await;
+            }
+            return;
+        }
         // Changes of the active chunks happen under this lock.
         let tracker = self
             .active_chunk_tracker
@@ -600,6 +627,17 @@ impl World {
                     |current| current.state.clone(),
                 )
         })
+    }
+
+    /// Whether this thread may do a part of the current region's tick ahead of time. In a whole
+    /// world only its own thread may, so that nothing overtakes the tick.
+    pub(crate) fn may_help_region(&self) -> bool {
+        !self.regions.is_whole()
+            || CURRENT.with_borrow(|current| {
+                current
+                    .as_ref()
+                    .is_some_and(|current| current.world == self.uuid)
+            })
     }
 
     /// Reads the region this thread works for, if it owns the chunk.

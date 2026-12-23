@@ -9,6 +9,7 @@ use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::super::timed::Behavior;
 use super::super::utils;
 use crate::entity::EntityBase;
+use crate::entity::mob::Mob;
 use crate::entity::passive::villager::VillagerEntity;
 use crate::entity::player::Player;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
@@ -72,9 +73,10 @@ fn is_within_throwing_distance(tick: &BrainTick<'_>, player: &Arc<Player>) -> bo
         < THROW_GIFT_AT_DISTANCE * THROW_GIFT_AT_DISTANCE
 }
 
-fn throw_gift(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) {
-    let is_baby = tick.mob.get_mob_entity().living_entity.is_baby();
-    let profession = tick.mob.cast_any().downcast_ref::<VillagerEntity>().map_or(
+fn throw_gift(mob: &dyn Mob, target: &dyn EntityBase) {
+    let world = mob.get_entity().world.load_full();
+    let is_baby = mob.get_mob_entity().living_entity.is_baby();
+    let profession = mob.cast_any().downcast_ref::<VillagerEntity>().map_or(
         VillagerProfession::None,
         |villager| {
             villager
@@ -84,21 +86,18 @@ fn throw_gift(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) {
                 .profession_enum()
         },
     );
-    let Some(table) = tick
-        .world
-        .get_loot_table(loot_table_to_throw(is_baby, profession))
-    else {
+    let Some(table) = world.get_loot_table(loot_table_to_throw(is_baby, profession)) else {
         return;
     };
-    let position = tick.mob.get_entity().pos.load();
+    let position = mob.get_entity().pos.load();
     let params = LootContextParameters {
-        world: Some(tick.world),
+        world: Some(&world),
         position: Some(position),
-        this_entity: Some(tick.mob),
+        this_entity: Some(mob),
         ..Default::default()
     };
-    for stack in generate_loot_from_handle(&table, tick.mob.get_random().random::<i64>(), &params) {
-        utils::throw_item(tick.mob, stack, target.get_entity().pos.load());
+    for stack in generate_loot_from_handle(&table, mob.get_random().random::<i64>(), &params) {
+        utils::throw_item(mob, stack, target.get_entity().pos.load());
     }
 }
 
@@ -149,7 +148,7 @@ impl Behavior for GiveGiftToHero {
         utils::look_at_entity(tick.state, target.clone());
         if is_within_throwing_distance(tick, &player) {
             if tick.time - self.time_since_start > TIME_TO_DELAY_FOR_HEAD_TO_FINISH_TURNING {
-                throw_gift(tick, &target);
+                tick.defer(move |mob| throw_gift(mob, target.as_ref()));
                 self.gift_given_during_this_run = true;
             }
         } else {

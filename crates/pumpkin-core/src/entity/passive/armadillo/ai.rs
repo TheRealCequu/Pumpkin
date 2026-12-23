@@ -177,6 +177,14 @@ fn armadillo<'a>(tick: &BrainTick<'a>) -> Option<&'a ArmadilloEntity> {
     tick.mob.cast_any().downcast_ref::<ArmadilloEntity>()
 }
 
+fn defer_roll_out(tick: &mut BrainTick<'_>) {
+    tick.defer(|mob| {
+        if let Some(armadillo) = mob.cast_any().downcast_ref::<ArmadilloEntity>() {
+            armadillo.roll_out();
+        }
+    });
+}
+
 /// Vanilla `ARMADILLO_ROLLING_OUT`: unrolls once nothing frightening is around anymore.
 fn armadillo_rolling_out() -> OneShot {
     OneShot::new(
@@ -190,7 +198,7 @@ fn armadillo_rolling_out() -> OneShot {
                 return false;
             };
             if armadillo.is_scared() {
-                armadillo.roll_out();
+                defer_roll_out(tick);
                 true
             } else {
                 false
@@ -220,9 +228,7 @@ impl Behavior for ArmadilloPanic {
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        if let Some(armadillo) = armadillo(tick) {
-            armadillo.roll_out();
-        }
+        defer_roll_out(tick);
         self.0.start(tick);
     }
 
@@ -320,9 +326,11 @@ impl Behavior for ArmadilloBallUp {
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        if let Some(armadillo) = armadillo(tick) {
-            armadillo.roll_up();
-        }
+        tick.defer(|mob| {
+            if let Some(armadillo) = mob.cast_any().downcast_ref::<ArmadilloEntity>() {
+                armadillo.roll_up();
+            }
+        });
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
@@ -379,7 +387,7 @@ impl Behavior for ArmadilloBallUp {
         if let Some(armadillo) = armadillo(tick)
             && !armadillo.can_stay_rolled_up_while(panicking)
         {
-            armadillo.roll_out();
+            defer_roll_out(tick);
         }
     }
 

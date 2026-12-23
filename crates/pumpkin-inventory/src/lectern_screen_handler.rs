@@ -19,7 +19,7 @@ pub trait LecternController: Send + Sync {
     fn current_page(&self) -> i32;
 
     /// Clamps and persists `page`, emitting a redstone pulse when it changes.
-    fn set_page(&self, page: i32);
+    fn set_page(&self, player: &dyn InventoryPlayer, page: i32);
 
     /// Called before removing the book from the lectern. Return `false` to cancel.
     fn on_take_book(&self, _player: &dyn InventoryPlayer, _book: &ItemStack) -> bool {
@@ -27,7 +27,7 @@ pub trait LecternController: Send + Sync {
     }
 
     /// Restores the bookless block state after the book was taken.
-    fn on_book_taken(&self);
+    fn on_book_taken(&self, player: &dyn InventoryPlayer);
 }
 
 /// Exposes the current page as container property 0 (see `window_property::Lectern`).
@@ -109,11 +109,13 @@ impl ScreenHandler for LecternScreenHandler {
     fn on_button_click(&mut self, player: &dyn InventoryPlayer, id: i32) -> bool {
         match id {
             Self::PREVIOUS_PAGE_BUTTON_ID => {
-                self.controller.set_page(self.controller.current_page() - 1);
+                self.controller
+                    .set_page(player, self.controller.current_page() - 1);
                 true
             }
             Self::NEXT_PAGE_BUTTON_ID => {
-                self.controller.set_page(self.controller.current_page() + 1);
+                self.controller
+                    .set_page(player, self.controller.current_page() + 1);
                 true
             }
             Self::TAKE_BOOK_BUTTON_ID => {
@@ -122,13 +124,14 @@ impl ScreenHandler for LecternScreenHandler {
                     return false;
                 }
                 self.inventory.mark_dirty();
-                self.controller.on_book_taken();
+                self.controller.on_book_taken(player);
                 offer_or_drop_stack(player, stack);
                 self.send_content_updates();
                 true
             }
             _ if id >= Self::JUMP_TO_PAGE_OFFSET => {
-                self.controller.set_page(id - Self::JUMP_TO_PAGE_OFFSET);
+                self.controller
+                    .set_page(player, id - Self::JUMP_TO_PAGE_OFFSET);
                 true
             }
             _ => false,
