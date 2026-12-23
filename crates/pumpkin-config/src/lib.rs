@@ -50,7 +50,7 @@ pub use networking::lan_broadcast::LANBroadcastConfig;
 pub use networking::management::ManagementServerConfig;
 pub use networking::packet_limiter::PacketLimiterConfig;
 pub use performance::PerformanceConfig;
-pub use plugins::{PluginOverride, PluginsConfig};
+pub use plugins::{JavaPluginsConfig, PluginOverride, PluginsConfig};
 pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
 pub use telemetry::TelemetryConfig;

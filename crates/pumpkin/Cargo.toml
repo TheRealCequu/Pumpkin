@@ -35,6 +35,7 @@ clap.workspace = true
 zip.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio-util.workspace = true
 tracing.workspace = true
 console-subscriber = { workspace = true, optional = true }
 

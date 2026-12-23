@@ -16,7 +16,9 @@ use std::{
     time::Duration,
 };
 
+use anyhow::anyhow;
 use jni::{jni_sig, jni_str};
+use pumpkin_config::PluginsConfig;
 use pumpkin_core::server::Server;
 use tracing::{error, info, warn};
 
@@ -44,6 +46,8 @@ mod proto {
 
 /// How long the plugins may take to stop.
 const DISABLE_TIME: Duration = Duration::from_secs(30);
+/// Nobody waits for a job that is older than this when the server stops.
+const HANG_TIME: Duration = Duration::from_secs(10);
 const CLOSE_TIME: Duration = Duration::from_secs(5);
 
 /// What a call or an event needs. There is one Java virtual machine per process.
@@ -83,54 +87,57 @@ pub struct JavaPlugins(Prepared);
 
 impl JavaPlugins {
     /// Looks for Java plugins in `server_folder`, for Java and for Paper. Without such plugins
-    /// nothing else happens. The log says why plugins can't run.
-    pub async fn prepare(server_folder: &Path) -> Option<Self> {
-        match boot::prepare(server_folder).await {
-            Ok(prepared) => prepared.map(Self),
-            Err(error) => {
-                error!("The Java plugins are not loaded: {error:#}");
-                None
-            }
-        }
+    /// nothing else happens.
+    ///
+    /// The server must not start after an error. The plugin that protects it could be missing.
+    pub async fn prepare(
+        server_folder: &Path,
+        config: &PluginsConfig,
+    ) -> anyhow::Result<Option<Self>> {
+        Ok(boot::prepare(server_folder, config).await?.map(Self))
     }
 
-    /// Starts Java and enables the plugins. The worlds have to be there, players must not.
-    pub async fn boot(self, server: &Arc<Server>) -> Option<RunningPlugins> {
+    /// Starts Java and enables the plugins. The worlds have to be there, but nothing ticks and
+    /// no player is there yet.
+    pub async fn boot(self, server: &Arc<Server>) -> anyhow::Result<RunningPlugins> {
         let bridge = BRIDGE.get_or_init(|| Bridge {
             server: Arc::clone(server),
             main: ServerThread::default(),
             pool: AsyncPool::default(),
             active: AtomicBool::new(false),
         });
-        if let Err(error) = boot::jvm::start(&self.0).await {
-            error!("The Java plugins are not loaded: {error:#}");
-            return None;
-        }
+        boot::jvm::start(&self.0).await?;
         server.tick_in_order();
         watchdog::start(bridge);
 
         let [plugins, cache] = [&self.0.layout.plugins, &self.0.layout.cache]
             .map(|path| path.to_string_lossy().into_owned());
-        let booted = bridge
-            .main
-            .run("the start of Paper", move |env| {
-                let plugins = env.new_string(plugins)?;
-                let cache = env.new_string(cache)?;
-                env.call_static_method(
-                    jni_str!("org/patchbukkit/bootstrap/HeadlessPaperServer"),
-                    jni_str!("boot"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
-                    &[(&plugins).into(), (&cache).into()],
-                )?;
-                Ok(())
-            })
-            .await;
-        if booted.is_err() {
-            error!("The Java plugins are not loaded.");
+        let booted = bridge.main.run("the start of Paper", move |env| {
+            let plugins = env.new_string(plugins)?;
+            let cache = env.new_string(cache)?;
+            env.call_static_method(
+                jni_str!("org/patchbukkit/bootstrap/HeadlessPaperServer"),
+                jni_str!("boot"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[(&plugins).into(), (&cache).into()],
+            )?;
+            Ok(())
+        });
+        // Whoever stops the server now does not want to wait for a plugin that hangs.
+        let stopped = async {
+            server.stop_token.cancelled().await;
+            tokio::time::sleep(DISABLE_TIME).await;
+        };
+        let booted = tokio::select! {
+            // The log has the stack trace already.
+            booted = booted => booted.map_err(|_| anyhow!("Paper did not start, see the error above")),
+            () = stopped => Err(anyhow!("The start of the plugins took too long")),
+        };
+        if let Err(error) = booted {
             bridge.main.close(CLOSE_TIME);
-            return None;
+            return Err(error);
         }
-        Some(RunningPlugins(bridge))
+        Ok(RunningPlugins(bridge))
     }
 }
 
@@ -138,7 +145,8 @@ impl JavaPlugins {
 pub struct RunningPlugins(&'static Bridge);
 
 impl RunningPlugins {
-    /// Tells the plugins that the server is there. Call it before players can join.
+    /// Tells the plugins that the server is there. From here on they get events and ticks, so
+    /// call it before both begin.
     pub async fn ready(&self) {
         let _ = self.on_paper("the ready server", "ready").await;
         events::start_ticking(&self.0.server);
@@ -146,24 +154,38 @@ impl RunningPlugins {
         self.0.main.set_ticking(true);
     }
 
-    /// Disables the plugins. They may still use the players and the worlds.
-    pub async fn disable_plugins(&self) {
-        self.0.active.store(false, Ordering::Release);
-        self.0.main.set_ticking(false);
-        info!("Disabling the Java plugins");
-        let disabled = self.on_paper("the end of the plugins", "disablePlugins");
-        if tokio::time::timeout(DISABLE_TIME, disabled).await.is_err() {
-            warn!(
-                "The Java plugins did not stop within {} seconds, going on without them",
-                DISABLE_TIME.as_secs()
-            );
-        }
-    }
+    /// Disables the plugins while the players are still online, as soon as nothing ticks any
+    /// more, and ends the Java threads. Nothing calls Java afterwards. A plugin that hangs only
+    /// delays this.
+    pub async fn stop(self) {
+        let Bridge {
+            server,
+            main,
+            pool,
+            active,
+        } = self.0;
+        server.ticks_ended().await;
+        active.store(false, Ordering::Release);
+        main.set_ticking(false);
 
-    /// Ends the Java threads. Nothing calls Java afterwards.
-    pub fn stop(self) {
-        self.0.pool.close();
-        if !self.0.main.close(CLOSE_TIME) {
+        let hanging = main.running().filter(|job| job.since.elapsed() > HANG_TIME);
+        if let Some(job) = hanging {
+            error!(
+                "Java is still busy with {}, so the plugins can't be disabled",
+                job.what
+            );
+        } else {
+            info!("Disabling the Java plugins");
+            let disabled = self.on_paper("the end of the plugins", "disablePlugins");
+            if tokio::time::timeout(DISABLE_TIME, disabled).await.is_err() {
+                warn!(
+                    "The Java plugins did not stop within {} seconds, going on without them",
+                    DISABLE_TIME.as_secs()
+                );
+            }
+        }
+        pool.close();
+        if !main.close(CLOSE_TIME) {
             warn!("The Java main thread is still busy, going on without it");
         }
     }

@@ -69,7 +69,10 @@ fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
     let file = folder.join("patchbukkit.jar");
     let jar = BRIDGE.context("This build has no Java plugin support.")?;
     if !fs::read(&file).is_ok_and(|old| old == jar) {
-        fs::write(&file, jar).with_context(|| format!("Could not write {}", file.display()))?;
+        let part = file.with_extension("part");
+        fs::write(&part, jar)
+            .and_then(|()| fs::rename(&part, &file))
+            .with_context(|| format!("Could not write {}", file.display()))?;
     }
     Ok(file)
 }
@@ -86,6 +89,7 @@ fn options(prepared: &Prepared) -> anyhow::Result<Vec<String>> {
         format!("-XX:ThreadStackSize={}", STACK_SIZE / 1024),
     ];
     options.extend(OPTIONS.iter().map(|&option| option.to_owned()));
+    options.extend_from_slice(&prepared.options);
     Ok(options)
 }
 
@@ -139,8 +143,8 @@ fn connect(env: &mut Env<'_>) -> jni::errors::Result<()> {
     unsafe {
         let method =
             NativeMethod::from_raw_parts(jni_str!("run"), jni_str!("()V"), work as *mut c_void);
-        env.register_native_methods(&class, &[method])?;
-    }
+        env.register_native_methods(&class, &[method])
+    }?;
     env.call_static_method(&class, jni_str!("start"), jni_sig!("()V"), &[])?;
     Ok(())
 }

@@ -307,6 +307,8 @@ pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
     pub nethernet_listener: Option<NetherNetListener>,
+    /// For the `nethernet_listener`.
+    ice_socket: Option<IceSocket>,
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
     standalone: bool,
@@ -316,6 +318,9 @@ impl PumpkinServer {
     pub fn log_info(&self, message: &str) {
         tracing::info!(target: "plugin", "{}", message);
     }
+
+    /// Loads the worlds and takes the ports. Nothing ticks and nobody can join before
+    /// [`Self::open`], so plugins that protect the worlds can be enabled first.
     pub async fn new(
         basic_config: BasicConfiguration,
         advanced_config: AdvancedConfiguration,
@@ -341,8 +346,6 @@ impl PumpkinServer {
         result
     }
 
-    /// Binds the listeners, then starts the services and the ticker. Binding comes first, so a
-    /// bind error leaves nothing running.
     async fn setup(server: Arc<Server>, standalone: bool) -> Result<Self, ServerSetupError> {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
@@ -369,6 +372,19 @@ impl PumpkinServer {
 
         let ice_socket = Self::bind_bedrock_ice(&server).await?;
 
+        Ok(Self {
+            server,
+            tcp_listener,
+            nethernet_listener: None,
+            ice_socket,
+            standalone,
+        })
+    }
+
+    /// Starts the ticks and everything that tells others about the server. Players can join as
+    /// soon as [`Self::start`] runs too.
+    pub async fn open(&mut self) -> Result<(), ServerSetupError> {
+        let server = &self.server;
         let management = server.advanced_config.networking.management.clone();
 
         if management.enabled {
@@ -378,7 +394,7 @@ impl PumpkinServer {
             });
         }
 
-        if let Some(listener) = &tcp_listener {
+        if let Some(listener) = &self.tcp_listener {
             // In the event the user puts 0 for their port, this will allow us to know what port it is running on
             let addr = listener.local_addr().unwrap_or_else(|_| {
                 std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0)
@@ -406,14 +422,8 @@ impl PumpkinServer {
             .map_err(ServerSetupError::TickerSpawn)?;
         Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
-        let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
-
-        Ok(Self {
-            server,
-            tcp_listener,
-            nethernet_listener,
-            standalone,
-        })
+        self.nethernet_listener = Self::bind_nethernet(server, self.ice_socket.take()).await;
+        Ok(())
     }
 
     async fn bind_java(address: SocketAddr) -> Result<TcpListener, ServerSetupError> {
@@ -634,8 +644,7 @@ impl PumpkinServer {
 
         info!("Ending player tasks");
 
-        tasks.close();
-        tasks.wait().await;
+        self.server.wait_for_tasks(tasks).await;
 
         self.unload_plugins().await;
 

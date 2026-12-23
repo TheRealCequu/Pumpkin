@@ -4,88 +4,144 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, bail, ensure};
-use serde_json::Value;
+use anyhow::{Context, ensure};
 use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, process::Command};
-use tracing::info;
+use tokio::{
+    io::AsyncWriteExt,
+    process::Command,
+    time::{sleep, timeout},
+};
+use tracing::{info, warn};
 
 use super::java_home::JavaHome;
 
 const VERSION: &str = "26.4.1";
 const BUILD: u32 = 84;
 const SHA256: &str = "bebf90531d8c868288a0b820c37180f4d19fdfa382966ffcbf8fecf3db9641f7";
-const BUILDS: &str = "https://fill.papermc.io/v3/projects/paper/versions";
+const DOWNLOADS: &str = "https://fill-data.papermc.io/v1/objects";
 const USER_AGENT: &str = concat!("Phynix/", env!("CARGO_PKG_VERSION"));
+const CONNECT_TIME: Duration = Duration::from_secs(10);
+/// How long a download may stand still.
+const READ_TIME: Duration = Duration::from_secs(30);
+const BUILD_TIME: Duration = Duration::from_mins(10);
+const PROGRESS_TIME: Duration = Duration::from_secs(5);
+/// The pauses before the second and the third try.
+const PAUSES: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(15)];
 /// Written after everything else, so an interrupted installation starts again.
 const INSTALLED: &str = "installed";
 
-/// Returns the jars of Paper, the server first. Downloads and builds them if they are missing.
-pub async fn install(cache: &Path, java: &JavaHome) -> anyhow::Result<Vec<PathBuf>> {
+/// Returns the jars of Paper, the server first. If they are missing, `download` allows to get and
+/// build them.
+pub async fn install(
+    cache: &Path,
+    java: &JavaHome,
+    download: bool,
+) -> anyhow::Result<Vec<PathBuf>> {
     let folder = cache.join("paper");
     let marker = folder.join(INSTALLED);
-    if fs::read_to_string(&marker).is_ok_and(|build| build.trim() == SHA256) {
-        return jars(&folder);
+    if fs::read_to_string(&marker).is_ok_and(|build| build.trim() == SHA256)
+        && let Ok(jars) = jars(&folder)
+    {
+        return Ok(jars);
     }
+    ensure!(
+        download,
+        "Java plugins need Paper {VERSION} build {BUILD}, which is not in {}, and \
+         plugins.java.download is off",
+        folder.display()
+    );
     fs::create_dir_all(&folder)
         .with_context(|| format!("Could not create {}", folder.display()))?;
     let launcher = folder.join(format!("paper-{VERSION}-{BUILD}.jar"));
     if !fs::read(&launcher).is_ok_and(|bytes| hex::encode(Sha256::digest(bytes)) == SHA256) {
         info!("Downloading Paper {VERSION} build {BUILD}, once");
-        download(&launcher).await?;
+        repeat("The download of Paper", async || fetch(&launcher).await).await?;
     }
-
-    info!("Building Paper's server, once");
-    for old in ["versions", "libraries"] {
-        let _ = fs::remove_dir_all(folder.join(old));
-    }
-    let output = Command::new(java.executable())
-        .current_dir(&folder)
-        .args(["-Dpaperclip.patchonly=true", "-jar"])
-        .arg(&launcher)
-        .output()
-        .await
-        .context("Could not start Java")?;
-    ensure!(
-        output.status.success(),
-        "Paper's launcher failed:\n{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    info!("Building Paper's server, once. This can take a few minutes");
+    repeat("Building Paper's server", async || {
+        build(&folder, &launcher, java).await
+    })
+    .await?;
     let jars = jars(&folder)?;
     fs::write(&marker, SHA256).with_context(|| format!("Could not write {}", marker.display()))?;
     Ok(jars)
 }
 
-async fn download(target: &Path) -> anyhow::Result<()> {
-    let client = reqwest::Client::builder().user_agent(USER_AGENT).build()?;
-    let build: Value = client
-        .get(format!("{BUILDS}/{VERSION}/builds/{BUILD}"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let url = build["downloads"]["server:default"]["url"]
-        .as_str()
-        .context("PaperMC's answer names no download")?;
+/// Tries it three times, because both steps need the internet.
+async fn repeat(what: &str, attempt: impl AsyncFn() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    for pause in PAUSES {
+        let Err(error) = attempt().await else {
+            return Ok(());
+        };
+        warn!(
+            "{what} failed, trying again in {} seconds: {error:#}",
+            pause.as_secs()
+        );
+        sleep(pause).await;
+    }
+    attempt().await.with_context(|| format!("{what} failed"))
+}
 
+/// Paper's launcher loads Minecraft's server and the libraries, and puts its changes in.
+async fn build(folder: &Path, launcher: &Path, java: &JavaHome) -> anyhow::Result<()> {
+    for old in ["versions", "libraries"] {
+        let _ = fs::remove_dir_all(folder.join(old));
+    }
+    let launched = Command::new(java.executable())
+        .current_dir(folder)
+        .args(["-Dpaperclip.patchonly=true", "-jar"])
+        .arg(launcher)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = timeout(BUILD_TIME, launched)
+        .await
+        .context("it took too long")?
+        .context("Java could not be started")?;
+    ensure!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+async fn fetch(target: &Path) -> anyhow::Result<()> {
+    let client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(CONNECT_TIME)
+        .read_timeout(READ_TIME)
+        .build()?;
+    let url = format!("{DOWNLOADS}/{SHA256}/paper-{VERSION}-{BUILD}.jar");
     let mut response = client.get(url).send().await?.error_for_status()?;
+    let size = response.content_length();
+
     let part = target.with_extension("part");
     let mut file = tokio::fs::File::create(&part).await?;
     let mut hash = Sha256::new();
+    let mut loaded = 0;
+    let mut told = Instant::now();
     while let Some(bytes) = response.chunk().await? {
         hash.update(&bytes);
         file.write_all(&bytes).await?;
+        loaded += bytes.len() as u64;
+        if told.elapsed() >= PROGRESS_TIME {
+            told = Instant::now();
+            let of = size.map_or_else(String::new, |size| format!(" of {}", size >> 20));
+            info!("Downloaded {}{of} MB", loaded >> 20);
+        }
     }
     file.flush().await?;
     drop(file);
-    if hex::encode(hash.finalize()) != SHA256 {
-        fs::remove_file(&part)?;
-        bail!("The download of Paper is damaged");
-    }
+    ensure!(
+        hex::encode(hash.finalize()) == SHA256,
+        "the file is damaged"
+    );
     fs::rename(&part, target)?;
     Ok(())
 }

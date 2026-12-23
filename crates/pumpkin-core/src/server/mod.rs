@@ -98,6 +98,9 @@ use crate::data::advancement_data::AdvancementManager;
 /// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
 
+/// How long a server that stops waits for a tick that may never end.
+const HANG_PATIENCE: Duration = Duration::from_secs(10);
+
 /// How long [`Server::wait_for_unload`] waits at most.
 const UNLOAD_WAIT: Duration = Duration::from_secs(30);
 
@@ -268,6 +271,10 @@ pub struct Server {
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
     tasks: TaskTracker,
+    /// Whether the server or a region can tick.
+    pub(crate) ticking: watch::Sender<bool>,
+    /// Set once by [`Self::ticks_ended`].
+    ticks_ended: OnceCell<bool>,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
@@ -509,6 +516,8 @@ impl Server {
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
+            ticking: watch::Sender::default(),
+            ticks_ended: OnceCell::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
@@ -1908,6 +1917,31 @@ impl Server {
         self.stop_token.cancel();
     }
 
+    /// Waits for the last tick of a server that stops. Returns whether it ended. A plugin that
+    /// hangs in one must not keep the worlds from being saved, so this gives up at some point.
+    pub async fn ticks_ended(&self) -> bool {
+        let wait = async || {
+            let mut ticking = self.ticking.subscribe();
+            let ended = ticking.wait_for(|ticking| !ticking);
+            let ended = tokio::time::timeout(HANG_PATIENCE, ended).await.is_ok();
+            if !ended {
+                error!("A tick does not end. The server stops and saves without it");
+            }
+            ended
+        };
+        *self.ticks_ended.get_or_init(wait).await
+    }
+
+    /// Waits for the end of `tasks`. If a tick hangs, some of them may wait for it for ever.
+    pub(crate) async fn wait_for_tasks(&self, tasks: &TaskTracker) {
+        tasks.close();
+        if self.ticks_ended().await {
+            tasks.wait().await;
+        } else {
+            let _ = tokio::time::timeout(HANG_PATIENCE, tasks.wait()).await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.stop();
         self.management_hub.broadcast_server_stopping();
@@ -1915,9 +1949,8 @@ impl Server {
         server_test_manager::stop_game_tests(self);
         self.game_test_driver.shutdown().await;
 
-        self.tasks.close();
         debug!("Awaiting tasks for server");
-        self.tasks.wait().await;
+        self.wait_for_tasks(&self.tasks).await;
         debug!("Done awaiting tasks for server");
 
         info!("Starting worlds");

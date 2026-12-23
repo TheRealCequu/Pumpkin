@@ -49,6 +49,7 @@ struct StopRegions<'a>(&'a Server);
 impl Drop for StopRegions<'_> {
     fn drop(&mut self) {
         self.0.stop_regions();
+        self.0.ticking.send_replace(false);
     }
 }
 
@@ -56,11 +57,16 @@ impl Ticker {
     pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
         // Register before spawning so shutdown cannot miss the last tick.
         let token = server.tasks.token();
+        server.ticking.send_replace(true);
+        let ticking = server.ticking.clone();
         std::thread::Builder::new()
             .name("Server-Ticker".into())
             .spawn(move || {
                 let _token = token;
                 Self::run(&server);
+            })
+            .inspect_err(|_| {
+                ticking.send_replace(false);
             })?;
         Ok(())
     }

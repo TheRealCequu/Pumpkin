@@ -9,7 +9,8 @@ use std::{
 use pumpkin::DedicatedServerOptions;
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
-    PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
+    PumpkinServer, SERVER_EXIT_CODE, STOP_INTERRUPT, data::VanillaData,
+    plugin::loader::PluginLoader,
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, flame::SPARK};
@@ -18,6 +19,7 @@ use pumpkin_world::{
     CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION,
     world_info::directory_lock::DirectoryLock,
 };
+use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -175,7 +177,12 @@ pub async fn run(options: DedicatedServerOptions) {
     }
 
     #[cfg(feature = "java-plugins")]
-    let java_plugins = pumpkin_java::JavaPlugins::prepare(&exec_dir).await;
+    let java_plugins = tokio::select! {
+        prepared = pumpkin_java::JavaPlugins::prepare(&exec_dir, &config.advanced.plugins) => {
+            prepared.unwrap_or_else(|error| fail(without_plugins(&error)))
+        }
+        () = STOP_INTERRUPT.cancelled() => exit(0),
+    };
     drop(world_lock);
 
     let wasm_loader = Arc::new(WasmPluginLoader::new(
@@ -184,7 +191,7 @@ pub async fn run(options: DedicatedServerOptions) {
     let native_wit_loader = Arc::new(wasm_loader.native_wit_loader());
     let plugin_loaders: Vec<Arc<dyn PluginLoader>> = vec![wasm_loader, native_wit_loader];
 
-    let pumpkin_server = PumpkinServer::new(
+    let mut pumpkin_server = PumpkinServer::new(
         config.basic,
         config.advanced,
         config.telemetry,
@@ -200,12 +207,26 @@ pub async fn run(options: DedicatedServerOptions) {
     let plugin_wait_time = pumpkin_server.init_plugins().await;
     #[cfg(feature = "java-plugins")]
     let java_plugins = match java_plugins {
-        Some(plugins) => plugins.boot(&pumpkin_server.server).await,
+        Some(plugins) => match plugins.boot(&pumpkin_server.server).await {
+            Ok(plugins) => Some(plugins),
+            Err(error) => {
+                pumpkin_server.shutdown(&TaskTracker::new()).await;
+                fail(without_plugins(&error))
+            }
+        },
         None => None,
     };
     #[cfg(feature = "java-plugins")]
     if let Some(plugins) = &java_plugins {
         plugins.ready().await;
+    }
+    if let Err(error) = pumpkin_server.open().await {
+        #[cfg(feature = "java-plugins")]
+        if let Some(plugins) = java_plugins {
+            plugins.stop().await;
+        }
+        pumpkin_server.shutdown(&TaskTracker::new()).await;
+        fail(error.to_string());
     }
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
@@ -237,8 +258,7 @@ pub async fn run(options: DedicatedServerOptions) {
         .start_with(async || {
             #[cfg(feature = "java-plugins")]
             if let Some(plugins) = java_plugins {
-                plugins.disable_plugins().await;
-                plugins.stop();
+                plugins.stop().await;
             }
         })
         .await;
@@ -246,6 +266,12 @@ pub async fn run(options: DedicatedServerOptions) {
     say(text("The server has stopped."));
 
     exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
+}
+
+/// One of the plugins may be what protects the server.
+#[cfg(feature = "java-plugins")]
+fn without_plugins(error: &impl Display) -> String {
+    format!("The server does not start without its Java plugins. {error:#}")
 }
 
 fn text(text: &'static str) -> TextComponent {

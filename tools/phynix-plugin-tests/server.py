@@ -315,6 +315,15 @@ class Server:
         self.process.reader.join(10)
         return time.monotonic() - started
 
+    def wait(self, seconds):
+        """Waits for a server that ends by itself. Its exit code, None if it is still there."""
+        try:
+            code = self.process.process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            return None
+        self.process.reader.join(10)
+        return code
+
     def kill(self):
         if self.process is not None:
             self.process.kill()
