@@ -3394,7 +3394,9 @@ impl World {
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| is_here(player));
+                if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.process_inbound_packets(|_| is_here(player));
+                }
             }
         }
     }
@@ -6671,7 +6673,7 @@ impl World {
         }
 
         // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
+        player.finish_respawn(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
     }

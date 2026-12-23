@@ -4137,6 +4137,79 @@ async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// Tells that a death began and takes its time.
+struct SlowDeath(tokio::sync::Notify);
+
+impl
+    crate::plugin::EventRwHandler<
+        crate::plugin::api::events::entity::entity_death::EntityDeathEvent,
+    > for SlowDeath
+{
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut crate::plugin::api::events::entity::entity_death::EntityDeathEvent,
+    ) -> crate::plugin::BoxFuture<'a, ()> {
+        Box::pin(async {
+            self.0.notify_one();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_dies_while_leaving_drops_their_things_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support, item::ItemEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let dropped = || {
+        let entities = world.entities.load();
+        let items = entities
+            .iter()
+            .filter(|entity| entity.cast_any().is::<ItemEntity>());
+        items.count()
+    };
+    let (safe, _peer) = test_support::java_sound_recipient(&server, &world, "Safe")?;
+    safe.inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let (dying, _peer) = test_support::java_sound_recipient(&server, &world, "Dying")?;
+    dying
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+    // Somebody else is near, or the dropped things unload together with their chunk.
+    let chunk = dying.get_entity().chunk_pos.load();
+    world.level.mark_chunks_as_newly_watched(&[chunk]);
+    // Too late: the player keeps their things.
+    safe.end_ticks().await;
+    safe.kill();
+    assert!(safe.living_entity.health.load() > 0.0);
+    assert_eq!((dropped(), safe.inventory.get_stack(0).item_count), (0, 1));
+
+    let death = Arc::new(SlowDeath(tokio::sync::Notify::new()));
+    server
+        .plugin_manager
+        .register_blocking::<crate::plugin::api::events::entity::entity_death::EntityDeathEvent, _>(
+            death.clone(),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+    let killed = dying.clone();
+    let blow = tokio::task::spawn_blocking(move || killed.kill());
+    death.0.notified().await;
+    crate::end_session(&server, &dying).await;
+    assert_eq!((dropped(), dying.inventory.get_stack(0).item_count), (1, 0));
+    blow.await?;
+    assert_eq!(dropped(), 1);
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dyn std::error::Error>>
 {
