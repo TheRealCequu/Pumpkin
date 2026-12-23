@@ -426,6 +426,8 @@ const TRANSFER_WAIT: Duration = Duration::from_secs(10);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
+/// The NBT key of [`Player::place_left`].
+pub(crate) const PLACE_LEFT: &str = "PhynixPlaceLeft";
 
 /// Vanilla `Player.getCurrentItemAttackStrengthDelay`. It counts ticks, so a slower server also has
 /// slower weapons.
@@ -818,6 +820,9 @@ pub struct Player {
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
+    /// Where the player left in a world that wasn't loaded when they joined. They get back there
+    /// when they join and it is loaded.
+    place_left: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's sleep status
     pub sleeping_since: AtomicCell<Option<u8>>,
     /// Head position of the bed the player is currently sleeping in.
@@ -1250,6 +1255,7 @@ impl Player {
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
             last_death_location: std::sync::Mutex::new(None),
+            place_left: std::sync::Mutex::new(None),
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
@@ -2726,12 +2732,14 @@ impl Player {
 
     pub fn set_respawn_point(
         &self,
-        dimension: Dimension,
+        world: &World,
         block_pos: BlockPos,
         yaw: f32,
         pitch: f32,
         forced: bool,
     ) -> bool {
+        let dimension = world.dimension.clone();
+        let extra_world = world.extra_world_name();
         if !forced
             && let Some(respawn_point) = self
                 .respawn_point
@@ -2739,6 +2747,7 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
             && dimension == respawn_point.dimension
+            && extra_world == respawn_point.extra_world
             && block_pos == respawn_point.position
         {
             return false;
@@ -2790,6 +2799,7 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
             dimension,
+            extra_world,
             position: final_block_pos,
             yaw,
             pitch,
@@ -2810,13 +2820,8 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             respawn_guard.clone()?
         };
-        let world = if self.world().dimension == respawn_point.dimension {
-            self.world()
-        } else if let Some(server) = self.world().server.upgrade() {
-            server.get_world_from_dimension(&respawn_point.dimension)
-        } else {
-            self.world()
-        };
+        let server = self.world().server.upgrade()?;
+        let world = server.world_of_respawn_point(&respawn_point)?;
         let pos = &respawn_point.position;
 
         // Ensure chunks around the spawn position are fetched
@@ -2898,7 +2903,7 @@ impl Player {
             position,
             yaw,
             pitch,
-            dimension: respawn_point.dimension,
+            world,
         })
     }
 
@@ -10422,6 +10427,14 @@ impl EntityBase for Player {
         if let Some(name) = world.extra_world_name() {
             nbt.put_string(EXTRA_WORLD, name);
         }
+        let place_left = self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(place) = place_left {
+            nbt.put_compound(PLACE_LEFT, place);
+        }
 
         if let Some(respawn) = self
             .respawn_point
@@ -10451,6 +10464,9 @@ impl EntityBase for Player {
             respawn_compound.put_float("angle", respawn.yaw);
             respawn_compound.put_float("pitch", respawn.pitch);
             respawn_compound.put_bool("forced", respawn.force);
+            if let Some(name) = &respawn.extra_world {
+                respawn_compound.put_string(EXTRA_WORLD, name.clone());
+            }
             nbt.put_compound("respawn", respawn_compound);
         }
 
@@ -10642,6 +10658,9 @@ impl EntityBase for Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
                 dimension: dim,
+                extra_world: respawn_compound
+                    .get_string(EXTRA_WORLD)
+                    .map(ToString::to_string),
                 position: pos,
                 yaw,
                 pitch,
@@ -10662,12 +10681,18 @@ impl EntityBase for Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
                 dimension: dim,
+                extra_world: None,
                 position: BlockPos(Vector3::new(x, y, z)),
                 yaw: 0.0,
                 pitch: 0.0,
                 force,
             });
         }
+        *self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_compound(PLACE_LEFT).cloned();
         // Vanilla `LastDeathLocation` is `{dimension: string, pos: [i32; 3]}`.
         *self
             .last_death_location
@@ -10804,6 +10829,8 @@ impl Abilities {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RespawnPoint {
     pub dimension: Dimension,
+    /// [`World::extra_world_name`] of its world.
+    pub extra_world: Option<String>,
     pub position: BlockPos,
     pub yaw: f32,
     pub pitch: f32,
@@ -10817,8 +10844,8 @@ pub struct CalculatedRespawnPoint {
     pub yaw: f32,
     /// The pitch rotation.
     pub pitch: f32,
-    /// The dimension to spawn in.
-    pub dimension: Dimension,
+    /// The world to spawn in.
+    pub world: Arc<World>,
 }
 
 /// Represents the player's chat mode settings.

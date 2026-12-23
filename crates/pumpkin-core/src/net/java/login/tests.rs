@@ -395,5 +395,20 @@ async fn players_come_back_to_the_world_they_left() -> TestResult {
     let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
     assert!(Arc::ptr_eq(&joined, &main));
     assert!(data.ok_or("no data")?.get_list("Pos").is_none());
+
+    // They play in the main world meanwhile.
+    crate::end_session(&server, &player).await;
+    let (player, _) = join()?;
+    assert!(Arc::ptr_eq(&player.world(), &main));
+    player.living_entity.entity.set_pos(Vector3::default());
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+    assert!(Arc::ptr_eq(&joined, &arena));
+    let back = data.ok_or("no data")?;
+    let pos: Vec<_> = back.get_list("Pos").ok_or("no place")?.iter().collect();
+    assert_eq!(pos[0].extract_double(), Some(place.x));
     Ok(())
 }
