@@ -109,6 +109,27 @@ impl Drop for Scope {
     }
 }
 
+/// What a thread lends to another one that does a part of its work.
+#[derive(Default)]
+pub(crate) struct Lent {
+    contained: bool,
+    /// Goes back to the lender, who knows the cause.
+    noted: Option<Noted>,
+}
+
+impl Lent {
+    pub(crate) fn swap(&mut self) {
+        self.contained = CONTAINED.replace(self.contained);
+        self.noted = NOTED.replace(self.noted.take());
+    }
+}
+
+/// Whether somebody on this thread catches a panic of the current work.
+#[must_use]
+pub fn is_contained() -> bool {
+    CONTAINED.get()
+}
+
 /// The payload of a contained panic. It is logged already.
 pub struct Panicked(Box<dyn Any + Send>);
 

@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, mem};
 
 use super::Player;
 use crate::containment::contain;
 
-type Call = Box<dyn FnOnce(&Player)>;
+type Call = Box<dyn FnOnce(&Player) + Send>;
 
-struct Held {
+pub(crate) struct Held {
     player: i32,
     levels: i32,
     calls: Vec<Call>,
@@ -59,6 +59,11 @@ impl Drop for HeldCalls<'_> {
     }
 }
 
+/// Exchanges what this thread holds back, for a thread that lends its work to another one.
+pub(crate) fn swap(other: &mut Option<Held>) {
+    HELD.with_borrow_mut(|held| mem::swap(held, other));
+}
+
 /// Whether the calls of `player` are held back on this thread.
 pub(super) fn is_held(player: &Player) -> bool {
     HELD.with_borrow(|held| {
@@ -68,7 +73,7 @@ pub(super) fn is_held(player: &Player) -> bool {
 }
 
 /// Runs `call` at once, or later when the calls of `player` are held back.
-pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + 'static) {
+pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + Send + 'static) {
     if !is_held(player) {
         call(player);
         return;
