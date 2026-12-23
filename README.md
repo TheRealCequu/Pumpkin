@@ -56,14 +56,25 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
     Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
   - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
     `phynix.toml` (`[networking.bedrock]`) for all but one of them.
-  - From `server.properties` it only takes `server-port` and `server-ip`. **A folder in which
-    another server ran before starts without its whitelist, bans and operators, and does not read `world_nether` and
-    `world_the_end` either.** Set `white_list = true` in `phynix.toml` before you let players in.
 - **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
   server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
 
 `tools/starter/build.sh target/release/phynix server.jar` packs a build of your own. It needs a JDK and
 binutils.
+
+## Taking over an existing server
+
+If another server ran in the folder, the first start takes over its operators, whitelist, bans, the
+settings in `server.properties`, the forwarding of a proxy with its secret, and the world with the
+Nether, the End and the data of the players. The old files are only read. The world is copied to
+`phynix/`, so there has to be room for a second one. `phynix/taken-over.txt` says what was taken over
+and what was not.
+
+The server does not start if it can't read something that decides who may join, or if a chunk was
+saved by a version before 1.21.11. It says why, and changes nothing.
+
+It happens only once. To do it again, delete `phynix/taken-over.txt` and start with `--take-over`. What
+was there until then moves to `phynix/before-...`.
 
 ## Benchmarks
 
