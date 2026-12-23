@@ -11,7 +11,7 @@ use pumpkin_protocol::{
         client::{
             config::{CFinishConfig, CKnownPacks},
             login::{CLoginSuccess, CSetCompression},
-            play::{CLogin, CPlayerPosition},
+            play::{CChunkBatchEnd, CLogin, CPlayerPosition},
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -19,7 +19,7 @@ use pumpkin_protocol::{
             config::{SAcknowledgeFinishConfig, SClientInformationConfig, SKnownPacks},
             handshake::SHandShake,
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SConfirmTeleport, SPlayerLoaded, SPlayerPosition},
+            play::{SChunkBatch, SConfirmTeleport, SPlayerLoaded, SPlayerPosition},
         },
     },
     packet::MultiVersionJavaPacket,
@@ -34,6 +34,8 @@ use tokio::{
 use uuid::Uuid;
 
 pub const PACKET_TIMEOUT: Duration = Duration::from_secs(60);
+/// Vanilla clients measure how fast they build chunks; this is about what a desktop asks for.
+pub const CHUNKS_PER_TICK: f32 = 20.0;
 /// Any level the server can inflate works; bots rarely send packets above the threshold.
 const COMPRESSION_LEVEL: u32 = 1;
 
@@ -171,6 +173,7 @@ impl HeadlessBot {
         // 3. Play state: wait for CLogin and initial CPlayerPosition synchronize packet
         let play_login_id = CLogin::to_id(CURRENT_MC_VERSION);
         let player_pos_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
+        let batch_end_id = CChunkBatchEnd::to_id(CURRENT_MC_VERSION);
         let mut saw_play_login = false;
         let mut saw_initial_pos = false;
 
@@ -189,6 +192,13 @@ impl HeadlessBot {
                 .await?;
                 bot.send_packet(&SPlayerLoaded).await?;
                 saw_initial_pos = true;
+            } else if pkt.id == batch_end_id {
+                // The first batch can overtake the position, and the server sends no other
+                // chunk before it is acknowledged.
+                bot.send_packet(&SChunkBatch {
+                    chunks_per_tick: CHUNKS_PER_TICK,
+                })
+                .await?;
             }
         }
 

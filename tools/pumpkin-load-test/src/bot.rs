@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_bot_client::{HeadlessBot, WriteHalf, accept_teleport, send_framed_packet};
+use pumpkin_bot_client::{
+    CHUNKS_PER_TICK, HeadlessBot, WriteHalf, accept_teleport, send_framed_packet,
+};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket,
@@ -49,8 +51,6 @@ const TICK_PING: i64 = -1;
 const TICK_PING_DELAY: Duration = Duration::from_millis(2);
 /// Vanilla `LocalPlayer.POSITION_REMINDER_INTERVAL`.
 const POSITION_REMINDER_INTERVAL: u32 = 20;
-/// Vanilla clients measure how fast they build chunks; this is about what a desktop asks for.
-const CHUNKS_PER_TICK: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
