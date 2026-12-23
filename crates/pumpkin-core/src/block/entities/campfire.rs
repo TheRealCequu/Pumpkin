@@ -102,8 +102,7 @@ impl BlockEntity for CampfireBlockEntity {
             return;
         }
 
-        let mut changed = false;
-        let mut completed = false;
+        let (mut changed, mut completed) = (false, false);
 
         for slot in 0..Self::SLOT_COUNT {
             let stack = self.items[slot]
@@ -128,22 +127,21 @@ impl BlockEntity for CampfireBlockEntity {
                 };
                 let mut total = *lock_total();
                 if total <= 0 {
-                    let mut cooking_time = recipe.cookingtime;
+                    total = recipe.cookingtime;
                     if let Some(server) = world.server.upgrade() {
                         let mut event = crate::plugin::api::events::block::campfire_start::CampfireStartEvent::new(
                             self.position,
                             world.clone(),
                             stack.clone(),
                             slot as u8,
-                            cooking_time,
+                            total,
                         );
                         event = server.plugin_manager.fire_blocking(&server, event);
                         if event.cancelled {
                             continue;
                         }
-                        cooking_time = event.cooking_time;
+                        total = event.cooking_time;
                     }
-                    total = cooking_time;
                     *lock_total() = total;
                 }
                 total

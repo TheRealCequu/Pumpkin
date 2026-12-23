@@ -2278,7 +2278,9 @@ impl Server {
 
         let worlds = self.worlds_to_tick();
         if self.splits_worlds() || self.ticks_in_order() {
-            worlds.iter().for_each(|world| world.tick(self));
+            for world in &worlds {
+                world.tick(self);
+            }
         } else {
             worlds.par_iter().for_each(|world| world.tick(self));
         }

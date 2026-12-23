@@ -612,10 +612,9 @@ impl RegionScheduler {
 
     /// Finishes the running ticks and ends the workers.
     pub fn stop(&self) {
-        {
-            let _queue = self.shared.lock();
-            self.shared.stopped.store(true, Ordering::Release);
-        }
+        let queue = self.shared.lock();
+        self.shared.stopped.store(true, Ordering::Release);
+        drop(queue);
         self.shared.gate.wake();
         self.shared.work.notify_all();
         self.shared.lone_work.notify_all();

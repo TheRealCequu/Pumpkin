@@ -21,10 +21,10 @@ impl JavaClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        let edit = match world.server.upgrade() {
-            Some(server) => server.gate.parked(lock),
-            None => lock(),
-        };
+        let edit = world
+            .server
+            .upgrade()
+            .map_or_else(lock, |server| server.gate.parked(lock));
         let pos = packet.pos;
         let Some(block_entity) = world.get_block_entity(&pos) else {
             return;

@@ -3048,18 +3048,17 @@ impl World {
     ) {
         let start = std::time::Instant::now();
         let state = region.map_or(&self.regions.root, |region| &region.data.0);
-        let mut unloads = None;
         if let Some(region) = region {
             state.start_world_age(turn, self.shared_world_age());
             self.regions.refresh(region);
-            let view = state.view();
-            unloads = view.sections.clone().map(|sections| {
-                self.level.hold_unloads(UnloadHoldArea::Region {
-                    sections,
-                    active_chunks: view.active_chunks.clone(),
-                })
-            });
         }
+        let view = state.view();
+        let _unloads = view.sections.clone().map(|sections| {
+            self.level.hold_unloads(UnloadHoldArea::Region {
+                sections,
+                active_chunks: view.active_chunks.clone(),
+            })
+        });
         let _scope = RegionScope::enter(self, state);
         // Do not flush mid-tick, as in `Server::tick`.
         let suspended = self.players_handled_by(state);
@@ -3071,7 +3070,6 @@ impl World {
         }
         self.flush_block_updates_of(state);
         Server::resume_flushes(&suspended);
-        drop(unloads);
         state.record_tick(start.elapsed());
     }
 
