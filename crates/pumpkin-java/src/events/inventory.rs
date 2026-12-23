@@ -3,7 +3,7 @@
 use std::sync::{Arc, PoisonError};
 
 use pumpkin_core::{
-    entity::player::Player,
+    entity::{EntityBase, player::Player},
     plugin::{
         enchantment::{EnchantItemEvent, PrepareItemEnchantEvent},
         entity::entity_pickup_item::EntityPickupItemEvent,
@@ -12,7 +12,8 @@ use pumpkin_core::{
             furnace_burn::FurnaceBurnEvent, furnace_extract::FurnaceExtractEvent,
             furnace_smelt::FurnaceSmeltEvent, furnace_start_smelt::FurnaceStartSmeltEvent,
             inventory_creative::InventoryCreativeEvent, inventory_drag::InventoryDragEvent,
-            inventory_open::InventoryOpenEvent, menu_result::MenuResultEvent,
+            inventory_move_item::InventoryMoveItemEvent, inventory_open::InventoryOpenEvent,
+            inventory_pickup_item::InventoryPickupItemEvent, menu_result::MenuResultEvent,
         },
         player::{
             inventory_close::{InventoryCloseEvent, InventoryCloseReason},
@@ -144,6 +145,14 @@ pub const EVENTS: &[Connection] = &[
     (
         "org.bukkit.event.inventory.BrewingStandFuelEvent",
         listen::<BrewingStandFuelEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryMoveItemEvent",
+        listen::<InventoryMoveItemEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryPickupItemEvent",
+        listen::<InventoryPickupItemEvent>,
     ),
 ];
 
@@ -690,5 +699,68 @@ impl JavaEvent for BrewingStandFuelEvent {
             self.fuel_power = u16::try_from(data.fuel_power).unwrap_or(u16::MAX);
             self.consumes_fuel = data.consumes_fuel;
         }
+    }
+}
+
+fn container(
+    world: &World,
+    position: BlockPos,
+    entity: Option<&Arc<dyn EntityBase>>,
+) -> events::Container {
+    events::Container {
+        block: Some(place(world, position)),
+        entity: entity.map(|entity| state(entity.as_ref())),
+    }
+}
+
+impl JavaEvent for InventoryMoveItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::InventoryMoveItem(events::InventoryMoveItemEvent {
+                source: Some(container(
+                    &self.world,
+                    self.source_pos,
+                    self.source_entity.as_ref(),
+                )),
+                destination: Some(container(
+                    &self.world,
+                    self.target_pos,
+                    self.target_entity.as_ref(),
+                )),
+                item: Some(itemstack::to_java(&self.item)),
+                is_pushed: self.is_pushed,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        self.hopper_waits = cancelled;
+        if let Data::InventoryMoveItem(data) = data {
+            take_item(&mut self.item, data.item.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for InventoryPickupItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::InventoryPickupItem(
+                events::InventoryPickupItemEvent {
+                    container: Some(container(
+                        &self.world,
+                        self.block_pos,
+                        self.container_entity.as_ref(),
+                    )),
+                    item: Some(state(self.item.as_ref())),
+                },
+            )),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
     }
 }

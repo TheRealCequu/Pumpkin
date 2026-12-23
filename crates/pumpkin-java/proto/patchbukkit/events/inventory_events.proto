@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
 import "patchbukkit/inventory.proto";
 import "patchbukkit/itemstack.proto";
 
@@ -97,15 +98,17 @@ message InventoryInteractEvent {
   patchbukkit.common.UUID player_uuid = 1;
 }
 
+// The entity is there if the inventory is not that of the block.
+message Container {
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.entity.EntityState entity = 2;
+}
+
 message InventoryMoveItemEvent {
-  int32 source_pos_x = 1;
-  int32 source_pos_y = 2;
-  int32 source_pos_z = 3;
-  int32 target_pos_x = 4;
-  int32 target_pos_y = 5;
-  int32 target_pos_z = 6;
-  string item_id = 7;
-  uint32 item_amount = 8;
+  Container source = 1;
+  Container destination = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  bool is_pushed = 4;
 }
 
 message InventoryOpenEvent {
@@ -116,11 +119,8 @@ message InventoryOpenEvent {
 }
 
 message InventoryPickupItemEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  int32 item_entity_id = 4;
-  string item_id = 5;
+  Container container = 1;
+  patchbukkit.entity.EntityState item = 2;
 }
 
 // A crafting grid, an anvil, a grindstone or a smithing table has worked out what the player gets.

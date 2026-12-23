@@ -353,21 +353,19 @@ impl ToFromWasmEvent for InventoryMoveItemEvent {
             target_world,
             source_pos: to_wasm_block_position(self.source_pos),
             target_pos: to_wasm_block_position(self.target_pos),
-            item_id: self.item_id.clone(),
-            item_amount: self.item_amount,
+            item_id: self.item.item.registry_key.to_owned(),
+            item_amount: self.item.item_count.into(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: crate::events::consume_world(state, &data.target_world),
-            source_pos: from_wasm_block_position(data.source_pos),
-            target_pos: from_wasm_block_position(data.target_pos),
-            item_id: data.item_id,
-            item_amount: data.item_amount,
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct InventoryMoveItemEvent from WASM");
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        crate::events::consume_world(state, &data.target_world);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -377,19 +375,27 @@ impl ToFromWasmEvent for InventoryPickupItemEvent {
     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
         Self::Wit {
             block_pos: to_wasm_block_position(self.block_pos),
-            item_entity_id: self.item_entity_id,
-            item_id: self.item_id.clone(),
+            item_entity_id: self.item.get_entity().entity_id,
+            item_id: self
+                .item
+                .get_item_entity()
+                .map_or_else(String::new, |item| {
+                    let stack = item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    stack.item.registry_key.to_owned()
+                }),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            item_entity_id: data.item_entity_id,
-            item_id: data.item_id,
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct InventoryPickupItemEvent from WASM");
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
     }
 }
 

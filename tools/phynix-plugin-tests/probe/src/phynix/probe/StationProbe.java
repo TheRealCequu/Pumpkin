@@ -11,6 +11,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Entity;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -22,10 +23,13 @@ import org.bukkit.event.inventory.FurnaceBurnEvent;
 import org.bukkit.event.inventory.FurnaceExtractEvent;
 import org.bukkit.event.inventory.FurnaceSmeltEvent;
 import org.bukkit.event.inventory.FurnaceStartSmeltEvent;
+import org.bukkit.event.inventory.InventoryMoveItemEvent;
+import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.inventory.PrepareGrindstoneEvent;
 import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.inventory.PrepareSmithingEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.Recipe;
 
@@ -165,6 +169,26 @@ final class StationProbe implements Listener {
         Action.Call rule = rule(place(event.getBlock()), "brew", event.getResults().stream().map(StationProbe::text).toList()
             + " of " + text(event.getContents().getIngredient()) + ", fuel " + event.getFuelLevel());
         if (rule != null && !cancelled(event, rule)) event.getResults().set(0, stack(rule));
+    }
+
+    @EventHandler
+    public void onMove(InventoryMoveItemEvent event) {
+        Action.Call rule = rule(place(event.getSource()), "move", text(event.getItem()) + " from "
+            + event.getSource().getType() + " " + event.getSource().getSize() + " to " + event.getDestination().getType()
+            + " " + event.getDestination().getSize() + ", by " + event.getInitiator().getType());
+        if (rule != null && !cancelled(event, rule)) event.setItem(rule.word(0).equals("nothing") ? new ItemStack(Material.AIR) : stack(rule));
+    }
+
+    @EventHandler
+    public void onSuck(InventoryPickupItemEvent event) {
+        Action.Call rule = rule(place(event.getInventory()), "suck", text(event.getItem().getItemStack()) + " into "
+            + event.getInventory().getType());
+        if (rule != null && !cancelled(event, rule)) event.getItem().setItemStack(stack(rule));
+    }
+
+    /** The block of an inventory, or "cart". */
+    private static String place(Inventory inventory) {
+        return inventory.getHolder(false) instanceof Entity ? "cart" : place(inventory.getLocation().getBlock());
     }
 
     /** Writes the line down and says what the plugin does now. */

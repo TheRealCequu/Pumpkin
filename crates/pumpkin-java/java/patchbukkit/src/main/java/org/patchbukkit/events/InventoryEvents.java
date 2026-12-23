@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import net.kyori.adventure.text.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.WorldlyContainerHolder;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -22,7 +23,9 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.block.Block;
 import org.bukkit.block.BrewingStand;
+import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.inventory.CraftInventory;
 import org.bukkit.craftbukkit.inventory.CraftInventoryCrafting;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.enchantments.Enchantment;
@@ -44,7 +47,9 @@ import org.bukkit.event.inventory.FurnaceStartSmeltEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCreativeEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.InventoryType.SlotType;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.inventory.PrepareGrindstoneEvent;
@@ -56,12 +61,15 @@ import org.bukkit.event.player.PlayerPickupArrowEvent;
 import org.bukkit.event.player.PlayerPickupItemEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.CookingRecipe;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.view.AnvilView;
 import org.bukkit.inventory.view.EnchantmentView;
 import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Screens;
 import patchbukkit.entity.EntityState;
+import patchbukkit.events.Container;
 import patchbukkit.events.EnchantmentLevel;
 import patchbukkit.events.Event;
 import patchbukkit.events.MenuResultEvent;
@@ -103,6 +111,10 @@ final class InventoryEvents {
             case FURNACE_EXTRACT -> extract(event.getFurnaceExtract());
             case BREW -> brew(event.getBrew());
             case BREWING_STAND_FUEL -> brewingFuel(event.getBrewingStandFuel());
+            case INVENTORY_MOVE_ITEM -> moveItem(event.getInventoryMoveItem());
+            case INVENTORY_PICKUP_ITEM -> new Fired(new InventoryPickupItemEvent(
+                container(event.getInventoryPickupItem().getContainer()),
+                (Item) ShadowEntities.of(event.getInventoryPickupItem().getItem()).getBukkitEntity()));
             default -> null;
         };
     }
@@ -384,5 +396,26 @@ final class InventoryEvents {
         return new Fired(event, answer -> answer.getBrewingStandFuelBuilder()
             .setFuelPower(Math.max(0, event.getFuelPower()))
             .setConsumesFuel(event.isConsuming()));
+    }
+
+    /** As in HopperBlockEntity.getInventory. */
+    private static Inventory container(Container container) {
+        if (container.hasEntity()) {
+            return ((InventoryHolder) ShadowEntities.of(container.getEntity()).getBukkitEntity()).getInventory();
+        }
+        Block block = block(container.getBlock());
+        if (block.getState(false) instanceof InventoryHolder holder) return holder.getInventory();
+        // A composter is no block entity.
+        CraftBlock place = (CraftBlock) block;
+        if (place.getBlockState().getBlock() instanceof WorldlyContainerHolder holder) {
+            return new CraftInventory(holder.getContainer(place.getBlockState(), place.getLevel(), place.getPosition()));
+        }
+        throw new IllegalStateException(block + " has no inventory");
+    }
+
+    private static Fired moveItem(patchbukkit.events.InventoryMoveItemEvent data) {
+        InventoryMoveItemEvent event = new InventoryMoveItemEvent(
+            container(data.getSource()), mirror(data.getItem()), container(data.getDestination()), data.getIsPushed());
+        return new Fired(event, answer -> answer.getInventoryMoveItemBuilder().setItem(item(event.getItem())));
     }
 }

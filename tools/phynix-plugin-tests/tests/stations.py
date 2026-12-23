@@ -279,3 +279,79 @@ def station_brewing(t):
     t.equal("the plugin keeps the fuel and changes a bottle",
             {"0": "1 diamond", "2": "1 potion", "3": "1 nether_wart", "4": "4 blaze_powder"}, changed())
     t.equal("cancelled", "2 nether_wart", still().get("3"))
+
+
+@test(broken={"nothing is in the chest": "the hopper moves everything"})
+def station_hoppers(t):
+    """A plugin hears, forbids and changes what hoppers and droppers move and pick up."""
+    t.bot("Porter")  # keeps the chunk loaded
+    probe = t.server.probe
+    slots = lambda at: probe(f"slots block:world:{place(at)}")
+
+    def item(at, slot, what):
+        t.console(f"item replace block {' '.join(map(str, at))} container.{slot} with minecraft:{what}")
+
+    def tower(dx, dz, what="stone 2", **rules):
+        """A chest over a hopper over a chest. The rules are for the source of the event."""
+        top, hopper, below = (t.at(dx, dz, dy) for dy in (2, 1, 0))
+        for at, kind in ((below, "chest"), (hopper, "hopper"), (top, "chest")):
+            probe(f"station-log {place(at)}")
+            t.console(f"setblock {' '.join(map(str, at))} minecraft:{kind}")
+        for at, rule in rules.items():
+            probe(f"station-on {place({'top': top, 'hopper': hopper}[at])} move {rule}")
+        if what:
+            item(top, 0, what)
+        return top, hopper, below
+
+    first = tower(2, 0, None if t.broken_by("nothing is in the chest") else "stone 2")
+    forbidden = tower(4, 0, top="cancel")
+    kept = tower(6, 0, hopper="cancel")
+    changed = tower(2, 4, top="diamond 3")
+    gone = tower(4, 4, hopper="nothing")
+    time.sleep(3)
+    t.equal("the hopper moves everything", ({}, {}, {"0": "2 stone"}), tuple(map(slots, first)))
+    t.equal("the events", (["move 1 stone from CHEST 27 to HOPPER 5, by HOPPER"] * 2, ["move 1 stone from HOPPER 5 to CHEST 27, by HOPPER"] * 2),
+            tuple(probe(f"station-log {place(at)}") for at in first[:2]))
+    t.equal("a cancelled pull", ({"0": "2 stone"}, {}, {}), tuple(map(slots, forbidden)))
+    probe(f"station-log {place(forbidden[0])}")
+    time.sleep(2)
+    tries = len(probe(f"station-log {place(forbidden[0])}"))
+    t.check("the hopper waits after it", "3 to 8 tries", tries, 3 <= tries <= 8)
+    t.equal("a cancelled push", ({}, {"0": "2 stone"}, {}), tuple(map(slots, kept)))
+    t.equal("something else for it", {"0": "6 diamond"}, slots(changed[2]))
+    t.equal("nothing for it", ({}, {}, {}), tuple(map(slots, gone)))
+
+    def drop(dx, dz, rule=""):
+        x, y, z = at = t.at(dx, dz)
+        t.console(f"setblock {x} {y} {z} minecraft:hopper")
+        probe(f"station-on {place(at)} suck {rule}".strip())
+        t.console(f'summon minecraft:item {x}.5 {y + 1} {z}.5 {{Item:{{id:"minecraft:stone",count:5}}}}')
+        return at
+
+    whole, refused, other = drop(8, 0), drop(8, 3, "cancel"), drop(8, 6, "diamond 2")
+    time.sleep(2)
+    t.equal("a dropped item", ({"0": "5 stone"}, ["suck 5 stone into HOPPER"]), (slots(whole), probe(f"station-log {place(whole)}")))
+    t.equal("a cancelled one stays", {}, slots(refused))
+    t.equal("the plugin changes it before", {"0": "2 diamond"}, slots(other))
+
+    def dropper(dx, dz, rule=""):
+        x, y, z = at = t.at(dx, dz)
+        t.console(f"setblock {x} {y} {z} minecraft:dropper[facing=east]", f"setblock {x + 1} {y} {z} minecraft:barrel")
+        probe(f"station-on {place(at)} move {rule}".strip())
+        item(at, 0, "stone 3")
+        t.console(f"setblock {x} {y} {z + 1} minecraft:redstone_block")
+        time.sleep(0.5)
+        return slots(at), slots((x + 1, y, z)), probe(f"station-log {place(at)}")
+
+    said = "move 1 stone from DROPPER 9 to BARREL 27, by DROPPER"
+    t.equal("a dropper", ({"0": "2 stone"}, {"0": "1 stone"}, [said]), dropper(-3, 0))
+    t.equal("a cancelled dropper", ({"0": "3 stone"}, {}, [said]), dropper(-3, 3, "cancel"))
+
+    x, y, z = t.at(-3, 6)
+    t.console(f"setblock {x} {y} {z} minecraft:rail", f"setblock {x} {y + 1} {z} minecraft:chest",
+              f"summon minecraft:hopper_minecart {x}.5 {y} {z}.5")
+    probe("station-log cart")
+    item((x, y + 1, z), 0, "stone 3")
+    time.sleep(1.5)
+    t.equal("a minecart takes it", ({}, ["move 1 stone from CHEST 27 to HOPPER 5, by HOPPER"] * 3),
+            (slots((x, y + 1, z)), probe(f"station-log {place((x, y + 1, z))}")))
