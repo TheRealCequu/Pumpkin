@@ -398,7 +398,7 @@ extern "C" fn set_biome_id(
             if !world.is_in_build_limit(position) {
                 return Ok(Some(0));
             }
-            Ok(world.level.set_biome(&position, biome).map(|_| 1))
+            Ok(world.level.set_biome(&position, biome).map(|()| 1))
         })
     })
 }

@@ -10,14 +10,16 @@ import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 import com.google.protobuf.ByteString;
+import com.mojang.logging.LogUtils;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.papermc.paper.world.saveddata.PaperWorldPDC;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import com.mojang.logging.LogUtils;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,6 +32,7 @@ import net.bytebuddy.implementation.bind.annotation.This;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -40,6 +43,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.clock.ClockState;
 import net.minecraft.world.clock.ServerClockManager;
@@ -57,26 +61,37 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.gamerules.GameRule;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.saveddata.WeatherData;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.level.storage.SavedDataStorage;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.block.Biome;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.CraftWorldBorder;
+import org.bukkit.craftbukkit.util.CraftBiomeSearchResult;
 import org.bukkit.craftbukkit.util.CraftDifficulty;
+import org.bukkit.craftbukkit.util.CraftStructureSearchResult;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.event.weather.ThunderChangeEvent;
 import org.bukkit.event.weather.WeatherChangeEvent;
+import org.bukkit.generator.structure.Structure;
+import org.bukkit.util.BiomeSearchResult;
+import org.bukkit.util.StructureSearchResult;
 import org.patchbukkit.bootstrap.BridgePatcher;
 import org.patchbukkit.bridge.BridgeUtils;
 import patchbukkit.world.BroadcastPacketRequest;
 import patchbukkit.world.ChunkCoordProto;
+import patchbukkit.world.ChunkRequest;
 import patchbukkit.world.CreateWorldExplosionRequest;
 import patchbukkit.world.GetForceLoadedChunksRequest;
 import patchbukkit.world.GetWorldBorderRequest;
 import patchbukkit.world.GetWorldGamerulesRequest;
 import patchbukkit.world.GetWorldInfoRequest;
 import patchbukkit.world.GetWorldInfoResponse;
-import patchbukkit.world.ChunkRequest;
 import patchbukkit.world.HoldChunkRequest;
+import patchbukkit.world.LocateRequest;
+import patchbukkit.world.LocateResponse;
 import patchbukkit.world.SaveWorldRequest;
 import patchbukkit.world.SetChunkForceLoadedRequest;
 import patchbukkit.world.SetWorldBorderRequest;
@@ -101,6 +116,10 @@ public final class WorldSettings {
     private static final Set<ServerLevel> LIVE = ConcurrentHashMap.newKeySet();
     private static final Map<GameRules, Map<String, String>> KNOWN_RULES = new ConcurrentHashMap<>();
     private static final Map<WorldBorder, WorldBorderData> KNOWN_BORDERS = new ConcurrentHashMap<>();
+    /** What plugins had stored on a world when it was written last. */
+    private static final Map<ServerLevel, Map<String, Tag>> SAVED_VALUES = new ConcurrentHashMap<>();
+    private static final int SAVE_EVERY = 6000;
+    private static int ticks;
     private static final Set<String> NOT_CONNECTED = ConcurrentHashMap.newKeySet();
 
     private WorldSettings() {}
@@ -132,6 +151,7 @@ public final class WorldSettings {
         BridgePatcher.register(ServerLevel.class, SOURCE, builder -> builder
             .visit(Advice.to(Clock.class).on(named("clockManager").and(isPublic())
                 .and(net.bytebuddy.matcher.ElementMatchers.returns(ServerClockManager.class))))
+            .visit(Advice.to(SeaLevel.class).on(named("getSeaLevel")))
             .visit(Advice.to(Rules.class).on(named("getGameRules")))
             .visit(Advice.to(Border.class).on(named("getWorldBorder")))
             .visit(Advice.to(Particles.class).on(named("sendParticlesSource").and(takesArguments(16))
@@ -145,6 +165,13 @@ public final class WorldSettings {
         BridgePatcher.register(CraftWorld.class, SOURCE, builder -> builder
             .visit(Advice.to(GameTime.class).on(named("getGameTime")))
             .visit(Advice.to(GetDifficulty.class).on(named("getDifficulty")))
+            .visit(Advice.to(NotConnected.class).on(named("vanillaBiomeProvider")
+                .or(named("getStructures").and(takesArguments(2)))
+                .or(named("getStructures").and(takesArguments(3)).and(isPublic()))))
+            .method(named("locateNearestStructure").and(takesArgument(1, List.class)))
+            .intercept(MethodDelegation.to(LocateStructure.class))
+            .method(named("locateNearestBiome").and(takesArguments(5)))
+            .intercept(MethodDelegation.to(LocateBiome.class))
             .visit(Advice.to(GetSeed.class).on(named("getSeed")))
             .visit(Advice.to(GetSpawn.class).on(named("getSpawnLocation")))
             .visit(Advice.to(SetSpawn.class).on(named("setSpawnLocation").and(takesArguments(5))))
@@ -171,12 +198,14 @@ public final class WorldSettings {
     /** From here on the server is asked for everything of this level. */
     static void attach(ServerLevel level) {
         level.getWorldBorder().addListener(new BorderPusher(level));
+        SAVED_VALUES.put(level, level.persistentDataContainer.getTagsCloned());
         LIVE.add(level);
         syncBorder(level, level.getWorldBorder());
     }
 
     /** What stays the same for plugins during a tick of Java. */
     public static void tick() {
+        if (++ticks % SAVE_EVERY == 0) LIVE.forEach(WorldSettings::saveValues);
         for (ServerLevel level : LIVE) {
             GetWorldInfoResponse info = info(level);
             level.serverLevelData.setGameTime(info.getGameTime());
@@ -184,6 +213,27 @@ public final class WorldSettings {
             level.environmentAttributes().invalidateTickCache();
             level.updateSkyBrightness();
         }
+    }
+
+    /** Writes what plugins have stored on a world. The server knows nothing about it. */
+    private static void saveValues(ServerLevel level) {
+        Map<String, Tag> values = level.persistentDataContainer.getTagsCloned();
+        if (values.equals(SAVED_VALUES.getOrDefault(level, Map.of()))) return;
+        PaperWorldPDC data = PaperWorldPDC.TYPE.constructor().get();
+        data.persistentData().putAll(values);
+        // Not with the storage of the level: it would write files that belong to the server.
+        try (SavedDataStorage storage = new SavedDataStorage(
+            level.getServer().storageSource.getDimensionPath(level.dimension()).resolve(LevelResource.DATA.id()),
+            DataFixers.getDataFixer(), level.registryAccess()
+        )) {
+            storage.set(PaperWorldPDC.TYPE, data);
+        }
+        SAVED_VALUES.put(level, values);
+    }
+
+    /** When the plugins are gone. */
+    public static void saveValues() {
+        LIVE.forEach(WorldSettings::saveValues);
     }
 
     public static boolean isLive(ServerLevel level) {
@@ -221,6 +271,7 @@ public final class WorldSettings {
     }
 
     public static void push(SetWorldWeatherRequest.Builder weather) {
+        if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("The weather may only be changed synchronously.");
         WorldCalls.setWorldWeather(weather.build());
     }
 
@@ -443,6 +494,59 @@ public final class WorldSettings {
         }
     }
 
+    public static final class SeaLevel {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This ServerLevel level, @Advice.Return(readOnly = false) int height) {
+            if (isLive(level)) height = info(level).getSeaLevel();
+        }
+    }
+
+    /** The server also reports structures that somebody has already found. */
+    public static final class LocateStructure {
+        public static StructureSearchResult locate(
+            @This CraftWorld world,
+            @Argument(0) Location origin,
+            @Argument(1) List<Structure> structures,
+            @Argument(2) int radius,
+            @Argument(3) boolean findUnexplored
+        ) {
+            LocateRequest.Builder request = locateFrom(world, origin).setRadius(radius);
+            Map<String, Structure> wanted = new HashMap<>();
+            for (Structure structure : structures) wanted.put(structure.getKey().toString(), structure);
+            LocateResponse found = WorldCalls.locateStructure(request.addAllKeys(wanted.keySet()).build());
+            return found.getKey().isEmpty() ? null : new CraftStructureSearchResult(
+                wanted.get(found.getKey()), new Location(world, found.getX(), found.getY(), found.getZ()));
+        }
+    }
+
+    public static final class LocateBiome {
+        public static BiomeSearchResult locate(
+            @This CraftWorld world,
+            @Argument(0) Location origin,
+            @Argument(1) int radius,
+            @Argument(2) int horizontalInterval,
+            @Argument(3) int verticalInterval,
+            @Argument(4) Biome[] biomes
+        ) {
+            Map<String, Biome> wanted = new HashMap<>();
+            for (Biome biome : biomes) wanted.put(biome.getKey().toString(), biome);
+            LocateResponse found = WorldCalls.locateBiome(locateFrom(world, origin)
+                .setRadius(radius)
+                .setHorizontalStep(horizontalInterval)
+                .setVerticalStep(verticalInterval)
+                .addAllKeys(wanted.keySet())
+                .build());
+            return found.getKey().isEmpty() ? null : new CraftBiomeSearchResult(
+                wanted.get(found.getKey()), new Location(world, found.getX(), found.getY(), found.getZ()));
+        }
+    }
+
+    private static LocateRequest.Builder locateFrom(CraftWorld world, Location origin) {
+        return LocateRequest.newBuilder()
+            .setWorldUuid(id(world.getHandle()))
+            .setX(origin.getBlockX()).setY(origin.getBlockY()).setZ(origin.getBlockZ());
+    }
+
     // Spawn. The server has one, in one of its worlds; the others keep what Java has.
 
     public static final class GetSpawn {
@@ -662,6 +766,7 @@ public final class WorldSettings {
 
     public static final class Save {
         public static void save(@This CraftWorld world, @Argument(0) boolean flush) {
+            saveValues(world.getHandle());
             WorldCalls.saveWorld(SaveWorldRequest.newBuilder().setWorldUuid(id(world.getHandle())).build());
         }
     }

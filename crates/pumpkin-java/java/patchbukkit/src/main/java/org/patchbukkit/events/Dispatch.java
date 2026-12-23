@@ -39,7 +39,7 @@ public final class Dispatch {
 
     private static byte[] callPlugins(byte[] message) throws InvalidProtocolBufferException {
         Event event = Event.parseFrom(message);
-        Fired fired;
+        final Fired fired;
         try {
             fired = build(event);
         } catch (RuntimeException e) {
@@ -52,14 +52,20 @@ public final class Dispatch {
             cancellable.setCancelled(true);
         }
 
-        if (fired.event() != null) Bukkit.getPluginManager().callEvent(fired.event());
-        ShadowBlockEntities.flush();
+        if (fired.event() != null) {
+            ShadowBlockEntities.job(() -> Bukkit.getPluginManager().callEvent(fired.event()));
+        }
 
         Event.Builder answer = event.toBuilder();
         if (fired.event() instanceof Cancellable cancellable) {
             answer.setCancelled(cancellable.isCancelled());
         }
-        fired.answer().accept(answer);
+        try {
+            fired.answer().accept(answer);
+        } catch (RuntimeException e) {
+            // A cancelled event stays cancelled.
+            LOGGER.log(Level.SEVERE, "What the plugins changed in " + event.getDataCase() + " is lost", e);
+        }
         return answer.build().toByteArray();
     }
 

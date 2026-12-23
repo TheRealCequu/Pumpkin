@@ -1,6 +1,9 @@
 package org.patchbukkit.world;
 
+import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
 import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
+import static net.bytebuddy.matcher.ElementMatchers.not;
 import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 import static net.bytebuddy.matcher.ElementMatchers.takesNoArguments;
@@ -35,6 +38,20 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
+import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.ChiseledBookShelfBlockEntity;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
+import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
+import net.minecraft.world.level.block.entity.HopperBlockEntity;
+import net.minecraft.world.level.block.entity.JukeboxBlockEntity;
+import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
+import net.minecraft.world.level.block.entity.ShelfBlockEntity;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -43,6 +60,7 @@ import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.lighting.LayerLightEventListener;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.redstone.Orientation;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -101,6 +119,18 @@ public final class WorldHooks {
         BridgePatcher.register(ThreadedLevelLightEngine.class, SOURCE, builder -> builder
             .visit(Advice.to(Nothing.class).on(named("checkBlock").or(named("updateSectionStatus"))))
         );
+        for (Class<?> container : List.of(
+            BaseContainerBlockEntity.class, RandomizableContainerBlockEntity.class, ChestBlockEntity.class,
+            BarrelBlockEntity.class, ShulkerBoxBlockEntity.class, HopperBlockEntity.class, DispenserBlockEntity.class,
+            AbstractFurnaceBlockEntity.class, BrewingStandBlockEntity.class, CrafterBlockEntity.class,
+            ChiseledBookShelfBlockEntity.class, ShelfBlockEntity.class, JukeboxBlockEntity.class, DecoratedPotBlockEntity.class
+        )) {
+            BridgePatcher.register(container, SOURCE, builder -> builder
+                .visit(Advice.to(Refresh.class).on(not(isAbstract()).and(namedOneOf(
+                    "getItems", "getContents", "getItem", "setItem", "removeItem", "removeItemNoUpdate", "clearContent",
+                    "isEmpty", "getTheItem", "setTheItem", "splitTheItem"))))
+            );
+        }
         BridgePatcher.register(ChunkMap.class, SOURCE, builder -> builder
             .method(named("resendBiomesForChunks"))
             .intercept(MethodDelegation.to(ResendBiomes.class))
@@ -164,12 +194,25 @@ public final class WorldHooks {
         return Block.stateById(NativeFastPathFfi.getBlockStateId(id(level), pos.getX(), pos.getY(), pos.getZ()));
     }
 
+    /** Sets a block of the server and ends what plugins still have of the old one. */
+    static boolean set(Level level, BlockPos pos, BlockState state, int flags) {
+        ServerLevel server = (ServerLevel) level;
+        ShadowBlockEntities.changed(server, pos);
+        boolean other = ShadowBlockEntities.has(server, pos)
+            && blockState(level, pos).getBlock() != state.getBlock();
+        boolean changed = NativeFastPathFfi.setBlockStateId(
+            id(level), pos.getX(), pos.getY(), pos.getZ(), Block.getId(state), flags);
+        if (changed && other) ShadowBlockEntities.replaced(server, pos);
+        ShadowBlockEntities.pass();
+        return changed;
+    }
+
     /** @return 0 if the level has to do it itself, 1 if the block was there already, 2 if it is new */
     public static int setBlock(Level level, BlockPos pos, BlockState state, int flags) {
         if (level.captureTreeGeneration || level.captureBlockStates || !(level instanceof ServerLevel)) return 0;
         if (!level.isInValidBounds(pos)) return 1;
-        return NativeFastPathFfi.setBlockStateId(
-            id(level), pos.getX(), pos.getY(), pos.getZ(), Block.getId(state), flags) ? 2 : 1;
+        if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Asynchronous block set!");
+        return set(level, pos, state, flags) ? 2 : 1;
     }
 
     public static LayerLightEventListener light(Object level, LightLayer layer) {
@@ -380,6 +423,13 @@ public final class WorldHooks {
         }
     }
 
+    public static final class Refresh {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.This Object container) {
+            ShadowBlockEntities.refresh(container);
+        }
+    }
+
     public static final class ResendBiomes {
         public static void resendBiomesForChunks(@Argument(0) List<ChunkAccess> chunks) {
             for (ChunkAccess chunk : chunks) {
@@ -498,7 +548,8 @@ public final class WorldHooks {
             CompletableFuture.supplyAsync(() -> load(id, x, z, generate), LOADERS).whenCompleteAsync((there, failure) -> {
                 if (failure != null) level.getServer().server.getLogger().log(
                     java.util.logging.Level.SEVERE, "Chunk " + x + ", " + z + " could not be loaded", failure);
-                done.accept(failure == null && there ? new CraftChunk(level, x, z) : null);
+                // Nothing has kept it until now.
+                done.accept(failure == null && there && load(id, x, z, generate) ? new CraftChunk(level, x, z) : null);
             }, level.getServer());
         }
 

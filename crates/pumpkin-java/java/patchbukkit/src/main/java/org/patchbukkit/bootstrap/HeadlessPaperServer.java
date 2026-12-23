@@ -51,6 +51,7 @@ import org.patchbukkit.log.LogBridge;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.WorldSettings;
 import org.spigotmc.WatchdogThread;
 
 /**
@@ -127,6 +128,7 @@ public final class HeadlessPaperServer {
 
         Mirrors.begin();
         server.server.disablePlugins();
+        WorldSettings.saveValues();
         server.server.waitForAsyncTasksShutdown();
         ShadowPlayers.leaveAll();
         Mirrors.flushAll();

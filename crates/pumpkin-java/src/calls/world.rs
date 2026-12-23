@@ -1,4 +1,9 @@
 //! Worlds, their settings and their chunks. Single blocks are in `fast_path`.
+#![expect(
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    reason = "every call of the services has the same signature"
+)]
 
 use std::{
     collections::BTreeSet,
@@ -13,7 +18,10 @@ use pumpkin_core::{
     block::entities::{BlockEntity, block_entity_from_nbt},
     net::ClientPlatform,
     plugin::world::{lightning_strike::LightningCause, weather_change::WeatherCause},
-    world::{BlockInteraction, ExplosionInteraction, World, explosion::Explosion},
+    world::{
+        BlockInteraction, ExplosionInteraction, World, explosion::Explosion,
+        map::find_nearest_structure_for_destination,
+    },
 };
 use pumpkin_data::{
     biome::Biome,
@@ -28,7 +36,10 @@ use pumpkin_util::{
     Difficulty,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
-use pumpkin_world::{chunk::io::Dirtiable, level::UnloadHoldArea};
+use pumpkin_world::{
+    chunk::io::Dirtiable, generation::generator::biome_finder::find_closest_biome_3d,
+    level::UnloadHoldArea,
+};
 use tracing::error;
 
 use crate::{
@@ -257,9 +268,10 @@ pub fn create_world_explosion(
     request: world::CreateWorldExplosionRequest,
 ) -> CallResult<world::DoneResponse> {
     let center = Vector3::new(request.x, request.y, request.z);
-    let world = claim_block(
+    // Above and below the world it still reaches the blocks of the chunk.
+    let world = claim_chunk(
         calls::id(request.world_uuid.as_ref())?,
-        &BlockPos::floored_v(center),
+        BlockPos::floored_v(center).chunk_position(),
         Access::Write,
     )?;
     let interaction = match request.interaction.as_str() {
@@ -292,9 +304,10 @@ pub fn create_world_explosion(
 
 pub fn strike_lightning(request: world::StrikeLightningRequest) -> CallResult<world::DoneResponse> {
     let position = Vector3::new(request.x, request.y, request.z);
-    let world = claim_block(
+    // Above and below the world it still reaches the blocks of the chunk.
+    let world = claim_chunk(
         calls::id(request.world_uuid.as_ref())?,
-        &BlockPos::floored_v(position),
+        BlockPos::floored_v(position).chunk_position(),
         Access::Write,
     )?;
     let cause = named(&LIGHTNING_CAUSES, &request.cause).unwrap_or(LightningCause::Unknown);
@@ -435,6 +448,58 @@ pub fn get_force_loaded_chunks(
                 z: chunk.y,
             })
             .collect(),
+    })
+}
+
+pub fn locate_structure(request: world::LocateRequest) -> CallResult<world::LocateResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let origin = BlockPos::new(request.x, request.y, request.z);
+    let distance = |found: &BlockPos| {
+        let x = i64::from(found.0.x) - i64::from(origin.0.x);
+        let z = i64::from(found.0.z) - i64::from(origin.0.z);
+        x * x + z * z
+    };
+    let nearest = request
+        .keys
+        .into_iter()
+        .filter_map(|key| {
+            let found =
+                find_nearest_structure_for_destination(&world, origin, &key, request.radius)?;
+            Some((found, key))
+        })
+        .min_by_key(|(found, _)| distance(found));
+    Ok(located(nearest))
+}
+
+pub fn locate_biome(request: world::LocateRequest) -> CallResult<world::LocateResponse> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
+    let wanted = request
+        .keys
+        .iter()
+        .filter_map(|key| Biome::from_name(plain(key)))
+        .map(|biome| biome.id)
+        .collect();
+    let nearest = find_closest_biome_3d(
+        &world.level.world_gen.load_full(),
+        BlockPos::new(request.x, request.y, request.z),
+        &wanted,
+        request.radius,
+        request.horizontal_step.max(1),
+        request.vertical_step.max(1),
+    );
+    Ok(located(nearest.map(|(found, biome)| {
+        (found, format!("minecraft:{}", biome.registry_id))
+    })))
+}
+
+fn located(nearest: Option<(BlockPos, String)>) -> world::LocateResponse {
+    nearest.map_or_else(world::LocateResponse::default, |(found, key)| {
+        world::LocateResponse {
+            key,
+            x: found.0.x,
+            y: found.0.y,
+            z: found.0.z,
+        }
     })
 }
 

@@ -229,6 +229,9 @@ use weather::Weather;
 
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
+/// Java: `FlatLevelSource.getSeaLevel`.
+const FLAT_SEA_LEVEL: i32 = -63;
+
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 /// Ticks between two cleanups of the chunks nobody needs.
 const CLEANUP_INTERVAL: i64 = 100;
@@ -645,6 +648,11 @@ impl World {
     ) -> Self {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
+        let sea_level = if matches!(level.world_gen().as_ref(), WorldGenerator::Flat(_)) {
+            FLAT_SEA_LEVEL
+        } else {
+            generation_settings.sea_level
+        };
         let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
 
         // POI regions are loaded from disk when queried.
@@ -698,7 +706,7 @@ impl World {
             weather: std::sync::Mutex::new(Weather::new()),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
-            sea_level: generation_settings.sea_level,
+            sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             portal_poi: Arc::new(std::sync::Mutex::new(portal_poi)),
             portal_tickets: std::sync::Mutex::default(),

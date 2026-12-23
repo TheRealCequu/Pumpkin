@@ -247,11 +247,11 @@ public final class CommandBridge {
         String line = request.getLine();
         Mirrors.begin();
         try {
-            Commands.performCommand(source, commands().parseBox().parse(line, ParseContext.of(source)), line, true);
+            ShadowBlockEntities.job(() -> Commands.performCommand(
+                source, commands().parseBox().parse(line, ParseContext.of(source)), line, true));
         } catch (RuntimeException | LinkageError e) {
             failed(source, line, e);
         } finally {
-            ShadowBlockEntities.flush();
             Mirrors.end();
         }
         return result.build().toByteArray();

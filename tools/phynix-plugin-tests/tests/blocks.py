@@ -96,6 +96,16 @@ def block_events(t):
         put(t, spot, "air")
         put(t, other, "air")
 
+    lintel = t.at(0, 3, 2)
+    put(t, lintel, "stone")
+    slot(t, bot, "oak_door")
+    place()
+    bot.wait_block(*t.at(0, 3, 1), "minecraft:oak_door")
+    time.sleep(0.5)
+    t.equal("the block above a door stays", True, t.server_block(lintel, "minecraft:stone"))
+    for position in (lintel, t.at(0, 3, 1), spot):
+        put(t, position, "air")
+
     slot(t, bot, "diamond_pickaxe")
     ore = t.at(1, 1)
     dig = lambda: bot.do("dig", at=ore, ticks=30)
@@ -146,6 +156,8 @@ def block_events(t):
     slot(t, bot, "bone_meal", 9)
     during(t, "BlockFertilizeEvent", "cancel", lambda: bot.do("use_on", at=field, face=1))
     t.equal("cancelled bone meal lets nothing grow", True, t.server_block(field, "minecraft:wheat[age=0]"))
+    during(t, "BlockFertilizeEvent", "event-grow-less", lambda: bot.do("use_on", at=field, face=1))
+    t.equal("nor does it where a plugin takes the block out", True, t.server_block(field, "minecraft:wheat[age=0]"))
     bot.do("use_on", at=field, face=1)
     t.equal("bone meal lets it grow", False, t.server_block(field, "minecraft:wheat[age=0]"))
 

@@ -28,9 +28,11 @@ import org.bukkit.block.Sign;
 import org.bukkit.block.TileState;
 import org.bukkit.block.sign.Side;
 import org.bukkit.event.block.BlockEvent;
+import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.event.block.BlockFormEvent;
 import org.bukkit.event.block.SignChangeEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataHolder;
@@ -106,8 +108,12 @@ record WorldProbe(Probe probe, List<String> arrived) {
     }
 
     private static Map<String, String> contents(Block block) {
+        return contents(((Container) block.getState()).getInventory());
+    }
+
+    private static Map<String, String> contents(Inventory inventory) {
         Map<String, String> items = new TreeMap<>();
-        ItemStack[] contents = ((Container) block.getState()).getInventory().getContents();
+        ItemStack[] contents = inventory.getContents();
         for (int slot = 0; slot < contents.length; slot++) {
             if (contents[slot] != null) {
                 items.put(String.valueOf(slot), contents[slot].getAmount() + " " + contents[slot].getType().getKey().getKey());
@@ -207,6 +213,7 @@ record WorldProbe(Probe probe, List<String> arrived) {
             return "asked";
         });
         actions.put("chunk-arrived", call -> List.copyOf(arrived));
+        Inventory[] kept = new Inventory[1];
         actions.put("container-set", call -> {
             Container chest = (Container) call.block(0).getState(false);
             chest.getInventory().setItem(call.number(4), new ItemStack(Material.matchMaterial(call.word(5)), call.number(6)));
@@ -230,6 +237,30 @@ record WorldProbe(Probe probe, List<String> arrived) {
             return call.world(0).getChunkAt(call.number(1), call.number(2)).getInhabitedTime();
         });
         actions.put("container", call -> contents(call.block(0)));
+        // An inventory that a plugin keeps over many ticks.
+        actions.put("container-keep", call -> {
+            kept[0] = ((Container) call.block(0).getState(false)).getInventory();
+            return contents(kept[0]);
+        });
+        actions.put("container-kept", call -> contents(kept[0]));
+        actions.put("container-kept-amount", call -> {
+            kept[0].getItem(call.number(0)).setAmount(call.number(1));
+            return contents(kept[0]);
+        });
+        // Between the two steps the plugin sets another block, about which listeners are asked.
+        actions.put("container-amount-between", call -> {
+            ItemStack stack = ((Container) call.block(0).getState(false)).getInventory().getItem(call.number(8));
+            call.block(4).setType(Material.OAK_FENCE);
+            stack.setAmount(call.number(9));
+            return "changed";
+        });
+        actions.put("world-data-set", call -> {
+            call.world(0).getPersistentDataContainer()
+                .set(new NamespacedKey(call.word(1), call.word(2)), PersistentDataType.STRING, call.word(3));
+            return true;
+        });
+        actions.put("world-data", call -> data(call.world(0)));
+        actions.put("sea-level", call -> call.world(0).getSeaLevel());
         actions.put("sign-set", call -> {
             Sign sign = (Sign) call.block(0).getState();
             sign.getSide(Side.valueOf(call.word(4))).line(0, Component.text(call.rest(5)));
@@ -317,6 +348,10 @@ record WorldProbe(Probe probe, List<String> arrived) {
             Material spared = Material.matchMaterial(call.word(0));
             ((EntityExplodeEvent) call.event()).blockList().removeIf(block -> block.getType() == spared);
             return "spared";
+        });
+        actions.put("event-grow-less", call -> {
+            ((BlockFertilizeEvent) call.event()).getBlocks().clear();
+            return "cleared";
         });
         actions.put("event-form", call -> {
             ((BlockFormEvent) call.event()).getNewState().setType(Material.matchMaterial(call.word(0)));

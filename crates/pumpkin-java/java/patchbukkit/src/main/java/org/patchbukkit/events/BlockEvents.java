@@ -226,8 +226,17 @@ final class BlockEvents {
         for (int index = 0; index < data.getChangedCount(); index++) {
             grown.add(state(block(data.getChanged(index)), data.getStates(index)));
         }
+        List<BlockState> shown = List.copyOf(grown);
         return new Fired(new BlockFertilizeEvent(
-            block(data.getBlock()), data.hasPlayerUuid() ? Convert.player(data.getPlayerUuid()) : null, grown));
+            block(data.getBlock()), data.hasPlayerUuid() ? Convert.player(data.getPlayerUuid()) : null, grown),
+            answer -> {
+                patchbukkit.events.BlockFertilizeEvent.Builder left = data.toBuilder().clearChanged().clearStates();
+                for (int index = 0; index < data.getChangedCount(); index++) {
+                    BlockState state = shown.get(index);
+                    if (grown.contains(state)) left.addChanged(data.getChanged(index)).addStates(id(state));
+                }
+                answer.setBlockFertilize(left);
+            });
     }
 
     private static Fired form(patchbukkit.events.BlockFormEvent data) {
