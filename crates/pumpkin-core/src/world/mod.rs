@@ -3351,6 +3351,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.drop_items_of_death();
                 }
             }
         });
@@ -3460,6 +3461,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.drop_items_of_death();
                 }
             }
         });

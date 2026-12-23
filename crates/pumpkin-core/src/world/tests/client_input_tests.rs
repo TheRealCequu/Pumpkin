@@ -50,7 +50,7 @@ use crate::{
 
 use super::listener_lock_tests::listen;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Runs `work` on its own thread, so that an endless loop fails the test instead of hanging it.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> TestResult<T> {
@@ -67,15 +67,15 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
         .map_err(|error| format!("endless loop or panic: {error}").into())
 }
 
-struct Fixture {
-    _folder: tempfile::TempDir,
-    server: Arc<Server>,
-    world: Arc<World>,
-    player: Arc<Player>,
-    _peer: tokio::io::DuplexStream,
+pub(super) struct Fixture {
+    pub(super) _folder: tempfile::TempDir,
+    pub(super) server: Arc<Server>,
+    pub(super) world: Arc<World>,
+    pub(super) player: Arc<Player>,
+    pub(super) _peer: tokio::io::DuplexStream,
 }
 
-async fn fixture() -> TestResult<Fixture> {
+pub(super) async fn fixture() -> TestResult<Fixture> {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
