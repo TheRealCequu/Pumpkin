@@ -16,7 +16,7 @@ final class NativeBridgeLog4jAppender extends AbstractAppender {
     private final PatternLayout layout;
 
     NativeBridgeLog4jAppender() {
-        // The message and the stack as in Paper's log4j2.xml.
+        // The message and the stack as in Java's log4j2.xml.
         this(PatternLayout.newBuilder().withPattern("%msg%n%xEx{full}").build());
     }
 

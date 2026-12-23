@@ -18,6 +18,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
@@ -34,6 +35,12 @@ public final class Convert {
         World world = Bukkit.getWorld(BridgeUtils.convertUuid(id));
         if (world == null) throw new IllegalArgumentException("Java has no world " + id.getValue());
         return world;
+    }
+
+    public static Location location(patchbukkit.common.Location location) {
+        patchbukkit.common.Vec3 position = location.getPosition();
+        return new Location(world(location.getWorld().getUuid()),
+            position.getX(), position.getY(), position.getZ(), location.getYaw(), location.getPitch());
     }
 
     public static Player player(patchbukkit.common.UUID id) {

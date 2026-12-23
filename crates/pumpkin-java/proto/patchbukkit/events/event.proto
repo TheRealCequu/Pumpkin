@@ -306,6 +306,9 @@ message Event {
     EnchantItemEvent enchant_item = 278;
     PrepareItemEnchantEvent prepare_item_enchant = 279;
     EntityToggleSitEvent entity_toggle_sit = 280;
+    AsyncTabCompleteEvent async_tab_complete = 281;
+    PlayerServerFullCheckEvent player_server_full_check = 282;
+    PlayerConfigureEvent player_configure = 283;
   }
 }
 

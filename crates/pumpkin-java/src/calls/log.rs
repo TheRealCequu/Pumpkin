@@ -8,7 +8,7 @@ use crate::{
     proto::patchbukkit::log::{LogLevel, SendLogRequest},
 };
 
-/// Loggers without their name in front, as in Paper's log4j2.xml. A dot at the end stands for the
+/// Loggers without their name in front, as in Java's log4j2.xml. A dot at the end stands for the
 /// whole package.
 const WITHOUT_NAME: [&str; 7] = [
     "",

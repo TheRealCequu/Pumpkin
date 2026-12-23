@@ -162,7 +162,7 @@ message PlayerCommandPreprocessEvent {
 
 message PlayerCommandSendEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string command = 2;
+  repeated string commands = 2;
 }
 
 message PlayerCustomPayloadEvent {

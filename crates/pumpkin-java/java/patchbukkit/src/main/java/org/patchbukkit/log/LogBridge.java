@@ -12,7 +12,7 @@ import org.bukkit.craftbukkit.util.ForwardLogHandler;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.config.ConfigCalls;
 
-/** Sends everything Java writes to the log of the server, by the same ways as in Paper's DedicatedServer. */
+/** Sends everything Java writes to the log of the server, also what goes to System.out or java.util.logging. */
 public final class LogBridge {
 
     static final PrintStream CONSOLE = System.err;
