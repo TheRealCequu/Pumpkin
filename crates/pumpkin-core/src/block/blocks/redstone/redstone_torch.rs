@@ -296,6 +296,7 @@ impl BlockBehaviour for RedstoneTorchBlock {
                 }
             } else if should_be_lit_now
                 && !is_toggled_too_frequently(args.world, *args.position, false)
+                && args.world.admits_activation(block, args.position)
             {
                 props.lit = true;
                 args.world.set_block_state(
@@ -333,6 +334,7 @@ impl BlockBehaviour for RedstoneTorchBlock {
                 }
             } else if should_be_lit_now
                 && !is_toggled_too_frequently(args.world, *args.position, false)
+                && args.world.admits_activation(block, args.position)
             {
                 props.lit = true;
                 args.world.set_block_state(

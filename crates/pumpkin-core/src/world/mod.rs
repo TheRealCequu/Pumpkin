@@ -447,6 +447,7 @@ pub struct World {
     /// Scheduled and random tick buffers, reused every tick.
     tick_data: std::sync::Mutex<pumpkin_world::level::TickData>,
     block_tick_budget: std::sync::Mutex<load::BlockTickBudget>,
+    activation_limiter: redstone::activation_limit::ActivationLimiter,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
@@ -677,6 +678,7 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
             block_tick_budget: std::sync::Mutex::default(),
+            activation_limiter: redstone::activation_limit::ActivationLimiter::default(),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
@@ -1905,7 +1907,7 @@ impl World {
             };
             let chunk_pos = event.pos.chunk_position();
             // Vanilla `shouldTickBlocksAt`: the same range as scheduled ticks.
-            if !Level::in_block_ticking_range(chunk_pos, &active_chunks)
+            if !self.ticks_blocks_in(chunk_pos, &active_chunks)
                 || !self.level.is_chunk_loaded(&chunk_pos)
             {
                 to_reschedule.push(event);
@@ -2763,6 +2765,26 @@ impl World {
             .collect()
     }
 
+    fn ticks_blocks_only_with_entities(&self) -> bool {
+        self.server.upgrade().is_some_and(|server| {
+            server
+                .advanced_config
+                .performance
+                .redstone
+                .tick_blocks_only_with_entities
+        })
+    }
+
+    fn ticks_blocks_in(
+        &self,
+        chunk: Vector2<i32>,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+    ) -> bool {
+        active_chunks.contains(&chunk)
+            || (!self.ticks_blocks_only_with_entities()
+                && Level::in_block_ticking_range(chunk, active_chunks))
+    }
+
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
     // TODO: vanilla also ticks other block entities in the ring.
@@ -2772,9 +2794,8 @@ impl World {
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut block_entities =
             Self::active_block_entities(&self.ticking_block_entities, active_chunks);
-        let in_ring = |chunk| {
-            !active_chunks.contains(&chunk) && Level::in_block_ticking_range(chunk, active_chunks)
-        };
+        let in_ring =
+            |chunk| !active_chunks.contains(&chunk) && self.ticks_blocks_in(chunk, active_chunks);
         block_entities.extend(
             self.moving_blocks
                 .in_chunks(in_ring)
@@ -3495,6 +3516,7 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        tick_data.only_entity_ticking_chunks = self.ticks_blocks_only_with_entities();
         let lock_budget = || {
             self.block_tick_budget
                 .lock()

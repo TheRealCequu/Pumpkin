@@ -346,6 +346,9 @@ impl ComparatorBlock {
                 props.powered = false;
                 world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
             } else if !now_power && future_power {
+                if !world.admits_activation(block, &pos) {
+                    return;
+                }
                 props.powered = true;
                 world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
             }
