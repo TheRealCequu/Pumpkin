@@ -1,0 +1,354 @@
+//! Broken input over the whole path of a connection, from the handshake to the last save.
+
+mod random;
+
+use std::{
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use bytes::Bytes;
+use pumpkin_data::{item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
+use pumpkin_inventory::Inventory;
+use pumpkin_protocol::{
+    ClientPacket, RawPacket,
+    codec::var_int::VarInt,
+    java::{
+        client::{
+            config::{CFinishConfig, CKnownPacks},
+            login::{CLoginSuccess, CSetCompression},
+            play::CPlayDisconnect,
+        },
+        packet_decoder::TCPNetworkDecoder,
+        packet_encoder::TCPNetworkEncoder,
+        server::{
+            config::{SAcknowledgeFinishConfig, SKnownPacks},
+            login::{SLoginAcknowledged, SLoginStart},
+            play::{SChatCommand, SPlayPingRequest},
+        },
+    },
+    packet::MultiVersionJavaPacket,
+    ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
+};
+use tokio::{
+    io::{DuplexStream, ReadHalf, WriteHalf, split},
+    task::JoinHandle,
+};
+use uuid::Uuid;
+
+use super::pending::PendingConnection;
+use crate::{
+    command::{
+        CommandSender,
+        argument_builder::{ArgumentBuilder, command},
+        context::command_context::CommandContext,
+        node::{CommandExecutor, CommandExecutorResult},
+    },
+    containment,
+    entity::{ai::test_support, player::Player},
+    net::PacketRateLimiter,
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,
+        server::packet::PacketReceivedEvent,
+    },
+    serve_java_connection,
+    server::Server,
+};
+
+/// A join takes long while all other tests run too.
+const LIMIT: Duration = Duration::from_secs(120);
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Panics that would have stopped the server.
+static FATAL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// All others, too, for [`random`].
+static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The part of the server's panic hook that decides whether the server stops.
+#[expect(clippy::print_stderr, reason = "the hook replaces the one that prints")]
+fn watch_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        // A test that panics on purpose does so on its own thread, which has its name.
+        let of_a_test = std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("::") && !name.contains("::random_"));
+        if !of_a_test && !text.contains("broken ") {
+            PANICS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(text);
+        }
+        if !containment::on_panic(info) {
+            eprintln!("{info}");
+            FATAL
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(info.to_string());
+        }
+    }));
+}
+
+fn take_panics() -> Vec<String> {
+    std::mem::take(&mut *PANICS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn fatal_panics(marker: &str) -> Vec<String> {
+    let mut fatal = FATAL.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    fatal.retain(|panic| panic.contains(marker));
+    fatal
+}
+
+/// A client that speaks the real protocol with [`serve_java_connection`].
+struct Client {
+    read: TCPNetworkDecoder<ReadHalf<DuplexStream>>,
+    write: TCPNetworkEncoder<WriteHalf<DuplexStream>>,
+    connection: JoinHandle<()>,
+}
+
+impl Client {
+    fn connect(server: &Arc<Server>) -> TestResult<Self> {
+        let (transport, peer) = tokio::io::duplex(1 << 20);
+        let (read, write) = split(transport);
+        let pending = PendingConnection::from_transport(
+            Box::new(read),
+            Box::new(write),
+            "127.0.0.1:25565".parse()?,
+            0,
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(server),
+        );
+        let (read, write) = split(peer);
+        Ok(Self {
+            read: TCPNetworkDecoder::new(read),
+            write: TCPNetworkEncoder::new(write),
+            connection: tokio::spawn(serve_java_connection(server.clone(), pending)),
+        })
+    }
+
+    async fn send_raw(&mut self, id: i32, payload: &[u8]) -> TestResult {
+        let mut data = Vec::new();
+        data.write_var_int(&VarInt(id))?;
+        data.extend_from_slice(payload);
+        self.write.write_packet(Bytes::from(data)).await?;
+        Ok(self.write.flush().await?)
+    }
+
+    async fn send<P: ClientPacket + MultiVersionJavaPacket>(&mut self, packet: &P) -> TestResult {
+        let mut payload = Vec::new();
+        packet.write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+        self.send_raw(P::to_id(CURRENT_MC_VERSION), &payload).await
+    }
+
+    /// The payload of the next packet with `id`.
+    async fn wait_for(&mut self, id: i32) -> TestResult<Bytes> {
+        loop {
+            let next = self.read.get_raw_packet();
+            let RawPacket { id: got, payload } = tokio::time::timeout(LIMIT, next)
+                .await
+                .map_err(|_| format!("packet {id} did not come"))??;
+            if got == id {
+                return Ok(payload);
+            }
+        }
+    }
+
+    async fn join(server: &Arc<Server>, name: &str) -> TestResult<(Self, Arc<Player>)> {
+        let mut client = Self::connect(server)?;
+        let mut handshake = Vec::new();
+        handshake.write_var_int(&VarInt(CURRENT_MC_VERSION.protocol_version()))?;
+        handshake.write_string("localhost")?;
+        handshake.write_u16_be(25565)?;
+        handshake.write_var_int(&VarInt(2))?;
+        client.send_raw(0, &handshake).await?;
+        client
+            .send(&SLoginStart {
+                name: name.into(),
+                uuid: Uuid::nil(),
+            })
+            .await?;
+        let success = CLoginSuccess::to_id(CURRENT_MC_VERSION);
+        let mut threshold = None;
+        loop {
+            let packet = client.read.get_raw_packet();
+            let packet = tokio::time::timeout(LIMIT, packet)
+                .await
+                .map_err(|_| "the login did not end")??;
+            if packet.id == CSetCompression::to_id(CURRENT_MC_VERSION) {
+                threshold = Some(packet.payload.as_ref().get_var_int()?.0 as usize);
+            } else if packet.id == success {
+                break;
+            }
+        }
+        client.send(&SLoginAcknowledged).await?;
+        if let Some(threshold) = threshold {
+            client.read.set_compression(threshold);
+            client.write.set_compression((threshold, 1));
+        }
+        client
+            .wait_for(CKnownPacks::to_id(CURRENT_MC_VERSION))
+            .await?;
+        client
+            .send(&SKnownPacks {
+                known_packs: Vec::new(),
+            })
+            .await?;
+        client
+            .wait_for(CFinishConfig::to_id(CURRENT_MC_VERSION))
+            .await?;
+        client.send(&SAcknowledgeFinishConfig).await?;
+        for _ in 0..2000 {
+            if let Some(player) = server.get_player_by_name(name)
+                && player
+                    .world()
+                    .get_online_player_by_uuid(player.gameprofile.id)
+                    .is_some()
+            {
+                return Ok((client, player));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Err("the player did not join".into())
+    }
+
+    /// Ticks the packets of `player` until the server ended the connection.
+    async fn disconnected(mut self, player: &Player) -> TestResult<Bytes> {
+        let ticks = async {
+            loop {
+                player.process_inbound_packets(|_| true);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let text = tokio::select! {
+            text = self.wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION)) => text?,
+            () = ticks => unreachable!(),
+        };
+        tokio::time::timeout(LIMIT, self.connection).await??;
+        Ok(text)
+    }
+}
+
+struct PanicOnPing;
+
+impl EventRwHandler<PacketReceivedEvent> for PanicOnPing {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PacketReceivedEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            assert_ne!(
+                event.packet_id,
+                SPlayPingRequest::to_id(CURRENT_MC_VERSION),
+                "broken packet"
+            );
+        })
+    }
+}
+
+struct PanicCommand;
+
+impl CommandExecutor for PanicCommand {
+    fn execute<'a>(&'a self, context: &'a CommandContext) -> CommandExecutorResult {
+        assert!(
+            matches!(context.source.output, CommandSender::Console),
+            "broken command"
+        );
+        Ok(1)
+    }
+}
+
+/// Breaks the first join, as broken data of the player would.
+struct PanicOnLogin(AtomicBool);
+
+impl EventRwHandler<PlayerLoginEvent> for PanicOnLogin {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            assert!(self.0.swap(true, Ordering::Relaxed), "broken join");
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_during_the_join_leaves_room_for_the_next_try() -> TestResult {
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server.plugin_manager.register_blocking(
+        Arc::new(PanicOnLogin(AtomicBool::new(false))),
+        EventPriority::Normal,
+        None,
+    );
+    let (first, second) = (
+        Client::join(&server, "Unlucky").await,
+        Client::join(&server, "Unlucky").await,
+    );
+    assert_eq!(fatal_panics("broken join"), Vec::<String>::new());
+    assert!(first.is_err());
+    second?;
+    server.stop();
+    Ok(())
+}
+
+/// The player holds diamonds, breaks something, and has to find the same diamonds after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(PanicOnPing), EventPriority::Normal, None);
+    server.command_dispatcher.rcu(|dispatcher| {
+        let mut dispatcher = (**dispatcher).clone();
+        dispatcher.register(command("broken", "Panics").executes(PanicCommand));
+        dispatcher
+    });
+
+    let diamonds = |player: &Player| {
+        let stack = player.inventory().get_stack(3);
+        (stack.item.id == Item::DIAMOND.id).then_some(stack.item_count)
+    };
+    let (_other_client, other) = Client::join(&server, "Other").await?;
+    let (client, player) = Client::join(&server, "Breaker").await?;
+    player
+        .inventory()
+        .set_stack(3, ItemStack::new(7, &Item::DIAMOND));
+    let mut session = Some((client, player));
+
+    for marker in ["broken packet", "broken command"] {
+        let (mut client, player) = session.take().ok_or("no session")?;
+        assert_eq!(diamonds(&player), Some(7));
+        if marker == "broken packet" {
+            client.send(&SPlayPingRequest { payload: 1 }).await?;
+        } else {
+            client.send(&SChatCommand { command: "broken" }).await?;
+        }
+        let text = client.disconnected(&player).await?;
+        let text = text.as_ref().get_component_borrowed(&CURRENT_MC_VERSION)?;
+        assert_eq!(text.get_text(), "Internal server error", "{marker}");
+        assert_eq!(fatal_panics(marker), Vec::<String>::new());
+        assert!(server.get_player_by_name("Breaker").is_none());
+        assert!(!other.client.closed());
+        session = Some(Client::join(&server, "Breaker").await?);
+    }
+    let (_client, player) = session.ok_or("no session")?;
+    assert_eq!(diamonds(&player), Some(7));
+    server.stop();
+    Ok(())
+}

@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use super::Player;
+use crate::containment::contain;
 
 type Call = Box<dyn FnOnce(&Player)>;
 
@@ -48,7 +49,12 @@ impl Drop for HeldCalls<'_> {
         let Some(player) = self.player else { return };
         let held = HELD.take();
         for call in held.into_iter().flat_map(|held| held.calls) {
-            call(player);
+            // A second panic that leaves this while the first one unwinds would abort the process.
+            if std::thread::panicking() {
+                let _ = contain("a held back call after a panic", || call(player));
+            } else {
+                call(player);
+            }
         }
     }
 }

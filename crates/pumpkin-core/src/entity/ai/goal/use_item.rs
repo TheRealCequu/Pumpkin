@@ -1,4 +1,5 @@
 use super::{Controls, Goal};
+use crate::containment::IgnorePoison;
 use crate::entity::mob::Mob;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
@@ -38,6 +39,7 @@ impl Goal for UseItemGoal {
             .living_entity
             .active_hand
             .lock()
+            .ignore_poison()
             .is_ok_and(|hand| hand.is_some())
     }
 

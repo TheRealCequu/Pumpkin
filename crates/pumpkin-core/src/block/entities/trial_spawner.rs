@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 
@@ -1665,17 +1666,21 @@ impl BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(spawner) = self.trial_spawner.lock() {
+        if let Ok(spawner) = self.trial_spawner.lock().ignore_poison() {
             spawner.store(nbt);
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        self.trial_spawner.try_lock().ok().map(|spawner| {
-            let mut nbt = NbtCompound::new();
-            spawner.store(&mut nbt);
-            nbt
-        })
+        self.trial_spawner
+            .try_lock()
+            .ignore_poison()
+            .ok()
+            .map(|spawner| {
+                let mut nbt = NbtCompound::new();
+                spawner.store(&mut nbt);
+                nbt
+            })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::ChiseledBookshelfLikeProperties;
 use pumpkin_data::item_stack::ItemStack;
@@ -104,7 +105,7 @@ impl BlockEntity for ChiseledBookshelfBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let items = self.items.try_read().ok()?;
+        let items = self.items.try_read().ignore_poison().ok()?;
         Some(
             super::bedrock::BedrockBlockActorBuilder::new("ChiseledBookshelf", self.position)
                 .put_list(

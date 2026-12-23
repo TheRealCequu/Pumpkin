@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
@@ -179,7 +180,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
+        if let Ok(items) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(items.as_slice(), &mut nbt);
         }
         Some(nbt)

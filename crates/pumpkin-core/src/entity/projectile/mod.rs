@@ -1,5 +1,6 @@
 use super::{Entity, EntityBase, living::LivingEntity};
 use crate::block::blocks::bubble_column;
+use crate::containment::IgnorePoison;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
 use crate::server::Server;
 use crate::world::World;
@@ -645,6 +646,7 @@ pub fn may_interact(projectile: &dyn EntityBase, world: &World, pos: &BlockPos) 
             && world
                 .worldborder
                 .lock()
+                .ignore_poison()
                 .is_ok_and(|border| border.is_within_bounds(x, z, 0.0));
     }
     owner.uuid().is_none()
@@ -677,6 +679,7 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
             server
                 .defaultgamemode
                 .lock()
+                .ignore_poison()
                 .is_ok_and(|default| default.gamemode == GameMode::Adventure)
         }),
     }

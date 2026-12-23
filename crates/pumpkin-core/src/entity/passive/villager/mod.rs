@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -1319,6 +1320,7 @@ impl ScreenHandlerFactory for VillagerEntity {
         let profession = self
             .villager_data
             .try_lock()
+            .ignore_poison()
             .map_or(VillagerProfession::None, |data| data.profession_enum());
         TextComponent::translate(profession.translation_key(), [])
     }

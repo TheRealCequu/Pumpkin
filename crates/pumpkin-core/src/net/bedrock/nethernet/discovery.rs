@@ -29,6 +29,7 @@ use tracing::{debug, trace, warn};
 use webrtc::peer_connection::RTCIceCandidateInit;
 
 use super::{peer::negotiate, state::NetherNetState};
+use crate::containment::contain_future;
 use crate::net::logged;
 use crate::server::Server;
 
@@ -373,13 +374,11 @@ impl NetherNetDiscovery {
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 tokio::spawn(async move {
-                    let signal = match Box::pin(negotiate(
-                        &state,
-                        address,
-                        &offer,
-                        Some(candidate_receiver),
-                    ))
-                    .await
+                    let session =
+                        Box::pin(negotiate(&state, address, &offer, Some(candidate_receiver)));
+                    let signal = match contain_future("a NetherNet login", session)
+                        .await
+                        .unwrap_or_else(|_| Err("it panicked".to_owned()))
                     {
                         Ok((answer, _session)) => {
                             format!("CONNECTRESPONSE {connection_id} {answer}")

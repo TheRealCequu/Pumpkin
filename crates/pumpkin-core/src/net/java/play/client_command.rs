@@ -12,7 +12,9 @@ impl JavaClient {
                 if player.finish_end_credits() {
                     return;
                 }
-                // Perform respawn
+                let Some(respawning) = player.begin_respawn() else {
+                    return;
+                };
                 if player.living_entity.health.load() > 0.0 {
                     return;
                 }
@@ -25,7 +27,7 @@ impl JavaClient {
                     player_c
                         .world()
                         .clone()
-                        .respawn_player(&player_c, false)
+                        .respawn_player(&player_c, false, respawning)
                         .await;
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);

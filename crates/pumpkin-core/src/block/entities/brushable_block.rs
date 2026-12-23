@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -47,27 +48,27 @@ impl BlockEntity for BrushableBlockBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(loot_table) = self.loot_table.lock()
+        if let Ok(loot_table) = self.loot_table.lock().ignore_poison()
             && let Some(table) = loot_table.as_ref()
         {
             nbt.put_string("LootTable", table.clone());
-            if let Ok(seed) = self.loot_table_seed.lock()
+            if let Ok(seed) = self.loot_table_seed.lock().ignore_poison()
                 && *seed != 0
             {
                 nbt.put_long("LootTableSeed", *seed);
             }
-        } else if let Ok(item) = self.item.lock()
+        } else if let Ok(item) = self.item.lock().ignore_poison()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
             nbt.put_compound("item", it_nbt);
         }
-        if let Ok(hits) = self.hits.lock()
+        if let Ok(hits) = self.hits.lock().ignore_poison()
             && *hits != 0
         {
             nbt.put_int("hits", *hits);
         }
-        if let Ok(direction) = self.hit_direction.lock()
+        if let Ok(direction) = self.hit_direction.lock().ignore_poison()
             && let Some(dir) = *direction
         {
             nbt.put_byte("hit_direction", dir as i8);
@@ -76,13 +77,13 @@ impl BlockEntity for BrushableBlockBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(item) = self.item.try_lock()
+        if let Ok(item) = self.item.try_lock().ignore_poison()
             && let Some(ref it) = *item
             && let Some(it_nbt) = it.to_nbt()
         {
             nbt.put_compound("item", it_nbt);
         }
-        if let Ok(direction) = self.hit_direction.try_lock()
+        if let Ok(direction) = self.hit_direction.try_lock().ignore_poison()
             && let Some(dir) = *direction
         {
             nbt.put_byte("hit_direction", dir as i8);

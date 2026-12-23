@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use core::f32;
 use std::sync::{
     Arc,
@@ -406,7 +407,8 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
-        let can_pickup = if let Ok(mut delay) = player.experience_pick_up_delay.try_lock()
+        let can_pickup = if let Ok(mut delay) =
+            player.experience_pick_up_delay.try_lock().ignore_poison()
             && *delay == 0
         {
             *delay = 2;

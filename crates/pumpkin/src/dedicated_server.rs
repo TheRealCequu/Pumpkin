@@ -34,7 +34,7 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let takeover =
         takeover::run(&exec_dir, options.take_over).unwrap_or_else(|error| refuse(&error));
-    let mut config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir).unwrap_or_else(|error| refuse(&error));
 
     if options.init_settings {
         if let Some(report) = takeover {
