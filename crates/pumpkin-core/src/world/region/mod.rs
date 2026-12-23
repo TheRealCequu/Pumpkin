@@ -370,6 +370,12 @@ impl WorldRegions {
         self.threaded.get()
     }
 
+    /// Whether the active chunks of the world belong to regions of their own.
+    #[must_use]
+    pub fn is_split(&self) -> bool {
+        self.regionizer().is_some()
+    }
+
     /// Whether the root region owns the whole world and has a thread of its own, which the server
     /// tick must leave alone.
     #[must_use]

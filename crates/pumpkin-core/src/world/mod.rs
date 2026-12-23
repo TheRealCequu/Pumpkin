@@ -3190,7 +3190,8 @@ impl World {
             Arc::ptr_eq(&entity.world.load(), self) && self.owns(region, entity.chunk_pos.load())
         };
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
-        if !region.is_root() || server.tick_rate_manager.runs_normally() {
+        if !region.is_root() || self.regions.is_whole() || server.tick_rate_manager.runs_normally()
+        {
             for player in players.iter().filter(|player| still_here(player)) {
                 player.push_entities();
             }

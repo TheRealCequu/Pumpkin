@@ -150,6 +150,10 @@ impl RegionThreads {
             state: world.regions.root.clone(),
             region: None,
         });
+        if let Some(server) = world.server.upgrade() {
+            let counted = server.tick_rate_manager.counted_ticks();
+            ticker.state.counted_ticks.store(counted, Ordering::Relaxed);
+        }
         // The first tick must know.
         world.regions.whole.store(true, Ordering::Release);
         let handle = self
@@ -158,7 +162,9 @@ impl RegionThreads {
             .inspect_err(|_| world.regions.whole.store(false, Ordering::Release))?;
         info!("The world {name} ticks as one region on its own thread");
         self.regions
-            .insert((world.uuid, ROOT_REGION), (ticker, handle));
+            .insert((world.uuid, ROOT_REGION), (ticker, handle.clone()));
+        // Its first tick may have missed the last wake-up of a sprint.
+        self.scheduler.wake(&handle);
         Ok(())
     }
 

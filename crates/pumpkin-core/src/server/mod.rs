@@ -923,13 +923,14 @@ impl Server {
         self.region_threads.get()?.pause()
     }
 
-    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
-    /// on in the meantime.
+    /// Adds the ticks that the server tick dropped to the age of the split worlds. Their regions
+    /// went on in the meantime.
     pub(crate) fn age_worlds(&self, ticks: i64) {
-        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+        if self.tick_rate_manager.is_frozen() {
             return;
         }
-        for world in self.worlds.load().iter() {
+        let worlds = self.worlds.load();
+        for world in worlds.iter().filter(|world| world.regions.is_split()) {
             world
                 .regions
                 .dropped_ticks

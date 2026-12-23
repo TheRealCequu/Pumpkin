@@ -315,6 +315,10 @@ async fn a_whole_world_ticks_on_its_own_thread() -> TestResult {
     }
     assert!(spawn.get_world_age() > age, "the time stands still");
     assert_eq!(server.region_load(Duration::from_secs(5)).threads, 2);
+    // Of a server tick that hung. The spawn ticked meanwhile and counts for itself.
+    server.age_worlds(50);
+    let dropped = |world: &World| world.regions.dropped_ticks.load(Ordering::Relaxed);
+    assert_eq!((dropped(&overworld), dropped(&spawn)), (50, 0));
 
     server.unload_world("spawn").await?;
     let ticks = probes[0].ticks();
@@ -714,6 +718,38 @@ async fn every_region_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult
         manager.set_frozen(&server, false);
         wait_until("normal ticks", || slow.ticks() > 25)
     })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult {
+    for enabled in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let server = server_with_whole_worlds(&folder, enabled, &["spawn"]).await?;
+        let manager = &server.tick_rate_manager;
+        manager.set_frozen(&server, true);
+        with_ticker(&server, || {
+            wait_until("the freeze", || !manager.runs_normally())?;
+            // Not for a world that comes later.
+            assert!(manager.step_game_if_paused(&server, 2));
+            wait_until("the first steps", || manager.counted_ticks() == 2)?;
+            let spawn =
+                server.try_create_world_with_seed("spawn".into(), Dimension::OVERWORLD, None)?;
+            let probe = add_forced_probe(&spawn, 0);
+            let ticks = || (probe.ticks(), spawn.shared_world_age());
+            sleep(Duration::from_millis(200));
+            assert_eq!(ticks(), (0, 0));
+
+            assert!(manager.step_game_if_paused(&server, 3));
+            wait_until("three steps", || ticks() == (3, 3))?;
+            manager.request_game_to_sprint(&server, 20);
+            wait_until("the sprint", || ticks() == (23, 23))?;
+            wait_until("the freeze after it", || manager.is_frozen())?;
+            sleep(Duration::from_millis(200));
+            assert_eq!(ticks(), (23, 23));
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
