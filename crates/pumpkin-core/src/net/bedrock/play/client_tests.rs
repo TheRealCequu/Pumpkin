@@ -8,6 +8,7 @@ use std::{
 use pumpkin_config::{AdvancedConfiguration, resource_pack::BedrockPack};
 use pumpkin_data::{
     Block, Enchantment, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+    screen::WindowType,
 };
 use pumpkin_inventory::{
     Inventory, SimpleInventory, crafter_screen_handler::CrafterScreenHandler,
@@ -39,7 +40,7 @@ use pumpkin_protocol::{
     java::client::play::MerchantOffer,
 };
 use pumpkin_util::{
-    Hand,
+    GameMode, Hand,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::world::BlockFlags;
@@ -52,6 +53,7 @@ use crate::{
         nethernet::{test_packets, test_player, test_server},
         play::item_stack_request::map_bedrock_container_slot,
     },
+    plugin::api::gui::{PluginInventory, PluginScreenHandler},
     server::Server,
 };
 
@@ -124,7 +126,7 @@ impl Joined {
     }
 
     fn count(&self, item: &'static Item) -> u32 {
-        u32::try_from(self.player.inventory().count_item(item)).unwrap()
+        self.player.inventory().count_item(item)
     }
 
     fn use_item(&self, action_type: i32, claimed: i32) {
@@ -260,7 +262,7 @@ async fn a_locked_menu_keeps_its_items() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slot_takes_no_more_than_a_full_stack() -> TestResult {
     let game = joined().await?;
-    game.player.gamemode.store(pumpkin_util::GameMode::Creative);
+    game.player.gamemode.store(GameMode::Creative);
     let inventory = game.player.inventory();
 
     game.request(vec![
@@ -355,6 +357,44 @@ async fn a_result_is_gone_with_its_ingredients() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_items_of_a_plugin_menu_are_real() -> TestResult {
+    let game = joined().await?;
+    for (window_type, output) in [(WindowType::Anvil, 2), (WindowType::Crafting, 0)] {
+        let items = Arc::new(PluginInventory::new(10));
+        items.set_stack(output, ItemStack::new(1, &Item::DIAMOND));
+        let menu =
+            PluginScreenHandler::new(1, window_type, game.player.inventory(), &items, true, true);
+        game.open(menu);
+
+        game.request(Vec::new());
+        assert!(!items.get_stack(output).is_empty());
+        for target in [0, 1] {
+            let source = slot(ContainerName::CreatedOutput, 50);
+            game.request(vec![take(1, source, slot(ContainerName::HotBar, target))]);
+        }
+        assert!(items.get_stack(output).is_empty());
+    }
+    assert_eq!(game.count(&Item::DIAMOND), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spectator_moves_no_items() -> TestResult {
+    let game = joined().await?;
+    let chest = Arc::new(SimpleInventory::new(27));
+    chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let menu = create_generic_9x3(1, game.player.inventory(), chest.clone(), &*game.player);
+    game.open(menu);
+    game.player.gamemode.store(GameMode::Spectator);
+
+    let source = slot(ContainerName::LevelEntity, 0);
+    game.request(vec![take(1, source, slot(ContainerName::HotBar, 0))]);
+
+    assert!(!chest.get_stack(0).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn crafting_gives_what_the_grid_holds() -> TestResult {
     let game = joined().await?;
     let inventory = game.player.inventory();
@@ -420,8 +460,8 @@ async fn a_result_is_paid_for_once() -> TestResult {
     inputs.set_stack(0, ItemStack::new(3, &Item::WHITE_BANNER));
     inputs.set_stack(1, ItemStack::new(3, &Item::RED_DYE));
     game.open(loom);
-    // The creeper needs a pattern item.
-    for (pattern, target) in [("creeper", 1), ("cross", 2)] {
+    // The creeper needs a pattern item. These are the names of the client.
+    for (pattern, target) in [("cre", 1), ("cr", 2)] {
         game.request(vec![
             ItemStackRequestAction::Loom {
                 pattern_id: pattern.into(),

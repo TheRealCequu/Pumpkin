@@ -101,7 +101,10 @@ impl BedrockClient {
         let mut updates = Vec::new();
         let result = 0u8;
 
-        if packet.actions.is_empty() && packet.legacy_request_id.0 != 0 {
+        if packet.actions.is_empty()
+            && packet.legacy_request_id.0 != 0
+            && player.gamemode.load() != GameMode::Spectator
+        {
             let mut dropped = Vec::new();
             let mut player_screen_handler = player
                 .player_screen_handler
@@ -127,11 +130,13 @@ impl BedrockClient {
                                 .get_slot(screen_slot)
                                 .can_take_items(player.as_ref())
                         {
-                            dropped.push(current_stack);
-
-                            player_screen_handler
+                            if !player_screen_handler
                                 .get_slot(screen_slot)
-                                .set_stack(ItemStack::EMPTY.clone());
+                                .replace_stack(&current_stack, ItemStack::EMPTY)
+                            {
+                                continue;
+                            }
+                            dropped.push(current_stack);
                             player_screen_handler
                                 .set_received_stack(screen_slot, ItemStack::EMPTY.clone());
 

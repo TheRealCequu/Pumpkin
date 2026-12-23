@@ -13,7 +13,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::CEntityVelocity;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3, wrap_degrees};
 use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 use std::sync::{
     Arc,
@@ -608,14 +608,8 @@ fn rotate_towards_movement(entity: &Entity, speed: f32) {
 }
 
 /// Shifts `previous` by whole turns until it is within half a turn of `rotation`.
-fn wrap_towards(mut previous: f32, rotation: f32) -> f32 {
-    while rotation - previous < -180.0 {
-        previous -= 360.0;
-    }
-    while rotation - previous >= 180.0 {
-        previous += 360.0;
-    }
-    previous
+fn wrap_towards(previous: f32, rotation: f32) -> f32 {
+    rotation - wrap_degrees(rotation - previous)
 }
 
 /// Knocks `hurt` straight away from the projectile instead of along its flight, for projectiles
@@ -853,6 +847,13 @@ mod tests {
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_world::chunk::ChunkData;
     use uuid::Uuid;
+
+    #[test]
+    fn any_angle_is_wrapped() {
+        assert_eq!(wrap_towards(350.0, 10.0), -10.0);
+        assert_eq!(wrap_towards(-10.0, 200.0), 350.0);
+        assert!((wrap_towards(1e30, 10.0) - 10.0).abs() <= 180.0);
+    }
 
     #[tokio::test]
     async fn a_pearl_catches_a_wind_charge_that_flies_past_it_within_the_tick()

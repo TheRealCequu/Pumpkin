@@ -177,6 +177,15 @@ fn new_unpacked_limiter() -> PacketRateLimiter {
     PacketRateLimiter::new(true, UNPACKED_BYTES_PER_SECOND, UNPACKED_BYTES_BURST)
 }
 
+/// Ends the connection with its writer, also when that panics.
+struct EndOnDrop(Arc<NetherNetSession>);
+
+impl Drop for EndOnDrop {
+    fn drop(&mut self) {
+        self.0.mark_closed();
+    }
+}
+
 type TranslatedPacket = (Option<Bytes>, Vec<Bytes>);
 
 /// Frames a raw Bedrock packet as `VarUInt(packet_id) + payload` for the outgoing queue.
@@ -441,6 +450,7 @@ impl BedrockClient {
         };
         let client = self.clone();
         self.spawn_task(async move {
+            let _end = EndOnDrop(client.session.clone());
             let out_of_time = async {
                 client.close_token.cancelled().await;
                 tokio::time::sleep(CLOSE_GRACE).await;
@@ -585,10 +595,7 @@ impl BedrockClient {
             return true;
         };
         if let Err(error) = self.session.send(Bytes::copy_from_slice(data)).await {
-            warn!(
-                "Failed to send NetherNet packet to {}: {error}",
-                logged(self.address)
-            );
+            self.log_fault(format_args!("failed to send a packet: {error}"));
             return false;
         }
         true
@@ -643,10 +650,7 @@ impl BedrockClient {
         batch.push(BEDROCK_GAME_PACKET);
         batch.extend_from_slice(&packet);
         if let Err(error) = self.process_batch(server, batch).await {
-            error!(
-                "Failed to handle NetherNet payload for {}: {error}",
-                logged(self.address)
-            );
+            self.log_fault(format_args!("failed to handle its data: {error}"));
             self.kick(DisconnectReason::BadPacket, error.to_string())
                 .await;
         }
@@ -682,14 +686,18 @@ impl BedrockClient {
 
     /// Before joining, and on the further players of one connection, anybody can cause any number
     /// of these.
-    fn log_kick(&self, message: &str) {
-        let message = crate::net::hide_addresses(message);
+    fn log_fault(&self, fault: impl std::fmt::Display) {
         let address = logged(self.address);
         if self.is_sub_client() || self.player.load().is_none() {
-            debug!("Closing connection for {address}: {message}");
+            debug!("Bedrock client {address}: {fault}");
         } else {
-            warn!("Closing connection for {address}: {message}");
+            warn!("Bedrock client {address}: {fault}");
         }
+    }
+
+    fn log_kick(&self, message: &str) {
+        let message = crate::net::hide_addresses(message);
+        self.log_fault(format_args!("closing its connection: {message}"));
     }
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
@@ -1061,12 +1069,9 @@ impl BedrockClient {
         if new_bytes > MAX_PENDING_BYTES {
             decrement_pending_bytes(&self.pending_bytes, packet_len);
             if !self.is_closed() {
-                warn!(
-                    "Bedrock client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
-                    logged(self.address),
-                    new_bytes,
-                    MAX_PENDING_BYTES
-                );
+                self.log_fault(format_args!(
+                    "too much data waits to be sent ({new_bytes} bytes > {MAX_PENDING_BYTES} bytes), closing its connection"
+                ));
                 self.close_token.cancel();
             }
             return None;
@@ -1457,11 +1462,10 @@ impl BedrockClient {
             // Apply the connection-wide rate limit before slot dispatch so SubClientLogin
             // floods and inactive-slot packets cannot bypass the limiter.
             if !self.packet_limiter.check_packet() {
-                warn!(
-                    "Bedrock client {} exceeded packet rate limit (rate: {}/s)",
-                    logged(self.address),
+                self.log_fault(format_args!(
+                    "exceeded the packet rate limit (rate: {}/s)",
                     self.packet_limiter.max_rate()
-                );
+                ));
                 self.kick(
                     DisconnectReason::Kicked,
                     server

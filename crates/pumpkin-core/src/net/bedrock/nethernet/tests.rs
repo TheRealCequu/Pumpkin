@@ -369,7 +369,7 @@ async fn the_reason_of_a_kick_overtakes_chunks() {
     let (session, _) = timeout(PATIENCE, incoming.recv()).await.unwrap().unwrap();
     let player = client_of(session, &server);
     player.start_outgoing_packet_task();
-    let chunk = frame_raw_packet(CLevelChunk::PACKET_ID, &[0; 50_000]).unwrap();
+    let chunk = frame_raw_packet(CLevelChunk::PACKET_ID, &vec![0; 50_000]).unwrap();
     for _ in 0..200 {
         player.try_enqueue_packet(chunk.clone());
     }

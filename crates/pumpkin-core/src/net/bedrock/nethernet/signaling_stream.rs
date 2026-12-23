@@ -26,7 +26,7 @@ pub(super) struct LimitedListener {
 }
 
 impl LimitedListener {
-    pub(super) fn new(listener: TcpListener, slots: Arc<PendingSlots>) -> Self {
+    pub(super) const fn new(listener: TcpListener, slots: Arc<PendingSlots>) -> Self {
         Self { listener, slots }
     }
 }

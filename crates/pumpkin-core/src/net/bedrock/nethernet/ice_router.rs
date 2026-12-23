@@ -16,7 +16,7 @@ use super::discovery::{
 };
 use super::ice_socket::IceSocket;
 use crate::containment::{contain, contain_future};
-use crate::net::logged;
+use crate::net::{PacketRateLimiter, logged};
 use crate::server::Server;
 
 enum Command {
@@ -133,12 +133,15 @@ async fn run(
     let mut routes = HashMap::<SocketAddr, Route>::new();
     let mut by_ufrag = HashMap::<String, SocketAddr>::new();
     let mut by_remote = HashMap::<SocketAddr, SocketAddr>::new();
+    // Senders can be forged and an answer is longer than its question.
+    let answers = PacketRateLimiter::new(true, 50.0, 50.0);
     let mut public_buffer = vec![0; u16::MAX as usize];
     let mut internal_buffer = vec![0; u16::MAX as usize];
 
     loop {
         tokio::select! {
-            () = stop.cancelled() => break,
+            // The players still get the reason of the stop through here.
+            () = stop.cancelled(), if routes.is_empty() => break,
             Some(command) = commands.recv() => match command {
                 Command::Register { ufrag, internal, candidates } => {
                     if let Some(old) = routes.insert(internal, Route {
@@ -183,7 +186,7 @@ async fn run(
                         if let Err(error) = internal_socket.send_to(packet, internal).await {
                             trace!(remote = %logged(remote), %internal, %error, "Failed to route inbound NetherNet ICE packet");
                         }
-                    } else {
+                    } else if answers.check_packet() {
                         let answer = handle_unroutable(
                             packet,
                             remote,
@@ -383,6 +386,8 @@ fn candidate_address(fields: &[String]) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     #[test]
     fn reads_stun_username() {
@@ -415,6 +420,37 @@ mod tests {
         assert!(answer.contains("203.0.113.7 19132 typ host"));
         assert_eq!(ufrag, "server");
         assert_eq!(internal, "127.0.0.1:51000".parse::<SocketAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn routes_outlive_the_stop() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let stop = CancellationToken::new();
+        let public = IceSocket::bind(loopback).await.unwrap();
+        let router = IceRouter::bind(public, Weak::new(), 1, stop.clone())
+            .await
+            .unwrap();
+        let client = UdpSocket::bind(loopback).await.unwrap();
+        let peer = UdpSocket::bind(loopback).await.unwrap();
+        let candidates = vec![client.local_addr().unwrap()];
+        let route = router.register("server".into(), peer.local_addr().unwrap(), candidates);
+        stop.cancel();
+
+        let mut buffer = [0; 8];
+        let relayed = async {
+            loop {
+                let _ = peer.send_to(b"bye", router.internal_addr()).await;
+                let answer = client.recv_from(&mut buffer);
+                if timeout(Duration::from_millis(50), answer).await.is_ok() {
+                    break;
+                }
+            }
+        };
+        assert!(timeout(Duration::from_secs(2), relayed).await.is_ok());
+
+        drop(route);
+        let ended = router.commands.closed();
+        assert!(timeout(Duration::from_secs(2), ended).await.is_ok());
     }
 
     #[test]

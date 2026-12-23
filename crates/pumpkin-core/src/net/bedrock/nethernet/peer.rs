@@ -1,7 +1,9 @@
 use std::{
+    io::IoSliceMut,
     net::{IpAddr, SocketAddr},
     pin::Pin,
     sync::{Arc, OnceLock, Weak},
+    task::{Context, Poll},
     time::Duration,
 };
 
@@ -17,8 +19,8 @@ use webrtc::{
         SettingEngineBuilder,
     },
     runtime::{
-        AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, Runtime,
-        default_runtime,
+        AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, RecvMeta,
+        Runtime, Transmit, default_runtime,
     },
 };
 
@@ -36,6 +38,8 @@ use crate::net::logged;
 pub(super) const MAX_CANDIDATES: usize = 32;
 /// An offer describes the data channels in one section. Each section costs work and memory.
 const MAX_MEDIA_SECTIONS: usize = 4;
+/// The client uses two data channels, but may choose their numbers. Every stream costs memory.
+const MAX_STREAMS: u16 = 1024;
 
 fn check_offer_size(offer: &str) -> Result<(), String> {
     let count = |prefix: &str| {
@@ -253,7 +257,8 @@ async fn build_peer(
     } else {
         SocketAddr::new(state.ice_local_addr.ip(), 0)
     };
-    let mut setting_engine_builder = SettingEngineBuilder::default();
+    let mut setting_engine_builder =
+        SettingEngineBuilder::default().with_sctp_max_inbound_streams(MAX_STREAMS);
     if direct_ip && let Some(external_ip) = advertised_ip {
         setting_engine_builder = setting_engine_builder
             .with_nat_1to1_ips(vec![external_ip.to_string()], RTCIceCandidateType::Host);
@@ -290,6 +295,56 @@ fn rtc_configuration(stun_servers: &[String]) -> RTCConfiguration {
                 ..Default::default()
             }])
             .build()
+    }
+}
+
+/// Drops media, of which the connection would remember every source without a limit.
+#[derive(Debug)]
+struct DataSocket(Arc<dyn AsyncUdpSocket>);
+
+impl AsyncUdpSocket for DataSocket {
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        transmit: &Transmit<'_>,
+    ) -> Poll<std::io::Result<usize>> {
+        self.0.poll_send(cx, transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = self.0.poll_recv(cx, bufs, meta);
+        if let Poll::Ready(Ok(count)) = &result {
+            for (buffer, meta) in bufs.iter_mut().zip(meta).take(*count) {
+                hide_media(&mut buffer[..meta.len], meta.stride);
+            }
+        }
+        result
+    }
+
+    fn max_gso_segments(&self) -> usize {
+        self.0.max_gso_segments()
+    }
+
+    fn max_gro_segments(&self) -> usize {
+        self.0.max_gro_segments()
+    }
+}
+
+/// Gives every media datagram a first byte that belongs to no protocol (RFC 7983).
+fn hide_media(datagrams: &mut [u8], stride: usize) {
+    for datagram in datagrams.chunks_mut(stride.max(1)) {
+        if let Some(first @ 128..=191) = datagram.first_mut() {
+            *first = u8::MAX;
+        }
     }
 }
 
@@ -342,7 +397,8 @@ impl Runtime for ContainedRuntime {
         &self,
         socket: std::net::UdpSocket,
     ) -> std::io::Result<Arc<dyn AsyncUdpSocket>> {
-        self.runtime.wrap_udp_socket(socket)
+        let socket = self.runtime.wrap_udp_socket(socket)?;
+        Ok(Arc::new(DataSocket(socket)))
     }
 
     fn wrap_tcp_listener(
@@ -431,7 +487,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         trace!(?state, address = %logged(self.address), "NetherNet ICE gathering state changed");
         if state == RTCIceGatheringState::Complete {
-            self.gathering_notify.notify_waiters();
+            self.gathering_notify.notify_one();
         }
     }
 }

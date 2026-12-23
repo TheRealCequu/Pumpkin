@@ -202,12 +202,7 @@ impl NetherNetDiscovery {
     ) -> Result<(), Error> {
         let (length, address) = self.socket.recv_from(buffer).await?;
         let peer = logged(address);
-        // The sender of a datagram can be forged, and an answer is longer than its question. So
-        // only the networks that this port is for get one.
-        let packet = is_local(address.ip())
-            .then(|| decode_packet(&buffer[..length]))
-            .flatten();
-        match packet {
+        match decode_local_packet(&buffer[..length], address.ip()) {
             Some(Packet::Request) => {
                 trace!("Received NetherNet LAN discovery request from {peer}");
                 if let Some(server) = state.server.upgrade() {
@@ -298,9 +293,8 @@ impl NetherNetDiscovery {
                     );
                 }
             }
-            Some(Packet::Acknowledgement { .. }) => {}
-            None => {
-                trace!("Ignored invalid or foreign {length}-byte NetherNet LAN packet from {peer}")
+            _ => {
+                trace!("Ignored invalid or foreign {length}-byte NetherNet LAN packet from {peer}");
             }
         }
         Ok(())
@@ -446,6 +440,12 @@ impl NetherNetDiscovery {
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self.socket.local_addr()
     }
+}
+
+/// The sender of a datagram can be forged, and an answer is longer than its question. So only the
+/// networks that the LAN port is for get one.
+fn decode_local_packet(packet: &[u8], sender: IpAddr) -> Option<Packet> {
+    is_local(sender).then(|| decode_packet(packet)).flatten()
 }
 
 /// Whether a sender can be in the same local network or VPN as the server.

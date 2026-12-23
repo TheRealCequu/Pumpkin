@@ -120,7 +120,8 @@ impl NetherNetSession {
     }
 
     /// Frees the peer once the session is closed, whoever closes it, and closes the session of a
-    /// client that has not joined in time or when the server stops. Until then only this task keeps the session alive.
+    /// client that has not joined in time or when the server stops. Until then only this task keeps
+    /// the session alive.
     pub(super) fn supervise(
         self: &Arc<Self>,
         slot: (PendingSlot, Option<OwnedSemaphorePermit>),
@@ -219,7 +220,7 @@ impl NetherNetSession {
                             }
                             if let Err(error) = session.receive_segment(bit, msg.data.into()).await
                             {
-                                warn!(
+                                debug!(
                                     "Invalid NetherNet message from {}: {error}",
                                     logged(session.address)
                                 );
@@ -228,7 +229,7 @@ impl NetherNetSession {
                         }
                         DataChannelEvent::OnClose => break,
                         DataChannelEvent::OnError => {
-                            warn!(address = %logged(session.address), "Failed to read NetherNet data channel");
+                            debug!(address = %logged(session.address), "Failed to read NetherNet data channel");
                             break;
                         }
                         _ => {}
@@ -415,7 +416,7 @@ impl NetherNetSession {
     }
 
     /// Ends the session without waiting for its peer, which the supervising task closes.
-    pub(super) fn mark_closed(&self) {
+    pub(in crate::net::bedrock) fn mark_closed(&self) {
         self.closed.cancel();
         self.ice_route
             .lock()
