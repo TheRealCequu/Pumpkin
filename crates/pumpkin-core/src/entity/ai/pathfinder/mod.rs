@@ -610,7 +610,23 @@ impl PathNavigation {
         self.path = None;
     }
 
+    /// Lets block changes reach the mob that is about to get a path. That is `entity` or the
+    /// vehicle it steers, because some goals pass the rider to the vehicle's navigator.
+    fn watch_block_changes(entity: &LivingEntity) {
+        let entity = &entity.entity;
+        let world = entity.world.load();
+        world.entities.set_navigating(entity.entity_id);
+        if let Some(vehicle) = entity.get_vehicle()
+            && vehicle.get_mob().is_some()
+        {
+            world
+                .entities
+                .set_navigating(vehicle.get_entity().entity_id);
+        }
+    }
+
     fn install_path(&mut self, mut path: Path, entity: &LivingEntity) {
+        Self::watch_block_changes(entity);
         if path.world_change.is_none() {
             let world = entity.entity.world.load();
             path.world_change = Some((
@@ -733,6 +749,8 @@ impl PathNavigation {
             on_start(entity, self);
         }
 
+        // Before reading the change sequence, so no change falls in between.
+        Self::watch_block_changes(entity);
         let world = entity.entity.world.load_full();
         let world_change = (
             world.uuid,

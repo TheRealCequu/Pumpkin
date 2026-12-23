@@ -78,14 +78,10 @@ fn has_blocking_entity_in_box(world: &World, placed_box: &BoundingBox) -> bool {
         return true;
     }
 
-    world.entities.load().iter().any(|entity| {
-        entity_blocks_block_placement(entity.as_ref())
-            && entity
-                .get_entity()
-                .bounding_box
-                .load()
-                .intersects(placed_box)
-    })
+    world
+        .entities
+        .query_types(*placed_box, |_| true)
+        .any(|entity| entity_blocks_block_placement(entity.as_ref()))
 }
 
 impl BlockRegistry {

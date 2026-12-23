@@ -619,16 +619,11 @@ impl Raid {
 
     pub fn update_living_raiders(&mut self, world: &World) {
         let center_f64 = self.center.to_f64();
-        let entities = world.entities.load();
 
         for (&wave, raiders) in &mut self.group_raider_map {
             let mut wave_dead = Vec::new();
             for &raider_uuid in raiders.iter() {
-                let entity = entities
-                    .iter()
-                    .find(|e| e.get_entity().entity_uuid == raider_uuid);
-
-                match entity {
+                match world.entities.by_uuid(raider_uuid) {
                     Some(e) => {
                         let health = e
                             .get_living_entity()

@@ -1,5 +1,7 @@
 use super::{
-    Entity, EntityBase, GearDamage, LeashTick, ai::pathfinder::Navigator, living::LivingEntity,
+    Entity, EntityBase, GearDamage, LeashTick,
+    ai::pathfinder::{Navigator, path::Path},
+    living::LivingEntity,
 };
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::entity::ai::behavior::temperament::Temperament;
@@ -536,6 +538,14 @@ impl MobEntity {
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
         self.apply_navigation_updates(&mut navigator);
+        if navigator.get_path().is_none_or(Path::is_done) {
+            let entity = &self.living_entity.entity;
+            entity
+                .world
+                .load()
+                .entities
+                .clear_navigating(entity.entity_id);
+        }
     }
 
     fn apply_navigation_updates(&self, navigator: &mut Navigator) {
@@ -1780,8 +1790,8 @@ pub(crate) fn game_event_listener_links(
     );
     links.extend(
         world
-            .entity_index
-            .listeners(world.entities.load_full(), area)
+            .entities
+            .listeners(area)
             .map(|other| other.get_entity().entity_id),
     );
 }

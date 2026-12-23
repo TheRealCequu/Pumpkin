@@ -3,7 +3,6 @@ use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
-use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::block_properties::CampfireLikeProperties;
@@ -436,15 +435,11 @@ impl SpawnState {
         self.mob_category_counts.remove(entity_type.category);
     }
 
-    pub fn new(
-        chunk_count: i32,
-        entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
-        world: &World,
-    ) -> Self {
+    pub fn new(chunk_count: i32, entities: &[Arc<dyn EntityBase>], world: &World) -> Self {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
         let counter = MobCounts::default();
-        for entity in entities.load().iter() {
+        for entity in entities {
             if let Some(mob) = entity.get_mob()
                 && (mob.get_mob_entity().persistence_required.load(Relaxed)
                     || mob.requires_custom_persistence())
@@ -1382,7 +1377,7 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
-        let entities = ArcSwap::from_pointee(vec![entity]);
+        let entities = [entity];
 
         let state = SpawnState::new(289, &entities, &world);
 
@@ -1454,7 +1449,7 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
-        let entities = ArcSwap::from_pointee(vec![mob]);
+        let entities = [mob];
         // Vanilla 26.4 BiomeManager with seed 0 selects quart (-1, 16, 0).
         let chunk = ChunkData::empty_sync(-1, 0);
         chunk
