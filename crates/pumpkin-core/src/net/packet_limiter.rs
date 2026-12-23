@@ -1,12 +1,19 @@
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::Duration;
 
 use pumpkin_config::PacketLimiterConfig;
+use tokio::time::Instant;
+
+/// How long a client may stay over the limit. While it does, its packets wait: after a server that
+/// hung, everything it did meanwhile arrives at once.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 struct LimiterState {
     tokens: f64,
     last_update: Instant,
+    /// Since when the client is over the limit.
+    over_since: Option<Instant>,
 }
 
 /// Token bucket based rate limiter for incoming client packets.
@@ -28,6 +35,7 @@ impl PacketRateLimiter {
             state: Mutex::new(LimiterState {
                 tokens: burst_capacity,
                 last_update: Instant::now(),
+                over_since: None,
             }),
         }
     }
@@ -60,12 +68,39 @@ impl PacketRateLimiter {
 
         state.tokens = (state.tokens + elapsed * self.max_rate).min(self.burst_capacity);
 
+        if state.tokens >= self.burst_capacity / 2.0 {
+            state.over_since = None;
+        }
+
         if state.tokens >= 1.0 {
             state.tokens -= 1.0;
             true
         } else {
             false
         }
+    }
+
+    /// Like [`Self::check_packet`], but makes the packet wait until it is allowed.
+    ///
+    /// Returns `false` if the client is over the limit for longer than [`PATIENCE`].
+    pub async fn wait_for_packet(&self) -> bool {
+        while !self.check_packet() {
+            let wait = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let now = state.last_update;
+                let over_since = *state.over_since.get_or_insert(now);
+                if over_since.elapsed() >= PATIENCE {
+                    return false;
+                }
+                Duration::try_from_secs_f64((1.0 - state.tokens) / self.max_rate)
+                    .map_or(PATIENCE, |wait| wait.min(PATIENCE))
+            };
+            tokio::time::sleep(wait).await;
+        }
+        true
     }
 
     #[must_use]
@@ -91,6 +126,27 @@ mod tests {
         }
         // Burst exhausted
         assert!(!limiter.check_packet());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_piled_up_while_the_server_hung_is_let_through() {
+        let limiter = PacketRateLimiter::new(true, 500.0, 500.0);
+        // 12 seconds of a busy client, and what it sends meanwhile.
+        for _ in 0..12 * 90 + 300 {
+            assert!(limiter.wait_for_packet().await);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_stops_is_refused() {
+        let limiter = PacketRateLimiter::new(true, 500.0, 500.0);
+        let start = Instant::now();
+        let mut passed = 0;
+        while limiter.wait_for_packet().await {
+            passed += 1;
+            assert!(passed < 10_000);
+        }
+        assert!(start.elapsed() < 2 * PATIENCE);
     }
 
     #[test]

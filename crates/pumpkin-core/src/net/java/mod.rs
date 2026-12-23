@@ -440,7 +440,7 @@ impl JavaClient {
                     };
                     self.last_packet_time.store(Instant::now());
 
-                    if !self.packet_limiter.check_packet() {
+                    if !self.packet_limiter.wait_for_packet().await {
                         warn!(
                             "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
                             self.id,
