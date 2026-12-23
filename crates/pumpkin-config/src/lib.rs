@@ -22,6 +22,8 @@ pub mod fun;
 pub mod logging;
 /// Networking and protocol configuration options.
 pub mod networking;
+/// Entity limits, load dependent throttling and cheaper ticking.
+pub mod performance;
 /// Plugin management configuration options.
 pub mod plugins;
 /// Recipe system configuration options.
@@ -40,6 +42,7 @@ pub use networking::java::JavaConfig;
 pub use networking::lan_broadcast::LANBroadcastConfig;
 pub use networking::management::ManagementServerConfig;
 pub use networking::packet_limiter::PacketLimiterConfig;
+pub use performance::PerformanceConfig;
 pub use plugins::{PluginOverride, PluginsConfig};
 pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
@@ -198,6 +201,9 @@ pub struct AdvancedConfiguration {
     /// Player-vs-player rules and mechanics.
     #[toml(default = Self::default().pvp)]
     pub pvp: PVPConfig,
+    /// Entity limits, load dependent throttling and cheaper ticking.
+    #[toml(default = Self::default().performance)]
+    pub performance: PerformanceConfig,
     /// Server links configuration exposed to clients.
     #[toml(default = Self::default().server_links)]
     pub server_links: ServerLinksConfig,
@@ -345,8 +351,9 @@ impl BasicConfiguration {
 
 impl AdvancedConfiguration {
     /// Validates advanced configuration options.
-    pub const fn validate(&self) {
+    pub fn validate(&self) {
         //self.resource_pack.validate();
+        self.performance.validate();
     }
 }
 
