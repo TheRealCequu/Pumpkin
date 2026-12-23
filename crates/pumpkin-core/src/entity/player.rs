@@ -4009,6 +4009,8 @@ impl Player {
             self.reset_mining();
         }
 
+        self.stop_mining_in_other_regions();
+
         if self.has_delayed_destroy.load(Ordering::Relaxed)
             && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
@@ -4219,6 +4221,26 @@ impl Player {
             .store(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
             .store(0, Ordering::Relaxed);
+    }
+
+    /// A block that now belongs to another region is out of reach by far, and only its own region
+    /// may break it.
+    fn stop_mining_in_other_regions(&self) {
+        let position = if self.has_delayed_destroy.load(Ordering::Relaxed) {
+            &self.delayed_destroy_pos
+        } else if self.mining.load(Ordering::Relaxed) {
+            &self.mining_pos
+        } else {
+            return;
+        };
+        let chunk = position
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunk_position();
+        let world = self.world();
+        if !world.owns(&world.current_region(), chunk) {
+            self.reset_mining();
+        }
     }
 
     /// Stops the delayed break animation and resynchronizes the target block.

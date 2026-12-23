@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::{BlockDirection, dimension::Dimension, entity::EntityType};
+use pumpkin_data::{Block, BlockDirection, dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
@@ -18,7 +18,8 @@ use crate::{
     },
     server::Server,
 };
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
+use pumpkin_world::world::BlockFlags;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -313,6 +314,44 @@ async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
     // The death drops lie where he arrived, so the region there does the damage.
     assert_eq!(tick(&home), (target, 20.0));
     assert_eq!(tick(&away), (target, 15.0));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let block = BlockPos::new(8, 64, 8);
+    world.set_block_state(&block, Block::DIRT.default_state.id, BlockFlags::NOTIFY_ALL);
+    let (miner, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
+    // The spawn is somewhere else in every run, and with it its protection.
+    miner.permission_lvl.store(PermissionLvl::Four);
+    let mine_from = |x: i32, delayed: bool| {
+        miner
+            .get_entity()
+            .set_pos(Vector3::new(f64::from(x) * 16.0 + 8.5, 65.0, 8.5));
+        *lock(&miner.mining_pos) = block;
+        miner.mining.store(true, Ordering::Relaxed);
+        if delayed {
+            miner.start_delayed_destroy(block);
+        }
+        // Long enough to break it.
+        miner.tick_counter.store(10_000, Ordering::Relaxed);
+        let _scope = RegionScope::enter(&world, &world.region_at(Vector2::new(x, 0)));
+        miner.tick(&server);
+        (
+            world.get_block(&block),
+            miner.mining.load(Ordering::Relaxed)
+                || miner.has_delayed_destroy.load(Ordering::Relaxed),
+        )
+    };
+
+    let from_afar = [false, true].map(|delayed| mine_from(100, delayed));
+    assert_eq!(from_afar, [(&Block::DIRT, false); 2]);
+    assert_eq!(mine_from(0, true), (&Block::AIR, false));
     server.shutdown().await;
     Ok(())
 }
