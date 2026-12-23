@@ -5768,7 +5768,7 @@ impl Player {
         };
         let dest_world = server.find_respawn_dimension();
         let player = self.clone();
-        server.spawn_task(async move {
+        self.spawn_task(async move {
             let transition = crate::world::portal::PortalType::end_destination(
                 &world,
                 dest_world,
