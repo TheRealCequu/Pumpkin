@@ -73,6 +73,10 @@ async fn main() {
     if let Err(err) = setup_sighandler() {
         tracing::error!("Unable to setup signal handlers: {err}");
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("PHYNIX_STARTER").is_some() {
+        stop_with_starter();
+    }
 
     match command {
         StartupCommand::DedicatedServer(options) => dedicated_server::run(options).await,
@@ -85,6 +89,15 @@ async fn main() {
                 exit(1);
             }
         }
+    }
+}
+
+/// Some panels kill the Java process of `server.jar`. Without it nobody could stop this server.
+#[cfg(target_os = "linux")]
+fn stop_with_starter() {
+    // SAFETY: this only names the signal that the kernel sends when the parent dies.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
     }
 }
 
@@ -299,6 +312,9 @@ fn setup_sighandler() -> io::Result<()> {
     tokio::spawn(async move {
         loop {
             let action = tokio::select! {
+                // Ctrl+C reaches the starter of `server.jar` too, which passes it on as SIGTERM.
+                // An interrupt after that signal would end the server without saving.
+                biased;
                 Some(()) = interrupt.recv() => SignalAction::Interrupt,
                 Some(()) = hangup.recv() => SignalAction::Shutdown,
                 Some(()) = terminate.recv() => SignalAction::Shutdown,

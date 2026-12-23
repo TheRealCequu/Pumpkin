@@ -58,7 +58,7 @@ pub struct DedicatedServerOptions {
     #[arg(long = "force-upgrade", alias = "forceUpgrade")]
     pub force_upgrade: bool,
     /// The port for Java Edition, instead of the one in the configuration.
-    #[arg(long)]
+    #[arg(short, long)]
     pub port: Option<u16>,
 }
 
@@ -73,7 +73,7 @@ fn parse_dedicated_args(
             .split_once('=')
             .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
         match flag {
-            "--convert-world" | "--port" => {
+            "--convert-world" | "-p" | "--port" => {
                 known.push(arg);
                 if !inline_value {
                     known.extend(args.next_if(|value| !value.starts_with('-')));
