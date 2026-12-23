@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -290,8 +291,8 @@ message PlayerKickEvent {
 
 message PlayerLeashEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  int32 holder_id = 3;
+  patchbukkit.entity.EntityState entity = 2;
+  patchbukkit.entity.EntityState holder = 3;
 }
 
 message PlayerLeaveEvent {

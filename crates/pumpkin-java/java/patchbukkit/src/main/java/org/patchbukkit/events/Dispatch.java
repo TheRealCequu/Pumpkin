@@ -36,6 +36,7 @@ public final class Dispatch {
             }
             return null;
         }
+        if (fired == Fired.NOT_FOR_PLUGINS) return null;
         if (event.getCancelled() && fired.event() instanceof Cancellable cancellable) {
             cancellable.setCancelled(true);
         }

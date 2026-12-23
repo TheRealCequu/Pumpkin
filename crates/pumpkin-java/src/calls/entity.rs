@@ -14,7 +14,13 @@ use pumpkin_core::{
         mob::Mob,
         r#type::from_type,
     },
-    plugin::{entity::creature_spawn::CreatureSpawnReason, player::player_teleport::TeleportCause},
+    plugin::{
+        entity::{
+            creature_spawn::CreatureSpawnReason, entity_potion_effect::EffectCause,
+            entity_regain_health::HealReason,
+        },
+        player::player_teleport::TeleportCause,
+    },
     world::World,
 };
 use pumpkin_data::{
@@ -665,7 +671,7 @@ pub fn teleport_entity(request: entity::TeleportEntityRequest) -> CallResult<Suc
 
 pub fn heal_entity(request: entity::HealEntityRequest) -> CallResult<()> {
     let entity = write(request.uuid.as_ref())?;
-    living(&entity)?.heal(request.amount);
+    living(&entity)?.heal(request.amount, HealReason::Unknown);
     Ok(())
 }
 
@@ -713,6 +719,17 @@ fn effect_type(name: &str) -> CallResult<&'static StatusEffect> {
         .ok_or_else(|| format!("there is no effect {name}").into())
 }
 
+pub fn potion_effect(effect: &Effect) -> entity::PotionEffect {
+    entity::PotionEffect {
+        r#type: effect.effect_type.minecraft_name.to_owned(),
+        duration: effect.duration,
+        amplifier: effect.amplifier.into(),
+        ambient: effect.ambient,
+        particles: effect.show_particles,
+        icon: effect.show_icon,
+    }
+}
+
 pub fn add_potion_effect(request: entity::AddPotionEffectRequest) -> CallResult<Success> {
     let entity = write(request.uuid.as_ref())?;
     let effect = request.effect.ok_or("the effect is missing")?;
@@ -726,7 +743,7 @@ pub fn add_potion_effect(request: entity::AddPotionEffectRequest) -> CallResult<
         blend: false,
     };
     Ok(Success {
-        success: living(&entity)?.add_effect(effect),
+        success: living(&entity)?.add_effect(effect, EffectCause::Plugin),
     })
 }
 
@@ -735,8 +752,8 @@ pub fn remove_potion_effect(request: entity::RemovePotionEffectRequest) -> CallR
     let living = living(&entity)?;
     Ok(Success {
         success: match &request.r#type {
-            Some(name) => living.remove_effect(effect_type(name)?),
-            None => living.remove_all_effects(),
+            Some(name) => living.remove_effect(effect_type(name)?, EffectCause::Plugin),
+            None => living.remove_all_effects(EffectCause::Plugin),
         },
     })
 }
