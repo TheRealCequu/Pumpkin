@@ -126,7 +126,7 @@ pub(crate) fn rehydrate_axolotls_around(
 }
 
 /// Extinguishes fire (including soul fire) at the hit position and its four horizontal neighbors.
-fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
+fn extinguish_fire(potion: &Entity, world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
     let air_state_id = Block::AIR.default_state.id;
 
     let neighbors = [
@@ -145,7 +145,9 @@ fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
         ));
         let state_id = world.get_block_state_id(&pos);
         let raw_block_id = state_id.to_block_id();
-        if raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE {
+        if (raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE)
+            && world.entity_may_change_block(potion, &pos, air_state_id)
+        {
             world.set_block_state(&pos, air_state_id, BlockFlags::NOTIFY_ALL);
         }
     }
@@ -204,12 +206,13 @@ pub(crate) fn affect_entities_around(
 }
 
 pub(crate) fn extinguish_fire_if_water_potion(
+    potion: &Entity,
     world: &Arc<crate::world::World>,
     hit_pos: Vector3<f64>,
     stack: &ItemStack,
 ) {
     if is_water_potion(stack) {
-        extinguish_fire(world, hit_pos);
+        extinguish_fire(potion, world, hit_pos);
     }
 }
 
@@ -262,7 +265,7 @@ impl EntityBase for SplashPotionEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        extinguish_fire_if_water_potion(&world, hit_pos, &stack);
+        extinguish_fire_if_water_potion(self.get_entity(), &world, hit_pos, &stack);
 
         // Send impact entity status (plays break particles)
         world.send_entity_status(

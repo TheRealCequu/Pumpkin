@@ -250,23 +250,56 @@ impl World {
         position: &BlockPos,
         new: BlockStateId,
     ) -> bool {
+        self.entity_may_change_block_unless(entity, position, new, false)
+    }
+
+    /// Like [`Self::entity_may_change_block`]. What is `refused`, for example because mobs may not
+    /// change blocks, only happens if a plugin allows it.
+    pub fn entity_may_change_block_unless(
+        &self,
+        entity: &Entity,
+        position: &BlockPos,
+        new: BlockStateId,
+        refused: bool,
+    ) -> bool {
+        let mut asked = false;
         self.ask_about_block(
             position,
             new,
             |_| {
-                EntityChangeBlockEvent::new(
+                asked = true;
+                let mut event = EntityChangeBlockEvent::new(
                     entity.entity_id,
                     self.get_entity_by_id(entity.entity_id),
                     *position,
                     new,
-                )
+                );
+                event.cancelled = refused;
+                event
             },
             |_| new,
         )
         .is_some()
+            && (asked || !refused)
     }
 
-    /// Like [`Self::entity_may_change_block`] for the entity that the block becomes.
+    /// Like [`Self::entity_may_change_block_unless`] for a block that breaks. Water in it stays.
+    pub fn entity_may_break_block(
+        &self,
+        entity: &Entity,
+        position: &BlockPos,
+        refused: bool,
+    ) -> bool {
+        let left = if self.get_block_state_id(position).is_waterlogged() {
+            Block::WATER.default_state.id
+        } else {
+            BlockStateId::AIR
+        };
+        self.entity_may_change_block_unless(entity, position, left, refused)
+    }
+
+    /// Like [`Self::entity_may_change_block`] for an entity that is not in the world yet, like the
+    /// one that a falling block becomes.
     pub fn block_may_fall(
         &self,
         falling: &Arc<dyn EntityBase>,

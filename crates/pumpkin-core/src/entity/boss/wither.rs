@@ -392,6 +392,7 @@ impl WitherEntity {
         ) {
             let (block, state) = world.get_block_and_state(&bpos);
             if Self::can_destroy(block)
+                && world.entity_may_break_block(entity, &bpos, false)
                 && world
                     .break_block_if_state(&bpos, state.id, BlockFlags::NOTIFY_ALL, Some(self))
                     .is_some()

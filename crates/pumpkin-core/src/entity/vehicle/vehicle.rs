@@ -1,13 +1,22 @@
 use crossbeam::atomic::AtomicCell;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use super::minecart::is_minecart;
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase};
-use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::entity::{Entity, EntityBase, event_entity};
+use crate::plugin::api::events::vehicle::{
+    vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
+};
+use crate::world::entity_consent::Hit;
 use crate::world::game_event::GameEventContext;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_protocol::codec::var_int::VarInt;
+
+/// More breaks the vehicle.
+const MAX_DAMAGE: f32 = 40.0;
 
 pub struct VehicleEntity {
     pub entity: Entity,
@@ -43,16 +52,6 @@ impl VehicleEntity {
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
             server.plugin_manager.fire_blocking(&server, update_event);
-        }
-    }
-
-    pub async fn create(&self) {
-        let create_event =
-            crate::plugin::api::events::vehicle::vehicle_create::VehicleCreateEvent::new(
-                self.entity.entity_id,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, create_event).await;
         }
     }
 
@@ -149,98 +148,63 @@ impl VehicleEntity {
         );
     }
 
-    pub fn kill_and_drop_self(&self) {
-        self.kill();
-        let world = self.entity.world.load();
-        let entity_drops = world.level_info.load().game_rules.entity_drops;
-
-        if entity_drops {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            let resource_name = self.entity.entity_type.resource_name;
-            let key = format!("minecraft:entities/{resource_name}");
-            if let Some(loot_table) = pumpkin_data::loot_table::get_loot_table(&key) {
-                let pos = self.entity.block_pos.load();
-                let seed: i64 = rand::random();
-                for stack in crate::world::loot::generate_loot_with_context(
-                    loot_table,
-                    seed,
-                    &crate::world::loot::LootContextParameters {
-                        world: Some(&world),
-                        ..Default::default()
-                    },
-                ) {
-                    world.drop_stack(&pos, stack);
-                }
-            }
+    /// Fires `VehicleDamageEvent`. The damage, `None` when a plugin cancelled the hit.
+    pub(crate) fn allowed_damage(&self, hit: &Hit<'_>) -> Option<f32> {
+        let event = self
+            .entity
+            .world
+            .load()
+            .plugin_event(|| VehicleDamageEvent {
+                vehicle_id: self.entity.entity_id,
+                damage: hit.amount,
+                attacker_id: attacker_id(hit),
+                causing_entity: event_entity(hit.cause),
+                damage_type: Some(hit.damage_type),
+                cancelled: false,
+            });
+        match event {
+            Some(event) => (!event.cancelled && self.entity.is_alive()).then_some(event.damage),
+            None => Some(hit.amount),
         }
     }
 
-    pub fn damage_with_context(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
-        if !self.entity.is_alive() {
-            return true;
-        }
-        if !self.damage_event_allows(amount, source) {
-            return false;
-        }
-        // TODO: vanilla also checks `isInvulnerableToBase` and reads the creative attacker from
-        // `source.getEntity()`; boats don't pass the damage type or the cause yet.
-        let cause = source;
-        let destroys = self.hurt(amount, cause, false);
-        if destroys || creative_attacker(cause) {
-            if !self.destroy_event_allows(source) {
-                return false;
-            }
-            if destroys {
-                self.kill_and_drop_self();
-            } else {
-                self.entity.remove();
-            }
-        }
-        true
-    }
-
-    /// Fires `VehicleDamageEvent`, `false` when a plugin cancelled the hit.
-    pub fn damage_event_allows(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
-        let attacker_id = source.map(|s| s.get_entity().entity_id);
-        let mut damage_event =
-            crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent::new(
-                self.entity.entity_id,
-                amount,
-                attacker_id,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
-        }
-        !damage_event.cancelled
-    }
-
-    /// Fires `VehicleDestroyEvent`, `false` when a plugin kept the vehicle.
-    pub fn destroy_event_allows(&self, source: Option<&dyn EntityBase>) -> bool {
-        let attacker_id = source.map(|s| s.get_entity().entity_id);
-        let mut destroy_event =
-            crate::plugin::api::events::vehicle::vehicle_destroy::VehicleDestroyEvent::new(
-                self.entity.entity_id,
-                attacker_id,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            destroy_event = server.plugin_manager.fire_blocking(&server, destroy_event);
-        }
-        !destroy_event.cancelled
-    }
-
-    /// Vanilla `VehicleEntity.hurtServer` after the invulnerability check: the wobble, then
-    /// `true` when the hit destroys the vehicle. A creative attacker that doesn't destroy it
-    /// discards it instead.
+    /// Vanilla `VehicleEntity.hurtServer` after the invulnerability check and the damage event.
     // TODO: vanilla `ignoreExplosion` spares vehicles from mob explosions without
     // `mobGriefing`; vehicles don't override `ignore_explosion` yet.
-    pub fn hurt(
+    pub(crate) fn hurt(
         &self,
         amount: f32,
-        cause: Option<&dyn EntityBase>,
+        hit: &Hit<'_>,
         should_source_destroy: bool,
-    ) -> bool {
-        let damage = self.apply_damage_wobble(amount, cause);
-        should_source_destroy || (!creative_attacker(cause) && damage > 40.0)
+    ) -> VehicleHurt {
+        let damage = self.apply_damage_wobble(amount, hit.cause);
+        let creative = creative_attacker(hit.cause);
+        let destroyed = should_source_destroy || (!creative && damage > MAX_DAMAGE);
+        if !destroyed && !creative {
+            return VehicleHurt::Shaken;
+        }
+        if self
+            .entity
+            .world
+            .load()
+            .cancelled_by_plugin(|| VehicleDestroyEvent {
+                vehicle_id: self.entity.entity_id,
+                attacker_id: attacker_id(hit),
+                causing_entity: event_entity(hit.cause),
+                damage_type: Some(hit.damage_type),
+                cancelled: false,
+            })
+        {
+            self.set_damage(MAX_DAMAGE);
+            return VehicleHurt::Shaken;
+        }
+        if self.entity.is_removed() {
+            VehicleHurt::Shaken
+        } else if destroyed {
+            VehicleHurt::Destroyed
+        } else {
+            VehicleHurt::Discarded
+        }
     }
 
     /// Vanilla `VehicleEntity.hurtServer` wobble without destroying the vehicle.
@@ -254,6 +218,27 @@ impl VehicleEntity {
         );
         new_strength
     }
+}
+
+/// Whether it is a boat or minecart.
+pub fn is_vehicle(entity_type: &EntityType) -> bool {
+    entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT) || is_minecart(entity_type)
+}
+
+/// What a hit does to a vehicle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleHurt {
+    Shaken,
+    /// It breaks and drops its item.
+    Destroyed,
+    /// A creative player takes it away.
+    Discarded,
+}
+
+fn attacker_id(hit: &Hit<'_>) -> Option<i32> {
+    hit.source
+        .or(hit.cause)
+        .map(|attacker| attacker.get_entity().entity_id)
 }
 
 /// Vanilla `source.getEntity() instanceof Player player && player.getAbilities().instabuild`.

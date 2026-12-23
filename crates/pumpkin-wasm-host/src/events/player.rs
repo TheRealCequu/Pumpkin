@@ -1420,6 +1420,10 @@ impl ToFromWasmEvent for PlayerArmorStandManipulateEvent {
             player: consume_player(state, &data.player),
             armor_stand_id: data.armor_stand_id,
             slot: data.slot,
+            equipment_slot: pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+            hand: pumpkin_util::Hand::Right,
+            player_item: ItemStack::EMPTY.clone(),
+            armor_stand_item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
     }
@@ -1450,6 +1454,9 @@ impl ToFromWasmEvent for PlayerBucketEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             bucket_item: data.bucket_item,
+            original_bucket: ItemStack::EMPTY.clone(),
+            entity_bucket: ItemStack::EMPTY.clone(),
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1812,6 +1819,7 @@ impl ToFromWasmEvent for PlayerLeashEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             holder_id: data.holder_id,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1897,6 +1905,7 @@ impl ToFromWasmEvent for PlayerNameEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             name: consume_text_component(state, &data.name),
+            persistent: true,
             cancelled: data.cancelled,
         }
     }
@@ -2053,6 +2062,8 @@ impl ToFromWasmEvent for PlayerShearEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             hand: data.hand,
+            item: ItemStack::EMPTY.clone(),
+            drops: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -2225,6 +2236,8 @@ impl ToFromWasmEvent for PlayerUnleashEntityEvent {
         Self {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
+            hand: pumpkin_util::Hand::Right,
+            drop_leash: true,
             cancelled: data.cancelled,
         }
     }

@@ -73,6 +73,12 @@ impl CaveVinesBlock {
             return false;
         };
 
+        if picker.is_some_and(|picker| {
+            !world.entity_may_change_block(picker.get_entity(), pos, new_state)
+        }) {
+            return false;
+        }
+
         Self::drop_berries(world, pos, state_id, picker);
         let pitch = rand::rng().random_range(0.8f32..1.2f32);
         world.play_sound_fine(

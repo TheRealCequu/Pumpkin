@@ -177,7 +177,12 @@ impl BlockBehaviour for TNTBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
-        if args.projectile.is_on_fire() && may_interact(args.projectile, args.world, args.position)
+        if args.projectile.is_on_fire()
+            && may_interact(args.projectile, args.world, args.position)
+            && args.world.level_info.load().game_rules.tnt_explodes
+            && args
+                .world
+                .entity_may_break_block(args.projectile.get_entity(), args.position, false)
         {
             let owner = args
                 .projectile

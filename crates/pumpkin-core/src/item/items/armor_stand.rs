@@ -88,7 +88,14 @@ impl ItemBehaviour for ArmorStandItem {
                 Some(player),
             );
 
-            if !world.spawn_entity(armor_stand) {
+            if !world.may_place_entity(
+                armor_stand.clone(),
+                player,
+                location,
+                face,
+                player.hand_with(item),
+            ) || !world.spawn_entity(armor_stand)
+            {
                 return BlockActionResult::Fail;
             }
             world.play_sound_fine(

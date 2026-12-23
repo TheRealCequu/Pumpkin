@@ -4,6 +4,7 @@ use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::plugin::api::events::vehicle::vehicle_create::VehicleCreateEvent;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -43,6 +44,7 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+pub(crate) mod entity_consent;
 pub mod load;
 pub mod loot;
 pub mod map;
@@ -8039,7 +8041,14 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled
+            || (crate::entity::vehicle::vehicle::is_vehicle(entity.get_entity().entity_type)
+                && self.cancelled_by_plugin(|| VehicleCreateEvent {
+                    vehicle_id: entity.get_entity().entity_id,
+                    vehicle: Some(entity.clone()),
+                    cancelled: false,
+                }))
+        {
             return false;
         }
 
@@ -8157,7 +8166,11 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for passenger in passengers {
-            base_entity.remove_passenger(passenger.get_entity().entity_id);
+            let passenger_id = passenger.get_entity().entity_id;
+            // A plugin may cancel the dismount, but nobody rides what is gone.
+            if !base_entity.remove_passenger(passenger_id) {
+                base_entity.remove_passenger_on_disconnect(passenger_id);
+            }
         }
 
         self.spawn_state_of(base_entity).remove_entity(self, entity);

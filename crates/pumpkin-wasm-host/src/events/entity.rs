@@ -1079,6 +1079,10 @@ impl ToFromWasmEvent for EntityPlaceEvent {
             entity_id: data.entity_id,
             block_pos: from_wasm_block_position(data.block_pos),
             block_name: data.block_name,
+            entity: None,
+            player: None,
+            block_face: pumpkin_data::BlockDirection::Up,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -2015,6 +2019,7 @@ impl ToFromWasmEvent for EntityUnleashEvent {
         Self {
             entity_id: data.entity_id,
             reason: data.reason,
+            drop_leash: true,
             cancelled: data.cancelled,
         }
     }

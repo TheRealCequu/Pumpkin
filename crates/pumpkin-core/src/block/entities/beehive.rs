@@ -6,7 +6,9 @@ use crate::entity::mob::Mob;
 use crate::entity::passive::bee::BeeEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::block_properties::BeeNestLikeProperties;
@@ -292,6 +294,12 @@ impl BeehiveBlockEntity {
             return;
         }
         let entity = bee.get_entity();
+        if world.cancelled_by_plugin(|| EntityEnterBlockEvent::new(entity.entity_id, self.position))
+        {
+            bee.cannot_enter_hive_ticks
+                .store(MIN_TICKS_BEFORE_REENTERING_HIVE, Relaxed);
+            return;
+        }
         if let Some(vehicle) = entity.get_vehicle() {
             vehicle.get_entity().remove_passenger_sync(entity.entity_id);
         }
@@ -303,7 +311,7 @@ impl BeehiveBlockEntity {
         for passenger in passengers {
             entity.remove_passenger_sync(passenger.get_entity().entity_id);
         }
-        entity.drop_leash();
+        entity.drop_leash(UnleashReason::Unknown);
         let mut data = NbtCompound::new();
         bee.write_nbt(&mut data);
         data.child_tags
@@ -581,19 +589,26 @@ impl BeehiveBlockEntity {
                 let increase = if bonus { 2 } else { 1 };
                 props.honey_level = (props.honey_level + increase).min(MAX_HONEY_LEVEL);
                 let next = props.to_state_id(block);
-                if world
-                    .set_block_state_if(&self.position, next, BlockFlags::NOTIFY_ALL, |current| {
-                        current == *expected
-                            && world
-                                .get_live_block_entity(&self.position)
-                                .is_some_and(|entity| {
-                                    entity
-                                        .as_any()
-                                        .downcast_ref::<Self>()
-                                        .is_some_and(|hive| std::ptr::eq(hive, self))
-                                })
-                    })
-                    .is_some()
+                let newcomer: Arc<dyn EntityBase> = bee.clone();
+                if world.block_may_fall(&newcomer, &self.position, next)
+                    && world
+                        .set_block_state_if(
+                            &self.position,
+                            next,
+                            BlockFlags::NOTIFY_ALL,
+                            |current| {
+                                current == *expected
+                                    && world.get_live_block_entity(&self.position).is_some_and(
+                                        |entity| {
+                                            entity
+                                                .as_any()
+                                                .downcast_ref::<Self>()
+                                                .is_some_and(|hive| std::ptr::eq(hive, self))
+                                        },
+                                    )
+                            },
+                        )
+                        .is_some()
                 {
                     *expected = next;
                 }

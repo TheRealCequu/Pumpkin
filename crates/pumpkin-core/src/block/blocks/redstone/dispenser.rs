@@ -1317,20 +1317,23 @@ impl DispenserBlock {
                 continue;
             }
 
-            if let Some(server) = ctx.world.server.upgrade() {
-                let event = BlockShearEntityEvent::new(
+            let mut drops = shearable.shearing_drops(tool);
+            if let Some(event) = ctx.world.plugin_event(|| {
+                BlockShearEntityEvent::new(
                     *ctx.position,
                     ctx.world.clone(),
                     entity.clone(),
                     tool.clone(),
-                );
-                let event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
+                    drops.clone(),
+                )
+            }) {
+                if event.cancelled || entity.get_entity().is_removed() {
                     continue;
                 }
+                drops = event.drops;
             }
 
-            if !shearable.shear(SoundCategory::Blocks, tool) {
+            if !shearable.shear(SoundCategory::Blocks, drops) {
                 continue;
             }
             ctx.world

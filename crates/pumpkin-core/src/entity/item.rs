@@ -4,6 +4,7 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use core::f32;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
@@ -838,18 +839,15 @@ impl EntityBase for ItemEntity {
             return false;
         }
 
-        let damage = match world.plugin_event(|| {
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
-                world.clone(),
-                entity.entity_id,
-                damage_type,
-                amount,
-            )
-            .with_source(source, cause, position)
-        }) {
-            Some(event) if event.cancelled => return false,
-            Some(event) => event.damage,
-            None => amount,
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        let Some(damage) = hit.on(entity, false) else {
+            return false;
         };
 
         // Vanilla `markHurt`: resend the motion.

@@ -1,7 +1,11 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
+use crate::plugin::api::events::entity::entity_unleash::{EntityUnleashEvent, UnleashReason};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::plugin::api::events::player::{
+    player_leash_entity::PlayerLeashEntityEvent, player_unleash_entity::PlayerUnleashEntityEvent,
+};
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{
@@ -60,6 +64,7 @@ use pumpkin_protocol::{
         CSpawnEntity, Metadata, MetadataSerializer,
     },
 };
+use pumpkin_util::Hand;
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
@@ -602,6 +607,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// `IGNORE_ENTITY`.
     fn piston_push_reaction(&self) -> PistonBehavior {
         PistonBehavior::Normal
+    }
+
+    /// Whether the attack of a player ends here, before it costs anything.
+    fn skip_attack_interaction(&self, _player: &Player) -> bool {
+        false
     }
 
     /// Extra metadata to accompany this entity when spawned for Bedrock clients (e.g. falling block variant, TNT fuse).
@@ -1232,6 +1242,18 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         hand: pumpkin_util::Hand,
     ) -> Option<bool> {
         interact_with_shears(self, player, item_stack, hand)
+    }
+
+    /// Like [`Self::interact_with_hand`]. `location` is where the player clicked, relative to the
+    /// position of the entity.
+    fn interact_at(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+        _location: Vector3<f64>,
+    ) -> Option<bool> {
+        self.interact_with_hand(player, item_stack, hand)
     }
 
     fn set_on_fire_for(&self, seconds: f32) {
@@ -5891,7 +5913,7 @@ impl Entity {
         nbt.child_tags.remove("RaidId");
 
         // Release leashes in `source_world`, dropping the lead item when allowed.
-        if !self.drop_leash() {
+        if !self.drop_leash(UnleashReason::Unknown) {
             self.remove_leash();
         }
         *self
@@ -5903,7 +5925,7 @@ impl Entity {
             if leashee_entity
                 .get_leash_holder()
                 .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
-                && !leashee_entity.drop_leash()
+                && !leashee_entity.drop_leash(UnleashReason::Unknown)
             {
                 leashee_entity.remove_leash();
             }
@@ -6135,16 +6157,21 @@ impl Entity {
     )]
     /// Returns false if a plugin cancelled the leash event.
     pub fn leash_to(&self, holder: Arc<dyn EntityBase>) -> bool {
-        self.fire_leash_event(&holder) && self.attach_leash(&holder)
+        holder
+            .get_player()
+            .is_none_or(|player| self.may_be_leashed(&holder, player, Hand::Right))
+            && self.attach_leash(&holder)
     }
 
-    /// Moves the leash to `holder` only while `expected_holder_id` still holds it. The check and
+    /// Lets `player` move the leash to `holder` while `expected_holder_id` still holds it. The check and
     /// the swap happen under one lock, so concurrent transfers (players' packets are handled in
     /// parallel) cannot both win. Returns whether the leash moved.
     pub fn leash_to_if_held_by(
         &self,
         expected_holder_id: i32,
         holder: &Arc<dyn EntityBase>,
+        player: &Player,
+        hand: Hand,
     ) -> bool {
         let held_by = |leashed_to: &Option<Weak<dyn EntityBase>>| {
             leashed_to
@@ -6160,7 +6187,7 @@ impl Entity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        if !held || !self.fire_leash_event(holder) || !self.leave_vehicle_for_leash() {
+        if !held || !self.may_be_leashed(holder, player, hand) || !self.leave_vehicle_for_leash() {
             return false;
         }
         let mut leashed_to = self
@@ -6196,25 +6223,24 @@ impl Entity {
         true
     }
 
-    /// Fires `PlayerLeashEntityEvent` when a player becomes the holder. Returns false if a plugin
-    /// cancelled it.
-    pub(crate) fn fire_leash_event(&self, holder: &Arc<dyn EntityBase>) -> bool {
+    /// Whether the plugins let `player` leash this entity to `holder`.
+    pub(crate) fn may_be_leashed(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        player: &Player,
+        hand: Hand,
+    ) -> bool {
         let world = self.world.load();
-        if let Some(server) = world.server.upgrade()
-            && let Some(player) = holder.get_player()
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_leash_entity::PlayerLeashEntityEvent {
-                    player: player_arc,
-                    entity_id: self.entity_id,
-                    holder_id: holder.get_entity().entity_id,
-                    cancelled: false,
-                };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            return !event.cancelled;
-        }
-        true
+        let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
+            return true;
+        };
+        !world.cancelled_by_plugin(|| PlayerLeashEntityEvent {
+            player,
+            entity_id: self.entity_id,
+            holder_id: holder.get_entity().entity_id,
+            hand,
+            cancelled: false,
+        })
     }
 
     pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) -> bool {
@@ -6311,66 +6337,86 @@ impl Entity {
         );
     }
 
-    /// Removes the leash unless plugins cancel, returning whether this call removed it.
-    pub fn unleash(&self) -> bool {
-        self.unleash_held_by(None)
+    /// Asks the plugins before the leash comes off. Whether the lead drops, `None` if it stays on.
+    fn may_be_unleashed(
+        &self,
+        reason: UnleashReason,
+        by: Option<(&Arc<Player>, Hand)>,
+        drop_leash: bool,
+    ) -> Option<bool> {
+        let world = self.world.load();
+        let mut drop_leash = drop_leash;
+        if let Some(event) =
+            world.plugin_event(|| EntityUnleashEvent::new(self.entity_id, reason, drop_leash))
+        {
+            if event.cancelled {
+                return None;
+            }
+            drop_leash = event.drop_leash;
+        }
+        if let Some((player, hand)) = by
+            && let Some(event) = world.plugin_event(|| PlayerUnleashEntityEvent {
+                player: player.clone(),
+                entity_id: self.entity_id,
+                hand,
+                drop_leash,
+                cancelled: false,
+            })
+        {
+            if event.cancelled {
+                return None;
+            }
+            drop_leash = event.drop_leash;
+        }
+        Some(drop_leash)
     }
 
-    fn unleash_held_by(&self, held_by: Option<i32>) -> bool {
+    fn drop_lead(&self) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+    }
+
+    /// Lets `player` take the leash off, returning whether this call removed it.
+    pub fn unleash_by(&self, player: &Arc<Player>, hand: Hand, drop_leash: bool) -> bool {
         let Some(holder) = self.get_leash_holder() else {
             return false;
         };
-        let holder_id = holder.get_entity().entity_id;
-        if held_by.is_some_and(|expected| expected != holder_id) {
+        let Some(drop_leash) = self.may_be_unleashed(
+            UnleashReason::PlayerUnleash,
+            Some((player, hand)),
+            drop_leash,
+        ) else {
+            player.send_leash_of(self);
             return false;
-        }
-        self.fire_unleash_events(Some(&holder)) && self.take_leash(Some(holder_id))
-    }
-
-    fn fire_unleash_events(&self, holder: Option<&Arc<dyn EntityBase>>) -> bool {
-        let world = self.world.load();
-        let Some(server) = world.server.upgrade() else {
-            return true;
         };
-        let mut event = crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent::new(
-            self.entity_id,
-            "unleashed".to_string(),
-        );
-        event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
+        if !self.take_leash(Some(holder.get_entity().entity_id)) {
             return false;
         }
-        if let Some(player) = holder.and_then(|holder| holder.get_player())
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
-        {
-            let event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
-                player: player_arc,
-                entity_id: self.entity_id,
-                cancelled: false,
-            };
-            let event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return false;
-            }
+        if drop_leash {
+            self.drop_lead();
         }
         true
     }
 
-    fn release_leash_on_tick(&self, holder: Option<&Arc<dyn EntityBase>>, drop_lead: bool) {
+    fn release_leash_on_tick(
+        &self,
+        holder: Option<&Arc<dyn EntityBase>>,
+        reason: UnleashReason,
+        drop_leash: bool,
+    ) {
         if self.leash_release_cancelled.load(Ordering::Relaxed) {
             return;
         }
-        if !self.fire_unleash_events(holder) {
+        let Some(drop_leash) = self.may_be_unleashed(reason, None, drop_leash) else {
             self.leash_release_cancelled.store(true, Ordering::Relaxed);
             return;
-        }
+        };
         let released = holder.map_or_else(
             || self.take_expired_leash(),
             |holder| self.take_leash(Some(holder.get_entity().entity_id)),
         );
-        if released && drop_lead {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        if released && drop_leash {
+            self.drop_lead();
         }
     }
 
@@ -6379,8 +6425,9 @@ impl Entity {
     pub fn shear_off_all_leash_connections(
         &self,
         caller: &(impl EntityBase + ?Sized),
-        player: Option<&Arc<Player>>,
+        by: Option<(&Arc<Player>, Hand)>,
     ) -> Option<bool> {
+        let player = by.map(|(player, _)| player);
         let world = self.world.load();
         let area = BoundingBox::of_size(self.bounding_box.load().get_center(), 32.0, 32.0, 32.0);
         let connections = world
@@ -6396,11 +6443,11 @@ impl Entity {
         if self.get_leash_holder().is_none() && connections.is_empty() {
             return None;
         }
-        let mut dropped = self.drop_leash_from_shearing(player, None);
+        let mut dropped = self.drop_leash_from_shearing(by, None);
         for entity in connections {
             dropped |= entity
                 .get_entity()
-                .drop_leash_from_shearing(player, Some(self.entity_id));
+                .drop_leash_from_shearing(by, Some(self.entity_id));
         }
         if dropped {
             world.emit_game_event_with_context(
@@ -6420,39 +6467,34 @@ impl Entity {
         Some(dropped)
     }
 
-    fn drop_leash_from_shearing(&self, player: Option<&Arc<Player>>, held_by: Option<i32>) -> bool {
+    fn drop_leash_from_shearing(
+        &self,
+        by: Option<(&Arc<Player>, Hand)>,
+        held_by: Option<i32>,
+    ) -> bool {
         let Some(holder) = self.get_leash_holder() else {
             return false;
         };
         if held_by.is_some_and(|holder_id| holder.get_entity().entity_id != holder_id) {
             return false;
         }
-        if let Some(server) = self.world.load().server.upgrade() {
-            let event = crate::plugin::api::events::entity::entity_unleash::EntityUnleashEvent::new(
-                self.entity_id,
-                "unleashed".to_string(),
-            );
-            let event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return false;
+        let reason = if by.is_some() {
+            UnleashReason::PlayerUnleash
+        } else {
+            UnleashReason::Unknown
+        };
+        let Some(drop_leash) = self.may_be_unleashed(reason, by, true) else {
+            if let Some((player, _)) = by {
+                player.send_leash_of(self);
             }
-            if let Some(player) = player {
-                let event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
-                    player: player.clone(),
-                    entity_id: self.entity_id,
-                    cancelled: false,
-                };
-                let event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return false;
-                }
-            }
-        }
+            return false;
+        };
         if !self.take_leash(held_by) {
             return false;
         }
-        let _exempt = ExemptionScope::enter(Exemption::Items);
-        self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        if drop_leash {
+            self.drop_lead();
+        }
         true
     }
 
@@ -6486,21 +6528,23 @@ impl Entity {
         old_holder.is_some()
     }
 
-    pub fn drop_leash(&self) -> bool {
+    /// Takes the leash off and drops the lead, unless the plugins are against it.
+    pub fn drop_leash(&self, reason: UnleashReason) -> bool {
         if !self.has_leash_data() {
             return false;
         }
-        let removed = if self.is_leashed() {
-            self.unleash()
-        } else {
-            self.fire_unleash_events(None) && self.take_expired_leash()
-        };
-        if !removed {
+        let holder = self.get_leash_holder();
+        let Some(drop_leash) = self.may_be_unleashed(reason, None, true) else {
             return false;
+        };
+        let removed = holder.map_or_else(
+            || self.take_expired_leash(),
+            |holder| self.take_leash(Some(holder.get_entity().entity_id)),
+        );
+        if removed && drop_leash {
+            self.drop_lead();
         }
-        let _exempt = ExemptionScope::enter(Exemption::Items);
-        self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
-        true
+        removed
     }
 
     fn take_expired_leash(&self) -> bool {
@@ -6540,14 +6584,14 @@ impl Entity {
 
     pub fn drop_all_leash_connections(&self) -> bool {
         let world = self.world.load();
-        let mut dropped = self.drop_leash();
+        let mut dropped = self.drop_leash(UnleashReason::Unknown);
         for other in self.leashable_leashed_to() {
             let other = other.get_entity();
             // Another player may have moved this leash since the scan.
             let still_held = other
                 .get_leash_holder()
                 .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id);
-            if still_held && other.drop_leash() {
+            if still_held && other.drop_leash(UnleashReason::Unknown) {
                 dropped = true;
             }
         }
@@ -6698,6 +6742,11 @@ impl Entity {
         else {
             self.release_leash_on_tick(
                 stale_holder.as_ref(),
+                if caller.can_interact_with_level() {
+                    UnleashReason::HolderGone
+                } else {
+                    UnleashReason::LeashedGone
+                },
                 world.level_info.load().game_rules.entity_drops,
             );
             return LeashTick::NotLeashed;
@@ -6715,7 +6764,7 @@ impl Entity {
                 .load()
                 .play_sound(Sound::ItemLeadBreak, SoundCategory::Neutral, &holder_pos);
             // Vanilla `leashTooFarBehaviour`
-            self.drop_leash();
+            self.drop_leash(UnleashReason::Distance);
             return LeashTick::Snapped;
         }
         let elastic_threshold = caller.leash_elastic_distance()
@@ -7181,7 +7230,7 @@ impl Entity {
 
         if passenger.get_mob().is_some()
             && passenger_entity.has_leash_data()
-            && !passenger_entity.drop_leash()
+            && !passenger_entity.drop_leash(UnleashReason::Unknown)
         {
             return false;
         }
@@ -8150,7 +8199,7 @@ fn interact_with_shears(
     }
     if let Some(sheared) = target
         .get_entity()
-        .shear_off_all_leash_connections(target, Some(player))
+        .shear_off_all_leash_connections(target, Some((player, hand)))
     {
         if sheared {
             let _ = player.damage_held_stack(stack, 1, hand);
@@ -8329,7 +8378,7 @@ mod tests {
         )));
         cow.attach_leash(&knot);
         drop(knot);
-        assert!(cow.drop_leash());
+        assert!(cow.drop_leash(UnleashReason::Unknown));
         assert!(!cow.has_leash_data());
         world.level.shutdown().await;
         Ok(())
@@ -8430,7 +8479,7 @@ mod tests {
         let cow = Entity::new(world.clone(), pos, &EntityType::COW);
         cow.attach_leash(&old_knot);
         cow.attach_leash(&new_holder);
-        assert!(!cow.unleash_held_by(Some(old_knot.get_entity().entity_id)));
+        assert!(!cow.take_leash(Some(old_knot.get_entity().entity_id)));
         assert_eq!(
             cow.get_leash_holder()
                 .map(|holder| holder.get_entity().entity_id),
