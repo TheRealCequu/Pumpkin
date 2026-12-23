@@ -18,6 +18,7 @@ service WorldCalls {
   rpc SetWorldWeather(SetWorldWeatherRequest) returns (google.protobuf.Empty);
   rpc SetWorldSpawn(SetWorldSpawnRequest) returns (google.protobuf.Empty);
   rpc SetWorldDifficulty(SetWorldDifficultyRequest) returns (google.protobuf.Empty);
+  rpc SetWorldLimits(SetWorldLimitsRequest) returns (google.protobuf.Empty);
   rpc SetWorldGamerule(SetWorldGameruleRequest) returns (google.protobuf.Empty);
   rpc GetWorldGamerules(GetWorldGamerulesRequest) returns (GetWorldGamerulesResponse);
   rpc GetWorldEntities(GetWorldEntitiesRequest) returns (GetWorldEntitiesResponse);
@@ -115,6 +116,9 @@ message GetWorldInfoResponse {
   float spawn_pitch = 43;
   // Whether the spawn point of the server is in this world.
   bool has_spawn = 44;
+  bool auto_save = 45;
+  int32 view_distance = 46;
+  int32 simulation_distance = 47;
 }
 
 message SetWorldTimeRequest {
@@ -149,6 +153,16 @@ message SetWorldDifficultyRequest {
   string difficulty = 1;
   bool ignore_lock = 2;
   patchbukkit.common.UUID world_uuid = 3;
+}
+
+message SetWorldLimitsRequest {
+  // Changes only what is given.
+  patchbukkit.common.UUID world_uuid = 1;
+  optional bool auto_save = 2;
+  optional int32 view_distance = 3;
+  optional int32 simulation_distance = 4;
+  // Names of the categories in Bukkit. Below 0 it is the value of the game.
+  map<string, int32> spawns = 5;
 }
 
 message SetWorldGameruleRequest {

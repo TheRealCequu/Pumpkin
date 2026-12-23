@@ -3672,7 +3672,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
-        crate::world::chunker::follow_settings(self, server);
+        crate::world::chunker::follow_settings(self);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 

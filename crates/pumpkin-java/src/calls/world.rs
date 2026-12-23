@@ -8,6 +8,7 @@
 use std::{
     collections::BTreeSet,
     io::Cursor,
+    num::NonZero,
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
@@ -25,6 +26,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{
     biome::Biome,
+    entity::MobCategory,
     game_rules::{GameRule, GameRuleValue},
 };
 use pumpkin_nbt::{
@@ -112,6 +114,9 @@ pub fn get_world_info(
         spawn_z: info.spawn_z,
         spawn_angle: info.spawn_yaw,
         spawn_pitch: info.spawn_pitch,
+        auto_save: world.level.save_enabled.load(Ordering::Relaxed),
+        view_distance: world.view_distances().0.get().into(),
+        simulation_distance: world.simulation_distance().get().into(),
         has_spawn: info.spawn_dimension == dimension.minecraft_name,
         clock_ticks: clock.time_of_day,
         clock_partial_tick: clock.partial_tick,
@@ -229,6 +234,39 @@ pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallRe
     };
     if request.ignore_lock || !world.level_info.load().difficulty_locked {
         world.set_difficulty(difficulty);
+    }
+    Ok(())
+}
+
+pub fn set_world_limits(request: world::SetWorldLimitsRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    let distance = |chunks: i32| {
+        u8::try_from(chunks)
+            .ok()
+            .and_then(NonZero::new)
+            .ok_or_else(|| format!("{chunks} is no distance"))
+    };
+    if let Some(enabled) = request.auto_save {
+        world.level.save_enabled.store(enabled, Ordering::Relaxed);
+    }
+    if let Some(chunks) = request.view_distance {
+        world.set_view_distance(distance(chunks)?);
+    }
+    if let Some(chunks) = request.simulation_distance {
+        world.set_simulation_distance(distance(chunks)?);
+    }
+    for (name, limit) in request.spawns {
+        let category = match name.as_str() {
+            "MONSTER" => &MobCategory::MONSTER,
+            "ANIMAL" => &MobCategory::CREATURE,
+            "WATER_ANIMAL" => &MobCategory::WATER_CREATURE,
+            "WATER_AMBIENT" => &MobCategory::WATER_AMBIENT,
+            "WATER_UNDERGROUND_CREATURE" => &MobCategory::UNDERGROUND_WATER_CREATURE,
+            "AMBIENT" => &MobCategory::AMBIENT,
+            "AXOLOTL" => &MobCategory::AXOLOTLS,
+            other => return Err(format!("there is no limit for {other}").into()),
+        };
+        world.set_spawn_limit(category, (limit >= 0).then_some(limit));
     }
     Ok(())
 }

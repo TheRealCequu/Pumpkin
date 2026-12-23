@@ -71,8 +71,8 @@ impl MobCounts {
     }
 
     #[inline]
-    pub fn can_spawn(&self, category: &'static MobCategory) -> bool {
-        self.0[category.id].load(Relaxed) < category.max
+    pub fn is_below(&self, category: &'static MobCategory, limit: i32) -> bool {
+        self.0[category.id].load(Relaxed) < limit
     }
 }
 
@@ -246,10 +246,11 @@ impl LocalMobCapCalculator {
         world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
+        let limit = world.spawn_limit(category);
         let players = self.get_players_near(world, chunk_pos);
         for &player in players.iter() {
             if let Some(count) = self.player_mob_counts.get(&player) {
-                if count.can_spawn(category) {
+                if count.is_below(category, limit) {
                     return true;
                 }
             } else {
@@ -473,9 +474,14 @@ impl SpawnState {
     }
 
     #[inline]
-    pub fn can_spawn_for_category_global(&self, category: &'static MobCategory) -> bool {
-        self.mob_category_counts.0[category.id].load(Relaxed)
-            < category.max * self.spawnable_chunk_count / MAGIC_NUMBER
+    pub fn can_spawn_for_category_global(
+        &self,
+        category: &'static MobCategory,
+        world: &World,
+    ) -> bool {
+        let limit = i64::from(world.spawn_limit(category)) * i64::from(self.spawnable_chunk_count)
+            / i64::from(MAGIC_NUMBER);
+        i64::from(self.mob_category_counts.0[category.id].load(Relaxed)) < limit
     }
 
     pub fn can_spawn_for_category_local(
@@ -508,6 +514,7 @@ impl SpawnState {
 #[must_use]
 pub fn get_filtered_spawning_categories(
     state: &SpawnState,
+    world: &World,
     spawn_friendlies: bool,
     spawn_enemies: bool,
     spawn_passives: bool,
@@ -528,7 +535,7 @@ pub fn get_filtered_spawning_categories(
             continue;
         }
 
-        if state.can_spawn_for_category_global(category) {
+        if state.can_spawn_for_category_global(category, world) {
             ret.push(category);
         }
     }

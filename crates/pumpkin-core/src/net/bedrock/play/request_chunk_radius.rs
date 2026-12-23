@@ -11,11 +11,7 @@ impl BedrockClient {
             );
             return;
         }
-        let Some(server) = player.world().server.upgrade() else {
-            return;
-        };
-
-        let max = NonZero::<i32>::from(server.advanced_config.networking.bedrock.view_distance);
+        let max = NonZero::<i32>::from(player.world().view_distances().1);
         let view_distance = chunk_radius.clamp(2, max.get());
 
         self.try_enqueue_client_packet(&CChunkRadiusUpdated {

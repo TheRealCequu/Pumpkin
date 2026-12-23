@@ -30,6 +30,7 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    num::NonZero,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -45,6 +46,7 @@ pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
 mod initial_spawn;
+mod limits;
 pub mod load;
 pub mod loot;
 pub mod map;
@@ -415,6 +417,7 @@ pub struct World {
     pub level_info: ArcSwap<WorldRules>,
     /// The `level.dat` of the folder, which all dimensions in it share.
     pub folder_info: Arc<ArcSwap<LevelData>>,
+    limits: limits::WorldLimits,
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
@@ -712,6 +715,7 @@ impl World {
             level,
             level_info: ArcSwap::from_pointee(rules),
             folder_info,
+            limits: limits::WorldLimits::default(),
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
@@ -1147,9 +1151,7 @@ impl World {
         reason = "active chunk tracking combines players and force tickets"
     )]
     fn update_tickets(self: &Arc<Self>) {
-        let sim_dist = self.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        }) as i32;
+        let sim_dist = NonZero::<i32>::from(self.simulation_distance()).get();
         let players = self.players.load();
         let mut forced_chunks = self
             .forced_chunks
@@ -6013,10 +6015,7 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         // The settings can change at any time, `chunker::follow_settings` tells the client then.
-        let distances = (
-            server.advanced_config.networking.java.view_distance,
-            server.advanced_config.networking.java.simulation_distance,
-        );
+        let distances = (self.view_distances().0, self.simulation_distance());
         player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
@@ -11904,6 +11903,7 @@ fn spawn_list_for_tick(
     let spawn_passives = spawn_persistent(world) && spawn_mobs;
     natural_spawner::get_filtered_spawning_categories(
         spawn_state,
+        world,
         spawn_mobs,
         spawn_enemies,
         spawn_passives,

@@ -27,9 +27,6 @@ import org.patchbukkit.world.WorldSettings;
 /** The chunk tickets and players of a world. The rest is in {@link WorldHooks} and {@link WorldSettings}. */
 public final class WorldBridge {
 
-    public static final Map<Level, Integer> VIEW_DISTANCES = new ConcurrentHashMap<>();
-    public static final Map<Level, Integer> SIMULATION_DISTANCES = new ConcurrentHashMap<>();
-    public static final Map<Level, Integer> SEND_VIEW_DISTANCES = new ConcurrentHashMap<>();
     public static final Map<Level, Map<Long, Set<Plugin>>> PLUGIN_CHUNK_TICKETS = new ConcurrentHashMap<>();
 
     private WorldBridge() {}
@@ -60,8 +57,6 @@ public final class WorldBridge {
             .method(ElementMatchers.named("setSimulationDistance").and(ElementMatchers.takesArguments(int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("getSendViewDistance").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("setSendViewDistance").and(ElementMatchers.takesArguments(int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("addPluginChunkTicket").and(ElementMatchers.takesArguments(int.class, int.class, Plugin.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
@@ -148,57 +143,28 @@ public final class WorldBridge {
 
         @RuntimeType
         public static int getViewDistance(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return 10;
-            Integer dist = VIEW_DISTANCES.get(world.getHandle());
-            if (dist != null) return dist;
-            try {
-                if (org.bukkit.Bukkit.getServer() != null) {
-                    return org.bukkit.Bukkit.getServer().getViewDistance();
-                }
-            } catch (Throwable ignored) {}
-            return 10;
+            return WorldSettings.viewDistance(world.getHandle());
         }
 
         @RuntimeType
         public static void setViewDistance(@This CraftWorld world, @Argument(0) int viewDistance) {
-            if (world != null && world.getHandle() != null) {
-                VIEW_DISTANCES.put(world.getHandle(), Math.max(2, Math.min(32, viewDistance)));
-            }
+            WorldSettings.setViewDistance(world.getHandle(), viewDistance);
         }
 
         @RuntimeType
         public static int getSimulationDistance(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return 10;
-            Integer dist = SIMULATION_DISTANCES.get(world.getHandle());
-            if (dist != null) return dist;
-            try {
-                if (org.bukkit.Bukkit.getServer() != null) {
-                    return org.bukkit.Bukkit.getServer().getSimulationDistance();
-                }
-            } catch (Throwable ignored) {}
-            return 10;
+            return WorldSettings.simulationDistance(world.getHandle());
         }
 
         @RuntimeType
         public static void setSimulationDistance(@This CraftWorld world, @Argument(0) int simulationDistance) {
-            if (world != null && world.getHandle() != null) {
-                SIMULATION_DISTANCES.put(world.getHandle(), Math.max(2, Math.min(32, simulationDistance)));
-            }
+            WorldSettings.setSimulationDistance(world.getHandle(), simulationDistance);
         }
 
+        /** The server sends what it loads. */
         @RuntimeType
         public static int getSendViewDistance(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return 10;
-            Integer dist = SEND_VIEW_DISTANCES.get(world.getHandle());
-            if (dist != null) return dist;
             return getViewDistance(world);
-        }
-
-        @RuntimeType
-        public static void setSendViewDistance(@This CraftWorld world, @Argument(0) int sendViewDistance) {
-            if (world != null && world.getHandle() != null) {
-                SEND_VIEW_DISTANCES.put(world.getHandle(), sendViewDistance);
-            }
         }
 
         @RuntimeType

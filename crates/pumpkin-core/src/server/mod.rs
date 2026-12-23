@@ -1445,6 +1445,11 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.save_with(&self.worlds.load_full()).await
+    }
+
+    /// Saves the players and what all worlds share, and of the worlds only these.
+    async fn save_with(&self, worlds: &[Arc<World>]) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
@@ -1468,8 +1473,7 @@ impl Server {
 
         // Both take their snapshots before they wait for a file, so they fit together.
         let players = self.player_data_storage.save_in_background(self);
-        let worlds = self.worlds.load_full();
-        let saves = worlds.iter().map(|world| world.save());
+        let saves = worlds.iter().map(World::save);
         for saved in futures::future::join_all(saves).await {
             if let Err(err) = saved {
                 error!("{err}");
@@ -2431,13 +2435,14 @@ impl Server {
     /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
-        let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
-        if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
+        let mut worlds = self.worlds.load().to_vec();
+        worlds.retain(|world| world.level.save_enabled.load(Ordering::Relaxed));
+        if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }
         let server = self.clone();
         self.spawn_task(async move {
-            if let Err(error) = server.save_all().await {
+            if let Err(error) = server.save_with(&worlds).await {
                 error!("Failed to autosave: {error}");
             }
             server.autosaving.store(false, Ordering::Release);
