@@ -1986,8 +1986,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
 
     fn get_team(&mut self, player: Resource<Player>) -> wasmtime::Result<Option<String>> {
         let player = self.get(&player)?;
-        let team = player.get_team();
-        Ok(team.map(|t| t.name))
+        Ok(player.get_team_name())
     }
 
     fn start_cooldown(

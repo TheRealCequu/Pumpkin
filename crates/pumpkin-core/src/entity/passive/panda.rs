@@ -48,6 +48,7 @@ use crate::entity::{
 };
 use crate::plugin::api::events::entity::entity_drop_item::EntityDropItemEvent;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use goals::{PandaBreedGoal, PandaGoal, PandaSitGoal, attack_goal, hurt_by_target_goal};
 use lie_on_back::PandaLieOnBackGoal;
 use move_control::PandaMoveControl;
@@ -501,6 +502,7 @@ impl PandaEntity {
         }
         if allowed(&held) {
             let held = self.set_main_hand_item(ItemStack::EMPTY.clone());
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.get_entity().spawn_at_location(held);
         }
         true

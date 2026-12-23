@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_protocol::{
@@ -26,6 +27,11 @@ use crate::{
 
 #[cfg(test)]
 mod server_tests;
+mod shared;
+
+pub use shared::{ScoreboardGuard, SharedScoreboard};
+
+type TeamsByMember = FxHashMap<String, Arc<Team>>;
 
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
@@ -66,7 +72,7 @@ impl<T: ScoreboardTarget + ?Sized> ScoreboardTarget for &T {
     }
 }
 
-impl ScoreboardTarget for std::sync::Arc<World> {
+impl ScoreboardTarget for Arc<World> {
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         (**self).send_je(je_packet);
     }
@@ -92,7 +98,7 @@ impl ScoreboardTarget for Player {
     }
 }
 
-impl ScoreboardTarget for std::sync::Arc<Player> {
+impl ScoreboardTarget for Arc<Player> {
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         ScoreboardTarget::send_je(self.as_ref(), je_packet);
     }
@@ -139,7 +145,9 @@ pub struct Scoreboard {
     objectives: FxHashMap<String, ScoreboardObjective>,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
-    teams: FxHashMap<String, Team>,
+    teams: FxHashMap<String, Arc<Team>>,
+    /// Whether `teams` has changes that a [`SharedScoreboard`] has to publish.
+    teams_changed: bool,
 }
 
 impl Scoreboard {
@@ -208,21 +216,37 @@ impl Scoreboard {
     }
 
     #[must_use]
-    pub const fn get_teams(&self) -> &FxHashMap<String, Team> {
+    pub const fn get_teams(&self) -> &FxHashMap<String, Arc<Team>> {
         &self.teams
+    }
+
+    /// Every change of the teams goes through here.
+    const fn teams_mut(&mut self) -> &mut FxHashMap<String, Arc<Team>> {
+        self.teams_changed = true;
+        &mut self.teams
+    }
+
+    fn teams_by_member(&self) -> TeamsByMember {
+        let mut teams = TeamsByMember::default();
+        for team in self.teams.values() {
+            for member in &team.players {
+                teams.entry(member.clone()).or_insert_with(|| team.clone());
+            }
+        }
+        teams
     }
 
     #[must_use]
     pub fn get_team(&self, name: &str) -> Option<&Team> {
-        self.teams.get(name)
+        self.teams.get(name).map(Arc::as_ref)
     }
 
     pub fn get_team_mut(&mut self, name: &str) -> Option<&mut Team> {
-        self.teams.get_mut(name)
+        self.teams_mut().get_mut(name).map(Arc::make_mut)
     }
 
     #[must_use]
-    pub fn get_entity_team(&self, entity_name: &str) -> Option<&Team> {
+    pub fn get_entity_team(&self, entity_name: &str) -> Option<&Arc<Team>> {
         self.teams
             .values()
             .find(|team| team.players.iter().any(|p| p == entity_name))
@@ -550,7 +574,7 @@ impl Scoreboard {
             players: team.players.clone().into(),
         });
 
-        self.teams.insert(team.name.clone(), team);
+        self.teams_mut().insert(team.name.clone(), Arc::new(team));
     }
 
     pub fn create_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
@@ -580,7 +604,7 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.insert(team.name.clone(), team);
+        self.teams_mut().insert(team.name.clone(), Arc::new(team));
     }
 
     pub fn remove_team(&mut self, target: &impl ScoreboardTarget, name: &str) {
@@ -596,7 +620,7 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.remove(name);
+        self.teams_mut().remove(name);
     }
 
     pub fn add_player_to_team(
@@ -618,7 +642,7 @@ impl Scoreboard {
             self.remove_player_from_team(target, &previous_team, &player);
         }
 
-        if let Some(team) = self.teams.get_mut(team_name) {
+        if let Some(team) = self.get_team_mut(team_name) {
             team.players.push(player.clone());
             target.send_je(&CSetPlayerTeam {
                 team_name: team_name.to_string(),
@@ -635,7 +659,7 @@ impl Scoreboard {
         team_name: &str,
         player: &str,
     ) {
-        let Some(team) = self.teams.get_mut(team_name) else {
+        let Some(team) = self.teams.get(team_name) else {
             warn!(
                 "Tried to remove player from Team which does not exist, {}",
                 team_name
@@ -654,11 +678,13 @@ impl Scoreboard {
             players: vec![player.to_string()].into(),
         });
 
-        team.players.retain(|p| p != player);
+        if let Some(team) = self.get_team_mut(team_name) {
+            team.players.retain(|p| p != player);
+        }
     }
 
     pub fn clear_team_players(&mut self, target: &impl ScoreboardTarget, team_name: &str) {
-        let Some(team) = self.teams.get_mut(team_name) else {
+        let Some(team) = self.teams.get(team_name) else {
             warn!(
                 "Tried to clear players from Team which does not exist, {}",
                 team_name
@@ -678,7 +704,9 @@ impl Scoreboard {
             players: players_to_remove.into(),
         });
 
-        team.players.clear();
+        if let Some(team) = self.get_team_mut(team_name) {
+            team.players.clear();
+        }
     }
 
     pub(crate) fn remove_from_java_player(&self, player: &Player) {
@@ -1427,7 +1455,9 @@ impl ScoreboardBuilder {
 
     #[must_use]
     pub fn team(mut self, team: Team) -> Self {
-        self.scoreboard.teams.insert(team.name.clone(), team);
+        self.scoreboard
+            .teams_mut()
+            .insert(team.name.clone(), Arc::new(team));
         self
     }
 

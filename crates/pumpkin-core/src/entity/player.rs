@@ -214,7 +214,7 @@ impl BedrockPlayer<'_> {
     }
 
     #[must_use]
-    pub fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
+    pub fn get_team(&self) -> Option<Arc<crate::world::scoreboard::Team>> {
         self.0.get_team()
     }
 
@@ -5368,51 +5368,22 @@ impl Player {
         }
     }
 
-    pub fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
+    pub fn get_team(&self) -> Option<Arc<crate::world::scoreboard::Team>> {
         let guard = self
             .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
-            && !sb.get_teams().is_empty()
             && let Some(team) = sb.get_entity_team(&self.gameprofile.name)
         {
             return Some(team.clone());
         }
         drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name).cloned()
+        self.world().scoreboard.player_team(&self.gameprofile.name)
     }
 
     pub fn get_team_name(&self) -> Option<String> {
-        let guard = self
-            .custom_scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(CustomScoreboard::Java(sb)) = guard.as_ref()
-            && !sb.get_teams().is_empty()
-            && let Some(team) = sb.get_entity_team(&self.gameprofile.name)
-        {
-            return Some(team.name.clone());
-        }
-        drop(guard);
-        let world = self.world();
-        let sb = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if sb.get_teams().is_empty() {
-            return None;
-        }
-        sb.get_entity_team(&self.gameprofile.name)
-            .map(|team| team.name.clone())
+        self.get_team().map(|team| team.name.clone())
     }
 
     pub fn set_compass_target(&self, pos: pumpkin_util::math::position::BlockPos) {
@@ -8379,6 +8350,7 @@ impl Player {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,

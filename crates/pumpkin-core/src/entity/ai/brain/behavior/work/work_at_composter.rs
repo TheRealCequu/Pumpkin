@@ -13,6 +13,7 @@ use super::work_at_poi::WorkAtPoi;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::entity::EntityBase;
 use crate::entity::passive::villager::VillagerEntity;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 const COMPOSTABLE_ITEMS: [&Item; 2] = [&Item::WHEAT_SEEDS, &Item::BEETROOT_SEEDS];
 
@@ -56,6 +57,7 @@ fn make_bread(villager: &VillagerEntity) {
     );
     drop(inventory);
     if !leftover.is_empty() {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         villager.get_entity().spawn_at_location(leftover);
     }
 }
