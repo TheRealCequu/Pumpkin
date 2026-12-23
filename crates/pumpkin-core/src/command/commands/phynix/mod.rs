@@ -127,9 +127,7 @@ fn version() -> TextComponent {
         .add_child(value(CURRENT_MC_VERSION.to_string()))
         .add_child(TextComponent::text(", protocol "))
         .add_child(value(CURRENT_MC_VERSION.protocol_version().to_string()))
-        .add_child(TextComponent::text(
-            "\nBased on Pumpkin (GPL-3.0), regions after Folia\n",
-        ))
+        .add_child(TextComponent::text("\nBased on Pumpkin (GPL-3.0)\n"))
         .add_child(link("[GitHub]", "https://github.com/TheRealCequu/PhynixMC"))
         .add_child(TextComponent::text("  "))
         .add_child(link("[Pumpkin]", "https://github.com/Pumpkin-MC/Pumpkin"))
