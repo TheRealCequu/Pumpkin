@@ -50,7 +50,7 @@ pub async fn run(options: DedicatedServerOptions) {
         networking.bedrock.nethernet.address.set_ip(host);
     }
 
-    let vanilla_data = VanillaData::load();
+    let vanilla_data = VanillaData::load().unwrap_or_else(|error| fail(error));
 
     pumpkin_core::init_logger(&config.advanced);
 
