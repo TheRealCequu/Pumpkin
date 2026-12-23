@@ -150,6 +150,7 @@ public final class ShadowPlayers {
         ONLINE.put(id, player);
         player.valid = true;
         player.inWorld = true;
+        player.getBukkitEntity().taskScheduler.registerTo(server.entitySchedulerTickList);
         refresh(player);
         channel(player).open();
 
