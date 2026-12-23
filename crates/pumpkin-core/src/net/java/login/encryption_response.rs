@@ -164,7 +164,9 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         };
 
-        if let Some(online_player) = &server.get_player_by_uuid(profile.id) {
+        // A closed one may still be saved, which `evict_previous_session` waits for.
+        let is_open = |player: &Arc<Player>| !player.client.closed();
+        if let Some(online_player) = &server.session(profile.id).filter(is_open) {
             debug!(
                 "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (username '{}')",
                 &self.address, &profile.name, &profile.id, &online_player.gameprofile.name
@@ -178,7 +180,7 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
 
-        if let Some(online_player) = &server.get_player_by_name(&profile.name) {
+        if let Some(online_player) = &server.get_player_by_name(&profile.name).filter(is_open) {
             debug!(
                 "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', username '{}')",
                 &self.address, &profile.name, &profile.id, &online_player.gameprofile.name

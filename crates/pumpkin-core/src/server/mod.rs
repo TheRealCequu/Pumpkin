@@ -60,7 +60,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -164,6 +164,9 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    /// Every player from their admission until their data is saved. A player who changes worlds
+    /// or is leaving is in no world's list, but nobody may load their data yet.
+    sessions: watch::Sender<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -227,6 +230,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// How long a new login waits for the previous session of the same UUID to be saved.
+    const SESSION_END_TIMEOUT: Duration = Duration::from_secs(10);
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -410,6 +416,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
+            sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
                 level_info.load().map_id,
@@ -1459,6 +1466,28 @@ impl Server {
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
+        self.sessions
+            .send_modify(|sessions| sessions.retain(|other| !std::ptr::eq(other.as_ref(), player)));
+    }
+
+    /// The player with this UUID, also while they change worlds or their data is being saved.
+    pub(crate) fn session(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
+        let sessions = self.sessions.borrow();
+        sessions
+            .iter()
+            .find(|player| player.gameprofile.id == id)
+            .cloned()
+    }
+
+    /// Waits until the data of the player with this UUID is saved and may be loaded again.
+    /// Returns `false` if their session is still there after [`Self::SESSION_END_TIMEOUT`].
+    pub(crate) async fn wait_for_session_end(&self, id: uuid::Uuid) -> bool {
+        let mut sessions = self.sessions.subscribe();
+        let ended =
+            sessions.wait_for(|sessions| sessions.iter().all(|player| player.gameprofile.id != id));
+        tokio::time::timeout(Self::SESSION_END_TIMEOUT, ended)
+            .await
+            .is_ok()
     }
 
     /// Adds the player to `world` unless shutdown already closed admission.
@@ -1467,7 +1496,12 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        let admitted = !*closed && world.add_player(player).is_ok();
+        if admitted {
+            self.sessions
+                .send_modify(|sessions| sessions.push(player.clone()));
+        }
+        admitted
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
