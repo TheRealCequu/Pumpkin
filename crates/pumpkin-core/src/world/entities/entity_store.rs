@@ -1210,6 +1210,43 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn moves_during_insertion_and_removal_are_not_lost()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let store = &world.entities;
+        let entity = interaction(&world, Vector3::default());
+        let base = entity.get_entity();
+        let start = std::sync::Barrier::new(2);
+        for round in 0..3000 {
+            let target = Vector3::new(f64::from(round % 7 - 3) * 200.0, 64.0, 0.0);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    base.set_pos(target);
+                });
+                start.wait();
+                if store.remove(base.entity_id).is_none() {
+                    store.insert(entity.clone());
+                }
+            });
+            let present = store.by_id(base.entity_id).is_some();
+            let area = base.bounding_box.load();
+            assert_eq!(area.min.y, 64.0);
+            assert_eq!(store.query(area).count(), usize::from(present), "{round}");
+            let home = section_of(base.chunk_pos.load());
+            assert_eq!(home, section_of(target.to_block_pos().chunk_position()));
+            assert_eq!(
+                store.in_sections(&[home]).len(),
+                usize::from(present),
+                "{round}"
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn threads_never_lose_an_entity() -> Result<(), Box<dyn std::error::Error>> {
         const THREADS: i32 = 6;
