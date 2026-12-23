@@ -9,7 +9,7 @@ use pumpkin_data::{Block, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 
-use super::{ChangedBlock, World};
+use super::World;
 use crate::{
     entity::{Entity, EntityBase, player::Player},
     plugin::api::events::{
@@ -255,46 +255,65 @@ impl World {
         true
     }
 
-    /// Runs `work`, shows the changed blocks to `ask` and undoes those that it takes from the list.
-    /// `ask` gets them while the old blocks are in the world. `None`: everything is undone.
+    /// Runs `work` and shows the changed blocks to `ask`, which gets them while the old blocks are in
+    /// the world. It may take some from the list, they are undone, and change or add others.
+    /// `None`: everything is undone.
     ///
-    /// Only for work that changes blocks and does nothing else.
+    /// Only for work that changes blocks and drops items, and does nothing else.
     pub(crate) fn change_blocks_if_allowed<R>(
         self: &Arc<Self>,
         work: impl FnOnce() -> R,
         ask: impl FnOnce(&mut Vec<(BlockPos, BlockStateId)>) -> bool,
     ) -> Option<R> {
-        let (result, mut changes) = Self::recording_changes(work);
-        let mut blocks: Vec<(BlockPos, BlockStateId)> = Vec::new();
-        for change in &changes {
-            match blocks.iter_mut().find(|(at, _)| *at == change.position) {
-                Some((_, state)) => *state = change.new,
-                None => blocks.push((change.position, change.new)),
+        let (result, recorded) = Self::recording_changes(work);
+        let changes = recorded.blocks;
+        let drop_items = || {
+            for (position, stack) in recorded.drops {
+                self.spawn_item_at(position, stack);
             }
-        }
-        if blocks.is_empty() {
+        };
+        if changes.is_empty() {
+            drop_items();
             return Some(result);
         }
+        let mut before: Vec<(BlockPos, BlockStateId)> = Vec::new();
+        for change in &changes {
+            match before.iter_mut().find(|(at, _)| *at == change.position) {
+                Some((_, state)) => *state = change.new,
+                None => before.push((change.position, change.new)),
+            }
+        }
         // The plugins see the old blocks, but a block entity would lose what it has.
-        let shows_old_blocks = !blocks
+        let shows_old_blocks = !changes
             .iter()
-            .any(|(_, state)| state.to_block().has_block_entity());
+            .any(|change| change.new.to_block().has_block_entity());
         if shows_old_blocks {
             self.take_changes_back(&changes);
         }
-        let allowed = ask(&mut blocks);
-        let refused: Vec<ChangedBlock> = changes
-            .extract_if(.., |change| {
-                !allowed || !blocks.iter().any(|(at, _)| *at == change.position)
-            })
-            .collect();
+        let mut blocks = before.clone();
+        if !ask(&mut blocks) {
+            if !shows_old_blocks {
+                self.take_changes_back(&changes);
+            }
+            self.send_changes_back(&changes);
+            return None;
+        }
+        let (kept, refused): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|change| blocks.iter().any(|(at, _)| *at == change.position));
         if shows_old_blocks {
-            self.make_changes_again(&changes);
+            self.make_changes_again(&kept);
         } else {
             self.take_changes_back(&refused);
         }
         self.send_changes_back(&refused);
-        Self::record_changes(changes);
-        allowed.then_some(result)
+        Self::record_changes(kept);
+        for changed in &blocks {
+            if !before.contains(changed) {
+                self.set_block_state(&changed.0, changed.1, BlockFlags::NOTIFY_ALL);
+            }
+        }
+        drop_items();
+        Some(result)
     }
 }

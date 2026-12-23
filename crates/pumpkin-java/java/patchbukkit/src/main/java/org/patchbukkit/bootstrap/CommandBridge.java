@@ -86,7 +86,7 @@ public final class CommandBridge {
      * @return whether there is such a command
      */
     public static boolean dispatch(String player, String line) {
-        CommandSender sender;
+        final CommandSender sender;
         if (player == null) {
             sender = Bukkit.getConsoleSender();
             ServerCommandEvent event = new ServerCommandEvent(sender, line);
@@ -95,14 +95,16 @@ public final class CommandBridge {
         } else {
             sender = Convert.player(BridgeUtils.convertUuid(UUID.fromString(player)));
         }
-        try {
-            return Bukkit.dispatchCommand(sender, line);
-        } catch (RuntimeException e) {
-            LOGGER.log(Level.SEVERE, "The command " + commandLabel(line) + " failed", redacted(e));
-            return true;
-        } finally {
-            ShadowBlockEntities.flush();
-        }
+        String command = line;
+        boolean[] known = {true};
+        ShadowBlockEntities.job(() -> {
+            try {
+                known[0] = Bukkit.dispatchCommand(sender, command);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.SEVERE, "The command " + commandLabel(command) + " failed", redacted(e));
+            }
+        });
+        return known[0];
     }
 
     /** The name of the command. The arguments may hold a password, so they stay out of the log. */

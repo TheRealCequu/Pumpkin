@@ -35,6 +35,8 @@ service WorldCalls {
   rpc UnloadChunk(ChunkRequest) returns (DoneResponse);
   rpc SetChunkForceLoaded(SetChunkForceLoadedRequest) returns (SetChunkForceLoadedResponse);
   rpc GetForceLoadedChunks(GetForceLoadedChunksRequest) returns (GetForceLoadedChunksResponse);
+  rpc LocateStructure(LocateRequest) returns (LocateResponse);
+  rpc LocateBiome(LocateRequest) returns (LocateResponse);
   rpc SaveWorld(SaveWorldRequest) returns (google.protobuf.Empty);
   rpc StrikeLightning(StrikeLightningRequest) returns (DoneResponse);
   rpc GetBlockEntityNbt(GetBlockEntityNbtRequest) returns (GetBlockEntityNbtResponse);
@@ -285,6 +287,27 @@ message GetForceLoadedChunksRequest {
 
 message GetForceLoadedChunksResponse {
   repeated ChunkCoordProto chunks = 1;
+}
+
+// The nearest of several structures or biomes.
+message LocateRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 z = 4;
+  repeated string keys = 5;
+  // In chunks for structures and in blocks for biomes.
+  int32 radius = 6;
+  int32 horizontal_step = 7;
+  int32 vertical_step = 8;
+}
+
+message LocateResponse {
+  // Empty if there is none.
+  string key = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 z = 4;
 }
 
 message SaveWorldRequest {

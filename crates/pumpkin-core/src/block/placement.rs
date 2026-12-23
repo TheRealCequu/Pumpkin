@@ -373,10 +373,10 @@ impl BlockRegistry {
             ),
         );
         if event.cancelled || !event.can_build || !Arc::ptr_eq(&player.world(), &world) {
-            if let Some((position, replaced, placed)) = second_half {
-                world.take_placed_block_back(&position, replaced, placed);
+            if let Some((position, replaced, _)) = second_half {
+                world.take_placed_block_back(&position, replaced);
             }
-            world.take_placed_block_back(&final_block_pos, expected, new_state);
+            world.take_placed_block_back(&final_block_pos, expected);
             return Ok(None);
         }
         let Some(standing) = world.get_block_state_id_if_loaded(&final_block_pos) else {

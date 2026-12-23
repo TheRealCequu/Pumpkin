@@ -49,6 +49,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.patchbukkit.log.LogBridge;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.WorldSettings;
 import org.spigotmc.WatchdogThread;
 
 /**
@@ -124,6 +125,7 @@ public final class HeadlessPaperServer {
         stopped.setBoolean(server, true);
 
         server.server.disablePlugins();
+        WorldSettings.saveValues();
         server.server.waitForAsyncTasksShutdown();
         VirtualChannelManager.getInstance().shutdown();
     }

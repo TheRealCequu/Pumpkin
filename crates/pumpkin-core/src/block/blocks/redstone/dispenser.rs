@@ -364,8 +364,8 @@ impl DispenserBlock {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
-            ctx.world
-                .sync_world_event(WorldEvent::SoundDispenserFail, *ctx.position, 0);
+            Self::play_animation(ctx);
+            Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
             return;
         }
 
@@ -393,6 +393,10 @@ impl DispenserBlock {
     }
 
     fn behaviors_of(item: &ItemStack) -> &'static [DispenseBehaviorKind] {
+        // Air has the default ones, but an empty stack has no components.
+        if item.is_empty() {
+            return &[];
+        }
         item.get_data_component::<DispenseBehaviorImpl>()
             .and_then(|behavior| behavior_kinds(&behavior.behavior))
             .unwrap_or(&[])

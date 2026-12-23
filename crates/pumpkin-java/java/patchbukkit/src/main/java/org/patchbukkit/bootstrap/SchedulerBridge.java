@@ -88,8 +88,7 @@ public final class SchedulerBridge {
     /** A plugin that fails must not take the tick away from the others. */
     private static void run(String what, Runnable work) {
         try {
-            work.run();
-            ShadowBlockEntities.flush();
+            ShadowBlockEntities.job(work);
         } catch (Throwable t) {
             LOGGER.log(Level.SEVERE, what + " failed", t);
         }

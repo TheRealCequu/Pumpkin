@@ -64,7 +64,10 @@ pub fn connect(class: &str) -> bool {
         "org.bukkit.event.block.BlockPistonExtendEvent" => listen::<BlockPistonExtendEvent>(),
         "org.bukkit.event.block.BlockPistonRetractEvent" => listen::<BlockPistonRetractEvent>(),
         "org.bukkit.event.block.BlockPhysicsEvent" => listen::<BlockPhysicsEvent>(),
-        "org.bukkit.event.block.BlockPlaceEvent" => listen::<BlockPlaceEvent>(),
+        "org.bukkit.event.block.BlockPlaceEvent"
+        | "org.bukkit.event.block.BlockMultiPlaceEvent" => {
+            listen::<BlockPlaceEvent>();
+        }
         "org.bukkit.event.block.CauldronLevelChangeEvent" => listen::<CauldronLevelChangeEvent>(),
         "org.bukkit.event.block.LeavesDecayEvent" => listen::<LeavesDecayEvent>(),
         "org.bukkit.event.block.SignChangeEvent" => listen::<SignChangeEvent>(),
@@ -471,8 +474,15 @@ impl JavaEvent for BlockFertilizeEvent {
         })
     }
 
-    fn apply(&mut self, cancelled: bool, _data: Data) {
+    fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
+        if let Data::BlockFertilize(data) = data {
+            self.changed_blocks = positions(&data.changed)
+                .into_iter()
+                .zip(data.states)
+                .filter_map(|(position, state)| Some((position, state_id(state)?)))
+                .collect();
+        }
     }
 }
 
@@ -518,7 +528,7 @@ impl JavaEvent for SignChangeEvent {
                 block: Some(at(&self.world, self.block_pos)),
                 front: self.is_front_text,
                 lines: self.lines.clone(),
-                formatted: Default::default(),
+                formatted: std::collections::HashMap::default(),
             })),
         })
     }

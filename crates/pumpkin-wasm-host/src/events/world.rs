@@ -203,6 +203,12 @@ impl ToFromWasmEvent
             cancelled: data.cancelled,
         }
     }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.to_weather_state = data.to_weather_state;
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
+    }
 }
 
 impl ToFromWasmEvent
@@ -229,6 +235,12 @@ impl ToFromWasmEvent
             cause: pumpkin_core::plugin::api::events::world::weather_change::WeatherCause::Unknown,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.to_thunder_state = data.to_thunder_state;
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
     }
 }
 

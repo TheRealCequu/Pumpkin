@@ -265,6 +265,9 @@ impl BlockBehaviour for DoorBlock {
         state: BlockStateId,
     ) -> Option<(BlockPos, BlockStateId)> {
         let mut upper = DoorProperties::from_state_id(state);
+        if upper.half != DoubleBlockHalf::Lower {
+            return None;
+        }
         upper.half = DoubleBlockHalf::Upper;
         Some((position.up(), upper.to_state_id(state.to_block())))
     }

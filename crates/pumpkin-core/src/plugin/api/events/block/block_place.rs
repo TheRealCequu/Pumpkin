@@ -46,6 +46,7 @@ pub struct BlockPlaceEvent {
 }
 
 impl BlockPlaceEvent {
+    #[expect(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
         player: Arc<Player>,

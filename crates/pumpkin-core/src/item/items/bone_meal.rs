@@ -108,9 +108,10 @@ pub(crate) fn fertilize(
                     *pos,
                     world.clone(),
                     player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id)),
-                    changed_blocks.clone(),
+                    std::mem::take(changed_blocks),
                 ),
             );
+            *changed_blocks = event.changed_blocks;
             !event.cancelled
         })
         .map_or(Fertilized::Cancelled, result)

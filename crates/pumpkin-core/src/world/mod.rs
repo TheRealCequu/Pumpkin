@@ -228,6 +228,9 @@ use weather::Weather;
 
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
+/// Java: `FlatLevelSource.getSeaLevel`.
+const FLAT_SEA_LEVEL: i32 = -63;
+
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
 /// Ticks between two cleanups of the chunks nobody needs.
 const CLEANUP_INTERVAL: i64 = 100;
@@ -517,8 +520,25 @@ const SILENT_PLACEMENT: BlockFlags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
     .union(BlockFlags::UPDATE_KNOWN_SHAPE);
 
 std::thread_local! {
-    /// The blocks that this thread changes, while somebody wants to know.
-    static CHANGES: RefCell<Option<Vec<ChangedBlock>>> = const { RefCell::new(None) };
+    /// What this thread changes, while somebody wants to know.
+    static CHANGES: RefCell<Option<RecordedChanges>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+pub(crate) struct RecordedChanges {
+    /// In the order in which they have changed.
+    pub blocks: Vec<ChangedBlock>,
+    /// The items that would lie there. Nothing has spawned them yet.
+    pub drops: Vec<(Vector3<f64>, ItemStack)>,
+}
+
+/// Puts back what was recorded outside, after a panic too.
+struct OuterChanges(Option<RecordedChanges>);
+
+impl Drop for OuterChanges {
+    fn drop(&mut self) {
+        CHANGES.set(self.0.take());
+    }
 }
 
 pub(crate) struct ChangedBlock {
@@ -630,6 +650,11 @@ impl World {
     ) -> Self {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
+        let sea_level = if matches!(level.world_gen().as_ref(), WorldGenerator::Flat(_)) {
+            FLAT_SEA_LEVEL
+        } else {
+            generation_settings.sea_level
+        };
         let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
 
         // POI regions are loaded from disk when queried.
@@ -683,7 +708,7 @@ impl World {
             weather: std::sync::Mutex::new(Weather::new()),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
-            sea_level: generation_settings.sea_level,
+            sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
             portal_poi: Arc::new(std::sync::Mutex::new(portal_poi)),
             portal_tickets: std::sync::Mutex::default(),
@@ -1022,31 +1047,31 @@ impl World {
         chunk: Vector2<i32>,
         forced: bool,
     ) -> bool {
-        {
-            let mut chunks = chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let changed = if forced {
-                chunks.insert(chunk)
-            } else {
-                chunks.remove(&chunk)
-            };
-            if !changed {
-                return false;
-            }
-            // Still under the lock of the set, or two calls could leave a ticket behind.
-            let mut loading = self
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if forced {
-                loading.add_force_ticket(chunk);
-            } else {
-                loading.remove_force_ticket(chunk);
-            }
-            loading.send_change();
+        let mut chunks = chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = if forced {
+            chunks.insert(chunk)
+        } else {
+            chunks.remove(&chunk)
+        };
+        if !changed {
+            return false;
         }
+        // Still under the lock of the set, or two calls could leave a ticket behind.
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if forced {
+            loading.add_force_ticket(chunk);
+        } else {
+            loading.remove_force_ticket(chunk);
+        }
+        loading.send_change();
+        drop(loading);
+        drop(chunks);
         self.update_active_chunks();
         true
     }
@@ -1290,14 +1315,7 @@ impl World {
                         continue;
                     }
                     reloaded(|chunks, pos| chunks.remove(&pos));
-                    if let Some(server) = self.server.upgrade() {
-                        let event = crate::plugin::api::events::world::chunk_load::ChunkLoad::new(
-                            self.clone(),
-                            pos,
-                            new,
-                        );
-                        server.plugin_manager.fire_blocking(&server, event);
-                    }
+                    self.fire_chunk_load(pos, new);
                 }
                 LoadedChunkChange::Unloaded(pos) => {
                     if reloaded(|chunks, pos| chunks.remove(&pos)) {
@@ -1307,10 +1325,36 @@ impl World {
                     // A listener that looks at the chunk loads it again. Telling it of that
                     // unloading too would never end.
                     if self.level.is_chunk_loaded(&pos) && !self.level.is_chunk_retained(&pos) {
-                        reloaded(|chunks, pos| chunks.insert(pos));
+                        reloaded(FxHashSet::insert);
                     }
                 }
             }
+        }
+
+        // Somebody needs them by now, so they are loaded for the plugins too.
+        let needed: Vec<_> = self
+            .chunks_reloaded_by_listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extract_if(|pos| {
+                self.owns(region, *pos)
+                    && self.level.is_chunk_loaded(pos)
+                    && self.level.is_chunk_retained(pos)
+            })
+            .collect();
+        for pos in needed {
+            self.fire_chunk_load(pos, false);
+        }
+    }
+
+    fn fire_chunk_load(self: &Arc<Self>, pos: Vector2<i32>, new: bool) {
+        if let Some(server) = self.server.upgrade() {
+            let event = crate::plugin::api::events::world::chunk_load::ChunkLoad::new(
+                self.clone(),
+                pos,
+                new,
+            );
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -5366,15 +5410,14 @@ impl World {
         thundering: bool,
         cause: WeatherCause,
     ) {
-        {
-            let mut weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            weather.clear_weather_time = clear_time;
-            weather.rain_time = weather_time;
-            weather.thunder_time = weather_time;
-        }
+        let mut weather = self
+            .weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        weather.clear_weather_time = clear_time;
+        weather.rain_time = weather_time;
+        weather.thunder_time = weather_time;
+        drop(weather);
         self.change_rain(raining, cause);
         self.change_thunder(thundering, cause);
     }
@@ -8420,11 +8463,13 @@ impl World {
         self: &Arc<Self>,
         position: &BlockPos,
         replaced: BlockStateId,
-        placed: BlockStateId,
     ) {
-        self.set_block_state_if(position, replaced, SILENT_PLACEMENT, |current| {
-            current.to_block() == placed.to_block()
-        });
+        // The clients may have been told of what a listener has put there.
+        self.set_block_state(
+            position,
+            replaced,
+            SILENT_PLACEMENT | BlockFlags::NOTIFY_LISTENERS,
+        );
     }
 
     pub(crate) fn announce_placed_block(
@@ -8572,7 +8617,7 @@ impl World {
         if let Some(change) = &change {
             CHANGES.with_borrow_mut(|changes| {
                 if let Some(changes) = changes {
-                    changes.push(ChangedBlock {
+                    changes.blocks.push(ChangedBlock {
                         position: *position,
                         old: change.previous,
                         new: block_state_id,
@@ -8583,19 +8628,19 @@ impl World {
         change
     }
 
-    /// Runs `work` and returns the blocks that it has changed on this thread, in order.
-    pub(crate) fn recording_changes<R>(work: impl FnOnce() -> R) -> (R, Vec<ChangedBlock>) {
-        let outer = CHANGES.replace(Some(Vec::new()));
+    /// Runs `work` and returns the blocks that it has changed on this thread. The items that it
+    /// drops are up to the caller.
+    pub(crate) fn recording_changes<R>(work: impl FnOnce() -> R) -> (R, RecordedChanges) {
+        let _outer = OuterChanges(CHANGES.replace(Some(RecordedChanges::default())));
         let result = work();
-        let changes = CHANGES.replace(outer).unwrap_or_default();
-        (result, changes)
+        (result, CHANGES.take().unwrap_or_default())
     }
 
     /// Adds changes to an outer [`Self::recording_changes`], if there is one.
     pub(crate) fn record_changes(changes: Vec<ChangedBlock>) {
         CHANGES.with_borrow_mut(|outer| {
             if let Some(outer) = outer {
-                outer.extend(changes);
+                outer.blocks.extend(changes);
             }
         });
     }
@@ -9614,6 +9659,14 @@ impl World {
     /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
     pub fn spawn_item_at(self: &Arc<Self>, spawn_pos: Vector3<f64>, stack: ItemStack) {
         if stack.is_empty() {
+            return;
+        }
+        let recorded = CHANGES.with_borrow_mut(|changes| {
+            changes
+                .as_mut()
+                .map(|changes| changes.drops.push((spawn_pos, stack.clone())))
+        });
+        if recorded.is_some() {
             return;
         }
         let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);

@@ -56,20 +56,55 @@ public final class ShadowBlockEntities {
     private static final Map<Place, BlockEntity> LIVE = new MapMaker().weakValues().makeMap();
     private static final Map<BlockEntity, Base> BASES = new MapMaker().weakKeys().makeMap();
 
+    /** The time at which the object took over the data of the server, see {@link #time}. */
+    private static final Map<BlockEntity, Long> SEEN = new MapMaker().weakKeys().makeMap();
+
     /** What the plugins got in the current job of the main thread. */
     private static final Map<Place, BlockEntity> USED = new LinkedHashMap<>();
     private static final Set<ShadowChunk> USED_CHUNKS = Collections.newSetFromMap(new IdentityHashMap<>());
-    /** Whoever walks over that many does not keep them to change them later. */
-    private static final int MOST_USED = 512;
+    /** Passes whenever the server may have changed something. Only the main thread uses it. */
+    private static long time;
+    /** How many jobs run inside each other. An event interrupts the job that causes it. */
+    private static int jobs;
+    /** Whether the methods of a container are called from here and not from a plugin. */
+    private static boolean busy;
 
     private ShadowBlockEntities() {}
 
-    private static BlockEntity use(Place place, BlockEntity blockEntity) {
-        if (blockEntity != null && Bukkit.isPrimaryThread()) {
-            if (USED.size() >= MOST_USED) flush();
-            USED.put(place, blockEntity);
+    /** Runs what plugins do on the main thread, and sends their changes at the end. */
+    public static void job(Runnable work) {
+        if (!Bukkit.isPrimaryThread()) {
+            work.run();
+            return;
         }
-        return blockEntity;
+        time++;
+        jobs++;
+        try {
+            work.run();
+        } finally {
+            time++;
+            if (--jobs == 0) flush();
+        }
+    }
+
+    /** The server has changed a block for a plugin. */
+    static void pass() {
+        if (Bukkit.isPrimaryThread()) time++;
+    }
+
+    /** Before a plugin uses a container that it may have kept from an earlier job. */
+    public static void refresh(Object container) {
+        if (!(container instanceof BlockEntity blockEntity) || !Bukkit.isPrimaryThread() || busy) return;
+        Long seen = SEEN.get(blockEntity);
+        if (seen == null || seen == time || !(blockEntity.getLevel() instanceof ServerLevel level)) return;
+        if (LIVE.get(place(level, blockEntity.getBlockPos())) == blockEntity) {
+            get(level, blockEntity.getBlockPos(), false);
+        }
+    }
+
+    private static void use(Place place, BlockEntity blockEntity) {
+        USED.put(place, blockEntity);
+        SEEN.put(blockEntity, time);
     }
 
     /** Keeps a chunk until the job is over. */
@@ -78,8 +113,7 @@ public final class ShadowBlockEntities {
     }
 
     /** Sends the changes of which nobody has told. */
-    public static void flush() {
-        if (!Bukkit.isPrimaryThread()) return;
+    private static void flush() {
         if (!USED_CHUNKS.isEmpty()) {
             ChunkValues.flush();
             USED_CHUNKS.clear();
@@ -89,8 +123,7 @@ public final class ShadowBlockEntities {
         used.forEach((place, blockEntity) -> {
             if (LIVE.get(place) != blockEntity || blockEntity.isRemoved()) return;
             try {
-                // The plugin or somebody else may have put another block there.
-                if (fetch(place).getExists()) changed(blockEntity.getLevel(), place.pos());
+                changed(blockEntity.getLevel(), place.pos());
             } catch (RuntimeException e) {
                 LogUtils.getLogger().error("The changes of a plugin at {} are lost", place.pos(), e);
             }
@@ -105,9 +138,30 @@ public final class ShadowBlockEntities {
     static BlockEntity get(ServerLevel level, BlockPos pos, boolean create) {
         if (level.isOutsideBuildHeight(pos)) return null;
         Place place = place(level, pos);
+        if (!Bukkit.isPrimaryThread()) return copy(level, place, create);
         // Otherwise the data of the server would replace the change.
-        if (USED.containsKey(place) && Bukkit.isPrimaryThread()) changed(level, pos);
-        return use(place, get(level, pos, place, create));
+        changed(level, pos);
+        boolean outer = busy;
+        busy = true;
+        try {
+            BlockEntity blockEntity = get(level, pos, place, create);
+            if (blockEntity != null) use(place, blockEntity);
+            return blockEntity;
+        } finally {
+            busy = outer;
+        }
+    }
+
+    /** One of its own for another thread, which may only look at it. */
+    private static BlockEntity copy(ServerLevel level, Place place, boolean create) {
+        GetBlockEntityNbtResponse answer = fetch(place);
+        BlockState state = Block.stateById(answer.getState());
+        if (!(state.getBlock() instanceof EntityBlock block)) return null;
+        BlockEntity copy = answer.getExists()
+            ? BlockEntity.loadStatic(place.pos(), state, read(answer.getNbt()), level.registryAccess())
+            : create ? block.newBlockEntity(place.pos(), state) : null;
+        if (copy != null) copy.setLevel(level);
+        return copy;
     }
 
     private static BlockEntity get(ServerLevel level, BlockPos pos, Place place, boolean create) {
@@ -162,6 +216,7 @@ public final class ShadowBlockEntities {
     private static void drop(Place place, BlockEntity live) {
         LIVE.remove(place, live);
         BASES.remove(live);
+        SEEN.remove(live);
         live.setRemoved();
     }
 
@@ -188,19 +243,42 @@ public final class ShadowBlockEntities {
         WorldCalls.setBlockEntityNbt(request(place).setRemove(true).build());
     }
 
+    static boolean has(ServerLevel level, BlockPos pos) {
+        return LIVE.containsKey(place(level, pos));
+    }
+
+    /** The block there is a new one, and the old block entity belongs to nothing any more. */
+    static void replaced(ServerLevel level, BlockPos pos) {
+        Place place = place(level, pos);
+        BlockEntity live = LIVE.get(place);
+        if (live != null) drop(place, live);
+    }
+
     /** Sends what a plugin has changed. The server may have changed something else since. */
     public static void changed(Level level, BlockPos pos) {
-        if (!(level instanceof ServerLevel server)) return;
+        if (!(level instanceof ServerLevel server) || !Bukkit.isPrimaryThread()) return;
         Place place = place(server, pos);
         BlockEntity live = LIVE.get(place);
         Base base = live == null ? null : BASES.get(live);
         if (base == null) return;
-        CompoundTag own = live.saveWithFullMetadata(server.registryAccess());
-        if (own.equals(base.own())) return;
+        boolean outer = busy;
+        busy = true;
+        try {
+            CompoundTag own = live.saveWithFullMetadata(server.registryAccess());
+            if (own.equals(base.own())) return;
 
-        GetBlockEntityNbtResponse answer = fetch(place);
-        store(place, merge(base.own(), own, answer.getExists() ? read(answer.getNbt()) : new CompoundTag()));
-        accept(server, place, live);
+            GetBlockEntityNbtResponse answer = fetch(place);
+            if (!live.isValidBlockState(Block.stateById(answer.getState()))) {
+                drop(place, live);
+                return;
+            }
+            // Before the server has it, or an event about it would send it again.
+            BASES.put(live, new Base(base.server(), own));
+            store(place, merge(base.own(), own, answer.getExists() ? read(answer.getNbt()) : new CompoundTag()));
+            accept(server, place, live);
+        } finally {
+            busy = outer;
+        }
     }
 
     /** From now on the object belongs to the data that the server has made of it. */
