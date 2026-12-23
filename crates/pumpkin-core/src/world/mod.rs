@@ -6470,6 +6470,10 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
+        if !entity_nbts.is_empty() {
+            // The saved records are outdated from now on, also when the mobs leave.
+            chunk.mark_dirty(true);
+        }
         self.level
             .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
         // An in-flight save may still need the dormant records or be flushing them.
