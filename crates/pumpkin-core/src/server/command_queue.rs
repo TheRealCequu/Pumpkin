@@ -15,10 +15,6 @@ use crate::{
     plugin::{PluginManager, server::server_command::ServerCommandEvent},
 };
 
-/// Built-in commands that change no world. All but `stop` can wait for a web request that looks
-/// up a player, and `stop` must also work while a tick hangs.
-const COMMANDS_OUTSIDE_TICKS: [&str; 6] = ["stop", "ban", "pardon", "op", "deop", "whitelist"];
-
 struct QueuedCommand {
     source: CommandSource,
     command: String,
@@ -29,11 +25,9 @@ struct QueuedCommand {
 #[derive(Default)]
 pub(super) struct CommandQueue(SegQueue<QueuedCommand>);
 
-/// Whether the command must not run in a tick.
-pub(super) fn runs_outside_ticks(command: &str) -> bool {
-    let command = command.strip_prefix('/').unwrap_or(command);
-    let name = command.split_whitespace().next().unwrap_or_default();
-    COMMANDS_OUTSIDE_TICKS.contains(&name)
+/// `stop` changes no world, and it must also work while a tick hangs.
+fn is_stop(command: &str) -> bool {
+    command.strip_prefix('/').unwrap_or(command).trim() == "stop"
 }
 
 impl Server {
@@ -98,7 +92,7 @@ impl ConsoleCommands {
         let source = CommandSender::Console
             .into_source(&self.server)
             .with_origin(Origin::Typed);
-        if runs_outside_ticks(&command) {
+        if is_stop(&command) {
             self.wait().await;
             self.server
                 .command_dispatcher

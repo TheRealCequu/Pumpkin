@@ -24,42 +24,43 @@ struct DeopExecutor;
 
 impl CommandExecutor for DeopExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut config = server.data.operator_config.write().unwrap();
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut config = server.data.operator_config.write().unwrap();
 
-        let mut removed = Vec::new();
-        for profile in &targets {
-            if let Some(op_index) = config.ops.iter().position(|o| o.uuid == profile.id) {
-                config.ops.remove(op_index);
-                removed.push(profile);
-            }
-        }
-
-        if removed.is_empty() {
-            return Err(ERROR_DEOP_FAILED.create_without_context());
-        }
-        config.save();
-        drop(config);
-
-        for profile in &removed {
-            // The new command tree depends on ops.json, so the lock has to be free here.
-            if let Some(player) = server.get_player_by_uuid(profile.id) {
-                let command_dispatcher = server.command_dispatcher.load();
-                player.set_permission_lvl(server, PermissionLvl::Zero, &command_dispatcher);
+            let mut removed = Vec::new();
+            for profile in targets {
+                if let Some(op_index) = config.ops.iter().position(|o| o.uuid == profile.id) {
+                    config.ops.remove(op_index);
+                    removed.push(profile);
+                }
             }
 
-            let msg = TextComponent::translate_cross(
-                pumpkin_data::translation::java::COMMANDS_DEOP_SUCCESS,
-                pumpkin_data::translation::bedrock::COMMANDS_DEOP_SUCCESS,
-                [TextComponent::text(profile.name.clone())],
-            );
-            context.source.send_feedback(msg, true);
-        }
+            if removed.is_empty() {
+                return Err(ERROR_DEOP_FAILED.create_without_context());
+            }
+            config.save();
+            drop(config);
 
-        crate::command::commands::whitelist::kick_non_whitelisted_players(server);
+            for profile in &removed {
+                // The new command tree depends on ops.json, so the lock has to be free here.
+                if let Some(player) = server.get_player_by_uuid(profile.id) {
+                    let command_dispatcher = server.command_dispatcher.load();
+                    player.set_permission_lvl(server, PermissionLvl::Zero, &command_dispatcher);
+                }
 
-        Ok(removed.len() as i32)
+                let msg = TextComponent::translate_cross(
+                    pumpkin_data::translation::java::COMMANDS_DEOP_SUCCESS,
+                    pumpkin_data::translation::bedrock::COMMANDS_DEOP_SUCCESS,
+                    [TextComponent::text(profile.name.clone())],
+                );
+                source.send_feedback(msg, true);
+            }
+
+            crate::command::commands::whitelist::kick_non_whitelisted_players(server);
+
+            Ok(removed.len() as i32)
+        })
     }
 }
 

@@ -190,48 +190,49 @@ struct AddExecutor;
 
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut whitelist = server.data.whitelist_config.write().unwrap();
-        let mut successes: i32 = 0;
-        let mut modified = false;
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut whitelist = server.data.whitelist_config.write().unwrap();
+            let mut successes: i32 = 0;
+            let mut modified = false;
 
-        for profile in &targets {
-            if let Some(existing_entry) = whitelist
-                .whitelist
-                .iter_mut()
-                .find(|entry| entry.uuid == profile.id)
-            {
-                if existing_entry.name != profile.name {
-                    existing_entry.name.clone_from(&profile.name);
-                    modified = true;
+            for profile in targets {
+                if let Some(existing_entry) = whitelist
+                    .whitelist
+                    .iter_mut()
+                    .find(|entry| entry.uuid == profile.id)
+                {
+                    if existing_entry.name != profile.name {
+                        existing_entry.name.clone_from(&profile.name);
+                        modified = true;
+                    }
+                    continue;
                 }
-                continue;
+                whitelist
+                    .whitelist
+                    .push(WhitelistEntry::new(profile.id, profile.name.clone()));
+                source.send_feedback(
+                    pumpkin_macros::translate_cross!(
+                        translation::java::COMMANDS_WHITELIST_ADD_SUCCESS,
+                        translation::bedrock::COMMANDS_ALLOWLIST_ADD_SUCCESS,
+                        TextComponent::text(profile.name.clone())
+                    ),
+                    true,
+                );
+                successes += 1;
+                modified = true;
             }
-            whitelist
-                .whitelist
-                .push(WhitelistEntry::new(profile.id, profile.name.clone()));
-            context.source.send_feedback(
-                pumpkin_macros::translate_cross!(
-                    translation::java::COMMANDS_WHITELIST_ADD_SUCCESS,
-                    translation::bedrock::COMMANDS_ALLOWLIST_ADD_SUCCESS,
-                    TextComponent::text(profile.name.clone())
-                ),
-                true,
-            );
-            successes += 1;
-            modified = true;
-        }
 
-        if modified {
-            whitelist.save();
-        }
+            if modified {
+                whitelist.save();
+            }
 
-        if successes == 0 {
-            Err(ERROR_ADD_FAILED.create_without_context())
-        } else {
-            Ok(successes)
-        }
+            if successes == 0 {
+                Err(ERROR_ADD_FAILED.create_without_context())
+            } else {
+                Ok(successes)
+            }
+        })
     }
 }
 
@@ -255,40 +256,41 @@ struct RemoveExecutor;
 
 impl CommandExecutor for RemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut whitelist = server.data.whitelist_config.write().unwrap();
-        let mut successes: i32 = 0;
-        for player in &targets {
-            let i = whitelist
-                .whitelist
-                .iter()
-                .position(|entry| entry.uuid == player.id);
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut whitelist = server.data.whitelist_config.write().unwrap();
+            let mut successes: i32 = 0;
+            for player in targets {
+                let i = whitelist
+                    .whitelist
+                    .iter()
+                    .position(|entry| entry.uuid == player.id);
 
-            if let Some(i) = i {
-                whitelist.whitelist.remove(i);
-                context.source.send_feedback(
-                    pumpkin_macros::translate_cross!(
-                        translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
-                        translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
-                        TextComponent::text(player.name.clone())
-                    ),
-                    true,
-                );
-                successes += 1;
+                if let Some(i) = i {
+                    whitelist.whitelist.remove(i);
+                    source.send_feedback(
+                        pumpkin_macros::translate_cross!(
+                            translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
+                            translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
+                            TextComponent::text(player.name.clone())
+                        ),
+                        true,
+                    );
+                    successes += 1;
+                }
             }
-        }
 
-        if successes == 0 {
-            Err(ERROR_REMOVE_FAILED.create_without_context())
-        } else {
-            whitelist.save();
-            drop(whitelist);
+            if successes == 0 {
+                Err(ERROR_REMOVE_FAILED.create_without_context())
+            } else {
+                whitelist.save();
+                drop(whitelist);
 
-            kick_non_whitelisted_players(server);
+                kick_non_whitelisted_players(server);
 
-            Ok(successes)
-        }
+                Ok(successes)
+            }
+        })
     }
 }
 

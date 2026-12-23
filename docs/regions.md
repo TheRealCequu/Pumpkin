@@ -113,8 +113,10 @@ Never wait for a region in a plugin call. The region may be waiting for that plu
   waits for the ticks in progress, and a slow one holds up everything.
 - **Datapacks:** the same goes for the functions of `#minecraft:tick` and `/schedule`. A datapack
   with a tick function therefore ties the regions together again.
-- `stop`, `ban`, `pardon`, `op`, `deop` and `whitelist` run outside the ticks. `stop` has to work
-  when a tick hangs, and the others may ask a web service for a player.
+- `stop` from the console runs outside the ticks, because it has to work when a tick hangs. Any
+  other console command then waits, and so do all regions.
+- `ban`, `pardon`, `op`, `deop` and `whitelist` may have to ask a web service for a player. They
+  return at once then, and answer when the service does.
 - `save-all`, `spreadplayers`, `fetchprofile`, `test`, `plugin` and `perf` finish in the
   background.
 
