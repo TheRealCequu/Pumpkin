@@ -10,6 +10,7 @@ mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
 
+pub(crate) use client_move::FLOATING_MIN_RISE;
 pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
@@ -4729,6 +4730,10 @@ impl Player {
     }
 
     pub fn set_client_loaded(&self, loaded: bool) {
+        if let Some(client) = self.client.java().filter(|_| !loaded) {
+            // Its moves don't count until then, so it would float on.
+            client.reset_flying_ticks();
+        }
         if !self.supports_player_loaded() {
             self.client_loaded.store(true, Ordering::Relaxed);
             self.client_loaded_timeout.store(0, Ordering::Relaxed);
