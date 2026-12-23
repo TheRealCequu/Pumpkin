@@ -374,9 +374,10 @@ async fn worlds_go_by_their_folder_and_their_key() -> TestResult {
     Ok(())
 }
 
-/// The next tick would send its older changes after these.
+/// The next tick would send its older changes after these, and may be busy with a chunk that
+/// stops being active.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_its_own_thread_sends_the_block_changes_of_a_whole_world() {
+async fn only_its_own_thread_works_ahead_for_a_whole_world() {
     let folder = tempfile::tempdir().unwrap();
     let world = test_support::world(&folder);
     let root = &world.regions.root;
@@ -385,9 +386,15 @@ async fn only_its_own_thread_sends_the_block_changes_of_a_whole_world() {
     world.register_block_change(BlockPos::ZERO, BlockStateId::AIR);
     world.flush_block_updates();
     assert_eq!(waiting(), 1);
+    let active = || world.active_chunks_of(root).len();
+    lock(&world.forced_chunks).insert(Vector2::new(0, 0));
+    world.update_active_chunks();
+    assert_eq!(active(), 0);
     let _scope = RegionScope::enter(&world, root);
     world.flush_block_updates();
     assert_eq!(waiting(), 0);
+    world.update_active_chunks();
+    assert_eq!(active(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

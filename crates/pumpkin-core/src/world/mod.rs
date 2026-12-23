@@ -948,9 +948,11 @@ impl World {
         }
         true
     }
+    /// Lets chunks tick that something loaded since the last tick, or no longer needs. In a whole
+    /// world the next tick does it if another thread calls this.
     pub fn update_active_chunks(self: &Arc<Self>) {
-        self.update_tickets();
         if self.may_help_region() {
+            self.update_tickets();
             self.activate_chunks(&self.regions.root);
         }
     }
