@@ -12,6 +12,8 @@ struct Entry {
     seq: u64,
     /// The client has reported on the blob (`Missing Ids` served or `Found Ids`).
     answered: bool,
+    /// How many chunks announced the blob since the client last reported on it.
+    announced: u32,
 }
 
 /// Chunk blobs a client may still request by hash. Over the cap, answered blobs go first
@@ -38,6 +40,7 @@ impl BlobCache {
         // Equal hash means equal content. A new chunk may get it requested again, so an
         // answered copy goes back to waiting for an answer
         if let Some(entry) = self.blobs.get_mut(&hash) {
+            entry.announced = entry.announced.saturating_add(1);
             if entry.answered {
                 entry.answered = false;
                 entry.seq = seq;
@@ -53,6 +56,7 @@ impl BlobCache {
                 blob,
                 seq,
                 answered: false,
+                announced: 1,
             },
         );
         self.unanswered.push_back((hash, seq));
@@ -62,9 +66,12 @@ impl BlobCache {
 
     /// The blob for a miss, once per time that it was announced with a chunk.
     pub fn answer(&mut self, hash: u64) -> Option<Bytes> {
-        let entry = self.blobs.get(&hash).filter(|entry| !entry.answered)?;
+        let entry = self.blobs.get_mut(&hash)?;
+        entry.announced = entry.announced.checked_sub(1)?;
         let blob = entry.blob.clone();
-        self.mark_answered(hash);
+        if entry.announced == 0 {
+            self.mark_answered(hash);
+        }
         Some(blob)
     }
 
@@ -195,6 +202,20 @@ mod tests {
 
         assert!(cache.get(1).is_none());
         assert!(cache.get(2).is_some());
+    }
+
+    #[test]
+    fn a_blob_is_served_once_per_announcement() {
+        let mut cache = BlobCache::new();
+        cache.insert(1, blob(1));
+        cache.insert(1, blob(1));
+
+        assert!(cache.answer(1).is_some());
+        assert!(cache.answer(1).is_some());
+        assert!(cache.answer(1).is_none());
+        cache.insert(1, blob(1));
+        assert!(cache.answer(1).is_some());
+        assert!(cache.answer(1).is_none());
     }
 
     #[test]

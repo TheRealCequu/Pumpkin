@@ -24,7 +24,7 @@ fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error
     Ok(len as usize)
 }
 
-#[derive(Debug, PacketRead, PacketWrite)]
+#[derive(Clone, Debug, PacketRead, PacketWrite)]
 pub struct ItemStackRequestSlotInfo {
     pub container_name: FullContainerName,
     pub slot_id: u8,

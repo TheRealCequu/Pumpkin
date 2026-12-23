@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use crate::net::java::play::use_item_on::MAX_CURSOR_DISTANCE;
 use crate::world::World;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::{HandSlot, UseItemTransactionData};
@@ -10,7 +11,7 @@ use pumpkin_util::math::vector3::Vector3;
 fn is_on_block(click: &Vector3<f32>) -> bool {
     [click.x, click.y, click.z]
         .iter()
-        .all(|axis| (-0.1..=1.1).contains(axis))
+        .all(|axis| (axis - 0.5).abs() < MAX_CURSOR_DISTANCE)
 }
 
 impl BedrockClient {
@@ -43,14 +44,25 @@ impl BedrockClient {
         player: &Player,
         world: &Arc<World>,
         click: &UseItemTransactionData,
+        face: BlockDirection,
     ) -> bool {
         let position = click.block_position;
+        // The client may have placed something already.
+        let undo = || {
+            player.sync_block_state(world, position);
+            player.sync_block_state(world, position.offset(face.to_offset()));
+            let inventory = player.inventory();
+            player.sync_hand_slot(
+                inventory.get_selected_slot() as usize,
+                inventory.held_item(),
+            );
+        };
         if !player.can_act() {
             return false;
         }
         if !player.can_interact_with_block_at(&position, 1.0) || !is_on_block(&click.click_position)
         {
-            player.sync_block_state(world, position);
+            undo();
             return false;
         }
         if world.is_in_spawn_protection(player, &position) {
@@ -59,7 +71,7 @@ impl BedrockClient {
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
-            player.sync_block_state(world, position);
+            undo();
             return false;
         }
         true
@@ -229,7 +241,7 @@ impl BedrockClient {
                 };
                 let world = player.world();
                 let clicks_block = data.action_type.0 == 0;
-                if clicks_block && !Self::may_click_block(player, &world, &data) {
+                if clicks_block && !Self::may_click_block(player, &world, &data, face) {
                     return;
                 }
                 let block = world.get_block(&data.block_position);
@@ -593,8 +605,16 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
+                        // A listener may have edited or emptied the hand in the meantime.
+                        let inventory = player.inventory();
+                        let current = inventory.held_item();
+                        if let Some(used) = Player::used_hand_stack(&current, &before, &stack) {
+                            inventory.replace_stack_in_hand(
+                                pumpkin_util::Hand::Right,
+                                &current,
+                                used,
+                            );
+                        }
                     }
                     ActionType::Attack => player.attack(&event.target),
                 }

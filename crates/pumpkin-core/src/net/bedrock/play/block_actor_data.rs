@@ -41,18 +41,8 @@ fn apply_sign_text(
     }
 
     let sign_text = sign_entity.get_text(is_front);
+    // Color and glow take a dye, so the client's values do not count.
     sign_text.set_client_messages(&lines);
-
-    if let Some(color_val) = text_comp.get_int("SignTextColor") {
-        let dye = crate::block::entities::sign::bedrock_sign_text_color_to_dye_color(color_val);
-        sign_text.set_color(dye);
-    }
-    if let Some(glowing) = text_comp
-        .get_bool("IgnoreLighting")
-        .or_else(|| text_comp.get_byte("IgnoreLighting").map(|b| b != 0))
-    {
-        sign_text.set_has_glowing_text(glowing);
-    }
 }
 
 impl BedrockClient {
@@ -95,9 +85,6 @@ impl BedrockClient {
         } else if let Some(raw_text) = packet.actor_data_tags.get_string("Text") {
             let mut temp_comp = pumpkin_nbt::compound::NbtCompound::new();
             temp_comp.put_string("Text", raw_text.to_string());
-            if let Some(color_val) = packet.actor_data_tags.get_int("SignTextColor") {
-                temp_comp.put_int("SignTextColor", color_val);
-            }
             apply_sign_text(
                 player,
                 &world,

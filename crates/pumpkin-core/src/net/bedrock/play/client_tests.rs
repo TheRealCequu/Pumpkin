@@ -2,14 +2,19 @@
 
 use std::{
     borrow::Cow,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use pumpkin_config::{AdvancedConfiguration, resource_pack::BedrockPack};
-use pumpkin_data::{Block, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    Block, Enchantment, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+};
 use pumpkin_inventory::{
     Inventory, SimpleInventory, crafter_screen_handler::CrafterScreenHandler,
+    crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     generic_container_screen_handler::create_generic_9x3,
+    grindstone_screen_handler::GrindstoneScreenHandler, loom_screen_handler::LoomScreenHandler,
     merchant::merchant_screen_handler::MerchantScreenHandler, screen_handler::ScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
@@ -293,6 +298,179 @@ async fn putting_on_one_of_a_stack_does_not_multiply_it() -> TestResult {
         .unwrap()
         .get(&EquipmentSlot::HEAD);
     assert!(head.item_count + inventory.get_stack(0).item_count <= 64);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn putting_on_armor_takes_one_of_the_stack() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    inventory.set_stack(0, ItemStack::new(5, &Item::DIAMOND_HELMET));
+
+    game.use_item(1, 0);
+
+    let worn = inventory
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .get(&EquipmentSlot::HEAD);
+    assert_eq!((worn.item_count, inventory.get_stack(0).item_count), (1, 4));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_is_gone_with_its_ingredients() -> TestResult {
+    let game = joined().await?;
+    let hotbar = |id| slot(ContainerName::HotBar, id);
+    let output = || slot(ContainerName::CreatedOutput, 50);
+
+    let inputs = Arc::new(SimpleInventory::new(3));
+    let grindstone = GrindstoneScreenHandler::new(1, game.player.inventory(), inputs);
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.add_enchantment(&Enchantment::SHARPNESS, 1);
+    grindstone.inventory.set_stack(0, sword);
+    game.open(grindstone);
+    game.request(vec![ItemStackRequestAction::Grindstone {
+        recipe_id: VarUInt(0),
+        repair_cost: VarInt(0),
+        repetitions: 1,
+    }]);
+    game.request(vec![
+        take(1, slot(ContainerName::GrindstoneInput, 16), hotbar(0)),
+        take(1, output(), hotbar(1)),
+    ]);
+    assert_eq!(game.count(&Item::DIAMOND_SWORD), 1);
+
+    let table = CraftingTableScreenHandler::new(1, game.player.inventory(), None);
+    table.get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::DIAMOND_BLOCK));
+    table.get_behaviour().slots[0].set_stack(ItemStack::EMPTY.clone());
+    game.open(table);
+    game.request(vec![
+        take(1, slot(ContainerName::CraftingInput, 32), hotbar(2)),
+        take(9, output(), hotbar(3)),
+    ]);
+    assert_eq!(game.count(&Item::DIAMOND_BLOCK), 1);
+    assert_eq!(game.count(&Item::DIAMOND), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crafting_gives_what_the_grid_holds() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    let hotbar = |id| slot(ContainerName::HotBar, id);
+    let grid = |id: u8| slot(ContainerName::CraftingInput, 32 + id);
+    let craft = |repetitions| ItemStackRequestAction::CraftRecipe {
+        recipe_id: VarUInt(1),
+        repetitions,
+    };
+    let table = CraftingTableScreenHandler::new(1, inventory, None);
+    let slots = table.get_behaviour().slots.clone();
+    slots[1].set_stack(ItemStack::new(1, &Item::IRON_BLOCK));
+    slots[0].set_stack(ItemStack::EMPTY.clone());
+    game.open(table);
+
+    // The old result has nine ingots, the new grid makes one.
+    inventory.set_stack(0, ItemStack::new(9, &Item::IRON_NUGGET));
+    let mut actions = vec![take(1, grid(0), hotbar(1))];
+    actions.extend((0..9).map(|id| take(1, hotbar(0), grid(id))));
+    actions.push(craft(1));
+    actions.push(take(9, slot(ContainerName::CreatedOutput, 50), hotbar(2)));
+    game.request(actions);
+    assert_eq!(game.count(&Item::IRON_NUGGET), 0);
+    assert_eq!(game.count(&Item::IRON_INGOT), 1);
+
+    // Whatever the client does not take is not lost.
+    slots[1].set_stack(ItemStack::new(64, &Item::IRON_BLOCK));
+    slots[0].set_stack(ItemStack::EMPTY.clone());
+    game.request(vec![craft(64)]);
+    assert!(slots[1].get_cloned_stack().is_empty());
+    assert_eq!(game.count(&Item::IRON_INGOT), 1 + 64 * 9);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_is_paid_for_once() -> TestResult {
+    let game = joined().await?;
+    let hotbar = |id| slot(ContainerName::HotBar, id);
+    let output = || slot(ContainerName::CreatedOutput, 50);
+    let consume = |name| ItemStackRequestAction::Consume {
+        count: 1,
+        source: slot(name, 0),
+    };
+
+    let recipes = game.server.recipe_manager.clone();
+    let cutter = StonecutterScreenHandler::new(1, game.player.inventory(), Some(recipes));
+    let stones = cutter.input_inventory.clone();
+    stones.set_stack(0, ItemStack::new(2, &Item::STONE));
+    game.open(cutter);
+    game.request(vec![
+        ItemStackRequestAction::CraftRecipe {
+            recipe_id: VarUInt(0),
+            repetitions: 1,
+        },
+        consume(ContainerName::StonecutterInput),
+        take(1, output(), hotbar(0)),
+    ]);
+    assert!(!game.player.inventory().get_stack(0).is_empty());
+    assert_eq!(stones.get_stack(0).item_count, 1);
+
+    let loom = LoomScreenHandler::new(1, game.player.inventory());
+    let inputs = loom.input_inventory.clone();
+    inputs.set_stack(0, ItemStack::new(3, &Item::WHITE_BANNER));
+    inputs.set_stack(1, ItemStack::new(3, &Item::RED_DYE));
+    game.open(loom);
+    // The creeper needs a pattern item.
+    for (pattern, target) in [("creeper", 1), ("cross", 2)] {
+        game.request(vec![
+            ItemStackRequestAction::Loom {
+                pattern_id: pattern.into(),
+                repetitions: 1,
+            },
+            consume(ContainerName::LoomInput),
+            consume(ContainerName::LoomDye),
+            take(1, output(), hotbar(target)),
+        ]);
+    }
+    assert!(game.player.inventory().get_stack(1).is_empty());
+    assert!(!game.player.inventory().get_stack(2).is_empty());
+    assert_eq!(inputs.get_stack(0).item_count, 2);
+    assert_eq!(inputs.get_stack(1).item_count, 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enchanting_costs_levels() -> TestResult {
+    let game = joined().await?;
+    let inputs: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+    inputs.set_stack(1, ItemStack::new(6, &Item::LAPIS_LAZULI));
+    let table = EnchantingTableScreenHandler::new(1, game.player.inventory(), &inputs, 1, 15);
+    game.open(table);
+    let sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    game.player.inventory().set_stack(0, sword);
+    let enchant = || {
+        vec![
+            ItemStackRequestAction::CraftRecipe {
+                recipe_id: VarUInt(2),
+                repetitions: 1,
+            },
+            ItemStackRequestAction::Consume {
+                count: 3,
+                source: slot(ContainerName::EnchantingMaterial, 15),
+            },
+        ]
+    };
+    let table = slot(ContainerName::EnchantingInput, 14);
+    game.request(vec![take(1, slot(ContainerName::HotBar, 0), table)]);
+
+    game.request(enchant());
+    assert!(!inputs.get_stack(0).has_enchantments());
+
+    game.player.add_experience_levels(30);
+    game.request(enchant());
+    assert!(inputs.get_stack(0).has_enchantments());
+    assert_eq!(inputs.get_stack(1).item_count, 3);
+    assert_eq!(game.player.experience_level.load(Ordering::Relaxed), 27);
     Ok(())
 }
 
