@@ -51,6 +51,7 @@ use crate::command::node::{
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
+use crate::world::World;
 use crate::world::scoreboard::Scoreboard;
 use crate::world::stopwatches::Stopwatches;
 use pumpkin_data::translation;
@@ -950,7 +951,7 @@ fn execute_summon_modifier(
         EntitySpawnReason::Command,
         None,
     );
-    context.source.world().spawn_entity(entity.clone());
+    World::without_item_limit(|| context.source.world().spawn_entity(entity.clone()));
     let mut source = context.source.as_ref().clone();
     source.entity = Some(entity);
     Ok(vec![Arc::new(source)])

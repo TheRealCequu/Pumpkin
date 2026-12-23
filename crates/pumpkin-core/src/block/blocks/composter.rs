@@ -12,7 +12,11 @@ use crate::{
         PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
     },
     entity::{Entity, EntityBase, item::ItemEntity},
-    world::{World, game_event::GameEventContext},
+    world::{
+        World,
+        entities::entity_limits::{Exemption, ExemptionScope},
+        game_event::GameEventContext,
+    },
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockState, BlockStateId,
@@ -177,7 +181,10 @@ impl ComposterBlock {
             ItemStack::new(1, &Item::BONE_MEAL),
         );
 
-        world.spawn_entity(Arc::new(item_entity));
+        {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
+            world.spawn_entity(Arc::new(item_entity));
+        }
         let empty_state_id =
             Self::set_level_with_source(source, world, location, state_id, block, 0);
         world.play_sound_fine(

@@ -1,6 +1,7 @@
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, can_have_a_leash_attached_to, living::LivingEntity};
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -68,6 +69,8 @@ impl LeashKnotEntity {
 
         let entity = Entity::new(world.clone(), raw_pos, &EntityType::LEASH_KNOT);
         let knot: Arc<dyn EntityBase> = Arc::new(Self::new(entity));
+        // The mobs only hold it weakly, without it their leashes come loose.
+        let _exempt = ExemptionScope::enter(Exemption::All);
         world.spawn_entity(knot.clone());
         knot
     }
