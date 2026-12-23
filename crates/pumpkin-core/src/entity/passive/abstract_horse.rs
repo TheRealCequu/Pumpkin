@@ -783,6 +783,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
                     };
                     mount.upgrade().is_some_and(|mount| {
                         mount.get_entity().is_alive()
+                            && Arc::ptr_eq(&mount.get_entity().world.load(), &player.world())
                             && mount
                                 .get_mob()
                                 .and_then(|mob| mob.as_abstract_horse())

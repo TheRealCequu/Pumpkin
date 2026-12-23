@@ -275,6 +275,7 @@ pub(super) fn open_nautilus_inventory_screen(
                 };
                 mount.upgrade().is_some_and(|mount| {
                     mount.get_entity().is_alive()
+                        && Arc::ptr_eq(&mount.get_entity().world.load(), &player.world())
                         && player.can_interact_with_entity(mount.as_ref(), 4.0)
                 })
             }));
@@ -822,7 +823,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_mount_menu_serves_one_click_at_a_time() -> TestResult {
+    async fn a_mount_menu_serves_one_click_at_a_time_and_only_in_reach() -> TestResult {
         use crate::entity::ai::test_support;
         use pumpkin_data::{dimension::Dimension, item::Item};
         use pumpkin_util::math::vector2::Vector2;
@@ -850,6 +851,13 @@ mod tests {
 
         let menu = player.current_screen_handler.lock().unwrap().clone();
         let mut menu = menu.lock().unwrap();
+        assert!(menu.can_use(player.as_ref()));
+        let elsewhere = tempfile::tempdir()?;
+        player.get_entity().world.store(world(&elsewhere));
+        assert!(!menu.can_use(player.as_ref()));
+        player.get_entity().world.store(overworld.clone());
+        assert!(menu.can_use(player.as_ref()));
+
         let armor = menu.get_behaviour().slots[MountScreenHandler::SLOT_BODY_ARMOR].clone();
         armor.set_stack(ItemStack::new(1, &Item::DIAMOND_NAUTILUS_ARMOR));
         let equipment = &nautilus.mob_entity.living_entity.entity_equipment;
