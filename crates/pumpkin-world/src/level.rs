@@ -1000,6 +1000,7 @@ impl Level {
     /// while its entities are live too (`tickCheck`); otherwise they wait and run overdue
     /// later. `queue` receives the clock only on the first visit. `merge` orders ticks across chunks like
     /// `drainContainers`.
+    #[expect(clippy::too_many_arguments)]
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         area: &TickArea<'_>,

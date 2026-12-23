@@ -760,6 +760,14 @@ impl EntityStore {
         self.homes(&sections)
     }
 
+    /// All entities whose `chunk_pos` is `chunk`.
+    #[must_use]
+    pub fn in_chunk(&self, chunk: Vector2<i32>) -> EntityList {
+        let mut found = self.homes(&[section_of(chunk)]);
+        found.retain(|entity| entity.get_entity().chunk_pos.load() == chunk);
+        found
+    }
+
     /// At least the entities whose `pos` is within `radius` of `center`, for an exact test.
     #[must_use]
     pub fn near(&self, center: &Vector3<f64>, radius: f64) -> EntityList {

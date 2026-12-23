@@ -123,7 +123,9 @@ pub(super) fn region_line(region: &RegionReport, target: f64) -> TextComponent {
         "/execute in {} run tp @s {x} {TELEPORT_Y} {z}",
         world.dimension.minecraft_name
     );
-    label("Region in ")
+    label("Region ")
+        .add_child(value(region.id.to_string(), VALUE))
+        .add_child(label(" in "))
         .add_child(value(world.get_world_name(), VALUE))
         .add_child(label(" at "))
         .add_child(value(format!("{x}, {z}"), VALUE))

@@ -80,7 +80,6 @@ use pumpkin_core::block::entities::trapped_chest::TrappedChestBlockEntity as Int
 use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as InternalTrialSpawnerBlockEntity;
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
 use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
-use pumpkin_core::world::entities::entity_store::SECTION_SHIFT;
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
@@ -2462,11 +2461,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
                     .push(self.add(player.clone() as Arc<dyn pumpkin_core::entity::EntityBase>)?);
             }
         }
-        let section = (chunk_pos.x >> SECTION_SHIFT, chunk_pos.y >> SECTION_SHIFT);
-        for entity in world.entities.in_sections(&[section]) {
-            if entity.get_entity().chunk_pos.load() == chunk_pos {
-                entities.push(self.add(entity)?);
-            }
+        for entity in world.entities.in_chunk(chunk_pos) {
+            entities.push(self.add(entity)?);
         }
         Ok(entities)
     }
