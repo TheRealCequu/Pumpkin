@@ -20,6 +20,7 @@ use prost::Message;
 use pumpkin_core::{
     command::{
         CommandSender, CommandSource,
+        context::command_source::Origin,
         argument_builder::{self, ArgumentBuilder, argument},
         argument_types::core::string::StringArgumentType,
         context::command_context::CommandContext,
@@ -304,6 +305,8 @@ fn byte_index(line: &str, units: i32) -> usize {
 
 fn sender(source: &CommandSource) -> command::CommandSender {
     let kind = match &source.output {
+        // Plugins trust the console with everything, a function only has the rights of its level.
+        CommandSender::Console if source.origin == Origin::Function => Kind::Nobody(()),
         CommandSender::Console => Kind::Console(()),
         CommandSender::Player(player) => Kind::Player(player.gameprofile.id.into()),
         CommandSender::CommandBlock(..) => Kind::Block(()),
@@ -322,7 +325,7 @@ fn sender(source: &CommandSource) -> command::CommandSender {
     };
     command::CommandSender {
         kind: Some(kind),
-        permission_level: source.output.permission_lvl() as i32,
+        permission_level: source.permission_lvl() as i32,
         name: source.name.clone(),
         location: Some(common::Location {
             world: source.world.as_ref().map(|world| common::World {

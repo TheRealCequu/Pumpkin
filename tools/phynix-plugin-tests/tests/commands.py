@@ -122,6 +122,31 @@ def commands_events(t):
     t.equal("a broadcast comes once", 1, len(bot.since(mark, "chat", f"to all {word}")))
 
 
+@test(
+    only="phynix",
+    functions={"who_tick": ["probe-who tick"], "#tick": ["who_tick"], "who": ["probe-who function"]},
+    broken={"the console runs it itself": "nor one that the console starts"},
+)
+def commands_functions(t):
+    """Plugins trust the console with everything, so no function may look like it."""
+    bot = t.bot("Who", op=True)
+    x, y, z = t.at(3, 3)
+
+    def who(word, command, run=t.console):
+        run(command)
+        bot.sync()
+        return t.server.probe("senders").get(word)
+
+    t.equal("the console", "console with rights", who("console", "probe-who console"))
+    t.equal("a player", "player with rights", who("player", "probe-who player", bot.command))
+    block = "minecraft:command_block{auto:1b,Command:\"probe-who block\"}"
+    t.check("a command block", "block", got := who("block", f"setblock {x} {y} {z} {block}"), str(got).startswith("block"))
+    t.equal("a function of the tick is not the console", "other", who("tick", "list"))
+    starts = "probe-who function" if t.broken_by("the console runs it itself") else "function probe:who"
+    t.equal("nor one that the console starts", "other", who("function", starts))
+    t.equal("one of a player is the player", "player with rights", who("function", "function probe:who", bot.command))
+
+
 @test(broken={"no permission is taken": "without the right"})
 def commands_rights(t):
     """The permissions of plugins decide about the commands of the server."""
