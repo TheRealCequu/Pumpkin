@@ -34,6 +34,7 @@ The server writes `phynix.toml` and the world into the current directory. If the
 [region_threading]
 enabled = true
 threads = 0 # 0 picks three quarters of the CPU cores
+whole_worlds = [] # worlds with one thread of their own instead of regions, like ["spawn"]
 ```
 
 Turn it off if your players are always in one place: a region uses one thread for most of its
@@ -82,6 +83,7 @@ started from.
 ## Documentation
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
+- [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
 - [Options for performance, PvP and fixes](docs/options.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else

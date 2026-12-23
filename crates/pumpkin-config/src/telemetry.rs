@@ -1,18 +1,22 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Telemetry configuration options.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct TelemetryConfig {
     /// Whether anonymous telemetry is sent. Off by default, because it goes to the Pumpkin project.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Custom telemetry backend ingestion endpoint.
     #[toml(default = Self::default().endpoint)]
+    #[setting(console)]
     pub endpoint: String,
     /// Heartbeat interval in seconds (default: 300 seconds / 5 minutes). Minimum 60s.
     #[toml(default = Self::default().interval_secs)]
+    #[setting(range = 60..)]
     pub interval_secs: u64,
     /// Whether to opt-in to displaying this server in the public community directory.
     #[toml(default = Self::default().public)]

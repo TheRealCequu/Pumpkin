@@ -4,6 +4,7 @@ use crate::{
     },
     server::Server,
 };
+use pumpkin_region::gate::SERVER_TICK;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -70,17 +71,24 @@ impl Ticker {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
+        let mut closed_before = server.gate.closed_time();
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
         server.tick_rate_manager.set_ticker(park_thread.clone());
         let stop = server.stop_token.clone();
+        let gate = server.gate.clone();
         server.runtime.spawn(async move {
             stop.cancelled().await;
             park_thread.unpark();
+            gate.wake();
         });
 
         'ticker: loop {
+            let stops = || server.stop_token.is_cancelled();
+            let Some(tick) = server.gate.begin_tick(SERVER_TICK, stops) else {
+                break 'ticker;
+            };
             // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
             let manager = &server.tick_rate_manager;
@@ -100,7 +108,16 @@ impl Ticker {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
                 );
-                server.age_worlds(ticks);
+                // While the gate was closed, the regions stood still too.
+                let closed = server
+                    .gate
+                    .closed_time()
+                    .saturating_sub(closed_before)
+                    .as_nanos() as i64;
+                server.age_worlds((ticks - closed / this_tick_nanos).max(0));
+            }
+            if skipped.is_some() || schedule.next_tick_nanos >= tick_start_nanos {
+                closed_before = server.gate.closed_time();
             }
 
             // Deadline for the next wait. Work below may finish late; then the
@@ -125,7 +142,8 @@ impl Ticker {
             if sprinting {
                 manager.start_sprint_tick_work();
                 server.tick();
-                wait_for_regions(server);
+                // A plugin can stop the regions meanwhile.
+                server.gate.parked(|| wait_for_regions(server));
 
                 if manager.end_sprint_tick_work() {
                     manager.finish_tick_sprint(server);
@@ -151,6 +169,7 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            drop(tick);
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;

@@ -636,7 +636,12 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .redirect()
             .and_then(|redirect| self.tree.resolve(redirect))
             .unwrap_or(parent);
-        let children = self.tree.get_children(suggestion_parent);
+        let children: Vec<NodeId> = self
+            .tree
+            .get_children(suggestion_parent)
+            .into_iter()
+            .filter(|child| self.tree.can_use(*child, &context.source))
+            .collect();
         let context = context.build(truncated_input);
         let mut suggestions = Vec::with_capacity(children.len());
 

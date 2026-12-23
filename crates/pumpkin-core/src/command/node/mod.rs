@@ -53,6 +53,15 @@ pub trait CommandExecutor: Sync + Send {
     fn execute(&self, context: &CommandContext) -> pumpkin_command::node::CommandExecutorResult;
 }
 
+impl<F> CommandExecutor for F
+where
+    F: Fn(&CommandContext) -> CommandExecutorResult + Send + Sync,
+{
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        self(context)
+    }
+}
+
 pub struct CommandExecutorAdapter<T>(pub T);
 
 impl<T: CommandExecutor> pumpkin_command::node::CommandExecutor<CommandSource>

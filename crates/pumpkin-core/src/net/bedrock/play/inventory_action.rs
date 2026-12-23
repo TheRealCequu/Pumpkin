@@ -40,6 +40,7 @@ impl BedrockClient {
         let result = 0u8;
 
         if packet.actions.is_empty() && packet.legacy_request_id.0 != 0 {
+            let mut dropped = Vec::new();
             let mut player_screen_handler = player
                 .player_screen_handler
                 .lock()
@@ -60,7 +61,7 @@ impl BedrockClient {
                             .get_slot(screen_slot)
                             .get_cloned_stack();
                         if !current_stack.is_empty() {
-                            player.drop_item(current_stack);
+                            dropped.push(current_stack);
 
                             player_screen_handler
                                 .get_slot(screen_slot)
@@ -87,6 +88,9 @@ impl BedrockClient {
             }
             player_screen_handler.send_content_updates();
             drop(player_screen_handler);
+            for stack in dropped {
+                player.drop_item(stack);
+            }
         }
 
         // Item descriptors in legacy actions are client claims; survival inventory changes go

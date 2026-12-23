@@ -52,7 +52,7 @@ mod pardon;
 mod pardonip;
 mod particle;
 mod perf;
-mod phynix;
+pub(crate) mod phynix;
 mod place;
 mod playsound;
 mod plugin;
@@ -99,7 +99,7 @@ mod transfer;
 mod trigger;
 mod waypoint;
 mod weather;
-mod whitelist;
+pub(crate) mod whitelist;
 pub(crate) use whitelist::kick_non_whitelisted_players;
 mod worldborder;
 

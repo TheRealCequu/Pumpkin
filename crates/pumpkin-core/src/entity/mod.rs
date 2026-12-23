@@ -5383,7 +5383,20 @@ impl Entity {
                 return;
             }
         }
+        self.apply_pose(pose);
+    }
 
+    /// Gives an entity the pose it was saved with. A plugin hears of it only when the entity is in
+    /// the world already, because its chunk is locked while it is loaded.
+    pub(crate) fn load_pose(&self, pose: EntityPose) {
+        if self.world.load().entities.by_id(self.entity_id).is_some() {
+            self.set_pose(pose);
+        } else if self.pose.load() != pose {
+            self.apply_pose(pose);
+        }
+    }
+
+    fn apply_pose(&self, pose: EntityPose) {
         self.pose.store(pose);
         let mut bedrock_meta = SyncedActorDataList::new();
         if self.entity_type == &EntityType::WARDEN {
@@ -7066,37 +7079,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
 
-        if let Some(player) = passenger.get_player() {
-            let other_passenger_type = passengers
-                .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
-                    passenger_type: other_passenger_type,
-                },
-            );
-        } else {
-            for p in passengers.iter() {
-                if let Some(player) = p.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle_entity.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
-                        },
-                    );
-                }
-            }
-        }
+        let already_riding = passengers.clone();
 
         let passenger_entity_id = passenger_entity.entity_id;
         passenger_entity
@@ -7127,6 +7110,38 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+
+        if let Some(player) = passenger.get_player() {
+            let other_passenger_type = already_riding
+                .first()
+                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                    vehicle_type: Some(format!(
+                        "minecraft:{}",
+                        vehicle_entity.entity_type.resource_name
+                    )),
+                    passenger_type: other_passenger_type,
+                },
+            );
+        } else {
+            for p in &already_riding {
+                if let Some(player) = p.get_player() {
+                    player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                            vehicle_type: Some(format!(
+                                "minecraft:{}",
+                                vehicle_entity.entity_type.resource_name
+                            )),
+                            passenger_type: Some(format!(
+                                "minecraft:{}",
+                                passenger_entity.entity_type.resource_name
+                            )),
+                        },
+                    );
+                }
+            }
+        }
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 

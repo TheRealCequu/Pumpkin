@@ -1,21 +1,28 @@
 use std::{
+    collections::BTreeSet,
     thread::sleep,
     time::{Duration, Instant},
 };
 
-use pumpkin_config::performance::EntityLimitsConfig;
+use pumpkin_config::{performance::EntityLimitsConfig, region_threading::RegionThreadingConfig};
 use pumpkin_data::{
     Block, BlockDirection, damage::DamageType, data_component_impl::EquipmentSlot,
     dimension::Dimension, enchantment::Enchantment, entity::EntityType, item::Item,
-    item_stack::ItemStack,
+    item_stack::ItemStack, packet::CURRENT_MC_VERSION,
 };
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::{
+    MultiVersionJavaPacket, RawPacket, java::server::play::SChatCommand, ser::NetworkWriteExt,
+};
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
-use super::{threads::RegionThreads, *};
+use super::{
+    threads::{RegionThreads, is_called, plain_name},
+    *,
+};
 use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     enchantment::EnchantmentHelper,
@@ -27,9 +34,10 @@ use crate::{
         r#type::from_type,
     },
     plugin::{
-        BoxFuture, EventRoHandler,
+        BoxFuture, EventRoHandler, EventRwHandler,
         api::events::{
             EventPriority,
+            player::player_command_preprocess::PlayerCommandPreprocessEvent,
             player::player_teleport::TeleportCause,
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
@@ -54,6 +62,8 @@ struct Probe {
     gate: tokio::sync::Mutex<()>,
     ticks: AtomicU64,
     region: AtomicU64,
+    /// The names of the threads that ticked it.
+    threads: std::sync::Mutex<BTreeSet<String>>,
     running: AtomicBool,
     overlapped: AtomicBool,
 }
@@ -66,6 +76,7 @@ impl Probe {
             gate: tokio::sync::Mutex::default(),
             ticks: AtomicU64::new(0),
             region: AtomicU64::new(ROOT_REGION),
+            threads: std::sync::Mutex::default(),
             running: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
         }
@@ -87,6 +98,11 @@ impl Probe {
 
     fn region(&self) -> u64 {
         self.region.load(Ordering::SeqCst)
+    }
+
+    fn threads(&self) -> Vec<String> {
+        let threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.iter().cloned().collect()
     }
 }
 
@@ -111,6 +127,11 @@ impl BlockEntity for Probe {
         sleep(self.delay);
         self.region
             .store(world.current_region().id, Ordering::SeqCst);
+        let thread = std::thread::current().name().unwrap_or("?").to_owned();
+        self.threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread);
         self.ticks.fetch_add(1, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
     }
@@ -150,7 +171,11 @@ async fn threaded_world(
 ) -> Result<(Arc<Server>, Arc<World>, Arc<RegionThreads>), Box<dyn std::error::Error>> {
     let server = test_support::server(folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let threads = Arc::new(RegionThreads::new(2)?);
+    let config = RegionThreadingConfig {
+        threads: 2,
+        ..Default::default()
+    };
+    let threads = Arc::new(RegionThreads::new(&config, server.gate.clone())?);
     threads.attach(&world);
     Ok((server, world, threads))
 }
@@ -228,6 +253,7 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
         &server.get_world_from_dimension(&nether),
         &arena
     ));
+    assert_eq!(server.name_of_world(&arena), "arena the_nether");
     let probe = Probe::add(&arena, 0, Duration::ZERO);
     let gate = probe.gate.lock().await;
     arena.regions.update_active(&chunks([0]), &[]);
@@ -262,11 +288,158 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
+async fn server_with_whole_worlds(
+    folder: &tempfile::TempDir,
+    enabled: bool,
+    whole_worlds: &[&str],
+) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+    let server = test_support::server_with(folder, |config| {
+        config.region_threading = RegionThreadingConfig {
+            enabled,
+            threads: 1,
+            whole_worlds: whole_worlds.iter().map(ToString::to_string).collect(),
+        };
+    });
+    let server = server.await?;
+    server.start_regions()?;
+    Ok(server)
+}
+
+/// Adds a probe to a chunk that ticks without players or a region update by hand.
+fn add_forced_probe(world: &Arc<World>, chunk_x: i32) -> Arc<Probe> {
+    let probe = Probe::add(world, chunk_x, Duration::from_millis(1));
+    let mut forced = world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    forced.insert(Vector2::new(chunk_x, 0));
+    probe
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_ticks_on_its_own_thread() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["minecraft:SPAWN"]).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let blocked = Probe::add(&overworld, 0, Duration::ZERO);
+    let gate = blocked.gate.lock().await;
+    overworld.regions.update_active(&chunks([0]), &[]);
+    wait_until("the only region thread to hang", || {
+        blocked.running.load(Ordering::SeqCst)
+    })?;
+
+    let create = || server.try_create_world_with_seed("spawn".into(), Dimension::OVERWORLD, None);
+    let spawn = create()?;
+    let probes = [0, 1000].map(|x| add_forced_probe(&spawn, x));
+    let age = spawn.get_world_age();
+    for _ in 0..20 {
+        server.tick_worlds();
+        sleep(Duration::from_millis(10));
+    }
+    wait_until("ticks far apart", || {
+        probes.iter().all(|probe| probe.ticks() > 5)
+    })?;
+    for probe in &probes {
+        assert_eq!(probe.threads(), ["World-spawn"]);
+        assert!(!probe.overlapped.load(Ordering::SeqCst));
+    }
+    assert!(spawn.get_world_age() > age, "the time stands still");
+    assert_eq!(server.region_load(Duration::from_secs(5)).threads, 2);
+    // Of a server tick that hung. The spawn ticked meanwhile and counts for itself.
+    server.age_worlds(50);
+    let dropped = |world: &World| world.regions.dropped_ticks.load(Ordering::Relaxed);
+    assert_eq!((dropped(&overworld), dropped(&spawn)), (50, 0));
+
+    server.unload_world("spawn").await?;
+    let ticks = probes[0].ticks();
+    sleep(Duration::from_millis(150));
+    assert_eq!(probes[0].ticks(), ticks);
+    let probe = add_forced_probe(&create()?, 0);
+    wait_until("the next world of that name", || probe.ticks() > 0)?;
+
+    drop(gate);
+    server.stop_regions();
+    let ticks = probe.ticks();
+    sleep(Duration::from_millis(150));
+    assert_eq!(probe.ticks(), ticks);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_needs_no_region_threading() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, false, &["spawn"]).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.try_create_world_with_seed("spawn".into(), Dimension::OVERWORLD, None)?;
+    let [shared, own] = [&overworld, &spawn].map(|world| add_forced_probe(world, 0));
+    wait_until("the spawn to tick itself", || own.ticks() > 3)?;
+    assert_eq!(shared.ticks(), 0);
+    server.tick();
+    assert_eq!(shared.ticks(), 1);
+    assert_eq!(server.region_load(Duration::from_secs(5)).threads, 2);
+    server.stop_regions();
+    let ticks = own.ticks();
+    server.tick();
+    assert_eq!(own.ticks(), ticks);
+    assert_eq!(own.threads(), ["World-spawn"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worlds_go_by_their_folder_and_their_key() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
-    server.start_regions()?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.try_create_world_with_seed("Spawn".into(), Dimension::OVERWORLD, None)?;
+    let main_folder = overworld.get_world_name().to_owned();
+    let nether = server.try_create_world_with_seed(main_folder, Dimension::THE_NETHER, None)?;
+    let names = |world: &World| {
+        let folder = overworld.get_world_name();
+        ["overworld", folder, "Minecraft:The_Nether ", "spawn"]
+            .map(|name| is_called(world, &plain_name(name)))
+    };
+    assert_eq!(names(&overworld), [true, true, false, false]);
+    assert_eq!(names(&nether), [false, false, true, false]);
+    assert_eq!(names(&spawn), [false, false, false, true]);
+    Ok(())
+}
+
+/// The next tick would send its older changes after these, and may be busy with a chunk that
+/// stops being active.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_its_own_thread_works_ahead_for_a_whole_world() {
+    let folder = tempfile::tempdir().unwrap();
+    let world = test_support::world(&folder);
+    let root = &world.regions.root;
+    let waiting = || root.take(|mail| mail.block_changes.len());
+    world.regions.whole.store(true, Ordering::SeqCst);
+    world.register_block_change(BlockPos::ZERO, BlockStateId::AIR);
+    world.flush_block_updates();
+    assert_eq!(waiting(), 1);
+    let active = || world.active_chunks_of(root).len();
+    lock(&world.forced_chunks).insert(Vector2::new(0, 0));
+    world.update_active_chunks();
+    assert_eq!(active(), 0);
+    let _scope = RegionScope::enter(&world, root);
+    world.flush_block_updates();
+    assert_eq!(waiting(), 0);
+    world.update_active_chunks();
+    assert_eq!(active(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
+    unload_during_a_tick(&[]).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unloaded_whole_world_keeps_what_its_last_tick_did() -> TestResult {
+    unload_during_a_tick(&["arena"]).await
+}
+
+async fn unload_during_a_tick(whole_worlds: &[&str]) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, whole_worlds).await?;
     let create = || server.create_world("arena".into(), Dimension::OVERWORLD);
     let arena = create()?;
     let unloads = Arc::new(Unloads::default());
@@ -285,7 +458,11 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     let uuid = |cow: &dyn EntityBase| cow.get_entity().entity_uuid;
     let killed = spawn();
     let gate = probe.gate.lock().await;
-    arena.regions.update_active(&chunks([0]), &[]);
+    if arena.regions.is_whole() {
+        lock(&arena.forced_chunks).insert(chunk);
+    } else {
+        arena.regions.update_active(&chunks([0]), &[]);
+    }
     wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
 
     // Two calls at once must not end the world twice.
@@ -386,6 +563,64 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
     }
+}
+
+fn list_command() -> RawPacket {
+    let mut payload = Vec::new();
+    payload.write_string("list").unwrap();
+    RawPacket {
+        id: SChatCommand::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    }
+}
+
+/// Remembers the threads that player commands start on. The first one brings the player into the
+/// arena, with another command waiting.
+#[derive(Default)]
+struct CommandThreads(Mutex<Vec<String>>);
+
+impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PlayerCommandPreprocessEvent,
+    ) -> BoxFuture<'a, ()> {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        lock(&self.0).push(name);
+        let arena = server.get_world_by_name("arena");
+        Box::pin(async move {
+            if let Some(arena) = arena
+                && !Arc::ptr_eq(&arena, &event.player.world())
+            {
+                event.player.inbound_packets.push(list_command());
+                let _ = arena.add_player(&event.player);
+                event.player.get_entity().set_world(arena);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["spawn", "arena"]).await?;
+    let threads = Arc::new(CommandThreads::default());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerCommandPreprocessEvent, _>(
+            threads.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    let create =
+        |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
+    let (spawn, _arena) = (create("spawn")?, create("arena")?);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
+    player.inbound_packets.push(list_command());
+    wait_until("both commands", || lock(&threads.0).len() == 2)?;
+    assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
+    server.stop_regions();
+    Ok(())
 }
 
 struct FailingTick;
@@ -656,6 +891,67 @@ async fn every_region_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult
     })
 }
 
+/// The server tick waits for the regions then, and the regions for the plugin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugins_can_stop_the_ticks_of_a_sprint() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["spawn"]).await?;
+    let manager = &server.tick_rate_manager;
+    manager.set_frozen(&server, true);
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.create_world("spawn".into(), Dimension::OVERWORLD)?;
+    drop(Probe::add(&world, 0, Duration::from_millis(50)));
+    let ages = || [&world, &spawn].map(|world| world.shared_world_age());
+
+    with_ticker(&server, || {
+        wait_until("the freeze", || !manager.runs_normally())?;
+        world.regions.update_active(&chunks([0]), &[]);
+        sleep(Duration::from_millis(200));
+        let [start, of_spawn] = ages();
+        manager.request_game_to_sprint(&server, 20);
+        for _ in 0..5 {
+            drop(server.stop_others()?);
+            sleep(Duration::from_millis(60));
+        }
+        wait_until("the freeze after it", || manager.is_frozen())?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ages(), [start + 20, of_spawn + 20]);
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult {
+    for enabled in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let server = server_with_whole_worlds(&folder, enabled, &["spawn"]).await?;
+        let manager = &server.tick_rate_manager;
+        manager.set_frozen(&server, true);
+        with_ticker(&server, || {
+            wait_until("the freeze", || !manager.runs_normally())?;
+            // Not for a world that comes later.
+            assert!(manager.step_game_if_paused(&server, 2));
+            wait_until("the first steps", || manager.counted_ticks() == 2)?;
+            let spawn =
+                server.try_create_world_with_seed("spawn".into(), Dimension::OVERWORLD, None)?;
+            let probe = add_forced_probe(&spawn, 0);
+            let ticks = || (probe.ticks(), spawn.shared_world_age());
+            sleep(Duration::from_millis(200));
+            assert_eq!(ticks(), (0, 0));
+
+            assert!(manager.step_game_if_paused(&server, 3));
+            wait_until("three steps", || ticks() == (3, 3))?;
+            manager.request_game_to_sprint(&server, 20);
+            wait_until("the sprint", || ticks() == (23, 23))?;
+            wait_until("the freeze after it", || manager.is_frozen())?;
+            sleep(Duration::from_millis(200));
+            assert_eq!(ticks(), (23, 23));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn regions_do_not_stay_ahead_of_a_server_tick_that_hung() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -675,6 +971,25 @@ async fn regions_do_not_stay_ahead_of_a_server_tick_that_hung() -> TestResult {
         wait_until("the region to run ahead", || ahead() > 45)?;
         drop(held);
         wait_until("the world to follow", || ahead().abs() < 5)
+    })
+}
+
+/// Nothing ticked meanwhile, so no world may age.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worlds_do_not_age_while_a_plugin_stops_them() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    server.start_regions()?;
+    with_ticker(&server, || {
+        wait_until("ticks", || world.shared_world_age() > 2)?;
+        let stopped = server.stop_others()?;
+        let age = world.shared_world_age();
+        sleep(Duration::from_millis(2500));
+        drop(stopped);
+        wait_until("the next ticks", || world.shared_world_age() > age + 2)?;
+        assert!(world.shared_world_age() < age + 30);
+        Ok(())
     })
 }
 
@@ -1211,5 +1526,145 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
         .store(0, Ordering::Relaxed);
     assert!(hit_from(&home) < health);
     server.shutdown().await;
+    Ok(())
+}
+
+/// Fires an event in its tick, so to speak: hands a job to the only thread of the plugins.
+struct Caller {
+    position: BlockPos,
+    job: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    finished: AtomicBool,
+}
+
+impl BlockEntity for Caller {
+    fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+
+    fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
+        Self {
+            position,
+            job: Mutex::default(),
+            finished: AtomicBool::new(false),
+        }
+    }
+
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
+    fn tick(&self, world: &Arc<World>) {
+        let (Some(job), Some(server)) = (lock(&self.job).take(), world.server.upgrade()) else {
+            return;
+        };
+        let done = server.gate.parked(|| std::thread::spawn(job).join());
+        self.finished.store(done.is_ok(), Ordering::SeqCst);
+    }
+
+    fn resource_location(&self) -> &'static str {
+        "minecraft:caller"
+    }
+
+    fn get_position(&self) -> BlockPos {
+        self.position
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// What a plugin may do in an event of a region while nothing else ticks: load chunks, make and
+/// unload worlds, let regions come up. And the server can stop although nothing may tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_stops_all_other_ticks() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["spawn"]).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.create_world("spawn".into(), Dimension::OVERWORLD)?;
+    let caller = Arc::new(Caller::from_nbt(
+        &NbtCompound::new(),
+        BlockPos::new(0, 64, 0),
+    ));
+    drop(Probe::add(&world, 0, Duration::ZERO));
+    world.add_block_entity(caller.clone());
+    let probes = [
+        Probe::add(&world, 100, Duration::from_millis(2)),
+        add_forced_probe(&spawn, 0),
+    ];
+    world.regions.update_active(&chunks([0, 100]), &[]);
+    let of_ticker = server.clone();
+    let ticker = std::thread::spawn(move || Ticker::run(&of_ticker));
+    let ticks = {
+        let server = server.clone();
+        move || {
+            let server_ticks = u64::from(server.tick_count.load(Ordering::SeqCst).cast_unsigned());
+            [server_ticks, probes[0].ticks(), probes[1].ticks()]
+        }
+    };
+    wait_until("ticks", || ticks().iter().all(|ticks| *ticks > 2))?;
+
+    let runtime = tokio::runtime::Handle::current();
+    let (plugin, of_job, ticks_in_job) = (server.clone(), world.clone(), ticks.clone());
+    let born = Probe::add(&world, 200, Duration::ZERO);
+    let of_born = born.clone();
+    *lock(&caller.job) = Some(Box::new(move || {
+        // Making a world spawns tasks.
+        let _runtime = runtime.enter();
+        pumpkin_region::gate::serve_ticks();
+        let stopped = plugin.stop_others().unwrap();
+        let before = ticks_in_job();
+        of_job.regions.update_active(&chunks([200, 104]), &[]);
+        let loaded = runtime.block_on(async {
+            let far = Vector2::new(1000, 1000);
+            let chunk = of_job
+                .level
+                .try_get_or_fetch_chunk(far, |chunk| (chunk.x, chunk.z));
+            tokio::time::timeout(Duration::from_secs(60), chunk).await
+        });
+        assert_eq!(loaded.unwrap(), Some((1000, 1000)));
+        plugin
+            .create_world("arena".into(), Dimension::OVERWORLD)
+            .unwrap();
+        for name in ["arena", "spawn"] {
+            runtime.block_on(plugin.unload_world(name)).unwrap();
+            assert!(plugin.get_world_by_name(name).is_none());
+        }
+        assert_eq!(ticks_in_job(), before);
+        assert_eq!(of_born.ticks(), 0);
+        drop(stopped);
+    }));
+    wait_until("the end of the job", || {
+        caller.finished.load(Ordering::SeqCst)
+    })?;
+    let before = ticks();
+    wait_until("ticks after the job", || {
+        let now = ticks();
+        now[0] > before[0] + 2 && now[1] > before[1] + 2 && born.ticks() > 2
+    })?;
+
+    let _stopped = server.stop_others()?;
+    // Longer than a tick, so the server waits at the gate.
+    sleep(Duration::from_millis(200));
+    server.stop_token.cancel();
+    wait_until("the end of all ticks", || ticker.is_finished())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ticks_in_order_stays_on_one_thread() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, false, &[]).await?;
+    let spawn = server.create_world("spawn".into(), Dimension::OVERWORLD)?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let probes: Vec<_> = [&spawn, &world]
+        .into_iter()
+        // As many as a helper would take some of.
+        .flat_map(|world| (0..80).map(|x| add_forced_probe(world, x)))
+        .collect();
+    server.tick_in_order();
+    let thread = std::thread::Builder::new().name("Only".into());
+    let done = thread.spawn(move || (0..3).for_each(|_| server.tick()))?;
+    done.join().map_err(|_| "a tick panicked")?;
+    for probe in probes {
+        assert_eq!(probe.threads(), ["Only"]);
+    }
     Ok(())
 }

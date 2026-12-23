@@ -381,10 +381,8 @@ impl PumpkinServer {
             if server.advanced_config.networking.lan_broadcast.enabled {
                 info!("LAN broadcast is enabled. Starting...");
 
-                let lan_broadcast = LANBroadcast::new(
-                    &server.advanced_config.networking.lan_broadcast,
-                    &server.advanced_config.networking.java.motd,
-                );
+                let lan_broadcast =
+                    LANBroadcast::new(&server.advanced_config.networking.lan_broadcast);
                 server.spawn_task(lan_broadcast.start(server.clone(), addr));
             }
         }
@@ -792,11 +790,14 @@ fn setup_stdin_console(server: &Arc<Server>) {
             let Some(command) = command else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command.clone());
+            let mut event =
+                ServerCommandEvent::new(command::commands::phynix::hide_secret(&command));
             event = server_clone.plugin_manager.fire(&server_clone, event).await;
             if !event.cancelled {
                 server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
+                    &command::CommandSender::Console
+                        .into_source(&server_clone)
+                        .with_origin(crate::command::context::command_source::Origin::Typed),
                     command.as_str(),
                 );
             }
@@ -867,11 +868,14 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             };
 
             if let Some(line) = result {
-                let mut event = ServerCommandEvent::new(line.clone());
+                let mut event =
+                    ServerCommandEvent::new(command::commands::phynix::hide_secret(&line));
                 event = server.plugin_manager.fire(&server, event).await;
                 if !event.cancelled {
                     server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
+                        &command::CommandSender::Console
+                            .into_source(&server)
+                            .with_origin(crate::command::context::command_source::Origin::Typed),
                         &line,
                     );
                 }

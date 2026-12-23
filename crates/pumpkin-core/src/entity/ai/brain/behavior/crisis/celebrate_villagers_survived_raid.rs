@@ -100,19 +100,21 @@ impl Behavior for CelebrateVillagersSurvivedRaid {
         {
             let color = DyeColor::ALL[random.random_range(0..DyeColor::ALL.len())];
             let flight_power = random.random_range(0..3);
-            let body = tick.mob.get_entity();
-            let position = body.pos.load();
-            let rocket = Entity::new(
-                tick.world.clone(),
-                Vector3::new(position.x, body.get_eye_y(), position.z),
-                &EntityType::FIREWORK_ROCKET,
-            );
-            tick.world
-                .spawn_entity(Arc::new(FireworkRocketEntity::new_with_owner(
+            let world = tick.world.clone();
+            tick.defer(move |mob| {
+                let body = mob.get_entity();
+                let position = body.pos.load();
+                let rocket = Entity::new(
+                    world.clone(),
+                    Vector3::new(position.x, body.get_eye_y(), position.z),
+                    &EntityType::FIREWORK_ROCKET,
+                );
+                world.spawn_entity(Arc::new(FireworkRocketEntity::new_with_owner(
                     rocket,
                     body,
                     get_firework(color, flight_power),
                 )));
+            });
         }
     }
 

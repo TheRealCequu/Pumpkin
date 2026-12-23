@@ -84,6 +84,7 @@ enum TransportItemState {
     Interacting,
 }
 
+#[derive(Clone)]
 pub struct TransportItemTarget {
     pub pos: BlockPos,
     pub block_entity: Arc<dyn BlockEntity>,
@@ -109,6 +110,16 @@ impl TransportItemTarget {
     pub fn container(&self, world: &World) -> Option<Arc<dyn Inventory>> {
         let (block, state_id) = world.get_block_and_state_id(&self.pos);
         chests::chest_container(world, block, &self.pos, state_id, &self.block_entity)
+    }
+
+    /// Whether [`Self::container`] would still unpack loot, which fires an event.
+    fn has_pending_loot(&self, world: &World) -> bool {
+        let (block, state_id) = world.get_block_and_state_id(&self.pos);
+        let props = ChestLikeProperties::from_state_id(state_id);
+        self.block_entity.has_loot_table()
+            || chests::connected_half(world, block, &self.pos, props)
+                .and_then(|other_pos| world.get_block_entity(&other_pos))
+                .is_some_and(|other| other.has_loot_table())
     }
 
     fn try_create_at(pos: BlockPos, world: &World) -> Option<Self> {
@@ -243,6 +254,15 @@ impl TransportItemsBetweenContainers {
             tick.mob,
             center,
         ) {
+            if target.has_pending_loot(tick.world) {
+                // Unpacked outside the brain lock, the chest is read on the next tick.
+                let target = target.clone();
+                let world = tick.world.clone();
+                tick.defer(move |_| {
+                    target.container(&world);
+                });
+                return;
+            }
             let Some(container) = target.container(tick.world) else {
                 self.stop_targeting_current_target(tick);
                 return;

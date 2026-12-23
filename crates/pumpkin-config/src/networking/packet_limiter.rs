@@ -1,25 +1,30 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for client packet rate limiting.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct PacketLimiterConfig {
     /// Whether the packet rate limiter is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Maximum number of incoming packets allowed per second per client.
-    /// Values <= 0.0 disable the rate limit.
+    /// How many messages a player's game may send per second. Players over it are kicked. 0 turns
+    /// the limit off.
     #[serde(alias = "max-packet-rate")]
     #[toml(default = Self::default().max_packet_rate, alias = "max-packet-rate")]
+    #[setting(range = 0..)]
     pub max_packet_rate: f64,
-    /// Burst allowance capacity for packet rate limiting.
+    /// How many messages a player's game may send at once before the limit counts.
     #[serde(alias = "burst-capacity")]
     #[toml(default = Self::default().burst_capacity, alias = "burst-capacity")]
+    #[setting(range = 50..)]
     pub burst_capacity: f64,
     /// Kick message when a client exceeds the packet rate limit.
     #[serde(alias = "kick-message")]
     #[toml(default = Self::default().kick_message, alias = "kick-message")]
+    #[setting(multiline)]
     pub kick_message: String,
 }
 

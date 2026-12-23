@@ -1,5 +1,8 @@
 use crate::{
-    entity::{NBTStorage, player::Player},
+    entity::{
+        NBTStorage,
+        player::{Player, held_calls::HeldCalls},
+    },
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
@@ -19,16 +22,14 @@ use tracing::{debug, error};
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
-    save_interval: Duration,
     last_save: AtomicCell<Instant>,
 }
 
 impl ServerPlayerData {
     /// Creates a new `ServerPlayerData` with specified configuration.
-    pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
+    pub fn new(data_path: impl Into<PathBuf>, enabled: bool) -> Self {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
-            save_interval,
             last_save: AtomicCell::new(Instant::now()),
         }
     }
@@ -45,11 +46,14 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        player
-            .player_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(player.as_ref());
+        {
+            let _held = HeldCalls::start(player);
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .on_closed(player.as_ref());
+        };
         player.on_handled_screen_closed();
 
         self.extract_data_and_save_player(player)
@@ -62,9 +66,9 @@ impl ServerPlayerData {
     pub fn tick(&self, server: &Server) {
         let now = Instant::now();
 
-        // Only save players periodically based on save_interval
+        let interval = server.advanced_config.player_data.save_player_cron_interval;
         let last_save = self.last_save.load();
-        let should_save = now.duration_since(last_save) >= self.save_interval;
+        let should_save = now.duration_since(last_save) >= Duration::from_secs(interval);
 
         if should_save && self.storage.is_save_enabled() {
             self.save_in_background(server);
@@ -296,11 +300,9 @@ mod test {
     async fn server_player_data_new() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().to_path_buf();
-        let save_interval = Duration::from_mins(5);
 
-        let player_data = ServerPlayerData::new(path, save_interval, true);
+        let player_data = ServerPlayerData::new(path, true);
 
-        assert_eq!(player_data.save_interval, save_interval);
         assert!(
             Instant::now().duration_since(player_data.last_save.load()) < Duration::from_secs(1)
         );

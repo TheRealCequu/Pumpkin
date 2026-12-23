@@ -312,6 +312,7 @@ toml-spanner = { version = "1.0.3", default-features = false, features = [
     "derive",
     "from-toml",
     "serde",
+    "to-toml",
 ] }
 toml = { version = "1.2", default-features = false, features = [
     "parse",

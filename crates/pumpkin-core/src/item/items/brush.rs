@@ -45,9 +45,12 @@ fn get_archaeology_loot(
         {
             return item;
         }
-        if let Ok(mut table_guard) = brushable.loot_table.lock()
-            && let Some(loot_key) = table_guard.take()
-        {
+        let loot_key = brushable
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(loot_key) = loot_key {
             if let Some(p) = player {
                 p.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {

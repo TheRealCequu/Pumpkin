@@ -1,11 +1,13 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for packet compression.
 ///
 /// Controls whether network packet compression is enabled and the compression parameters.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct CompressionConfig {
     /// Whether compression is enabled.
     #[toml(default = Self::default().enabled)]
@@ -28,17 +30,18 @@ impl Default for CompressionConfig {
 /// Detailed information for packet compression settings.
 ///
 /// Can also be used independently of the config.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct CompressionInfo {
-    /// The compression threshold in bytes.
-    /// Packets smaller than this will not be compressed.
+    /// Packets smaller than this many bytes are not compressed.
     #[toml(default = Self::default().threshold)]
+    #[setting(range = 0..=65535)]
     pub threshold: u32,
-    /// Compression level, between `0..9`.
-    /// `1` = optimize for speed, `9` = optimize for size.
+    /// How hard to compress, from 0 (not at all) over 1 (fast) to 9 (small).
     #[toml(default = Self::default().level)]
+    #[setting(range = 0..=9)]
     pub level: u32,
 }
 

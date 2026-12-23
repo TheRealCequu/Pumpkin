@@ -793,41 +793,42 @@ impl PendingConnection {
         server: &Server,
         packet: SConfigResourcePack,
     ) {
+        use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
+
         let resource_config = &server.advanced_config.resource_pack.java;
-        if resource_config.enabled {
-            use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
-            match packet.response_result() {
-                ResourcePackResponseResult::Downloaded
-                | ResourcePackResponseResult::DownloadSuccess
-                | ResourcePackResponseResult::Discarded
-                | ResourcePackResponseResult::Unknown(_) => {
+        // The owner may have turned it off since the server asked, and then nobody is forced.
+        let force = resource_config.enabled && resource_config.force;
+        match packet.response_result() {
+            ResourcePackResponseResult::Downloaded
+            | ResourcePackResponseResult::DownloadSuccess
+            | ResourcePackResponseResult::Discarded
+            | ResourcePackResponseResult::Unknown(_) => {
+                self.start_known_packs(server).await;
+            }
+            ResourcePackResponseResult::Accepted => {}
+            ResourcePackResponseResult::Declined => {
+                if force {
+                    self.kick(TextComponent::text("Required resource pack was declined"))
+                        .await;
+                } else {
                     self.start_known_packs(server).await;
                 }
-                ResourcePackResponseResult::Accepted => {}
-                ResourcePackResponseResult::Declined => {
-                    if resource_config.force {
-                        self.kick(TextComponent::text("Required resource pack was declined"))
-                            .await;
-                    } else {
-                        self.start_known_packs(server).await;
-                    }
-                }
-                ResourcePackResponseResult::DownloadFail => {
-                    if resource_config.force {
-                        self.kick(TextComponent::text("Failed to download resource pack"))
-                            .await;
-                    } else {
-                        self.start_known_packs(server).await;
-                    }
-                }
-                ResourcePackResponseResult::InvalidUrl => {
-                    self.kick(TextComponent::text("Invalid resource pack URL"))
+            }
+            ResourcePackResponseResult::DownloadFail => {
+                if force {
+                    self.kick(TextComponent::text("Failed to download resource pack"))
                         .await;
+                } else {
+                    self.start_known_packs(server).await;
                 }
-                ResourcePackResponseResult::ReloadFailed => {
-                    self.kick(TextComponent::text("Failed to reload resource pack"))
-                        .await;
-                }
+            }
+            ResourcePackResponseResult::InvalidUrl => {
+                self.kick(TextComponent::text("Invalid resource pack URL"))
+                    .await;
+            }
+            ResourcePackResponseResult::ReloadFailed => {
+                self.kick(TextComponent::text("Failed to reload resource pack"))
+                    .await;
             }
         }
     }
