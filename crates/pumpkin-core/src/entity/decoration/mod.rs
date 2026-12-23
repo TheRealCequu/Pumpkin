@@ -20,6 +20,7 @@ fn attachment_ignores_explosion(
 use super::EntityBase;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) struct LastDamage {
@@ -109,6 +110,14 @@ pub fn hanging_block(
     height: u32,
 ) -> BlockPos {
     BlockPos::floored_v(position - hanging_offset(facing, width, height))
+}
+
+/// Vanilla `BlockAttachedEntity.addAdditionalSaveData`.
+fn write_block_pos(nbt: &mut NbtCompound, pos: BlockPos) {
+    nbt.put(
+        "block_pos",
+        NbtTag::IntArray(vec![pos.0.x, pos.0.y, pos.0.z]),
+    );
 }
 
 #[cfg(test)]

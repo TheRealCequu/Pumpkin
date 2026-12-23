@@ -1006,7 +1006,11 @@ impl EntityBase for ItemEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn bedrock_y_offset(&self) -> f64 {
