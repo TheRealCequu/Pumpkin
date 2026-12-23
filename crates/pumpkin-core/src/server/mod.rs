@@ -17,7 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::region::threads::RegionThreads;
+use crate::world::region::{SimulationPool, threads::RegionThreads};
 use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
@@ -203,7 +203,7 @@ pub struct Server {
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
-    pub simulation_pool: Arc<rayon::ThreadPool>,
+    pub simulation_pool: Arc<SimulationPool>,
     /// Set once [`Self::start_regions`] ran.
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
@@ -370,10 +370,7 @@ impl Server {
 
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         let simulation_pool = Arc::new(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(cpus)
-                .thread_name(|i| format!("Simulation-{i}"))
-                .build()
+            SimulationPool::new(cpus)
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
         let compute_threads = (cpus / 2).clamp(2, 8);
@@ -2012,28 +2009,34 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        self.simulation_pool.install(|| {
-            // Do not flush mid-tick; `Flush` is `flushChannel`.
-            let suspended = self.root_players();
-            Self::suspend_flushes(&suspended);
-            if self.tick_rate_manager.runs_game_elements() {
-                self.tick_worlds();
-                // Always run player and network ticking, even when game is frozen
-            } else {
-                self.sync_game_time();
-                self.tick_players_and_network();
-            }
-            self.flush_pending_block_updates();
-            let tick = self.tick_count.load(Ordering::Relaxed);
-            if tick % 20 == 0 {
-                self.status_bars.update(self);
-            }
-            let autosave = self.advanced_config.world.autosave_ticks;
-            if tick > 0 && (tick as u64).checked_rem(autosave) == Some(0) {
-                self.autosave();
-            }
-            Self::resume_flushes(&suspended);
-        });
+        if self.region_threads().is_some() {
+            self.run_tick();
+        } else {
+            self.simulation_pool.install(|| self.run_tick());
+        }
+    }
+
+    fn run_tick(self: &Arc<Self>) {
+        // Do not flush mid-tick; `Flush` is `flushChannel`.
+        let suspended = self.root_players();
+        Self::suspend_flushes(&suspended);
+        if self.tick_rate_manager.runs_game_elements() {
+            self.tick_worlds();
+            // Always run player and network ticking, even when game is frozen
+        } else {
+            self.sync_game_time();
+            self.tick_players_and_network();
+        }
+        self.flush_pending_block_updates();
+        let tick = self.tick_count.load(Ordering::Relaxed);
+        if tick % 20 == 0 {
+            self.status_bars.update(self);
+        }
+        let autosave = self.advanced_config.world.autosave_ticks;
+        if tick > 0 && (tick as u64).checked_rem(autosave) == Some(0) {
+            self.autosave();
+        }
+        Self::resume_flushes(&suspended);
     }
 
     /// Vanilla `MinecraftServer.autoSave`: saves everything at once, so a crash finds players and
@@ -2086,9 +2089,11 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds.load();
-        worlds.par_iter().for_each(|world| {
-            world.tick(self);
-        });
+        if self.region_threads().is_some() {
+            worlds.iter().for_each(|world| world.tick(self));
+        } else {
+            worlds.par_iter().for_each(|world| world.tick(self));
+        }
 
         // Global tasks
         self.player_data_storage.tick(self);

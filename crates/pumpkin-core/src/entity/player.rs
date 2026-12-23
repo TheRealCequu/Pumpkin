@@ -386,7 +386,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, World, region::RegionJobs};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -3859,13 +3859,18 @@ impl Player {
                     let region = world.current_region();
                     let foreign = world.foreign_flushes(&region, &batch.chunks);
                     // Another region can change its chunks between two uses of the cache.
-                    let encoded = server.simulation_pool.install(|| {
-                        crate::net::ChunkSender::encode_batch_shared(
-                            &batch,
-                            &region.encoded_chunks,
-                            |pos| foreign.iter().all(|chunk| chunk.pos != pos),
-                        )
-                    });
+                    let encoded: Vec<_> = RegionJobs::new(&world, server, &region)
+                        .map(&batch.chunks, 1, |chunk| {
+                            crate::net::ChunkSender::encode_shared(
+                                &batch,
+                                chunk,
+                                &region.encoded_chunks,
+                                foreign.iter().all(|other| other.pos != chunk.position),
+                            )
+                        })
+                        .into_iter()
+                        .flatten()
+                        .collect();
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),

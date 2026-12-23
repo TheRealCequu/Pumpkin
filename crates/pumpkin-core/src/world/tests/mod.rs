@@ -700,7 +700,7 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
     );
     let plan = world
         .plan_entity_islands(
-            &world.regions.root,
+            &super::RegionJobs::without_server(&world),
             &unrelated,
             &config,
             &entities,
@@ -718,7 +718,7 @@ async fn free_creaking_damage_listener_changes_the_island_plan()
     assert!(
         world
             .plan_entity_islands(
-                &world.regions.root,
+                &super::RegionJobs::without_server(&world),
                 &relevant,
                 &config,
                 &entities,
@@ -770,7 +770,7 @@ async fn idle_linked_creaking_connects_attackers_to_remote_heart_readers()
     let joined = || -> Result<bool, &'static str> {
         let plan = world
             .plan_entity_islands(
-                &world.regions.root,
+                &super::RegionJobs::without_server(&world),
                 &plugins,
                 &config,
                 &entities,
@@ -1679,22 +1679,56 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
     let entities: [Arc<dyn EntityBase>; 1] = [protector.clone()];
     let mut active = rustc_hash::FxHashSet::default();
     active.insert(chunk);
-    assert_eq!(world.tickable_entities(&entities, &active).len(), 1);
+    assert_eq!(
+        world
+            .tickable_entities(
+                &super::RegionJobs::without_server(&world),
+                &entities,
+                &active
+            )
+            .len(),
+        1
+    );
     assert!(!protector.prepare_mob_tick());
     assert!(world.level.is_chunk_retained(&home.chunk_position()));
 
     active.clear();
     let other_folder = tempfile::tempdir()?;
     let other = crate::entity::ai::test_support::world(&other_folder);
-    assert!(other.tickable_entities(&entities, &active).is_empty());
+    assert!(
+        other
+            .tickable_entities(
+                &super::RegionJobs::without_server(&other),
+                &entities,
+                &active
+            )
+            .is_empty()
+    );
     assert!(world.level.is_chunk_retained(&home.chunk_position()));
     other.level.shutdown().await;
-    assert!(world.tickable_entities(&entities, &active).is_empty());
+    assert!(
+        world
+            .tickable_entities(
+                &super::RegionJobs::without_server(&world),
+                &entities,
+                &active
+            )
+            .is_empty()
+    );
     assert!(world.level.is_chunk_retained(&chunk));
     assert!(!world.level.is_chunk_retained(&home.chunk_position()));
 
     active.insert(chunk);
-    assert_eq!(world.tickable_entities(&entities, &active).len(), 1);
+    assert_eq!(
+        world
+            .tickable_entities(
+                &super::RegionJobs::without_server(&world),
+                &entities,
+                &active
+            )
+            .len(),
+        1
+    );
     assert!(!protector.prepare_mob_tick());
     assert!(world.level.is_chunk_retained(&home.chunk_position()));
     protector.release_chunk_tickets();
@@ -3351,9 +3385,7 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
 #[tokio::test]
 async fn a_mob_that_left_its_chunk_does_not_come_back_with_it()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::entity::{
-        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
-    };
+    use crate::entity::{Entity, ai::test_support::world as test_world, passive::cow::CowEntity};
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 

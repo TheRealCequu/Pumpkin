@@ -14,12 +14,14 @@
 //! - Only the region's own tick takes things out of its mailbox. It hands on what it doesn't own
 //!   any more.
 
+mod jobs;
 mod phase;
 #[cfg(test)]
 mod tests;
 pub mod threads;
 mod watchdog;
 
+pub use jobs::{RegionJobs, SimulationPool};
 pub use phase::{Phase, PhaseTimer};
 
 use std::{
@@ -37,7 +39,6 @@ use pumpkin_data::BlockStateId;
 use pumpkin_region::{Region, RegionData, Regionizer, Section, SectionMap, section_of};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::{chunk::ChunkData, tick::TickClock};
-use rayon::prelude::*;
 use ringmap::RingSet;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
@@ -46,10 +47,7 @@ use super::{
     BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingPortalTeleport, World,
     entities::entity_islands, natural_spawner::SpawnState,
 };
-use crate::{
-    net::chunk_sender::{EncodedChunk, PreparedChunk},
-    server::Server,
-};
+use crate::net::chunk_sender::{EncodedChunk, PreparedChunk};
 
 /// Id of the root region and of the level's own tick clock.
 pub const ROOT_REGION: u64 = 0;
@@ -478,72 +476,6 @@ impl ForeignChunk {
     pub fn flushed(&self) -> bool {
         !self.flushes.is_multiple_of(2)
             || self.region.flushes.load(Ordering::SeqCst) != self.flushes
-    }
-}
-
-/// Runs the parts of a region's tick, on the simulation pool where that pays off.
-pub struct RegionJobs<'a> {
-    world: &'a World,
-    pub region: &'a Arc<RegionState>,
-    /// `None` without region threading: the server tick runs on the pool already.
-    pool: Option<&'a rayon::ThreadPool>,
-}
-
-impl<'a> RegionJobs<'a> {
-    pub fn new(world: &'a World, server: &'a Server, region: &'a Arc<RegionState>) -> Self {
-        let threaded = world.regions.regionizer().is_some();
-        Self {
-            world,
-            region,
-            pool: threaded.then_some(&*server.simulation_pool),
-        }
-    }
-
-    #[cfg(test)]
-    pub const fn without_server(world: &'a World) -> Self {
-        Self {
-            world,
-            region: &world.regions.root,
-            pool: None,
-        }
-    }
-
-    /// Marks this thread as working for the region.
-    pub fn scope(&self) -> Option<RegionScope> {
-        self.pool
-            .map(|_| RegionScope::enter(self.world, self.region))
-    }
-
-    /// Runs `work` on the pool, so parallel iterators in it use the pool too.
-    pub fn install<R: Send>(&self, work: impl FnOnce() -> R + Send) -> R {
-        let Some(pool) = self.pool else {
-            return work();
-        };
-        pool.install(|| {
-            let _scope = self.scope();
-            work()
-        })
-    }
-
-    /// Hands out `items` in batches. With region threading, fewer than `parallel_from` items
-    /// stay on this thread: waking the pool would cost more than it saves.
-    pub fn batches<'items, T: Sync>(
-        &self,
-        items: &'items [T],
-        batch: usize,
-        parallel_from: usize,
-        work: impl Fn(&'items [T]) + Sync,
-    ) {
-        if self.pool.is_some() && items.len() < parallel_from {
-            work(items);
-            return;
-        }
-        self.install(|| {
-            items.par_chunks(batch).for_each(|items| {
-                let _scope = self.scope();
-                work(items);
-            });
-        });
     }
 }
 

@@ -40,6 +40,9 @@ A region tick may only change what its region owns. For everything else:
 - **Don't count world ages.** A region at 10 TPS sees every other world age. Use
   `World::world_age_passed(interval)` instead of `get_world_age() % interval == 0`. Scheduled block
   and fluid ticks count the ticks of the region.
+- **Spread work with `RegionJobs`.** Idle threads of the simulation pool then help the region thread.
+  Don't use rayon directly: one of its threads that waits takes on any other work, even the whole
+  tick of another region.
 - **Tick an entity only with its claim.** `Entity::claim_tick` keeps an entity that just crossed
   into another region from ticking twice at the same time.
 

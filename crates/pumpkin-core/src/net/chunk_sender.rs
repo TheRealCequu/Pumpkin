@@ -552,47 +552,39 @@ impl ChunkSender {
         output
     }
 
+    /// Encodes one chunk of `batch`, or takes it from the cache of the region.
     #[must_use]
-    pub fn encode_batch_shared(
+    pub fn encode_shared(
         batch: &PreparedBatch,
+        candidate: &PreparedChunk,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
-        cacheable: impl Fn(Vector2<i32>) -> bool + Sync,
-    ) -> Vec<EncodedChunk> {
-        batch
-            .chunks
-            .par_iter()
-            .filter_map(|candidate| {
-                let pos = candidate.position;
-                let cacheable = cacheable(pos);
-                if cacheable
-                    && let Some(cached) = cache.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.value().clone());
-                }
+        cacheable: bool,
+    ) -> Option<EncodedChunk> {
+        let pos = candidate.position;
+        if cacheable
+            && let Some(cached) = cache.get(&pos)
+            && cached.is_fresh_for(candidate)
+        {
+            return Some(cached.value().clone());
+        }
 
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
+        let chunk = &candidate.chunk;
+        let mut chunk_buf = Vec::with_capacity(32 * 1024);
+        let biomes =
+            CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
                 .fill_sections();
-                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
+        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
+        JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
 
-                let encoded = EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                };
-                if cacheable {
-                    cache.insert(pos, encoded.clone());
-                }
-                Some(encoded)
-            })
-            .collect()
+        let encoded = EncodedChunk {
+            position: pos,
+            payload: Bytes::from(chunk_buf),
+            chunk_ref: Arc::downgrade(chunk),
+        };
+        if cacheable {
+            cache.insert(pos, encoded.clone());
+        }
+        Some(encoded)
     }
 
     /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.

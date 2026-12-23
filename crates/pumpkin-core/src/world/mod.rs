@@ -25,7 +25,6 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
-use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
@@ -2816,6 +2815,7 @@ impl World {
 
     fn tickable_entities<'a>(
         &self,
+        jobs: &RegionJobs<'_>,
         entities: &'a [Arc<dyn EntityBase>],
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<&'a Arc<dyn EntityBase>> {
@@ -2827,7 +2827,7 @@ impl World {
                 config.curve,
             ))
         });
-        let tickable = |entity: &&Arc<dyn EntityBase>| {
+        let tickable = |entity: &Arc<dyn EntityBase>| {
             let base = entity.get_entity();
             let chunk = base.chunk_pos.load();
             if active_chunks.contains(&chunk) && self.level.is_chunk_loaded(&chunk) {
@@ -2844,12 +2844,11 @@ impl World {
             }
             false
         };
-        // Not worth a trip to the pool for few entities.
-        if entities.len() < 1024 {
-            entities.iter().filter(tickable).collect()
-        } else {
-            entities.par_iter().filter(tickable).collect()
-        }
+        entities
+            .iter()
+            .zip(jobs.map(entities, 1024, tickable))
+            .filter_map(|(entity, tickable)| tickable.then_some(entity))
+            .collect()
     }
 
     fn ticks_blocks_only_with_entities(&self) -> bool {
@@ -2922,10 +2921,7 @@ impl World {
     /// Ticks the root region, and with it everything that concerns the world as a whole.
     /// Without region threading that is the whole world.
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
-        let root = &self.regions.root;
-        // The pool can start this in the middle of a region's job.
-        let _scope = RegionJobs::new(self, server, root).scope();
-        self.tick_region(server, root);
+        self.tick_region(server, &self.regions.root);
     }
 
     /// The tick of a region that runs on a region thread.
@@ -2959,7 +2955,6 @@ impl World {
         region: &Arc<RegionState>,
     ) {
         let jobs = RegionJobs::new(self, server, region);
-        let _scope = jobs.scope();
         self.flush_block_updates_of(region);
         self.process_packets(&jobs);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
@@ -3096,7 +3091,7 @@ impl World {
 
         phase.next(Phase::Entities);
         let t_entities = std::time::Instant::now();
-        let tickable = self.tickable_entities(&entities_to_tick, &active_chunks);
+        let tickable = self.tickable_entities(&jobs, &entities_to_tick, &active_chunks);
 
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
@@ -3121,16 +3116,14 @@ impl World {
         let islands = if needs_ordered_entity_ticks {
             None
         } else {
-            jobs.install(|| {
-                self.plan_entity_islands(
-                    region,
-                    &server.plugin_manager,
-                    &server.advanced_config.world.entity_islands,
-                    &entities_to_tick,
-                    &tickable,
-                    &players,
-                )
-            })
+            self.plan_entity_islands(
+                &jobs,
+                &server.plugin_manager,
+                &server.advanced_config.world.entity_islands,
+                &entities_to_tick,
+                &tickable,
+                &players,
+            )
         };
         let first_order = self.level.reserve_entity_tick_orders(tickable.len());
         let set_turn_order = |index: usize| {
@@ -3158,38 +3151,31 @@ impl World {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
             // before the serial discard runs.
-            let tick_islands = || {
-                islands
-                    .islands
-                    .par_iter()
-                    .with_max_len(1)
-                    .flat_map_iter(|island| {
-                        let _scope = jobs.scope();
-                        let mut deferred = Vec::new();
-                        for &index in island {
-                            if tickable[index].get_entity().is_removed() {
-                                continue;
-                            }
-                            if should_discard(index) {
-                                deferred.push(index);
-                            } else {
-                                #[cfg(debug_assertions)]
-                                entity_islands::enter(
-                                    &islands,
-                                    tickable[index].get_entity().entity_id,
-                                );
-                                set_turn_order(index);
-                                tick_entity(tickable[index].as_ref(), server);
-                            }
-                        }
-                        order::set_entity_order(None);
-                        #[cfg(debug_assertions)]
-                        entity_islands::leave();
+            let deferred = std::sync::Mutex::new(Vec::new());
+            jobs.each(islands.islands.len(), |island| {
+                for &index in &islands.islands[island] {
+                    if tickable[index].get_entity().is_removed() {
+                        continue;
+                    }
+                    if should_discard(index) {
                         deferred
-                    })
-                    .collect::<Vec<_>>()
-            };
-            let mut deferred = jobs.install(tick_islands);
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(index);
+                    } else {
+                        #[cfg(debug_assertions)]
+                        entity_islands::enter(&islands, tickable[index].get_entity().entity_id);
+                        set_turn_order(index);
+                        tick_entity(tickable[index].as_ref(), server);
+                    }
+                }
+                order::set_entity_order(None);
+                #[cfg(debug_assertions)]
+                entity_islands::leave();
+            });
+            let mut deferred = deferred
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             deferred.sort_unstable();
             for index in deferred {
                 discard_peaceful_mob(index);
@@ -3328,7 +3314,7 @@ impl World {
 
     fn plan_entity_islands(
         &self,
-        region: &RegionState,
+        jobs: &RegionJobs<'_>,
         plugins: &crate::plugin::PluginManager,
         islands_config: &pumpkin_config::world::EntityIslandsConfig,
         entities_to_tick: &[Arc<dyn EntityBase>],
@@ -3341,7 +3327,8 @@ impl World {
                     .get_mob()
                     .is_some_and(|mob| mob.requires_serial_tick(plugins))
             })
-            && region
+            && jobs
+                .region
                 .island_schedule
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3361,10 +3348,9 @@ impl World {
                         passive_writes.push((entity.get_entity().entity_id, reach));
                     }
                 }
-                let reports: Vec<_> = tickable
-                    .par_iter()
-                    .map(|entity| entity_islands::EntityReach::of(entity.as_ref(), islands_config))
-                    .collect();
+                let reports = jobs.map(tickable, 64, |entity| {
+                    entity_islands::EntityReach::of(entity.as_ref(), islands_config)
+                });
                 let block_write_checks: Vec<_> = reports
                     .iter()
                     .zip(tickable)
@@ -3406,7 +3392,8 @@ impl World {
                     .sort_by_key(|island| std::cmp::Reverse(island.len()));
                 Some(islands)
             })();
-            let parallel = region
+            let parallel = jobs
+                .region
                 .island_schedule
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
