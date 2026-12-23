@@ -129,7 +129,7 @@ impl BlockBehaviour for CoralFanBlock {
             };
 
             args.world
-                .set_block_state(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
+                .fade_block(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
         }
     }
 

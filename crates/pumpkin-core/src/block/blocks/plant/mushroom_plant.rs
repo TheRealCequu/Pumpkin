@@ -274,7 +274,12 @@ impl BlockBehaviour for MushroomPlantBlock {
         }
 
         if world.is_loaded(&offset) && Self::can_spread_to(world, &offset) {
-            world.set_block_state(&offset, state_id, BlockFlags::NOTIFY_LISTENERS);
+            world.spread_block(
+                args.position,
+                &offset,
+                state_id,
+                BlockFlags::NOTIFY_LISTENERS,
+            );
         }
     }
 

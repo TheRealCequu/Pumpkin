@@ -151,6 +151,7 @@ fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
     let (block_two_below, state_id_two_below) = world.get_block_and_state_id(&two_below_pos);
 
     let mut props_below = BambooLikeProperties::from_state_id(state_id_below);
+    let mut others = None;
 
     if height >= 1 {
         let below_is_bamboo = block_below == &Block::BAMBOO;
@@ -168,16 +169,10 @@ fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
             let mut props_two_below = BambooLikeProperties::from_state_id(state_id_two_below);
             props_two_below.leaves = BambooLeaves::None;
 
-            world.set_block_state(
-                &below_pos,
+            others = Some((
                 props_below.to_state_id(block_below),
-                BlockFlags::NOTIFY_ALL,
-            );
-            world.set_block_state(
-                &two_below_pos,
                 props_two_below.to_state_id(block_two_below),
-                BlockFlags::NOTIFY_ALL,
-            );
+            ));
         }
     }
 
@@ -185,7 +180,14 @@ fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
 
     props.stage = u8::from(!((height < 11 || rand::rng().random::<f32>() >= 0.25) && height != 15));
 
-    world.set_block_state(&above_pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+    let Some(new) = world.spread_state(position, &above_pos, props.to_state_id(block)) else {
+        return;
+    };
+    if let Some((below, two_below)) = others {
+        world.set_block_state(&below_pos, below, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&two_below_pos, two_below, BlockFlags::NOTIFY_ALL);
+    }
+    world.set_block_state(&above_pos, new, BlockFlags::NOTIFY_ALL);
 }
 
 fn count_bamboo_below(world: &World, pos: &BlockPos) -> usize {

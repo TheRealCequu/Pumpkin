@@ -162,9 +162,15 @@ impl ReplaceDisk {
                 continue;
             }
 
-            let new_state = self.block_state;
-            let old_state_id = world.set_block_state(&pos, new_state.id, BlockFlags::NOTIFY_ALL);
-            if old_state_id != new_state.id {
+            let formed = match &source {
+                Some(source) => world.entity_formed_state(source, &pos, self.block_state.id),
+                None => world.formed_state(&pos, self.block_state.id),
+            };
+            let Some(new_state_id) = formed else {
+                continue;
+            };
+            let old_state_id = world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
+            if old_state_id != new_state_id {
                 changed = true;
                 if let Some(event) = self.trigger_game_event {
                     world.emit_game_event_with_context(
