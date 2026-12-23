@@ -49,7 +49,7 @@ import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
-import org.patchbukkit.bootstrap.EntityBridge;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
@@ -202,8 +202,7 @@ final class BlockEvents {
 
     /** Some, like TNT, are gone from the world before they explode. */
     private static Entity exploding(patchbukkit.events.EntityExplodeEvent data) {
-        Entity known = EntityBridge.getOrMirrorEntityById(data.getEntityId());
-        if (known != null) return known;
+        if (data.hasEntity()) return entity(data.getEntity());
         ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
         net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getEntityType()))
             .create(level, EntitySpawnReason.LOAD);
@@ -240,7 +239,7 @@ final class BlockEvents {
     private static Fired entityForm(patchbukkit.events.EntityBlockFormEvent data) {
         Block block = block(data.getBlock());
         BlockState formed = state(block, data.getNewState());
-        return new Fired(new EntityBlockFormEvent(entity(data.getEntityId()), block, formed),
+        return new Fired(new EntityBlockFormEvent(entity(data.getEntity()), block, formed),
             answer -> answer.setEntityBlockForm(data.toBuilder().setNewState(id(formed))));
     }
 
@@ -250,7 +249,7 @@ final class BlockEvents {
         return new Fired(
             new CauldronLevelChangeEvent(
                 block,
-                data.hasEntityId() ? entity(data.getEntityId()) : null,
+                data.hasEntity() ? entity(data.getEntity()) : null,
                 ChangeReason.valueOf(data.getReason()),
                 changed
             ),
@@ -367,9 +366,7 @@ final class BlockEvents {
         return material;
     }
 
-    private static Entity entity(int id) {
-        Entity entity = EntityBridge.getOrMirrorEntityById(id);
-        if (entity == null) throw new IllegalStateException("Java has no entity " + id);
-        return entity;
+    private static Entity entity(patchbukkit.entity.EntityState state) {
+        return ShadowEntities.of(state).getBukkitEntity();
     }
 }

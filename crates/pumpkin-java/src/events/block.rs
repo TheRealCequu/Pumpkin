@@ -36,7 +36,7 @@ use pumpkin_util::{
 
 use super::{JavaEvent, listen};
 use crate::{
-    calls::{itemstack, message},
+    calls::{entity::state, itemstack, message},
     proto::patchbukkit::{
         common,
         events::{self, BlockAt, Event, ExplosionResult, event::Data},
@@ -301,6 +301,10 @@ impl JavaEvent for EntityExplodeEvent {
                 entity_id: self.entity_id,
                 entity_uuid: Some(self.entity_uuid.into()),
                 entity_type: self.entity_type.resource_name.to_owned(),
+                entity: self
+                    .world
+                    .get_entity_by_id(self.entity_id)
+                    .map(|entity| state(entity.as_ref())),
                 world_uuid: Some(self.world.uuid.into()),
                 position: Some(vec3(self.position)),
                 blocks: exploding(&self.world, &self.affected_blocks),
@@ -346,7 +350,7 @@ impl JavaEvent for EntityBlockFormEvent {
             cancelled: self.cancelled,
             data: Some(Data::EntityBlockForm(events::EntityBlockFormEvent {
                 block: Some(at(&self.world, self.block_pos)),
-                entity_id: self.entity.get_entity().entity_id,
+                entity: Some(state(self.entity.as_ref())),
                 new_state: self.new_state_id.as_u16().into(),
             })),
         })
@@ -428,10 +432,7 @@ impl JavaEvent for CauldronLevelChangeEvent {
             data: Some(Data::CauldronLevelChange(
                 events::CauldronLevelChangeEvent {
                     block: Some(at(&self.world, self.block_pos)),
-                    entity_id: self
-                        .entity
-                        .as_ref()
-                        .map(|entity| entity.get_entity().entity_id),
+                    entity: self.entity.as_ref().map(|entity| state(entity.as_ref())),
                     reason: reason.to_owned(),
                     new_state: self.new_state_id.as_u16().into(),
                 },

@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
 import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
@@ -290,7 +291,7 @@ message CampfireStartEvent {
 
 message CauldronLevelChangeEvent {
   BlockAt block = 1;
-  optional int32 entity_id = 2;
+  patchbukkit.entity.EntityState entity = 2;
   string reason = 3;
   int32 new_state = 4;
 }
@@ -306,7 +307,7 @@ message CrafterCraftEvent {
 
 message EntityBlockFormEvent {
   BlockAt block = 1;
-  int32 entity_id = 2;
+  patchbukkit.entity.EntityState entity = 2;
   int32 new_state = 3;
 }
 

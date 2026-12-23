@@ -190,6 +190,8 @@ message EntityExplodeEvent {
   ExplosionResult result = 6;
   patchbukkit.common.UUID entity_uuid = 7;
   string entity_type = 8;
+  // Missing when it is gone from the world already, like TNT.
+  patchbukkit.entity.EntityState entity = 9;
 }
 
 message EntityInteractEvent {
