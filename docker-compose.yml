@@ -22,6 +22,8 @@ services:
       - /tmp:exec
     security_opt:
       - no-new-privileges:true
+    # Docker kills the server after 10 seconds otherwise, even if it still saves the worlds.
+    stop_grace_period: 90s
     restart: unless-stopped
     stdin_open: true
     tty: true

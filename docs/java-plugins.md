@@ -20,8 +20,9 @@ Put the `.jar` files into the folder `plugins` and restart the server. Their set
 from other servers. The settings of Bukkit, Spigot and Paper (`bukkit.yml`, `spigot.yml`, `config/`) are next to
 `phynix.toml`. Most of what they set belongs to the server though, and for that only `phynix.toml` counts.
 
-If something is missing, the server **does not start** and says why. One of your plugins may be what protects your world,
-so it never lets players in without them. If you want to start without your Java plugins, set
+If something of the list above is missing, the server **does not start** and says why. One of your plugins may be what
+protects your world. A single plugin that fails to load is different: the log has the error, and the server starts without
+it. So look at the log after you have added a plugin. If you want to start without your Java plugins, set
 `[plugins.java] enabled = false`.
 
 ## Settings
@@ -43,7 +44,8 @@ order. If it finds none that fits, it lists where it looked.
 **No internet?** Start a server once on another machine with the same version, copy its folder `cache/java/paper`, and set
 `download = false`.
 
-**Docker:** the image has Java 25. `cache` and `plugins` are in the folder of the server, which has to be writable.
+**Docker:** the image has Java 25. `cache` and `plugins` are in the folder of the server, which has to be writable. If you use
+`docker stop` without our `docker-compose.yml`, add `-t 90`. After 10 seconds Docker kills a server that is still saving.
 
 ## Limits
 
