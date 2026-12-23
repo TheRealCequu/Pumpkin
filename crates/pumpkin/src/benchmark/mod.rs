@@ -7,6 +7,7 @@
 
 use std::{
     fs,
+    num::NonZero,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -47,6 +48,9 @@ const FIXED_REPEATS_AT_MOST: usize = 4;
 const SCATTER: f64 = 0.2;
 /// Free space the throwaway world needs.
 const DISK: u64 = 500 << 20;
+const FARTHEST: NonZero<u8> = NonZero::<u8>::MIN.saturating_add(31);
+/// The speeds a short measurement can judge.
+const TPS: std::ops::RangeInclusive<f32> = 5.0..=100.0;
 /// Cores that other programs use before it is worth a word, as a share of all.
 const DISTURBANCE: f64 = 0.1;
 
@@ -61,7 +65,7 @@ pub struct BenchmarkOptions {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=5000))]
     players: Option<u32>,
     /// The highest number of players to try
-    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=5000))]
+    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(5..=5000))]
     max_players: u32,
     /// How the players are spread over the map
     #[arg(
@@ -160,9 +164,9 @@ const HOW: &[&str] = &[
     "The simulated players log in and play with the packets of a real client. Every place is a copy of the same piece of land in a clear night, with monsters, animals and chests.",
     "'tps' is the number of ticks divided by the time. 'mspt' is how long a tick worked, without the wait for the next one.",
     "A number of players is kept when every region with players and the server tick ran at least 97.5% of the wanted ticks, and when the simulated players had enough CPU time. The result was measured again until it was confirmed.",
-    "Every measurement starts after all chunks arrived and the number of entities stopped growing.",
+    "Every measurement starts when no player got new chunks for two seconds and the number of entities stopped growing. 'actions' is what the players tried, not what the server allowed.",
     "CPU numbers are cores in use: 1.0 is one core at full load. Memory is what the processes held at the end of the measurement.",
-    "Not included: encryption, plugins, saving the world, exploring new land and the internet connection.",
+    "Not included: encryption, plugins, regular saving, exploring new land and the internet connection.",
 ];
 
 /// Prints for people, or for the server that started it.
@@ -257,6 +261,7 @@ async fn benchmark(
     let from_phynix_toml = owner.is_some();
     let config = test_config(owner.unwrap_or_default(), options);
     let settings = Settings::of(&config, options, from_phynix_toml);
+    check_speed(settings.tps)?;
     toml::to_string_pretty(&config)
         .map_err(std::io::Error::other)
         .and_then(|content| fs::write(folder.server().join(PumpkinConfig::get_path()), content))
@@ -377,6 +382,18 @@ fn check_machine(base: &Path, memory: Memory, reserve: u64) -> Result<(), Abort>
     Ok(())
 }
 
+fn check_speed(tps: f32) -> Result<(), Abort> {
+    if !TPS.contains(&tps) {
+        return Err(Abort(
+            EventKind::Refused,
+            text("The benchmark works with 5 to 100 TPS, but your settings say ")
+                .add_child(number(tps))
+                .add_child(text(".")),
+        ));
+    }
+    Ok(())
+}
+
 fn folder_error(error: &FolderError) -> Abort {
     let reason = match error {
         FolderError::Busy => "A benchmark is already running here.".to_owned(),
@@ -445,7 +462,8 @@ fn test_config(owner: PumpkinConfig, options: &BenchmarkOptions) -> PumpkinConfi
     java.encryption = false;
     java.max_players = 0;
     java.view_distance = theirs.view_distance;
-    java.simulation_distance = theirs.simulation_distance;
+    // Farther than any client allows, the places would touch each other.
+    java.simulation_distance = theirs.simulation_distance.min(FARTHEST);
     java.compression = theirs.compression;
     java.packet_limiter = theirs.packet_limiter;
     config
@@ -470,10 +488,8 @@ impl Measurements<'_> {
             Spread::Groups.group()
         };
         let mut search = Search::new(START, max, group);
-        let mut short_of_memory = false;
         while let Some(players) = search.next() {
             if let Some(fits) = self.fits(players) {
-                short_of_memory = true;
                 search.cap(fits);
                 continue;
             }
@@ -489,9 +505,9 @@ impl Measurements<'_> {
             .min_by_key(|step| step.players);
         let out_of_memory = |step: &Step| matches!(&step.verdict, report::Verdict::Broken(reason) if reason == OUT_OF_MEMORY);
         let limit = match too_much {
+            _ if search.is_capped() => Limit::Memory,
             Some(step) if out_of_memory(step) => Limit::Memory,
             Some(step) => Limit::of(step),
-            None if short_of_memory => Limit::Memory,
             None => Limit::NotReached,
         };
         Ok(Run {
@@ -530,10 +546,10 @@ impl Measurements<'_> {
     /// How many players the memory is enough for, when `players` are too many.
     fn fits(&self, players: u32) -> Option<u32> {
         let session = self.session.as_ref()?;
-        let more = players.checked_sub(session.players())?;
+        let more = players.checked_sub(session.most_players())?;
         let free = machine::memory().free.saturating_sub(self.options.reserve);
         let fits = (free / session.memory_per_player()) as u32;
-        (more > fits).then(|| session.players() + fits)
+        (more > fits).then(|| session.most_players() + fits)
     }
 
     async fn step(&mut self, players: u32) -> Result<Step, Abort> {

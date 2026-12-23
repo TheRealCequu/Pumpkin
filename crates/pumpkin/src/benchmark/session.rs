@@ -104,6 +104,8 @@ pub struct Session<'a> {
         mpsc::UnboundedSender<String>,
         mpsc::UnboundedReceiver<String>,
     ),
+    /// The most players so far. The server keeps their memory when they leave.
+    most_players: u32,
     /// Places that have their chests and animals.
     furnished: u32,
     free_at_start: u64,
@@ -164,14 +166,19 @@ impl<'a> Session<'a> {
             bots: Vec::new(),
             names: 0,
             joined: mpsc::unbounded_channel(),
+            most_players: 0,
             furnished: 0,
             free_at_start,
             stop,
         })
     }
 
-    pub const fn players(&self) -> u32 {
+    const fn players(&self) -> u32 {
         self.bots.len() as u32
+    }
+
+    pub const fn most_players(&self) -> u32 {
+        self.most_players
     }
 
     /// Memory in bytes one more player needs, as far as the players so far tell. This counts
@@ -179,7 +186,7 @@ impl<'a> Session<'a> {
     pub fn memory_per_player(&self) -> u64 {
         const AT_LEAST: u64 = 1 << 20;
         let used = self.free_at_start.saturating_sub(machine::memory().free);
-        (used.saturating_sub(EMPTY_SERVER) / u64::from(self.players().max(1))).max(AT_LEAST)
+        (used.saturating_sub(EMPTY_SERVER) / u64::from(self.most_players.max(1))).max(AT_LEAST)
     }
 
     /// Brings `players` into the world, waits until they have settled and measures for `time`.
@@ -253,6 +260,7 @@ impl<'a> Session<'a> {
                     chests_opened: chests,
                     hits,
                     messages,
+                    deaths: counters.deaths.load(Ordering::Relaxed),
                 },
             },
         ))
@@ -287,6 +295,7 @@ impl<'a> Session<'a> {
                 ));
             }
         }
+        self.most_players = self.most_players.max(players);
         Ok(())
     }
 
@@ -316,6 +325,8 @@ impl<'a> Session<'a> {
             view_distance: self.options.view_distance,
             scenario: self.options.scenario,
             seed: u64::from(self.names),
+            // A client ticks as slowly as its server, but never faster than usual.
+            tick: Duration::from_secs_f64(1.0 / self.options.target_tps.min(20.0)),
             playground: self.playground.clone(),
             offset: (site_x, site_z),
             joined: self.joined.0.clone(),

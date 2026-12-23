@@ -45,7 +45,6 @@ use crate::{
     ground::{Area, Ground},
 };
 
-const CLIENT_TICK: Duration = Duration::from_millis(50);
 /// Vanilla walking speed of 4.317 m/s in blocks per tick.
 const WALK_SPEED: f64 = 0.21585;
 /// First tick of a vanilla jump.
@@ -100,6 +99,8 @@ pub struct PlayerOptions {
     pub view_distance: i8,
     pub scenario: Scenario,
     pub seed: u64,
+    /// Time between two ticks of the client.
+    pub tick: Duration,
     pub playground: Arc<Playground>,
     /// What to add to a column of the playground to get this bot's own copy of it.
     pub offset: (i32, i32),
@@ -119,7 +120,7 @@ pub struct Counters {
     pub chunks: AtomicU64,
     pub bytes_received: AtomicU64,
     pub packets_sent: AtomicU64,
-    /// Ticks the bots ran. Fewer than 20 per second and bot means that they were starved.
+    /// Ticks the bots ran. Fewer than they should means that they were starved.
     pub ticks: AtomicU64,
     pub blocks: AtomicU64,
     pub chests: AtomicU64,
@@ -187,7 +188,7 @@ async fn play(options: &PlayerOptions, counters: &Counters) -> Result<(), String
         counters,
         options,
     };
-    let mut ticks = interval(CLIENT_TICK);
+    let mut ticks = interval(options.tick);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {

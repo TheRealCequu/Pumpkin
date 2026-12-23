@@ -7,18 +7,18 @@ use serde::Serialize;
 
 use super::{
     machine::{CpuUse, round},
-    server::{ServerReport, Ticks},
+    server::ServerReport,
     session::SessionOptions,
 };
 
 /// 20 TPS with the inaccuracy of a short measurement.
 const KEPT: f64 = 0.975;
-/// Fewer ticks than this of the 20 that a real client runs, and the simulated players themselves
-/// had too little CPU time.
-const CLIENT_TICKS: f64 = 19.0;
+/// When the simulated players run less than this share of their ticks, they had too little CPU time
+/// themselves.
+const CLIENT_TICKS: f64 = 0.95;
 /// The share of the cores in use from which on the whole CPU is the limit.
 const CPU_FULL: f64 = 0.85;
-/// The share of a tick in use from which on a single thread is the limit.
+/// The share of its time that a tick takes from which on it is the limit.
 const THREAD_FULL: f64 = 0.8;
 
 /// How the players are spread over the map.
@@ -93,13 +93,15 @@ pub struct Region {
     pub numbers: Numbers,
 }
 
-/// What all simulated players did while the measurement ran.
+/// What all simulated players tried while the measurement ran.
 #[derive(Clone, Copy, Serialize)]
 pub struct Actions {
     pub blocks_placed_and_broken: u64,
     pub chests_opened: u64,
     pub hits: u64,
     pub messages: u64,
+    /// Since the test server started.
+    pub deaths: u64,
 }
 
 /// One measurement with a fixed number of players.
@@ -125,7 +127,7 @@ pub struct Step {
     pub server_memory_mb: u64,
     pub simulated_players_memory_mb: u64,
     pub sent_kilobytes_per_second_and_player: f64,
-    /// 20 when the simulated players had enough CPU time.
+    /// As many as the TPS, at most 20, when the simulated players had enough CPU time.
     pub client_ticks_per_second: f64,
     pub ping_ms_median: f64,
     pub ping_ms_99: f64,
@@ -168,16 +170,6 @@ impl Numbers {
     }
 }
 
-/// Seconds of work per second.
-fn busy(ticks: &Ticks, seconds: f64) -> f64 {
-    let sum: f64 = ticks
-        .microseconds
-        .iter()
-        .map(|length| f64::from(*length))
-        .sum();
-    sum / 1e6 / seconds
-}
-
 impl Step {
     pub const fn empty(players: u32) -> Self {
         const NOTHING: Numbers = Numbers {
@@ -212,6 +204,7 @@ impl Step {
                 chests_opened: 0,
                 hits: 0,
                 messages: 0,
+                deaths: 0,
             },
         }
     }
@@ -230,21 +223,21 @@ impl Step {
         let region_threads = with_players
             .iter()
             .chain(&others)
-            .map(|region| busy(&region.ticks, seconds))
+            .map(|region| region.ticks.busy())
             .sum::<f64>()
             / report.region_threads as f64;
         let slowest = with_players
             .iter()
-            .map(|region| region.ticks.tps)
-            .fold(report.server_tick.tps, f64::min);
+            .map(|region| region.ticks.tps())
+            .fold(report.server_tick.tps(), f64::min);
         let busiest = with_players
             .iter()
-            .map(|region| busy(&region.ticks, seconds))
-            .fold(busy(&report.server_tick, seconds), f64::max);
+            .map(|region| region.ticks.busy())
+            .fold(report.server_tick.busy(), f64::max);
         let all_regions = Numbers::new(
             with_players
                 .iter()
-                .map(|region| region.ticks.tps)
+                .map(|region| region.ticks.tps())
                 .reduce(f64::min)
                 .unwrap_or_default(),
             with_players
@@ -259,7 +252,7 @@ impl Step {
                 chunks: region.chunks,
                 players: region.players,
                 entities: region.entities,
-                numbers: Numbers::new(region.ticks.tps, region.ticks.microseconds.into_iter()),
+                numbers: Numbers::new(region.ticks.tps(), region.ticks.microseconds.into_iter()),
             })
             .collect();
         regions.sort_by(|a, b| {
@@ -268,7 +261,7 @@ impl Step {
         });
         let verdict = if slowest < options.target_tps * KEPT {
             Verdict::TooSlow
-        } else if outside.client_ticks_per_second < CLIENT_TICKS {
+        } else if outside.client_ticks_per_second < options.target_tps.min(20.0) * CLIENT_TICKS {
             Verdict::PlayersStarved
         } else {
             Verdict::Kept
@@ -287,7 +280,7 @@ impl Step {
             busiest_thread: round(busiest),
             region_threads: round(region_threads),
             server_tick: Numbers::new(
-                report.server_tick.tps,
+                report.server_tick.tps(),
                 report.server_tick.microseconds.into_iter(),
             ),
             all_regions,
@@ -375,8 +368,10 @@ impl Step {
 #[serde(rename_all = "snake_case")]
 pub enum Limit {
     Cpu,
-    /// One thread is full while others are idle.
-    OneThread,
+    /// The tick of a single region takes too long while cores are idle.
+    OneRegion,
+    /// The same without regions.
+    ServerTick,
     /// All region threads are full, but there are cores left.
     RegionThreads,
     Memory,
@@ -393,7 +388,11 @@ impl Limit {
         } else if step.region_threads >= CPU_FULL {
             Self::RegionThreads
         } else if step.busiest_thread >= THREAD_FULL {
-            Self::OneThread
+            if step.regions.is_empty() {
+                Self::ServerTick
+            } else {
+                Self::OneRegion
+            }
         } else {
             Self::Unknown
         }
@@ -402,10 +401,15 @@ impl Limit {
     const fn words(self, spread: Spread) -> &'static str {
         match (self, spread) {
             (Self::Cpu, _) => "The limit is the CPU.",
-            (Self::OneThread, Spread::Together) => {
-                "The limit is the speed of a single CPU core: players in one place share a region, and most of its work runs on one core."
+            (Self::OneRegion, Spread::Together) => {
+                "The limit is how fast a single region ticks: players in one place share a region, and it can't use all CPU cores."
             }
-            (Self::OneThread, _) => "The limit is the speed of one CPU core, others are idle.",
+            (Self::OneRegion, _) => {
+                "The limit is how fast a single region ticks, it can't use all CPU cores."
+            }
+            (Self::ServerTick, _) => {
+                "The limit is how fast the server ticks. Without regions it can't use all CPU cores."
+            }
             (Self::RegionThreads, _) => {
                 "The limit is the CPU: all region threads are busy. If CPU cores are left, more threads in the settings can help."
             }

@@ -32,7 +32,23 @@ pub const TILE_BLOCKS: i32 = TILE * 16;
 /// Chunks that are generated at once.
 const GENERATED_AT_ONCE: usize = 128;
 /// `Server::get_tick_times_nanos_copy` keeps the last 100 ticks, that is five seconds.
+/// The regions keep the ticks of the last minute.
+const HISTORY: Duration = Duration::from_secs(60);
 const TICK_POLL: Duration = Duration::from_secs(1);
+
+impl Ticks {
+    #[must_use]
+    pub fn tps(&self) -> f64 {
+        self.microseconds.len() as f64 / self.seconds
+    }
+
+    /// Seconds of work per second.
+    #[must_use]
+    pub fn busy(&self) -> f64 {
+        let sum: f64 = self.microseconds.iter().copied().map(f64::from).sum();
+        sum / 1e6 / self.seconds
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub enum Order {
@@ -71,9 +87,10 @@ pub struct RegionReport {
     pub ticks: Ticks,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Ticks {
-    pub tps: f64,
+    /// How long these ticks were logged.
+    pub seconds: f64,
     /// Length of every tick.
     pub microseconds: Vec<u32>,
 }
@@ -297,21 +314,25 @@ impl ServerTicks {
 
 fn report(server: &Server, mark: Instant, server_ticks: &[u32]) -> ServerReport {
     let now = Instant::now();
-    let seconds = now.duration_since(mark).as_secs_f64().max(f64::EPSILON);
+    let since = |start: Instant| now.duration_since(start).as_secs_f64().max(f64::EPSILON);
+    let seconds = since(mark);
     let regions: Vec<_> = server
-        .region_ticks_since(mark)
+        .region_ticks_since(mark.checked_sub(HISTORY).unwrap_or(mark))
         .into_iter()
         .filter_map(|region| {
             let center = region.center?;
-            // A region that is younger than the measurement counts from its first tick on.
-            let second = Duration::from_secs(1);
+            // Without a tick before the mark the region is younger than the measurement, or its
+            // log doesn't reach back that far. Both count from the first tick they have.
             let start = region
                 .ticks
                 .first()
-                .map(|(at, _)| *at)
-                .filter(|at| at.duration_since(mark) > second)
-                .unwrap_or(mark);
-            let lived = now.duration_since(start).as_secs_f64().max(f64::EPSILON);
+                .map_or(mark, |(first, _)| mark.max(*first));
+            let microseconds: Vec<_> = region
+                .ticks
+                .iter()
+                .filter(|(at, _)| *at >= mark)
+                .map(|(_, length)| length.as_micros() as u32)
+                .collect();
             Some(RegionReport {
                 x: (center.x << 4) + 8,
                 z: (center.y << 4) + 8,
@@ -319,12 +340,8 @@ fn report(server: &Server, mark: Instant, server_ticks: &[u32]) -> ServerReport 
                 players: region.players,
                 entities: region.entities,
                 ticks: Ticks {
-                    tps: region.ticks.len() as f64 / lived,
-                    microseconds: region
-                        .ticks
-                        .iter()
-                        .map(|(_, length)| length.as_micros() as u32)
-                        .collect(),
+                    seconds: since(start),
+                    microseconds,
                 },
             })
         })
@@ -333,7 +350,7 @@ fn report(server: &Server, mark: Instant, server_ticks: &[u32]) -> ServerReport 
     ServerReport {
         seconds,
         server_tick: Ticks {
-            tps: server_ticks.len() as f64 / seconds,
+            seconds,
             microseconds: server_ticks.to_vec(),
         },
         regions,

@@ -64,7 +64,8 @@ impl CpuSample {
                 )
             })
             .collect();
-        let server = round(groups.values().sum());
+        let whole = |sample: &Self| sample.server.values().sum();
+        let server = cores(whole(self), whole(end));
         let simulated_players = cores(self.players, end.players);
         let machine = self.busy.zip(end.busy);
         CpuUse {
@@ -90,8 +91,11 @@ pub fn round(value: f64) -> f64 {
 
 /// Cores this process may use. A panel can also allow a part of one.
 pub fn cpu_limit() -> f64 {
+    // The standard library already rounds a quota down.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get) as f64;
-    platform::cpu_quota().map_or(cores, |quota| quota.min(cores))
+    platform::cpu_quota()
+        .filter(|quota| quota.floor().max(1.0) <= cores)
+        .unwrap_or(cores)
 }
 
 pub fn cpu_name() -> String {
@@ -210,6 +214,16 @@ mod platform {
 
     pub fn machine_seconds() -> Option<(f64, f64)> {
         let stat = fs::read_to_string("/proc/stat").ok()?;
+        // In a container the file is about the whole host with all its other guests.
+        let cpus = stat
+            .lines()
+            .filter(|line| line.starts_with("cpu"))
+            .count()
+            .saturating_sub(1);
+        let ours = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if cpu_quota().is_some() || ours != cpus {
+            return None;
+        }
         let fields: Vec<f64> = stat
             .lines()
             .next()?

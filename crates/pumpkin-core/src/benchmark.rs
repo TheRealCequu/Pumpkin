@@ -14,12 +14,16 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::mpsc,
+    time::sleep,
 };
 
 use crate::{STOP_INTERRUPT, server::Server};
 
 /// How long the question of [`Request::Ask`] can be answered.
 const ANSWER_TIME: Duration = Duration::from_secs(120);
+
+/// How long the benchmark may take to clean up when the server stops.
+const END_TIME: Duration = Duration::from_secs(10);
 
 /// A message of the benchmark, one line of JSON on its stdout.
 #[derive(Serialize, Deserialize)]
@@ -58,6 +62,15 @@ struct State {
     result: Vec<TextComponent>,
 }
 
+/// Forgets the running benchmark when it is dropped.
+struct Running;
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        state().running = None;
+    }
+}
+
 static STATE: Mutex<State> = Mutex::new(State {
     asked: None,
     running: None,
@@ -79,6 +92,7 @@ pub fn request(
     let mut state = state();
     match request {
         Request::Ask | Request::Start if state.running.is_some() => {
+            drop(state);
             tell(text("A benchmark is already running.").embers());
         }
         Request::Start if state.asked.is_some_and(|at| at.elapsed() < ANSWER_TIME) => {
@@ -89,11 +103,11 @@ pub fn request(
             state.running = Some(stop);
             drop(state);
             server.spawn_task(async move {
+                let _running = Running;
                 if let Err(error) = run(stopped, &tell).await {
                     let reason = format!("The benchmark can't be started: {error}");
                     tell(TextComponent::text(reason).embers());
                 }
-                self::state().running = None;
             });
         }
         Request::Ask | Request::Start => {
@@ -101,13 +115,16 @@ pub fn request(
             drop(state);
             tell(question(server.get_player_count()).flame());
         }
-        Request::Stop => match state.running.as_ref() {
-            Some(running) => {
+        Request::Stop => {
+            let running = state.running.clone();
+            drop(state);
+            if let Some(running) = running {
                 let _ = running.try_send(());
                 tell(text("Stopping the benchmark.").flame());
+            } else {
+                tell(text("No benchmark is running.").embers());
             }
-            None => tell(text("No benchmark is running.").embers()),
-        },
+        }
         Request::Status => {
             let running = state.running.is_some();
             let progress = state.progress.clone();
@@ -168,6 +185,11 @@ async fn run(
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
+            // Hanging, it must not keep the server from saving. Its test server cleans up.
+            () = sleep(END_TIME), if server_stops => {
+                child.start_kill()?;
+                break;
+            }
             Some(()) = stopped.recv() => {
                 let _ = stdin.write_all(b"stop\n").await;
                 continue;
