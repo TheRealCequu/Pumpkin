@@ -49,7 +49,7 @@ use crate::{
         entity::{potion_effect, spawns_for_java, state, vector},
         itemstack,
     },
-    host::access::{finish_spawning, start_spawning},
+    host::access::{find_spawning_by_id, finish_spawning, start_spawning},
     proto::patchbukkit::{
         common,
         entity::EntityState,
@@ -62,7 +62,11 @@ pub fn connect(class: &str) -> bool {
         "org.bukkit.event.entity.EntityDamageEvent"
         | "org.bukkit.event.entity.EntityDamageByEntityEvent"
         | "org.bukkit.event.entity.EntityDamageByBlockEvent" => listen::<EntityDamageEvent>(),
-        "org.bukkit.event.entity.EntityDeathEvent" => listen::<EntityDeathEvent>(),
+        "org.bukkit.event.entity.EntityDeathEvent" => {
+            listen::<EntityDeathEvent>();
+            // Its listeners ask for `getLastDamageCause`.
+            listen::<EntityDamageEvent>();
+        }
         "org.bukkit.event.entity.EntityRegainHealthEvent" => listen::<EntityRegainHealthEvent>(),
         "org.bukkit.event.entity.EntityPotionEffectEvent" => {
             listen::<EntityPotionEffectEvent>();
@@ -159,7 +163,10 @@ fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
         return world.get_entity_by_id(id);
     }
     let worlds = crate::server().ok()?.worlds.load();
-    worlds.iter().find_map(|world| world.get_entity_by_id(id))
+    worlds
+        .iter()
+        .find_map(|world| world.get_entity_by_id(id))
+        .or_else(|| find_spawning_by_id(id))
 }
 
 /// How far a block that hurts by touch may be away.
@@ -550,7 +557,7 @@ impl JavaEvent for EntityCombustEvent {
 
 impl JavaEvent for EntityExplodeEvent {
     fn to_java(&self) -> Option<Event> {
-        let entity = find(Some(&self.world), self.entity_id)?;
+        let entity = self.entity.as_ref()?;
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::EntityExplode(events::EntityExplodeEvent {

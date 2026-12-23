@@ -81,5 +81,6 @@ public final class SchedulerBridge {
         } catch (Throwable t) {
             LOGGER.log(Level.SEVERE, what + " failed", t);
         }
+        ShadowEntities.returnLent();
     }
 }

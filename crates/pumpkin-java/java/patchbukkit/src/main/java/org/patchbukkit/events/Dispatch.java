@@ -7,6 +7,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.event.Cancellable;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.NativeCall;
 import patchbukkit.events.Event;
 
@@ -42,6 +43,7 @@ public final class Dispatch {
         }
 
         Bukkit.getPluginManager().callEvent(fired.event());
+        ShadowEntities.returnLent();
 
         Event.Builder answer = event.toBuilder();
         if (fired.event() instanceof Cancellable cancellable) {

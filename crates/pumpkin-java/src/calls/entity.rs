@@ -31,7 +31,9 @@ use pumpkin_data::{
     potion::Effect,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::java::client::play::{CEntityStatus, CHurtAnimation};
 use pumpkin_util::{
+    Hand,
     math::{boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3},
     text::TextComponent,
 };
@@ -42,7 +44,10 @@ use uuid::Uuid;
 use super::{id, nbt};
 use crate::{
     host::{
-        access::{Access, Claim, claim_block, claim_entity, claim_world, find_spawning},
+        access::{
+            Access, Claim, claim_chunk, claim_entity, claim_world, find_spawning,
+            find_spawning_by_id,
+        },
         ffi::CallResult,
         lock,
     },
@@ -50,7 +55,7 @@ use crate::{
         common,
         entity::{
             self, AttributeModifier, EntityData, EntityState, EntityStates, LivingState, Success,
-            entity_query::What,
+            animate_entity_request::What as Animation, entity_query::What,
         },
     },
 };
@@ -119,11 +124,7 @@ pub fn spawn_entity(request: entity::SpawnEntityRequest) -> CallResult<entity::S
     let data = request.data.ok_or("the entity has no data")?;
     let uuid = id(data.uuid.as_ref())?;
     let position = finite(request.position)?;
-    let world = claim_block(
-        id(request.world.as_ref())?,
-        &BlockPos::floored_v(position),
-        Access::Write,
-    )?;
+    let world = claim_place(request.world.as_ref(), position)?;
     let name = &request.r#type;
     let entity_type = EntityType::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
         .ok_or_else(|| format!("there is no entity {name}"))?;
@@ -141,6 +142,12 @@ pub fn spawn_entity(request: entity::SpawnEntityRequest) -> CallResult<entity::S
     Ok(entity::SpawnedEntity {
         entity: spawned.then(|| state(entity.as_ref())),
     })
+}
+
+/// Also far above and below the blocks of the world.
+fn claim_place(world: Option<&common::Uuid>, position: Vector3<f64>) -> CallResult<Claim<World>> {
+    let chunk = BlockPos::floored_v(position).chunk_position();
+    claim_chunk(id(world)?, chunk, Access::Write)
 }
 
 fn write(entity: Option<&common::Uuid>) -> CallResult<Claim<dyn EntityBase>> {
@@ -206,7 +213,9 @@ pub fn state(entity: &dyn EntityBase) -> EntityState {
             .get_vehicle()
             .map(|vehicle| vehicle.get_entity().entity_uuid.into()),
         ticks_lived: base.tick_count.load(Relaxed),
-        living: entity.get_living_entity().map(living_state),
+        living: entity
+            .get_living_entity()
+            .map(|living| living_state(entity, living)),
         target: entity
             .get_mob()
             .and_then(|mob| mob.get_mob_entity().get_target())
@@ -214,8 +223,17 @@ pub fn state(entity: &dyn EntityBase) -> EntityState {
     }
 }
 
-fn living_state(living: &LivingEntity) -> LivingState {
+fn living_state(entity: &dyn EntityBase, living: &LivingEntity) -> LivingState {
+    let hand = *lock(&living.active_hand);
+    let using_hand = match hand {
+        Some(Hand::Right) => 1,
+        Some(Hand::Left) => 2,
+        None => 0,
+    };
     LivingState {
+        using_hand,
+        using_ticks: living.item_use_time.load(Relaxed),
+        body_yaw: entity.get_entity().body_yaw.load(),
         health: living.health.load(),
         absorption: living.get_absorption(),
         last_damage: living.last_damage_taken.load(),
@@ -248,6 +266,11 @@ pub fn find_entities(query: entity::EntityQuery) -> CallResult<EntityStates> {
             Box::new(move |world| world.get_entity_by_uuid(uuid).into_iter().collect())
         }
         Some(What::Id(id)) => {
+            if let Some(entity) = find_spawning_by_id(id) {
+                return Ok(EntityStates {
+                    entities: vec![state(entity.as_ref())],
+                });
+            }
             Box::new(move |world| world.get_entity_by_id(id).into_iter().collect())
         }
         Some(What::Box(bounds)) => {
@@ -287,16 +310,18 @@ fn all(world: &World) -> Vec<Arc<dyn EntityBase>> {
         .collect()
 }
 
-pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::EntityIds> {
+fn exists(id: Uuid) -> CallResult<bool> {
     let worlds = crate::server()?.worlds.load();
+    Ok(worlds
+        .iter()
+        .any(|world| world.get_entity_by_uuid(id).is_some())
+        || find_spawning(id).is_some())
+}
+
+pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::EntityIds> {
     let mut gone = Vec::new();
     for uuid in request.ids {
-        let parsed = id(Some(&uuid))?;
-        if !worlds
-            .iter()
-            .any(|world| world.get_entity_by_uuid(parsed).is_some())
-            && find_spawning(parsed).is_none()
-        {
+        if !exists(id(Some(&uuid))?)? {
             gone.push(uuid);
         }
     }
@@ -304,6 +329,9 @@ pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::Enti
 }
 
 pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
+    if !exists(id(Some(&request))?)? {
+        return Ok(EntityData::default());
+    }
     let entity = write(Some(&request))?;
     let mut data = NbtCompound::new();
     if entity.get_player().is_some() {
@@ -323,6 +351,7 @@ pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
         data.child_tags.remove("HasVisualFire");
     }
     Ok(EntityData {
+        state: Some(state(entity.as_ref())),
         nbt: nbt::to_java(data),
         attributes: entity
             .get_living_entity()
@@ -451,6 +480,19 @@ fn change(
     if let Some(stingers) = request.stingers {
         living(target)?.set_stinger_count(stingers);
     }
+    if let Some(ticks) = request.ticks_lived {
+        base.tick_count.store(ticks, Relaxed);
+    }
+    if request.using_hand == Some(0) {
+        living(target)?.clear_active_hand();
+    }
+    if !request.persistent_data.is_empty() || !request.removed_persistent_data.is_empty() {
+        change_persistent_data(
+            base,
+            nbt::from_java(&request.persistent_data)?,
+            &request.removed_persistent_data,
+        );
+    }
     if let Some(velocity) = request.velocity {
         base.set_velocity(finite(Some(velocity))?);
     }
@@ -464,6 +506,22 @@ fn change(
         mob.get_mob_entity().set_target(prey);
     }
     Ok(())
+}
+
+/// Only the given keys, because another thread may be changing others.
+fn change_persistent_data(entity: &Entity, changed: NbtCompound, removed: &[String]) {
+    const KEY: &str = "BukkitValues";
+    let mut data = lock(&entity.bukkit_data);
+    let mut values = data.get_compound(KEY).cloned().unwrap_or_default();
+    values.child_tags.extend(changed.child_tags);
+    for key in removed {
+        values.child_tags.remove(key.as_str());
+    }
+    if values.is_empty() {
+        data.child_tags.remove(KEY);
+    } else {
+        data.put_compound(KEY, values);
+    }
 }
 
 /// Sets the keys that every entity has directly, because reading the whole NBT of an entity that
@@ -609,6 +667,8 @@ fn change_common(entity: &Entity, key: &str, value: Option<&NbtTag>) -> bool {
                     data.child_tags.remove(key);
                 }
             }
+            drop(data);
+            entity.apply_bukkit_data();
         }
         _ => return false,
     }
@@ -645,11 +705,8 @@ pub fn teleport_entity(request: entity::TeleportEntityRequest) -> CallResult<Suc
     let entity = write(request.uuid.as_ref())?;
     let location = request.location.ok_or("the location is missing")?;
     let position = finite(location.position)?;
-    let world = id(location
-        .world
-        .as_ref()
-        .and_then(|world| world.uuid.as_ref()))?;
-    let world = claim_block(world, &BlockPos::floored_v(position), Access::Write)?;
+    let world = location.world.as_ref();
+    let world = claim_place(world.and_then(|world| world.uuid.as_ref()), position)?;
     let base = entity.get_entity();
     if base.is_removed() {
         return Ok(Success { success: false });
@@ -681,18 +738,20 @@ pub fn damage_type(name: &str) -> CallResult<DamageType> {
 }
 
 pub fn damage_entity(request: entity::DamageEntityRequest) -> CallResult<Success> {
-    let entity = write(request.uuid.as_ref())?;
-    let find = |entity: Option<&common::Uuid>| {
-        entity
-            .map(|entity| claim_entity(id(Some(entity))?, Access::Read))
-            .transpose()
-    };
+    let find = |entity: Option<&common::Uuid>| entity.map(|entity| write(Some(entity))).transpose();
     let direct = find(request.direct_entity.as_ref())?;
     let causing = find(request.causing_entity.as_ref())?;
+    // The last one, because what happens next belongs to its region.
+    let entity = write(request.uuid.as_ref())?;
     let direct = direct.as_ref().map(|entity| entity.as_ref());
     let causing = causing.as_ref().map(|entity| entity.as_ref());
     let damage_type = damage_type(&request.damage_type)?;
     if request.kill {
+        if find_spawning(entity.get_entity().entity_uuid).is_some() {
+            // It dies before it is there, so it never gets there.
+            entity.get_entity().remove();
+            return Ok(Success { success: true });
+        }
         let living = living(&entity)?;
         living.set_health(0.0);
         living.on_death(damage_type, direct, causing);
@@ -778,6 +837,43 @@ pub fn swing_hand(request: entity::SwingHandRequest) -> CallResult<()> {
         living.swing_off_hand();
     } else {
         living.swing_hand();
+    }
+    Ok(())
+}
+
+/// The attack of a mob or player with everything that belongs to it.
+pub fn attack_entity(request: entity::AttackEntityRequest) -> CallResult<Success> {
+    let entity::AttackEntityRequest { uuid, target } = request;
+    let target = write(target.as_ref())?;
+    let attacker = write(uuid.as_ref())?;
+    if let Some(player) = attacker.get_player() {
+        player.attack(&target);
+        return Ok(Success { success: true });
+    }
+    Ok(Success {
+        success: attacker
+            .get_mob()
+            .is_some_and(|mob| mob.do_hurt_target(target.as_ref())),
+    })
+}
+
+/// Something that only the clients see.
+pub fn animate_entity(request: entity::AnimateEntityRequest) -> CallResult<()> {
+    let entity::AnimateEntityRequest { uuid, what } = request;
+    let entity = write(uuid.as_ref())?;
+    let base = entity.get_entity();
+    let world = base.world.load();
+    match what {
+        Some(Animation::Status(status)) => {
+            let status = i8::try_from(status).map_err(|_| "there is no such effect")?;
+            let packet = CEntityStatus::new(base.entity_id, status);
+            world.send_to_tracking_players_and_self(base, &packet);
+        }
+        Some(Animation::HurtYaw(yaw)) => {
+            let packet = CHurtAnimation::new(base.entity_id.into(), yaw);
+            world.send_to_tracking_players_and_self(base, &packet);
+        }
+        None => return Err("the animation is missing".into()),
     }
     Ok(())
 }
