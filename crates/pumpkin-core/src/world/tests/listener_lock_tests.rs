@@ -4,7 +4,9 @@
 use std::sync::{
     Arc, Mutex, TryLockError,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
+use std::time::Duration;
 
 use pumpkin_data::{
     Block, BlockStateId, Enchantment,
@@ -19,7 +21,7 @@ use pumpkin_data::{
     trial_spawner::TrialSpawnerKey,
 };
 use pumpkin_inventory::{
-    Inventory, SimpleInventory,
+    Inventory, SimpleInventory, crafting::crafting_screen_handler::CraftingTableScreenHandler,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     generic_container_screen_handler::create_generic_9x6, screen_handler::InventoryPlayer,
 };
@@ -57,7 +59,8 @@ use crate::{
             world::generic_game::GenericGameEvent,
         },
         player::{
-            inventory_interact::InventoryClickEvent, player_command_send::PlayerCommandSendEvent,
+            inventory_close::InventoryCloseEvent, inventory_interact::InventoryClickEvent,
+            player_command_send::PlayerCommandSendEvent,
             player_level_change::PlayerLevelChangeEvent,
             player_statistic_increment::PlayerStatisticIncrementEvent,
         },
@@ -521,5 +524,46 @@ async fn a_click_is_dropped_when_a_listener_closed_the_window() -> TestResult {
     // Slot 9 is a chest slot in the menu, but the stone in the inventory that is open afterwards.
     click(&player, &server, 9, SlotActionType::Throw);
     assert_eq!(player.inventory().get_stack(9).item_count, 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_menu_that_closes_takes_no_more_items() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let table = CraftingTableScreenHandler::new(1, player.inventory(), None);
+    player.open_handled_screen_direct(Arc::new(Mutex::new(table)), &TextComponent::text("Menu"));
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(3, &Item::STONE));
+
+    // Another thread closes the menu during the click and is not done with it before the end.
+    let (closing, is_closing) = mpsc::channel();
+    let (clicked, is_clicked) = mpsc::channel();
+    let (is_closing, is_clicked) = (Mutex::new(is_closing), Mutex::new(is_clicked));
+    let patience = Duration::from_secs(10);
+    listen(&server, move |_: &mut InventoryCloseEvent| {
+        let _ = closing.send(());
+        let _ = is_clicked.lock().unwrap().recv_timeout(patience);
+    });
+    let closer = Arc::new(Mutex::new(None));
+    listen(&server, {
+        let (player, closer) = (player.clone(), closer.clone());
+        move |_: &mut InventoryClickEvent| {
+            let player = player.clone();
+            *closer.lock().unwrap() =
+                Some(std::thread::spawn(move || player.close_handled_screen()));
+            is_closing.lock().unwrap().recv_timeout(patience).unwrap();
+        }
+    });
+    // The first slot of the hotbar.
+    click(&player, &server, 37, SlotActionType::QuickMove);
+    clicked.send(())?;
+    let closer = closer.lock().unwrap().take().ok_or("nobody closed it")?;
+    closer.join().map_err(|_| "closing failed")?;
+
+    assert_eq!(player.inventory().count_item(&Item::STONE), 3);
     Ok(())
 }

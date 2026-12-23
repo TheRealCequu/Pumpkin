@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::held_calls::HeldCalls;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -46,12 +47,12 @@ impl JavaClient {
         let cooking_display_count = RECIPES_COOKING.len();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
+        let screen_handler_arc = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -196,6 +197,15 @@ impl JavaClient {
             }
         }
 
+        // Held until the end, so that nobody closes the menu while items go into it.
+        let _held = HeldCalls::start(player);
+        let mut screen_handler = screen_handler_arc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !screen_handler.can_use(player.as_ref()) {
+            return;
+        }
+
         // Check if this exact recipe is already placed (determines stacking vs fresh fill).
         let recipe_matches = {
             let mut ok = true;
@@ -255,15 +265,7 @@ impl JavaClient {
         };
 
         if amount_to_craft == 0 {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
+            screen_handler.send_content_updates();
             return;
         }
 
@@ -286,14 +288,6 @@ impl JavaClient {
             }
         }
 
-        let screen_handler_arc = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        screen_handler_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send_content_updates();
+        screen_handler.send_content_updates();
     }
 }

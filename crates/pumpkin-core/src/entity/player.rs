@@ -3936,7 +3936,7 @@ impl Player {
             let is_invalid = current_screen_handler
                 .try_lock()
                 .ignore_poison()
-                .is_ok_and(|screen_handler| !screen_handler.can_use(self));
+                .is_ok_and(|screen_handler| !screen_handler.still_valid(self));
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
@@ -8533,6 +8533,8 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
             handler.on_closed(self);
+            // The player's own menu is never gone.
+            handler.get_behaviour_mut().is_closed = !handler.as_any().is::<PlayerScreenHandler>();
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
@@ -9235,6 +9237,12 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Another thread can be closing it.
+        if !screen_handler.can_use(self.as_ref()) {
+            screen_handler.sync_state();
+            return;
+        }
+
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()
@@ -9368,7 +9376,7 @@ impl Player {
             && lock()
                 .as_any_mut()
                 .downcast_mut::<EnchantingTableScreenHandler>()
-                .is_some_and(|table| table.enchant(self, button, offer))
+                .is_some_and(|table| table.can_use(self) && table.enchant(self, button, offer))
     }
 
     /// Fires a held back [`PrepareItemEnchantEvent`] and shows its offers if the table has not

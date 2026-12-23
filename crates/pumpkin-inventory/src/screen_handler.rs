@@ -315,6 +315,11 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Checks if the player can still use this container.
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        !self.get_behaviour().is_closed && self.still_valid(player)
+    }
+
+    /// Whether what the menu belongs to is still there and within reach.
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.get_behaviour()
             .validity_checks
             .iter()
@@ -1523,6 +1528,8 @@ pub struct ScreenHandlerBehaviour {
     pub container_slots: usize,
     /// The menu closes as soon as one of these fails.
     pub validity_checks: Vec<ValidityCheck>,
+    /// The menu has given back its items, so whatever still goes into it would be lost.
+    pub is_closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1561,6 +1568,7 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
             validity_checks: Vec::new(),
+            is_closed: false,
         }
     }
 
