@@ -127,6 +127,13 @@ const MAX_COMPRESSION_LEVEL: u32 = 9;
 /// Largest chunk view accepted for Java and Bedrock players.
 pub const MAX_VIEW_DISTANCE: u8 = 64;
 
+/// Largest distance that chunks can tick in.
+pub const MAX_SIMULATION_DISTANCE: u8 = 48;
+
+/// Clients only take 32767 characters for everything in the list of servers, and the icon needs a
+/// good part of them.
+const MAX_MOTD_LENGTH: usize = 2000;
+
 impl LoadConfiguration for PumpkinConfig {
     fn get_path() -> &'static Path {
         Path::new("phynix.toml")
@@ -161,6 +168,16 @@ impl PumpkinConfig {
             if !(2..=MAX_VIEW_DISTANCE).contains(&distance.get()) {
                 return Err(format!(
                     "networking.{name}.view_distance must be from 2 to {MAX_VIEW_DISTANCE}."
+                ));
+            }
+        }
+        for (name, motd) in [
+            ("java", &networking.java.motd),
+            ("bedrock", &networking.bedrock.motd),
+        ] {
+            if motd.chars().count() > MAX_MOTD_LENGTH {
+                return Err(format!(
+                    "networking.{name}.motd can have at most {MAX_MOTD_LENGTH} characters."
                 ));
             }
         }

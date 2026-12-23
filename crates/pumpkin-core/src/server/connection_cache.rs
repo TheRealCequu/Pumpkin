@@ -12,6 +12,9 @@ use std::{fs, path::Path};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+/// Longer descriptions have one color.
+const MAX_GRADIENT_LENGTH: usize = 256;
+
 const DEFAULT_ICON: &[u8] = include_bytes!("../../../../assets/phynix/server_icon.png");
 const MAX_SAMPLE_PLAYERS: usize = 12;
 
@@ -213,7 +216,8 @@ impl CachedStatus {
         };
 
         let description = TextComponent::text(motd.to_string());
-        let description = if motd.contains('§') {
+        // The gradient takes about 40 characters for each one, of the 32767 that a client allows.
+        let description = if motd.contains('§') || motd.chars().count() > MAX_GRADIENT_LENGTH {
             description
         } else {
             description.flame()

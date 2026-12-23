@@ -775,6 +775,7 @@ mod tests {
                 &SChatCommand {
                     command: "blocked_cmd",
                 },
+                crate::command::context::command_source::Origin::Typed,
             )
             .await;
         assert_eq!(executions.load(Ordering::SeqCst), 0);
@@ -786,6 +787,7 @@ mod tests {
                 &SChatCommand {
                     command: "alias_cmd",
                 },
+                crate::command::context::command_source::Origin::Typed,
             )
             .await;
         assert_eq!(executions.load(Ordering::SeqCst), 1);
