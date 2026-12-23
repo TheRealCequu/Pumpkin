@@ -9988,6 +9988,8 @@ impl World {
                     mob.mob_set_variant_name(variant);
                 }
             }
+            // The structure never generates them again.
+            let _exempt = ExemptionScope::enter(Exemption::All);
             self.spawn_entity(entity);
         }
     }

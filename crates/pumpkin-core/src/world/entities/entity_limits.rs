@@ -620,6 +620,7 @@ mod tests {
         Block, BlockDirection, BlockStateId, block_properties::DriedGhastLikeProperties,
         data_component_impl::EquipmentSlot,
     };
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
@@ -813,6 +814,11 @@ mod tests {
             &world,
         );
         note("copper golem statue");
+        let mut vindicator = NbtCompound::new();
+        vindicator.put_string("id", "minecraft:vindicator".to_string());
+        world.spawn_structure_entity(vindicator, None, false);
+        note("mob of a structure");
+
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
             ("crafter", vec!["oak_planks"]),
@@ -825,6 +831,7 @@ mod tests {
             ("dried ghast", vec!["happy_ghast"]),
             ("frogspawn", vec!["tadpole"]),
             ("copper golem statue", vec!["copper_golem"]),
+            ("mob of a structure", vec!["vindicator"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())
