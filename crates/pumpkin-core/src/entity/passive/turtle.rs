@@ -285,6 +285,10 @@ impl CustomSound for TurtleEntity {
 }
 
 impl Mob for TurtleEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_laying_egg()
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         let sound = if self.is_baby() {
             Sound::EntityTurtleShambleBaby

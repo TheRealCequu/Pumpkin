@@ -385,6 +385,10 @@ impl CustomSound for ZombieVillagerEntity {
 }
 
 impl Mob for ZombieVillagerEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_converting()
+    }
+
     crate::zombie_mob_hooks!(mob_entity);
 
     fn wants_to_pick_up(

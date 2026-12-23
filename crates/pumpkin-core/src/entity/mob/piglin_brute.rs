@@ -69,6 +69,10 @@ impl PiglinBruteEntity {
 }
 
 impl Mob for PiglinBruteEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_converting(&self.get_entity().world.load())
+    }
+
     fn make_brain(&self, packed: &PackedMemories) -> Brain {
         ai::make_brain(self, packed)
     }

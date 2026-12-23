@@ -24,7 +24,7 @@ pub struct PerformanceConfig {
     pub redstone: RedstonePerformanceConfig,
 }
 
-/// Entity limits and entity tick throttling.
+/// Entity limits, entity tick throttling and resting entities.
 #[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
@@ -35,6 +35,9 @@ pub struct EntityPerformanceConfig {
     /// Ticks entities less often under load.
     #[toml(default = Self::default().tick_throttling)]
     pub tick_throttling: EntityThrottlingConfig,
+    /// Lets entities rest that are far from every player.
+    #[toml(default = Self::default().activation_range)]
+    pub activation_range: ActivationRangeConfig,
 }
 
 /// What an entity limit counts.
@@ -173,6 +176,68 @@ impl Default for EntityLimitsConfig {
             ]
             .map(|item| format!("minecraft:{item}"))
             .to_vec(),
+        }
+    }
+}
+
+/// Lets entities rest that are far from every player. A resting entity only counts its timers and
+/// can despawn, and ticks for a second or a few now and then.
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
+pub struct ActivationRangeConfig {
+    /// Whether entities far from every player rest.
+    #[toml(default = Self::default().enabled)]
+    pub enabled: bool,
+    /// Blocks around players, without the height, in which monsters don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().monsters)]
+    #[setting(range = 0..=128)]
+    pub monsters: u32,
+    /// Blocks around players, without the height, in which animals and golems don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().animals)]
+    #[setting(range = 0..=128)]
+    pub animals: u32,
+    /// Blocks around players, without the height, in which illagers, witches and ravagers don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().raiders)]
+    #[setting(range = 0..=128)]
+    pub raiders: u32,
+    /// Blocks around players, without the height, in which villagers and wandering traders don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().villagers)]
+    #[setting(range = 0..=128)]
+    pub villagers: u32,
+    /// Blocks around players, without the height, in which bats, bees, parrots, allays, phantoms and ghasts don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().flying)]
+    #[setting(range = 0..=128)]
+    pub flying: u32,
+    /// Blocks around players, without the height, in which fish, squids, dolphins and axolotls don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().water)]
+    #[setting(range = 0..=128)]
+    pub water: u32,
+    /// Blocks around players, without the height, in which armor stands and mannequins don't rest. 0 means that they never
+    /// rest.
+    #[toml(default = Self::default().misc)]
+    #[setting(range = 0..=128)]
+    pub misc: u32,
+}
+
+impl Default for ActivationRangeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            monsters: 32,
+            animals: 32,
+            raiders: 64,
+            villagers: 32,
+            flying: 32,
+            water: 16,
+            misc: 16,
         }
     }
 }

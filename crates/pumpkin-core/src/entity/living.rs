@@ -2375,9 +2375,7 @@ impl LivingEntity {
             if self.entity.is_removed() {
                 return;
             }
-            if mob.as_raider().is_some()
-                || (mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5)
-            {
+            if mob.ages_faster_in_light() {
                 self.no_action_time.fetch_add(2, Relaxed);
             }
         }
@@ -4962,6 +4960,7 @@ impl LivingEntity {
             (amount - last_damage, false)
         } else {
             self.hurt_cooldown.store(20, Relaxed);
+            self.entity.stay_awake(100);
             (amount, true)
         };
         self.last_damage_taken.store(amount);

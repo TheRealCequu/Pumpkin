@@ -397,6 +397,10 @@ impl Animal for SnifferEntity {
 }
 
 impl Mob for SnifferEntity {
+    fn can_rest(&self) -> bool {
+        self.get_state() == SnifferState::Idling
+    }
+
     fn make_brain(&self, packed: &PackedMemories) -> Brain {
         ai::make_brain(self, packed)
     }

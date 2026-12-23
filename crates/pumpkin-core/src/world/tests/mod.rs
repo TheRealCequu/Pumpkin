@@ -1,3 +1,4 @@
+mod activation_tests;
 mod client_input_tests;
 mod entity_store_bench;
 mod late_peaceful_tests;
@@ -1689,7 +1690,8 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
             .tickable_entities(
                 &super::RegionJobs::without_server(&world),
                 &entities,
-                &active
+                &active,
+                &[],
             )
             .len(),
         1
@@ -1705,7 +1707,8 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
             .tickable_entities(
                 &super::RegionJobs::without_server(&other),
                 &entities,
-                &active
+                &active,
+                &[],
             )
             .is_empty()
     );
@@ -1716,7 +1719,8 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
             .tickable_entities(
                 &super::RegionJobs::without_server(&world),
                 &entities,
-                &active
+                &active,
+                &[],
             )
             .is_empty()
     );
@@ -1729,7 +1733,8 @@ async fn suspended_creaking_releases_pending_home_ticket() -> Result<(), Box<dyn
             .tickable_entities(
                 &super::RegionJobs::without_server(&world),
                 &entities,
-                &active
+                &active,
+                &[],
             )
             .len(),
         1

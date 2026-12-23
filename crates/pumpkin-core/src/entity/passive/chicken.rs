@@ -204,6 +204,16 @@ impl Animal for ChickenEntity {
 }
 
 impl Mob for ChickenEntity {
+    fn can_rest(&self) -> bool {
+        self.is_chicken_jockey() || self.egg_lay_time.load(Ordering::Relaxed) > 1
+    }
+
+    fn mob_rest_tick(&self) {
+        if !self.is_chicken_jockey() {
+            self.egg_lay_time.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     fn mob_is_flapping(&self) -> bool {
         self.get_entity().fly_dist.load() > self.next_flap.load()
     }

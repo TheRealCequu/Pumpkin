@@ -53,6 +53,37 @@ pistons, bells, enchanting tables, end gateways and sculk are left out too, and 
 that waits for a certain world age: beacons, conduits, daylight detectors, potent sulfur and both
 spawners.
 
+## Entities far from players
+
+| Option | Default | Notes | Where |
+| --- | --- | --- | --- |
+| `entities.activation_range` | on | 0 turns a kind off, at most 128 | `world/activation.rs` |
+| `.monsters`, `.animals`, `.villagers`, `.flying` | 32 blocks | animals include golems | |
+| `.raiders` | 64 blocks | | |
+| `.water`, `.misc` | 16 blocks | armor stands and mannequins are `misc` | |
+
+An entity with no player within its range rests. The height doesn't count, so somebody who waits
+far above or below a farm keeps it running. While it rests it doesn't think, move or push, but it
+still counts its age, the time until it can breed again, what it remembers for a while, chicken eggs,
+armadillo scutes and the stay of wandering traders, and it despawns as usual. Mob caps count it.
+
+A resting entity ticks normally for 1 second about every 20 seconds, a villager for 5 seconds about
+every 30 seconds. That is when it notices an enemy. Once a second it looks whether the ground is
+gone, water comes or the sun burns it. Monsters that see farther than their range (endermen, blazes
+and ghasts) don't rest within their follow range.
+
+These don't rest, however far away they are: everything that is never throttled (see above) and
+vexes and wardens, mobs in their first 10 seconds, hurt in the last 5 seconds, targets of other mobs, everything
+that burns, freezes, falls, moves, is in lava or in water (except water animals), is leashed or has a
+potion effect or a portal cooldown, babies, mobs in love, panicking or converting ones, swelling
+creepers, villagers that trade or see a monster, raiders in a raid, pets that follow their owner,
+allays that like a player, piglins that look at gold, sniffers and turtles at work and copper golems at
+a chest. Fish and flying mobs rest where they are, so they stop in the water or in the air.
+
+Beyond the range everything is slower that depends on mobs walking around: sheep that eat grass,
+bees, villagers that farm, copper golems that carry items, monsters that have to find the way into a trap on their own. Raise the
+range of that kind if such a farm runs far from its players.
+
 ## Items and hoppers
 
 | Option | Default | Notes | Where |

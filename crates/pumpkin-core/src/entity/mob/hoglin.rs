@@ -177,6 +177,10 @@ impl Animal for HoglinEntity {
 }
 
 impl Mob for HoglinEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_converting(&self.get_entity().world.load())
+    }
+
     fn make_brain(&self, packed: &PackedMemories) -> Brain {
         hoglin_ai::BRAIN_PROVIDER.make_brain(self, packed)
     }

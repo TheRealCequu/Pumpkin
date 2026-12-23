@@ -199,6 +199,12 @@ impl CreeperEntity {
 }
 
 impl Mob for CreeperEntity {
+    fn can_rest(&self) -> bool {
+        self.current_fuse_time.load(Ordering::Relaxed) == 0
+            && self.fuse_speed.load(Ordering::Relaxed) <= 0
+            && !self.ignited.load(Ordering::Relaxed)
+    }
+
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,

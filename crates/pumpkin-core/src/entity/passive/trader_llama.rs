@@ -190,6 +190,16 @@ impl Goal for DefendWanderingTraderGoal {
 }
 
 impl Mob for TraderLlamaEntity {
+    fn can_rest(&self) -> bool {
+        !self.can_despawn() || self.despawn_delay.load(Relaxed) > 1
+    }
+
+    fn mob_rest_tick(&self) {
+        if self.can_despawn() {
+            self.despawn_delay.fetch_sub(1, Relaxed);
+        }
+    }
+
     fn on_climbable(&self) -> bool {
         false
     }

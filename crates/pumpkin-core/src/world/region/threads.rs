@@ -48,6 +48,7 @@ pub struct RegionReport {
     pub chunks: usize,
     pub players: usize,
     pub entities: usize,
+    pub resting_entities: usize,
     pub stats: TickStats,
 }
 
@@ -375,6 +376,7 @@ impl RegionTicker {
             chunks: world.active_chunks_of(state).len(),
             players: world.players_of(state).len(),
             entities: world.entities_of(state).len(),
+            resting_entities: state.resting_entities.load(Ordering::Relaxed),
             stats: handle.stats(window),
             world,
         })

@@ -377,6 +377,13 @@ impl PiglinEntity {
 }
 
 impl Mob for PiglinEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_converting(&self.get_entity().world.load())
+            && !self
+                .mob_entity
+                .brain_has_memory_value(crate::entity::ai::brain::memory::types::ADMIRING_ITEM.id())
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         PiglinAi::get_sound_for_current_activity(self)
     }

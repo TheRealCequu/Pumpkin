@@ -349,6 +349,14 @@ impl CustomSound for ArmadilloEntity {
 }
 
 impl Mob for ArmadilloEntity {
+    fn can_rest(&self) -> bool {
+        self.scute_time.load(Ordering::Relaxed) > 1
+    }
+
+    fn mob_rest_tick(&self) {
+        self.scute_time.fetch_sub(1, Ordering::Relaxed);
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityArmadilloStep, 0.15, 1.0);
     }

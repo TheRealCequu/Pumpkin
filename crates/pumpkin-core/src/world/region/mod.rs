@@ -32,7 +32,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -183,6 +183,9 @@ pub struct RegionState {
     pub encoded_chunks: DashMap<Vector2<i32>, EncodedChunk>,
     /// Odd while the block changes go out to the players.
     pub flushes: AtomicU64,
+    /// Entities that rested in the last tick because no player was near, see
+    /// [`super::activation`].
+    pub resting_entities: AtomicUsize,
     /// Average tick time in nanoseconds, weighted towards the last second.
     average_tick: AtomicU64,
     phases: phase::PhaseTimes,
@@ -215,6 +218,7 @@ impl RegionState {
             portal_transfers: Mutex::default(),
             encoded_chunks: DashMap::new(),
             flushes: AtomicU64::new(0),
+            resting_entities: AtomicUsize::new(0),
             average_tick: AtomicU64::new(0),
             phases: phase::PhaseTimes::default(),
             tick: Mutex::default(),

@@ -831,6 +831,18 @@ impl MobEntity {
                 .swap(false, Ordering::AcqRel)
     }
 
+    /// Lets memories expire while the brain rests.
+    pub(crate) fn tick_memories(&self) {
+        if let Some(brain) = self
+            .brain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            brain.tick_memories();
+        }
+    }
+
     /// Accesses the species' brain, building it on first use.
     /// Neither `make_brain` nor the callback may lock this brain again; Brain callbacks use `BrainTick`.
     /// Reads another mob's brain without building one. A brain busy in its own tick reads as
@@ -1591,40 +1603,40 @@ impl MobEntity {
             })
             .fold(f64::MAX, f64::min);
 
-        if nearest_dist_sq == f64::MAX {
-            return;
+        if nearest_dist_sq < f64::MAX && self.wants_to_despawn(mob, nearest_dist_sq) {
+            mob.get_entity().remove();
         }
+    }
 
+    /// Whether the mob despawns now, with the nearest player this far away. Counts a player nearby.
+    pub(crate) fn wants_to_despawn(&self, mob: &dyn Mob, nearest_dist_sq: f64) -> bool {
+        let entity = &self.living_entity.entity;
         let no_despawn_distance = f64::from(pumpkin_data::entity::MobCategory::NO_DESPAWN_DISTANCE);
         if nearest_dist_sq < no_despawn_distance * no_despawn_distance {
             self.living_entity.no_action_time.store(0, Relaxed);
         }
 
         if self.persistence_required.load(Relaxed) || mob.requires_custom_persistence() {
-            return;
+            return false;
         }
 
         if (**entity.custom_name.load()).is_some() {
-            return;
+            return false;
         }
 
         // Mobs like a converting zombie villager refuse to despawn (`removeWhenFarAway`).
         if !mob.remove_when_far_away(nearest_dist_sq) {
-            return;
+            return false;
         }
 
         let despawn_distance = f64::from(entity.entity_type.category.despawn_distance);
         if nearest_dist_sq > despawn_distance * despawn_distance {
-            mob.get_entity().remove();
-            return;
+            return true;
         }
 
-        if self.living_entity.no_action_time.load(Relaxed) > RANDOM_DESPAWN_IDLE_TICKS
+        self.living_entity.no_action_time.load(Relaxed) > RANDOM_DESPAWN_IDLE_TICKS
             && mob.get_random().random_range(0..RANDOM_DESPAWN_CHANCE) == 0
             && nearest_dist_sq > no_despawn_distance * no_despawn_distance
-        {
-            mob.get_entity().remove();
-        }
     }
 }
 
@@ -1916,6 +1928,22 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn is_on_fire(&self) -> bool {
         self.get_entity().is_on_fire()
+    }
+
+    /// Whether nothing is going on that would suffer if the mob, far from every player, only
+    /// gets [`Self::mob_rest_tick`] for a while.
+    fn can_rest(&self) -> bool {
+        true
+    }
+
+    /// Counts the timers that go on while the mob rests. [`Self::can_rest`] says when one is about
+    /// to end. Must not fire events or touch anything else.
+    fn mob_rest_tick(&self) {}
+
+    /// Whether the mob gets ready to despawn faster: raiders do, and monsters in the light.
+    fn ages_faster_in_light(&self) -> bool {
+        self.as_raider().is_some()
+            || (self.is_monster_class() && self.get_light_level_dependent_magic_value() > 0.5)
     }
 
     /// Brightness at the eyes, from 0 to 1.

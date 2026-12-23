@@ -1447,6 +1447,19 @@ impl AgeableMob for VillagerEntity {
 }
 
 impl Mob for VillagerEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_trading.load(Ordering::Relaxed)
+            && !self
+                .increase_profession_level_on_update
+                .load(Ordering::Relaxed)
+            && ![
+                crate::entity::ai::brain::memory::types::NEAREST_HOSTILE.id(),
+                crate::entity::ai::brain::memory::types::HURT_BY.id(),
+            ]
+            .into_iter()
+            .any(|id| self.mob_entity.brain_has_memory_value(id))
+    }
+
     fn can_be_leashed(&self) -> bool {
         false
     }

@@ -366,6 +366,19 @@ impl CustomSound for AllayEntity {
 }
 
 impl Mob for AllayEntity {
+    fn can_rest(&self) -> bool {
+        !self
+            .mob_entity
+            .brain_has_memory_value(types::LIKED_PLAYER.id())
+    }
+
+    fn mob_rest_tick(&self) {
+        let cooldown = self.duplication_cooldown.load(Ordering::Relaxed);
+        if cooldown > 0 {
+            self.set_duplication_cooldown(cooldown - 1);
+        }
+    }
+
     fn should_stay_close_to_leash_holder(&self) -> bool {
         false
     }

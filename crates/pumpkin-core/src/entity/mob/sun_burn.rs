@@ -80,6 +80,16 @@ fn burn(mob: &dyn Mob) {
     }
 }
 
+/// Whether the sun can set the mob on fire where it is.
+pub fn can_burn(mob: &dyn Mob) -> bool {
+    let entity = &mob.get_mob_entity().living_entity.entity;
+    let world = entity.world.load();
+    let eye = entity.get_eye_pos().to_block_pos();
+    mob.burns_in_daylight()
+        && world.monsters_burn(&eye)
+        && world.can_see_sky_with_light(&eye, world.get_sky_light_level(&eye))
+}
+
 /// Daylight burning, once per tick for every mob.
 pub fn tick(mob: &dyn Mob) {
     let entity = &mob.get_mob_entity().living_entity.entity;

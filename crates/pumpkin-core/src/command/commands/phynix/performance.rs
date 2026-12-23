@@ -1,5 +1,7 @@
 //! `/phynix performance`: what the server is busy with, and what keeps it fast.
 
+use std::sync::{Arc, atomic::Ordering::Relaxed};
+
 use rustc_hash::FxHashMap;
 
 use super::page::Page;
@@ -8,6 +10,7 @@ use super::{CONFIRM, action, ask, part, run};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder, literal};
 use crate::command::commands::tps::summary;
 use crate::command::context::command_context::CommandContext;
+use crate::world::World;
 
 pub const PART: &str = "performance";
 const TOP: usize = 10;
@@ -71,6 +74,23 @@ fn show(context: &CommandContext) -> i32 {
         .map(|(name, count)| format!("{count} {}", name.trim_start_matches("minecraft:")))
         .collect();
     page = page.fact("Entities", entities.to_string());
+    // Without a thread of its own, a world has no report.
+    let has_report = |world: &Arc<World>| {
+        let mut worlds = regions.iter().map(|region| &region.world);
+        worlds.any(|other| Arc::ptr_eq(other, world))
+    };
+    let worlds = server.worlds.load();
+    let resting = regions
+        .iter()
+        .map(|region| region.resting_entities)
+        .chain(
+            worlds
+                .iter()
+                .filter(|world| !has_report(world))
+                .map(|world| world.regions.root.resting_entities.load(Relaxed)),
+        )
+        .sum::<usize>();
+    page = page.fact("Resting, far from players", resting.to_string());
     if !most.is_empty() {
         page = page.fact("Most common", most.join(", "));
     }
@@ -82,7 +102,10 @@ fn show(context: &CommandContext) -> i32 {
                 region.id,
                 server.name_of_world(&region.world)
             ),
-            format!("{} entities", region.entities),
+            format!(
+                "{} entities, {} rest",
+                region.entities, region.resting_entities
+            ),
         );
     }
 
@@ -97,6 +120,11 @@ fn show(context: &CommandContext) -> i32 {
             "Fewer entity ticks under load",
             settings.entities.tick_throttling.enabled,
             "entities.tick_throttling",
+        ),
+        (
+            "Entities far from players rest",
+            settings.entities.activation_range.enabled,
+            "entities.activation_range",
         ),
         (
             "Fewer block entity ticks under load",

@@ -518,6 +518,11 @@ impl Brain {
         }
     }
 
+    /// Forgets what has expired.
+    pub(crate) fn tick_memories(&mut self) {
+        self.state.memories.tick();
+    }
+
     /// Ticks a directly owned brain. A mob's stored brain must use `MobEntity::tick_brain`.
     pub fn tick(&mut self, world: &Arc<World>, mob: &dyn Mob, time: i64) {
         let effects = self.begin_tick(world, mob, time);
@@ -576,7 +581,7 @@ impl Brain {
     ) -> Vec<BrainEffect> {
         self.next_callback = None;
         Self::apply_pending_memory_clear(&mut self.state, mob);
-        self.state.memories.tick();
+        self.tick_memories();
         self.tick_sensors(world, mob, time, 0)
     }
 

@@ -111,6 +111,12 @@ pub async fn run(options: GameTestOptions) -> Result<(), String> {
     advanced_config.networking.bedrock.enabled = false;
     advanced_config.networking.management.enabled = false;
     advanced_config.plugins.enabled = false;
+    // Most tests have no player near their entities.
+    advanced_config
+        .performance
+        .entities
+        .activation_range
+        .enabled = false;
     pumpkin_core::init_logger(&advanced_config);
 
     let pack_source = validate_pack_source(options.packs.as_deref(), &options.universe)?;

@@ -65,6 +65,16 @@ impl EndermiteEntity {
 }
 
 impl Mob for EndermiteEntity {
+    fn can_rest(&self) -> bool {
+        self.lifetime.load(Ordering::Relaxed) < MAX_LIFETIME - 1
+    }
+
+    fn mob_rest_tick(&self) {
+        if !self.mob_entity.persistence_required.load(Ordering::Relaxed) {
+            self.lifetime.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityEndermiteStep, 0.15, 1.0);
     }

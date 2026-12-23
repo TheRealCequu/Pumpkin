@@ -638,6 +638,16 @@ impl AgeableMob for WanderingTraderEntity {
 }
 
 impl Mob for WanderingTraderEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_trading.load(Ordering::Relaxed) && self.despawn_delay.load(Ordering::Relaxed) != 1
+    }
+
+    fn mob_rest_tick(&self) {
+        if self.despawn_delay.load(Ordering::Relaxed) > 0 {
+            self.despawn_delay.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
         false
     }

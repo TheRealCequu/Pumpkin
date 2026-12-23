@@ -125,6 +125,10 @@ impl Animal for SkeletonHorseEntity {
 }
 
 impl Mob for SkeletonHorseEntity {
+    fn can_rest(&self) -> bool {
+        !self.is_trap()
+    }
+
     crate::abstract_horse_mob_hooks!();
 
     fn mob_play_step_sound(&self, pos: &BlockPos, state: &BlockState) {

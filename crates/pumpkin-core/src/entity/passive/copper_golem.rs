@@ -376,6 +376,13 @@ impl CustomSound for CopperGolemEntity {
 }
 
 impl Mob for CopperGolemEntity {
+    fn can_rest(&self) -> bool {
+        self.opened_chest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none()
+    }
+
     fn on_removed(&self) {
         self.close_opened_chest();
     }

@@ -1,3 +1,4 @@
+use self::activation::{ActivationRange, Turn};
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
@@ -43,6 +44,7 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+mod activation;
 pub mod load;
 pub mod loot;
 pub mod map;
@@ -3157,7 +3159,24 @@ impl World {
         jobs: &RegionJobs<'_>,
         entities: &'a [Arc<dyn EntityBase>],
         active_chunks: &FxHashSet<Vector2<i32>>,
+        players: &[Arc<Player>],
     ) -> Vec<&'a Arc<dyn EntityBase>> {
+        let server = self.server.upgrade();
+        let activation = server
+            .as_ref()
+            .map(|server| &server.advanced_config.performance.entities.activation_range)
+            .filter(|config| config.enabled)
+            .map(|config| {
+                let difficulty = self.level_info.load().difficulty;
+                // Nobody is near a region of forced chunks, but its mobs despawn for others.
+                let all = self.players.load();
+                let players = if players.is_empty() {
+                    &all[..]
+                } else {
+                    players
+                };
+                ActivationRange::new(config, players.iter(), difficulty)
+            });
         let throttle = self.throttle(|config| {
             let config = &config.entities.tick_throttling;
             config.enabled.then_some((
@@ -3166,14 +3185,24 @@ impl World {
                 config.curve,
             ))
         });
-        let tickable = |entity: &Arc<dyn EntityBase>| {
+        let turn = |entity: &Arc<dyn EntityBase>| {
             let base = entity.get_entity();
             let chunk = base.chunk_pos.load();
             if active_chunks.contains(&chunk) && self.level.is_chunk_loaded(&chunk) {
-                return throttle.is_none_or(|throttle| {
-                    !throttle.skips(u64::from(base.entity_id.cast_unsigned()))
-                        || !load::may_skip_entity_tick(entity.as_ref())
-                });
+                let turn = activation
+                    .as_ref()
+                    .map_or(Turn::Tick, |activation| activation.turn(entity.as_ref()));
+                let is_throttled = || {
+                    throttle.is_some_and(|throttle| {
+                        throttle.skips(u64::from(base.entity_id.cast_unsigned()))
+                            && load::may_skip_entity_tick(entity.as_ref())
+                    })
+                };
+                return if turn == Turn::Tick && is_throttled() {
+                    Turn::Skip
+                } else {
+                    turn
+                };
             }
 
             if let Some(mob) = entity.get_mob()
@@ -3181,13 +3210,43 @@ impl World {
             {
                 mob.release_chunk_tickets();
             }
-            false
+            Turn::Skip
         };
-        entities
+        let mut resting = 0;
+        let tickable = entities
             .iter()
-            .zip(jobs.map(entities, 1024, tickable))
-            .filter_map(|(entity, tickable)| tickable.then_some(entity))
-            .collect()
+            .zip(jobs.map(entities, 1024, turn))
+            .filter_map(|(entity, turn)| {
+                match turn {
+                    // The players of the region can lag behind for a tick.
+                    Turn::Despawn if self.is_far_from_players(entity.get_entity()) => {
+                        entity.get_entity().remove();
+                    }
+                    Turn::Despawn => {}
+                    Turn::Rest => resting += 1,
+                    Turn::Skip | Turn::Tick => {}
+                }
+                (turn == Turn::Tick).then_some(entity)
+            })
+            .collect();
+        self.current_region()
+            .resting_entities
+            .store(resting, Relaxed);
+        tickable
+    }
+
+    /// Whether a mob may despawn there at all.
+    fn is_far_from_players(&self, entity: &Entity) -> bool {
+        let pos = entity.pos.load();
+        let distance = f64::from(MobCategory::NO_DESPAWN_DISTANCE);
+        self.players
+            .load()
+            .iter()
+            .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Spectator)
+            .all(|player| {
+                let player = player.get_entity().pos.load();
+                player.squared_distance_to_vec(&pos) > distance * distance
+            })
     }
 
     fn ticks_blocks_only_with_entities(&self) -> bool {
@@ -3491,7 +3550,7 @@ impl World {
 
         phase.next(Phase::Entities);
         let t_entities = std::time::Instant::now();
-        let tickable = self.tickable_entities(&jobs, &entities_to_tick, &active_chunks);
+        let tickable = self.tickable_entities(&jobs, &entities_to_tick, &active_chunks, &players);
 
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()

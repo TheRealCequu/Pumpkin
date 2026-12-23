@@ -1970,6 +1970,8 @@ pub struct Entity {
     pub age: AtomicI32,
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
+    /// The tick count until which the entity doesn't rest, however far away the players are.
+    awake_until: AtomicI32,
     /// Held by the thread that ticks the entity right now. See [`Self::claim_tick`].
     ticking: AtomicBool,
 
@@ -2385,6 +2387,8 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
+            // Time to leave the place where it spawned.
+            awake_until: AtomicI32::new(200),
             ticking: AtomicBool::new(false),
             current_biome: ArcSwap::new(Arc::new(current_biome)),
             last_biome_update_pos: SeqCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
@@ -5790,6 +5794,8 @@ impl Entity {
     ) {
         // Update server-side position and bounding box
         self.set_pos(position);
+        // It has to find out what it stands on.
+        self.stay_awake(20);
         let position = self.pos.load();
         if let Some(yaw) = yaw {
             self.yaw.store(yaw);
@@ -6017,6 +6023,16 @@ impl Entity {
             }
         }
         added.then_some(new_entity)
+    }
+
+    /// Keeps the entity from resting for the next `ticks`.
+    pub(crate) fn stay_awake(&self, ticks: i32) {
+        let until = self.tick_count.load(Relaxed).saturating_add(ticks);
+        self.awake_until.fetch_max(until, Relaxed);
+    }
+
+    pub(crate) fn is_awake(&self) -> bool {
+        self.tick_count.load(Relaxed) < self.awake_until.load(Relaxed)
     }
 
     /// Claims the entity for a tick on this thread. `None` while another thread ticks it: an
