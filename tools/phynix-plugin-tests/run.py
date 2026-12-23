@@ -106,6 +106,8 @@ class Runner:
         if not server.start():
             server.kill()
             return None, "the server did not start: " + " | ".join(server.said(-5))
+        if not plugins:
+            return server, server.bad_lines()
         enabled = server.probe("plugins", seconds=60)
         if not isinstance(enabled, dict) or not all(enabled.get(name) for name in plugin_names(jars.values())):
             bad = server.bad_lines()[:3]
@@ -154,7 +156,7 @@ class Runner:
         if server.starts == 1:
             bad = server.bad_lines(since)
             t.check("nothing bad in the log", "no bad line", bad[:3], not bad)
-        if server.running() and "no answer" in str(server.probe("primary")):
+        if server.running() and not server.answers():
             server.kill()
             t.check("the server answers after the test", "an answer", "none", False)
         run.result = {"rows": t.rows, "facts": t.facts, "seconds": round(time.monotonic() - started, 1)}
@@ -207,13 +209,16 @@ def main():
         return 0
     if options.server == "bridge" and not options.bridge:
         sys.exit("--server bridge needs --bridge")
-    for name in ("binary", "bots", "probe", "paper_cache"):
+    needed = [function for function in functions if function.settings["plugins"] is not None]
+    for name in ("binary", "bots", *(("probe", "paper_cache") if needed else ())):
         if not getattr(options, name):
             sys.exit(f"--{name.replace('_', '-')} is missing")
-    everything = {name for function in functions for name in function.settings["plugins"]}
+    everything = {name for function in needed for name in function.settings["plugins"]}
     runs = []
     for function in functions:
-        plugins = {PROBE, *(everything if options.together else function.settings["plugins"])}
+        plugins = ()
+        if function in needed:
+            plugins = {PROBE, *(everything if options.together else function.settings["plugins"])}
         cases = [None, *(function.settings["broken"] if options.prove else [])]
         for case in cases:
             runs.append(Run(function, len(runs), case, plugins))

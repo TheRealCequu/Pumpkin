@@ -128,13 +128,14 @@ class Server:
         self.numbers = threading.Lock()
         self.starts = 0
         self.prefix = ""
-        self._prepare(jars, files or {}, functions or {})
+        self.jars = list(jars)
+        self._prepare(files or {}, functions or {})
 
     @property
     def is_paper(self):
         return self.kind == "paper"
 
-    def _prepare(self, jars, files, functions):
+    def _prepare(self, files, functions):
         folder, options = self.directory, self.options
         plugins = folder / "plugins"
         plugins.mkdir(parents=True)
@@ -153,7 +154,9 @@ class Server:
             (folder / "phynix.toml").write_text(PHYNIX_CONFIG.format(**values))
             if options.eula:
                 shutil.copy(options.eula, folder / "eula.txt")
-            if self.kind == "bridge":
+            if not self.jars:
+                pass  # Then nothing needs Java.
+            elif self.kind == "bridge":
                 shutil.copy(options.bridge, plugins / Path(options.bridge).name)
                 plugins = plugins / "data/patchbukkit"
                 link_tree(options.paper_cache, plugins / "cache/paper")
@@ -163,9 +166,9 @@ class Server:
                 link_tree(options.paper_cache, folder / "cache/java")
         self.plugins = plugins
         # Libraries that plugins would download.
-        if options.plugin_libraries:
+        if options.plugin_libraries and self.jars:
             shutil.copytree(options.plugin_libraries, plugins, dirs_exist_ok=True)
-        for jar in jars:
+        for jar in self.jars:
             shutil.copy(jar, plugins / Path(jar).name)
         for name, text in files.items():
             path = plugins / name
@@ -206,7 +209,7 @@ class Server:
         if not self.process.wait_line(ready, seconds):
             return False
         self._learn_prefix()
-        if self.kind == "bridge":
+        if self.kind == "bridge" and self.jars:
             loaded = self.process.wait_line("initialization complete|Failed to initialize JVM", seconds)
             return bool(loaded) and "Failed" not in loaded.group()
         return True
@@ -251,6 +254,15 @@ class Server:
         if not self.process.wait_line(rf"\] {marker}", 60, since):
             raise RuntimeError(f"The console does not answer: {commands}")
         return self.said(since)
+
+    def answers(self):
+        """Whether the console still works, and the plugins if there are any."""
+        if self.jars:
+            return "no answer" not in str(self.probe("primary"))
+        try:
+            return bool(self.run())
+        except RuntimeError:
+            return False
 
     def bad_lines(self, since=0):
         bad = re.compile(BAD_LINES)

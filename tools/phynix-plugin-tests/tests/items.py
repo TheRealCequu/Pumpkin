@@ -298,7 +298,7 @@ def items_count_invsee(t):
     count_items(t, invsee=True)
 
 
-@test(broken={"one item is doubled": "nothing is lost or doubled"})
+@test(plugins=None, broken={"one item is doubled": "nothing is lost or doubled"})
 def items_teleport_click(t):
     """A click into a chest reaches the server while the player is teleported to another region."""
     bot, chest = t.bot("Mover", at=t.far()), t.far(1, 0)

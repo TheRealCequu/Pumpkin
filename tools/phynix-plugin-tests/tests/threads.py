@@ -179,7 +179,7 @@ def thread_commands(t):
     t.equal("and does its work", "minecraft:stone", bot.wait_block(x, y, z, "minecraft:stone"))
 
 
-@test(alone=True, tty=True, only="phynix", broken={"the second line isn't there": "both lines are run"})
+@test(plugins=None, alone=True, tty=True, only="phynix", broken={"the second line isn't there": "both lines are run"})
 def terminal_lines(t):
     """Two lines that arrive in a terminal at once, as when somebody pastes them."""
     since = t.server.mark()
