@@ -1071,9 +1071,17 @@ pub fn read_saved_data(
 /// Like [`read_saved_data`], but a damaged file is kept under another name, so that the next save
 /// doesn't replace it.
 #[must_use]
-pub fn take_saved_data(dimension_folder: &Path, name: &str) -> Option<NbtCompound> {
+pub fn take_saved_data<T>(
+    dimension_folder: &Path,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
     let error = match read_saved_data(dimension_folder, name) {
-        Ok(data) => return data,
+        Ok(None) => return None,
+        Ok(Some(data)) => match parse(&data) {
+            Some(value) => return Some(value),
+            None => WorldInfoError::DeserializationError("a value is missing or wrong".into()),
+        },
         Err(error) => error,
     };
     let path = minecraft_data_dir(dimension_folder).join(name);
@@ -1082,13 +1090,14 @@ pub fn take_saved_data(dimension_folder: &Path, name: &str) -> Option<NbtCompoun
         .unwrap_or_default()
         .as_secs();
     let kept = path.with_extension(format!("corrupted_{seconds}.dat"));
-    match fs::rename(&path, &kept) {
-        Ok(()) => tracing::error!(
+    if fs::rename(&path, &kept).is_ok() {
+        tracing::error!(
             "{} is damaged ({error}) and was kept as {}",
             path.display(),
             kept.display()
-        ),
-        Err(_) => tracing::error!("Can't read {}: {error}", path.display()),
+        );
+    } else {
+        tracing::error!("Can't read {}: {error}", path.display());
     }
     None
 }

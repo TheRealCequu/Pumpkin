@@ -14,8 +14,12 @@ const METADATA_FILE: &str = "data/paper/metadata.dat";
 /// The id of the world in `dimension_folder`. A world that has none gets one.
 #[must_use]
 pub fn world_uid(root_folder: &Path, dimension_folder: &Path, is_overworld: bool) -> Uuid {
-    if let Some(uid) = read_uid(&dimension_folder.join(UID_FILE)) {
+    let path = dimension_folder.join(UID_FILE);
+    if let Some(uid) = read_uid(&path) {
         return uid;
+    }
+    if path.exists() {
+        warn!("{} is damaged and is written anew", path.display());
     }
     let uid = read_metadata(&dimension_folder.join(METADATA_FILE))
         .or_else(|| {

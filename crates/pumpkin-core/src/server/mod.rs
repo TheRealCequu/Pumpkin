@@ -632,13 +632,15 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
+            let mut world = World::load(
                 level.clone(),
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
+            );
+            world.keep_id_apart(&worlds_vec);
+            let world = Arc::new(world);
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
@@ -984,6 +986,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.keep_id_apart(&self.worlds.load());
         if let Some(sibling) = self
             .worlds
             .load()

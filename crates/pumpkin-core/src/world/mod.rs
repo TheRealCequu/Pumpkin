@@ -612,6 +612,19 @@ impl World {
             .await
     }
 
+    /// Gives the world another id if one of these has the same, because its folder is a copy.
+    pub fn keep_id_apart(&mut self, others: &[Arc<Self>]) {
+        if others.iter().any(|other| other.uuid == self.uuid) {
+            let folder = &self.level.level_folder.dim_folder;
+            warn!(
+                "{} is a copy of another world, so it gets an id of its own",
+                folder.display()
+            );
+            self.uuid = Uuid::new_v4();
+            uid::write_world_uid(folder, self.uuid);
+        }
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -640,12 +653,12 @@ impl World {
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
-        let worldborder = take_saved_data(dimension_folder, border::SAVE_FILE)
-            .and_then(|data| Worldborder::from_nbt(&data))
-            .unwrap_or_else(|| {
-                let level = level_info.load();
-                Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
-            });
+        let worldborder =
+            take_saved_data(dimension_folder, border::SAVE_FILE, Worldborder::from_nbt)
+                .unwrap_or_else(|| {
+                    let level = level_info.load();
+                    Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
+                });
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -657,18 +670,7 @@ impl World {
         drop(chunk_loading);
 
         let is_overworld = dimension == Dimension::OVERWORLD;
-        let mut uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
-        let is_taken = server
-            .upgrade()
-            .is_some_and(|server| server.worlds.load().iter().any(|world| world.uuid == uuid));
-        if is_taken {
-            warn!(
-                "{} is a copy of another world, so it gets an id of its own",
-                dimension_folder.display()
-            );
-            uuid = Uuid::new_v4();
-            uid::write_world_uid(dimension_folder, uuid);
-        }
+        let uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
 
         let regions = region::WorldRegions::new(level_time.world_age);
         Self {

@@ -195,7 +195,10 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     dst_config: &Dst::Config,
     src_overwrites_dst: bool,
 ) -> Result<Transcoded, ChunkConversionError> {
-    let mut result = Transcoded::default();
+    let mut result = Transcoded {
+        damaged: src.lost_chunks(),
+        ..Transcoded::default()
+    };
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
         if !src_overwrites_dst && matches!(dst.read_chunk(index), Ok(Some(_))) {
@@ -292,13 +295,14 @@ fn convert_into_dst<Dst: RegionFile>(
     };
     drop(dst);
 
-    if let Some((chunk, error)) = &result.example {
+    if result.damaged > 0 {
+        let example = result.example.map_or_else(String::new, |(chunk, error)| {
+            format!(", for example {} {}: {error}", chunk.x, chunk.y)
+        });
         warn!(
-            "{} chunks in {} are damaged and are made anew, for example {} {}: {error}",
+            "Up to {} chunks in {} are damaged and are made anew{example}",
             result.damaged,
-            src_path.display(),
-            chunk.x,
-            chunk.y
+            src_path.display()
         );
     }
     if remove_source && result.damaged > 0 {
@@ -939,8 +943,25 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .find(|path| path.to_string_lossy().contains(".mca.damaged_"))
             .unwrap();
-        assert_eq!(std::fs::read(kept).unwrap(), bytes);
+        assert_eq!(std::fs::read(&kept).unwrap(), bytes);
         assert!(!path.exists());
+        std::fs::remove_file(kept).unwrap();
+
+        // A lost table, and one entry of it that points behind the end of the file.
+        for damage in [vec![0; 8192], vec![0xff; 4]] {
+            let mut bytes = bytes.clone();
+            bytes[..damage.len()].copy_from_slice(&damage);
+            std::fs::write(&path, &bytes).unwrap();
+            convert_folder(dir.path(), &ChunkConfig::Pump, true).unwrap();
+            assert!(!path.exists());
+            let kept = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.to_string_lossy().contains(".mca.damaged_"))
+                .unwrap();
+            assert_eq!(std::fs::read(&kept).unwrap(), bytes);
+            std::fs::remove_file(kept).unwrap();
+        }
     }
 
     #[test]

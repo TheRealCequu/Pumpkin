@@ -94,17 +94,23 @@ impl Worldborder {
             0.0,
             MAX_SIZE,
             0,
-            data.get_int("warning_blocks")?,
-            data.get_int("warning_time")?,
+            data.get_numeric_int("warning_blocks")?,
+            data.get_numeric_int("warning_time")?,
         );
-        border.damage_per_block = data.get_double("damage_per_block")?;
-        border.buffer = data.get_double("safe_zone")?;
+        border.damage_per_block = data.get_numeric_double("damage_per_block")?;
+        border.buffer = data.get_numeric_double("safe_zone")?;
+        if border.damage_per_block.is_nan() || border.buffer.is_nan() {
+            return None;
+        }
         border
             .place(
-                (data.get_double("center_x")?, data.get_double("center_z")?),
-                data.get_double("size")?,
-                data.get_double("lerp_target")?,
-                data.get_long("lerp_time")?,
+                (
+                    data.get_numeric_double("center_x")?,
+                    data.get_numeric_double("center_z")?,
+                ),
+                data.get_numeric_double("size")?,
+                data.get_numeric_double("lerp_target")?,
+                data.get_numeric_double("lerp_time")? as i64,
             )
             .then_some(border)
     }
@@ -282,11 +288,13 @@ impl Worldborder {
         Vector3::new(
             position
                 .x
-                .clamp(self.center_x - half, self.center_x + half - inset),
+                .min(self.center_x + half - inset)
+                .max(self.center_x - half),
             position.y,
             position
                 .z
-                .clamp(self.center_z - half, self.center_z + half - inset),
+                .min(self.center_z + half - inset)
+                .max(self.center_z - half),
         )
     }
 

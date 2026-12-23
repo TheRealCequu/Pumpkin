@@ -28,9 +28,10 @@ pub struct SharedScoreboard {
 impl SharedScoreboard {
     #[must_use]
     pub fn load(world_folder: &Path) -> Self {
-        let board = take_saved_data(world_folder, SAVE_FILE)
-            .map(|data| Scoreboard::from_nbt(&data))
-            .unwrap_or_default();
+        let board = take_saved_data(world_folder, SAVE_FILE, |data| {
+            Some(Scoreboard::from_nbt(data))
+        })
+        .unwrap_or_default();
         Self {
             teams: ArcSwap::from_pointee(board.teams_by_member()),
             board: Mutex::new(board),

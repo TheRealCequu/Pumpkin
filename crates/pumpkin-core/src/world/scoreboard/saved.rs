@@ -194,7 +194,7 @@ fn read_score(data: &NbtCompound) -> Option<ScoreboardScore> {
     let mut score = ScoreboardScore::new(
         data.get_string("Name")?,
         data.get_string("Objective")?,
-        VarInt(data.get_int("Score").unwrap_or_default()),
+        VarInt(data.get_numeric_int("Score").unwrap_or_default()),
         text(data, "display"),
         data.get_compound("format").and_then(NumberFormat::from_nbt),
     );
