@@ -31,6 +31,7 @@ members = [
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
     "tools/pumpkin-headless-client-bot",
+    "tools/pumpkin-load-test",
 ]
 
 # [workspace.lints.rust]

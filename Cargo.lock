@@ -3305,6 +3305,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-load-test"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "clap",
+ "pumpkin-bot-client",
+ "pumpkin-data",
+ "pumpkin-protocol",
+ "pumpkin-util",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "pumpkin-macros"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
