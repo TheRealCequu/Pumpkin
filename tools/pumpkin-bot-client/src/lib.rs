@@ -94,6 +94,50 @@ impl HeadlessBot {
         .await
     }
 
+    /// From the handshake to the acknowledged login.
+    async fn log_in(&mut self, port: u16) -> Result<(), String> {
+        self.send_packet(&SHandShake {
+            protocol_version: VarInt(CURRENT_MC_VERSION.protocol_version()),
+            server_address: "127.0.0.1".into(),
+            server_port: port,
+            next_state: ConnectionState::Login,
+        })
+        .await?;
+
+        self.send_packet(&SLoginStart {
+            name: self.name.as_str().into(),
+            uuid: Uuid::new_v4(),
+        })
+        .await?;
+
+        let set_compression_id = CSetCompression::to_id(CURRENT_MC_VERSION);
+        let login_success_id = CLoginSuccess::to_id(CURRENT_MC_VERSION);
+        let login_disconnect_id = CLoginDisconnect::to_id(CURRENT_MC_VERSION);
+        let mut compression_threshold = None;
+        loop {
+            let pkt = self.next_packet().await?;
+            if pkt.id == set_compression_id {
+                let packet = CSetCompression::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
+                    .map_err(|err| format!("Failed to read CSetCompression: {err}"))?;
+                compression_threshold = usize::try_from(packet.threshold.0).ok();
+            } else if pkt.id == login_success_id {
+                break;
+            } else if pkt.id == login_disconnect_id {
+                let packet = CLoginDisconnect::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
+                    .map_err(|err| format!("Failed to read CLoginDisconnect: {err}"))?;
+                return Err(format!("Refused: {}", packet.json_reason));
+            }
+        }
+
+        self.send_packet(&SLoginAcknowledged).await?;
+        // Since 26.4 the threshold only applies once the login is acknowledged.
+        if let Some(threshold) = compression_threshold {
+            self.reader.set_compression(threshold);
+            self.writer.set_compression((threshold, COMPRESSION_LEVEL));
+        }
+        Ok(())
+    }
+
     pub async fn join(
         read_half: ReadHalf,
         write_half: WriteHalf,
@@ -112,48 +156,9 @@ impl HeadlessBot {
             early_packets: Vec::new(),
         };
 
-        // 1. Handshake -> Login
-        bot.send_packet(&SHandShake {
-            protocol_version: VarInt(CURRENT_MC_VERSION.protocol_version()),
-            server_address: "127.0.0.1".into(),
-            server_port: port,
-            next_state: ConnectionState::Login,
-        })
-        .await?;
+        bot.log_in(port).await?;
 
-        bot.send_packet(&SLoginStart {
-            name: name.into(),
-            uuid: Uuid::new_v4(),
-        })
-        .await?;
-
-        let set_compression_id = CSetCompression::to_id(CURRENT_MC_VERSION);
-        let login_success_id = CLoginSuccess::to_id(CURRENT_MC_VERSION);
-        let login_disconnect_id = CLoginDisconnect::to_id(CURRENT_MC_VERSION);
-        let mut compression_threshold = None;
-        loop {
-            let pkt = bot.next_packet().await?;
-            if pkt.id == set_compression_id {
-                let packet = CSetCompression::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
-                    .map_err(|err| format!("Failed to read CSetCompression: {err}"))?;
-                compression_threshold = usize::try_from(packet.threshold.0).ok();
-            } else if pkt.id == login_success_id {
-                break;
-            } else if pkt.id == login_disconnect_id {
-                let packet = CLoginDisconnect::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
-                    .map_err(|err| format!("Failed to read CLoginDisconnect: {err}"))?;
-                return Err(format!("Refused: {}", packet.json_reason));
-            }
-        }
-
-        bot.send_packet(&SLoginAcknowledged).await?;
-        // Since 26.4 the threshold only applies once the login is acknowledged.
-        if let Some(threshold) = compression_threshold {
-            bot.reader.set_compression(threshold);
-            bot.writer.set_compression((threshold, COMPRESSION_LEVEL));
-        }
-
-        // 2. Configuration state
+        // Configuration state
         bot.send_packet(&SClientInformationConfig {
             locale: "en_us",
             view_distance,
@@ -186,7 +191,7 @@ impl HeadlessBot {
             bot.config_packets.push(pkt);
         }
 
-        // 3. Play state: wait for CLogin and initial CPlayerPosition synchronize packet
+        // Play state: wait for CLogin and initial CPlayerPosition synchronize packet
         let play_login_id = CLogin::to_id(CURRENT_MC_VERSION);
         let player_pos_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
         let batch_end_id = CChunkBatchEnd::to_id(CURRENT_MC_VERSION);

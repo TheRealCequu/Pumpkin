@@ -16,6 +16,7 @@ APART = 2000  # Blocks between two bots that are in regions of their own
 SPACING = 1000  # Blocks between the pairs, too far to share a region
 MOVED_CLICKS = 0.9
 JOINED_REGIONS = 20
+CLICKED_TELEPORTS = 40
 
 
 def wait_for(find, seconds):
@@ -295,6 +296,41 @@ def items_count(t):
 def items_count_invsee(t):
     """The same with /invsee between two regions."""
     count_items(t, invsee=True)
+
+
+@test(broken={"one item is doubled": "nothing is lost or doubled"})
+def items_teleport_click(t):
+    """A click into a chest reaches the server while the player is teleported to another region."""
+    bot, chest = t.bot("Mover", at=t.far()), t.far(1, 0)
+    t.chest(chest, mark=1, count=SHARE)
+    t.give(bot, 2, SHARE)
+    chance, (x, y, z) = random.Random(1), t.at()
+
+    def look():
+        window = bot.open(*chest, seconds=20)
+        t.need(window is not None or t.check("the chest opens", True, False, False))
+        bot.close()
+        return add_marks(count_marks(window["slots"][:CHEST_SLOTS]), bot.marks())
+
+    whole, moved = look(), 0
+    for number in range(CLICKED_TELEPORTS):
+        slots, since = bot.open(*chest, seconds=20)["slots"], bot.mark()
+        from_chest = number % 2 == 0
+        full = [slot for slot, item in enumerate(slots) if item and (slot < CHEST_SLOTS) == from_chest]
+        t.server.process.send(t.server.vanilla(f"tp {bot.name} {x}.5 {y} {z}.5"))
+        time.sleep(chance.random() * 0.08)
+        if full:
+            bot.do("click", slot=chance.choice(full), button=0, mode=SHIFT_CLICK)
+        t.need(t.server.running() and bot.wait("teleport", since=since) is not None)
+        moved += bot.window() is None or bot.window()["slots"] != slots
+        bot.close()
+        t.put(bot, t.far())
+    if t.broken_by("one item is doubled"):
+        t.give(bot, 1, 1)
+    bot.leave()
+    t.rejoin(bot)
+    t.at_least("clicks arrived", CLICKED_TELEPORTS // 4, moved)
+    t.equal("nothing is lost or doubled", {}, difference(whole, look()))
 
 
 BEFORE = {"the players are from before": "the sum of the items is the same"}

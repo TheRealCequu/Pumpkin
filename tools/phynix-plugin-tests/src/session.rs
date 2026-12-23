@@ -37,7 +37,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 
-use crate::view::{View, block_text};
+use crate::view::{View, block_text, read_text};
 
 const CLIENT_TICK: Duration = Duration::from_millis(50);
 /// Vanilla walking speed of 4.317 m/s in blocks per tick.
@@ -685,7 +685,7 @@ impl Session {
                 for _ in 0..payload.get_var_int().map_err(malformed)?.0 {
                     texts.push(payload.get_str().map_err(malformed)?);
                     if payload.get_bool().map_err(malformed)? {
-                        payload.get_component(version).map_err(malformed)?;
+                        read_text(&mut payload, version).map_err(malformed)?;
                     }
                 }
                 if let Some(waiting) = self.completions.remove(&id) {
