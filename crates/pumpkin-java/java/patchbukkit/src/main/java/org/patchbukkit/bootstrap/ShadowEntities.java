@@ -586,7 +586,9 @@ public final class ShadowEntities {
 
     private static void push(Change change) {
         Shadow shadow = change.shadow;
-        ChangeEntityRequest request = difference(change.before, snapshot(shadow.entity), shadow.entity);
+        // Reading a player asks the server, which does not know of the change yet.
+        Snapshot after = loading(() -> snapshot(shadow.entity));
+        ChangeEntityRequest request = difference(change.before, after, shadow.entity);
         if (request == null) return;
         shadow.loaded = null;
         shadow.state = -1;
