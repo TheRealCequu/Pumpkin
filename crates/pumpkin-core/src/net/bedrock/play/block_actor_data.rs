@@ -1,12 +1,14 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_protocol::bedrock::server::block_actor_data::SBlockActorData;
-use tracing::warn;
+
+/// The longest line that a Java client may send, too.
+const MAX_LINE_LENGTH: usize = 384;
 
 fn parse_bedrock_sign_lines(text: &str) -> [Box<str>; 4] {
     let mut lines = [Box::from(""), Box::from(""), Box::from(""), Box::from("")];
     for (i, line) in text.split('\n').take(4).enumerate() {
-        lines[i] = Box::from(line);
+        lines[i] = line.chars().take(MAX_LINE_LENGTH).collect();
     }
     lines
 }
@@ -39,18 +41,8 @@ fn apply_sign_text(
     }
 
     let sign_text = sign_entity.get_text(is_front);
+    // Color and glow take a dye, so the client's values do not count.
     sign_text.set_client_messages(&lines);
-
-    if let Some(color_val) = text_comp.get_int("SignTextColor") {
-        let dye = crate::block::entities::sign::bedrock_sign_text_color_to_dye_color(color_val);
-        sign_text.set_color(dye);
-    }
-    if let Some(glowing) = text_comp
-        .get_bool("IgnoreLighting")
-        .or_else(|| text_comp.get_byte("IgnoreLighting").map(|b| b != 0))
-    {
-        sign_text.set_has_glowing_text(glowing);
-    }
 }
 
 impl BedrockClient {
@@ -74,7 +66,7 @@ impl BedrockClient {
             return;
         };
         if !sign_entity.may_update_text(&world, player) {
-            warn!(
+            debug!(
                 "Player {} just tried to change non-editable sign",
                 player.gameprofile.name
             );
@@ -93,9 +85,6 @@ impl BedrockClient {
         } else if let Some(raw_text) = packet.actor_data_tags.get_string("Text") {
             let mut temp_comp = pumpkin_nbt::compound::NbtCompound::new();
             temp_comp.put_string("Text", raw_text.to_string());
-            if let Some(color_val) = packet.actor_data_tags.get_int("SignTextColor") {
-                temp_comp.put_int("SignTextColor", color_val);
-            }
             apply_sign_text(
                 player,
                 &world,
@@ -122,5 +111,18 @@ impl BedrockClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         world.update_block_entity(&block_entity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_line_has_a_limit() {
+        let text = format!("{}\nshort", "é".repeat(100_000));
+        let lines = parse_bedrock_sign_lines(&text);
+        assert_eq!(lines[0].chars().count(), MAX_LINE_LENGTH);
+        assert_eq!(&*lines[1], "short");
     }
 }

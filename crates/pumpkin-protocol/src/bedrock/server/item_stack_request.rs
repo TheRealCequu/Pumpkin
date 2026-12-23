@@ -8,6 +8,10 @@ use crate::{
 use pumpkin_macros::packet;
 
 const MAX_COLLECTION_LENGTH: u32 = 1024;
+/// Actions of all requests of a packet. A click is one request with a handful of them.
+const MAX_ACTIONS: usize = 512;
+/// Requests of a packet.
+const MAX_REQUESTS: usize = 64;
 
 fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error> {
     let len = VarUInt::read(reader)?.0;
@@ -20,7 +24,7 @@ fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error
     Ok(len as usize)
 }
 
-#[derive(Debug, PacketRead, PacketWrite)]
+#[derive(Clone, Debug, PacketRead, PacketWrite)]
 pub struct ItemStackRequestSlotInfo {
     pub container_name: FullContainerName,
     pub slot_id: u8,
@@ -327,9 +331,24 @@ pub struct SItemStackRequest {
 impl PacketRead for SItemStackRequest {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
         let requests_len = collection_length(buf, "item stack requests")?;
+        if requests_len > MAX_REQUESTS {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "too many item stack requests",
+            ));
+        }
         let mut requests = Vec::with_capacity(requests_len);
+        let mut actions = 0;
         for _ in 0..requests_len {
-            requests.push(ItemStackRequest::read(buf)?);
+            let request = ItemStackRequest::read(buf)?;
+            actions += request.actions.len();
+            if actions > MAX_ACTIONS {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "too many item stack request actions",
+                ));
+            }
+            requests.push(request);
         }
         Ok(Self { requests })
     }
@@ -405,5 +424,26 @@ mod tests {
             }
             _ => panic!("Expected CraftResultsDeprecated"),
         }
+    }
+
+    #[test]
+    fn a_packet_has_few_requests_and_actions() {
+        // Action 6 creates an item and has one more byte.
+        let packet = |requests: u32, actions: u32| {
+            let mut encoded = Vec::new();
+            VarUInt(requests).write(&mut encoded).unwrap();
+            for _ in 0..requests {
+                VarInt(-1).write(&mut encoded).unwrap();
+                VarUInt(actions).write(&mut encoded).unwrap();
+                for _ in 0..actions {
+                    encoded.extend([6, 0, 0]);
+                }
+                encoded.extend([0; 5]);
+            }
+            SItemStackRequest::read(&mut encoded.as_slice())
+        };
+        assert_eq!(packet(3, 9).unwrap().requests.len(), 3);
+        assert!(packet(1000, 0).is_err());
+        assert!(packet(10, 100).is_err());
     }
 }

@@ -795,6 +795,8 @@ async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
 
     // A tick that hangs: the command fails, and the functions wait for the next server tick.
     let hang = watch.probe.gate.lock().await;
+    // One that was past the gate already still ends.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     wait_until("a tick", || watch.probe.running.load(Ordering::SeqCst))?;
     let id = "test:say".to_owned();
     server
@@ -1703,6 +1705,39 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
         .store(0, Ordering::Relaxed);
     assert!(hit_from(&home) < health);
     server.shutdown().await;
+    Ok(())
+}
+
+/// What a plugin may change without stopping the others.
+#[tokio::test]
+async fn a_tick_only_owns_what_nobody_else_ticks() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let split = test_support::world(&folders[0]);
+    let other = test_support::world(&folders[1]);
+    split_by_hand(&split, &chunks([0, 100]));
+    let [near, far, idle] = [0, 100, 50].map(|x| Some(Vector2::new(x, 0)));
+    let owned = || {
+        [
+            split.is_ticked_here(near),
+            split.is_ticked_here(far),
+            split.is_ticked_here(idle),
+            split.is_ticked_here(None),
+            other.is_ticked_here(near),
+            other.is_ticked_here(None),
+        ]
+    };
+
+    assert_eq!(owned(), [false; 6], "a login");
+    let region = split.enter_region_at(near);
+    assert_eq!(owned(), [true, false, false, false, false, false]);
+    drop(region);
+
+    super::mark_server_tick_thread();
+    assert_eq!(owned(), [false, false, true, false, true, true]);
+    other.regions.whole.store(true, Ordering::SeqCst);
+    assert_eq!(owned(), [false, false, true, false, false, false]);
+    let _whole = other.enter_region_at(None);
+    assert_eq!(owned(), [false, false, false, false, true, true]);
     Ok(())
 }
 

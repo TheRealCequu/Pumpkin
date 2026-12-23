@@ -5,7 +5,7 @@ impl BedrockClient {
     #[expect(clippy::match_same_arms)]
     #[expect(clippy::too_many_lines)]
     pub fn handle_player_action(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &SPlayerAction,

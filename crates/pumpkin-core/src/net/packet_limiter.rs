@@ -46,6 +46,12 @@ impl PacketRateLimiter {
     /// Returns `true` if the packet is within limits, or `false` if the rate limit is exceeded.
     #[must_use]
     pub fn check_packet(&self) -> bool {
+        self.take(1.0)
+    }
+
+    /// Takes `amount` from the limit, or returns `false` if less is left.
+    #[must_use]
+    pub fn take(&self, amount: f64) -> bool {
         if !self.enabled || self.max_rate <= 0.0 {
             return true;
         }
@@ -60,8 +66,8 @@ impl PacketRateLimiter {
 
         state.tokens = (state.tokens + elapsed * self.max_rate).min(self.burst_capacity);
 
-        if state.tokens >= 1.0 {
-            state.tokens -= 1.0;
+        if state.tokens >= amount {
+            state.tokens -= amount;
             true
         } else {
             false

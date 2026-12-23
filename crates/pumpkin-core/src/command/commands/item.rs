@@ -162,7 +162,7 @@ impl CommandExecutor for EntityReplaceExecutor {
                         {
                             let stack = item_stack.clone();
                             player_arc.run_in_tick(move |player| {
-                                player.inventory().set_stack(slot, stack)
+                                player.inventory().set_stack(slot, stack);
                             });
 
                             let stack_serializer = ItemStackSerializer::from(item_stack.clone());

@@ -123,6 +123,8 @@ pub struct Level {
     entity_saver: Arc<EntitySaver>,
 
     pub world_gen: ArcSwap<WorldGenerator>,
+    /// Asked before the world generator. The benchmark sets it.
+    pub chunk_source: OnceLock<ChunkSource>,
 
     /// Handles runtime lighting updates
     pub light_engine: DynamicLightEngine,
@@ -147,6 +149,9 @@ pub struct Level {
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
     pub chunk_listener: Arc<ChunkListener>,
 }
+
+/// Makes up chunks that were never saved, instead of the world generator.
+pub type ChunkSource = Box<dyn Fn(Vector2<i32>) -> Option<SyncChunk> + Send + Sync>;
 
 type RegionClockSource = Box<dyn Fn(Vector2<i32>) -> Option<TickClock> + Send + Sync>;
 
@@ -570,6 +575,7 @@ impl Level {
             world_portal: ArcSwap::new(Arc::new(None)),
             chunk_save_hook: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
+            chunk_source: OnceLock::new(),
             level_folder,
             lighting_config: level_config.lighting,
             light_engine: DynamicLightEngine::new(),

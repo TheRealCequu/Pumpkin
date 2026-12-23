@@ -19,11 +19,11 @@ use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
-        find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
-        read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
-        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        check_world_files, find_overworld_data_file, minecraft_data_dir, read_game_rules,
+        read_wandering_trader, read_weather, read_world_clocks, read_world_gen_settings,
+        write_custom_boss_events_stub, write_game_rules, write_random_sequences_stub,
+        write_scheduled_events_stub, write_scoreboard_stub, write_stopwatches_stub,
+        write_wandering_trader, write_weather, write_world_clocks, write_world_gen_settings,
     },
     default_data_packs,
 };
@@ -396,10 +396,16 @@ impl WorldInfoReader for AnvilLevelInfo {
         let file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
+                if level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME).exists() {
+                    return Err(WorldInfoError::DeserializationError(format!(
+                        "{LEVEL_DAT_FILE_NAME} is missing, but {LEVEL_DAT_BACKUP_FILE_NAME} is there"
+                    )));
+                }
                 return Err(WorldInfoError::InfoNotFound);
             }
             Err(error) => return Err(error.into()),
         };
+        check_world_files(level_folder)?;
         let mut root = read_gzip_compound_tag(file)
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
         let Some(NbtTag::Compound(mut data)) = root.child_tags.remove(LEVEL_DATA_TAG) else {
@@ -959,6 +965,28 @@ mod test {
         );
         assert_eq!(data.data_packs.enabled, vec!["vanilla".to_string()]);
         assert!(data.data_packs.disabled.is_empty());
+    }
+
+    #[test]
+    fn a_world_with_a_damaged_or_missing_file_is_not_replaced() {
+        let temp_dir = TempDir::new().unwrap();
+        let folder = temp_dir.path();
+        let mut info = LevelData::default(Seed(5));
+        AnvilLevelInfo.write_world_info(&info, folder).unwrap();
+        info.spawn_x += 1;
+        AnvilLevelInfo.write_world_info(&info, folder).unwrap();
+        AnvilLevelInfo.read_world_info(folder).unwrap();
+        for name in ["world_gen_settings.dat", "game_rules.dat"] {
+            let path = folder.join("data/minecraft").join(name);
+            let whole = fs::read(&path).unwrap();
+            fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+            let error = AnvilLevelInfo.read_world_info(folder).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+            fs::write(&path, whole).unwrap();
+        }
+        fs::remove_file(folder.join(LEVEL_DAT_FILE_NAME)).unwrap();
+        let error = AnvilLevelInfo.read_world_info(folder).unwrap_err();
+        assert!(matches!(error, WorldInfoError::DeserializationError(_)));
     }
 
     #[test]

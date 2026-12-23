@@ -25,7 +25,8 @@ use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
-use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
+use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids, take_saved_data};
+use pumpkin_world::world_info::uid;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
@@ -53,6 +54,7 @@ pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
 pub(crate) mod region;
+pub use region::{RegionScope, ThreadContext, ThreadOrigin};
 pub mod spawner;
 pub use spawner::{
     cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,
@@ -215,9 +217,7 @@ use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use crate::world::region::{
-    Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, RemoteEffect, TickState,
-};
+use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionState, RemoteEffect, TickState};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
@@ -614,6 +614,19 @@ impl World {
             .await
     }
 
+    /// Gives the world another id if one of these has the same, because its folder is a copy.
+    pub fn keep_id_apart(&mut self, others: &[Arc<Self>]) {
+        if others.iter().any(|other| other.uuid == self.uuid) {
+            let folder = &self.level.level_folder.dim_folder;
+            warn!(
+                "{} is a copy of another world, so it gets an id of its own",
+                folder.display()
+            );
+            self.uuid = Uuid::new_v4();
+            uid::write_world_uid(folder, self.uuid);
+        }
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -642,6 +655,12 @@ impl World {
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
+        let worldborder =
+            take_saved_data(dimension_folder, border::SAVE_FILE, Worldborder::from_nbt)
+                .unwrap_or_else(|| {
+                    let level = level_info.load();
+                    Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
+                });
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -652,9 +671,12 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let is_overworld = dimension == Dimension::OVERWORLD;
+        let uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
+
         let regions = region::WorldRegions::new(level_time.world_age);
         Self {
-            uuid: Uuid::new_v4(),
+            uuid,
             level,
             level_info,
             metadata_save: Arc::default(),
@@ -664,14 +686,7 @@ impl World {
             player_index: Arc::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
@@ -4046,6 +4061,10 @@ impl World {
             self.level.level_channel.notify();
         }
 
+        self.worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick();
         let should_reset_weather = {
             let mut weather = self
                 .weather
@@ -11170,12 +11189,23 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_save_data()
         };
+        let worldborder = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
         let snapshot = self.snapshot_dragon_fight().await;
         self.level.save_entity_chunks().await;
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
+            let border = pumpkin_world::world_info::data_files::write_saved_data(
+                &folder,
+                border::SAVE_FILE,
+                worldborder,
+            )
+            .map_err(|err| format!("Failed to save the world border: {err}"));
             if let Some(data) = snapshot? {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -11184,7 +11214,7 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            raids
+            raids.and(border)
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?

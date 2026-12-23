@@ -7,11 +7,16 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
+flate2.workspace = true
 pumpkin-data.workspace = true
 pumpkin-protocol.workspace = true
 pumpkin-util.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+rand.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
 uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true

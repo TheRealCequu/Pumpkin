@@ -6,6 +6,7 @@ use crossbeam::queue::SegQueue;
 use pumpkin_region::gate::PAUSE_LIMIT;
 use pumpkin_util::text::TextComponent;
 use tokio::{sync::oneshot, time::timeout};
+use tracing::warn;
 
 use super::Server;
 use crate::{
@@ -14,6 +15,7 @@ use crate::{
         commands::phynix::{hide_secret, works_without_pause},
         context::command_source::{CommandSource, Origin},
     },
+    console::is_stop,
     plugin::{PluginManager, server::server_command::ServerCommandEvent},
 };
 
@@ -57,8 +59,8 @@ const WITHOUT_PAUSE: [&str; 25] = [
 ];
 
 fn needs_pause(command: &str) -> bool {
-    let command = command.trim();
-    let command = command.strip_prefix('/').unwrap_or(command);
+    let command = command.trim().trim_start_matches('/');
+    let command = command.strip_prefix("minecraft:").unwrap_or(command);
     let name = command.split_whitespace().next().unwrap_or_default();
     !WITHOUT_PAUSE.contains(&name) && !works_without_pause(command)
 }
@@ -74,6 +76,14 @@ impl Server {
             _ran: ran,
         });
         wait
+    }
+
+    /// After the last tick nobody runs them any more.
+    pub(super) fn drop_queued_commands(&self) {
+        let left_out = std::iter::from_fn(|| self.command_queue.0.pop()).count();
+        if left_out > 0 {
+            warn!("Commands that did not run, because the server stops: {left_out}");
+        }
     }
 
     pub(super) fn run_queued_commands(self: &Arc<Self>) {
@@ -140,8 +150,7 @@ impl ConsoleCommands {
         if needs_pause(&command) {
             self.last = Some(self.server.queue_command(source, command));
         } else {
-            let is_stop = command.trim().trim_start_matches('/') == "stop";
-            self.wait_for(if is_stop {
+            self.wait_for(if is_stop(&command) {
                 Self::PATIENCE
             } else {
                 Self::LONG_PATIENCE

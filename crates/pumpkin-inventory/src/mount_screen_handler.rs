@@ -86,7 +86,7 @@ impl ScreenHandler for MountScreenHandler {
         self
     }
 
-    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.validity_check
             .as_ref()
             .is_none_or(|check| check(player))

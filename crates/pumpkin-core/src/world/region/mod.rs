@@ -22,11 +22,13 @@ mod jobs;
 mod phase;
 #[cfg(test)]
 mod tests;
+mod thread_context;
 pub mod threads;
 mod watchdog;
 
 pub use jobs::{RegionJobs, SimulationPool};
 pub use phase::{Phase, PhaseTimer};
+pub use thread_context::{ThreadContext, ThreadOrigin, mark_server_tick_thread};
 
 use std::{
     cell::RefCell,
@@ -562,7 +564,7 @@ thread_local! {
 pub struct RegionScope(Option<CurrentRegion>);
 
 impl RegionScope {
-    pub fn enter(world: &World, state: &Arc<RegionState>) -> Self {
+    pub(crate) fn enter(world: &World, state: &Arc<RegionState>) -> Self {
         let current = CurrentRegion {
             world: world.uuid,
             state: state.clone(),
@@ -712,6 +714,29 @@ impl World {
                 region: owner,
             })
             .collect()
+    }
+
+    /// Whether the tick that this thread works for is the one that ticks the chunk. Then nobody
+    /// else changes it right now. `None` asks for the settings of the world, like its weather.
+    pub fn is_ticked_here(&self, chunk: Option<Vector2<i32>>) -> bool {
+        let Some(chunk) = chunk else {
+            return self.regions.regionizer().is_none()
+                && self.is_ticked_here(Some(Vector2::new(0, 0)));
+        };
+        let owner = self.region_at(chunk);
+        match ThreadOrigin::of_this_thread() {
+            ThreadOrigin::Region { world, region } => world == self.uuid && region == owner.id,
+            ThreadOrigin::ServerTick => owner.is_root() && !self.regions.is_whole(),
+            ThreadOrigin::Loose => false,
+        }
+    }
+
+    /// Makes this thread work for the region of the chunk, or for the root region, until the
+    /// guard is dropped. Only while no other tick runs, see
+    /// [`Server::stop_others`](crate::server::Server::stop_others).
+    pub fn enter_region_at(&self, chunk: Option<Vector2<i32>>) -> RegionScope {
+        let region = chunk.map_or_else(|| self.regions.root.clone(), |chunk| self.region_at(chunk));
+        RegionScope::enter(self, &region)
     }
 
     /// Whether `region` owns the chunk right now.

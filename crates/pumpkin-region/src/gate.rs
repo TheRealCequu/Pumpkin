@@ -64,6 +64,11 @@ pub fn current_tick() -> CurrentTick {
 }
 
 impl CurrentTick {
+    #[must_use]
+    pub const fn is_some(self) -> bool {
+        self.0 != NO_TICK
+    }
+
     /// Runs a part of the tick on this thread. The thread it came from must wait meanwhile.
     pub fn run<R>(self, work: impl FnOnce() -> R) -> R {
         let _outer = Outer(CURRENT_TICK.replace(self.0));

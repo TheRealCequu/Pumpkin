@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::held_calls::HeldCalls;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -17,7 +18,11 @@ impl JavaClient {
             CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
-        use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+        use pumpkin_inventory::crafting::{
+            crafting_screen_handler::CraftingTableScreenHandler, recipe_provider::RecipeProvider,
+        };
+        use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
+        use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
@@ -46,16 +51,25 @@ impl JavaClient {
         let cooking_display_count = RECIPES_COOKING.len();
         let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
+        let screen_handler_arc = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !handler.can_use(player.as_ref()) {
+            // Menus of plugins have the same window types, but other rules for their items.
+            let menu = handler.as_any();
+            let has_recipe_book = menu.is::<CraftingTableScreenHandler>()
+                || menu.is::<PlayerScreenHandler>()
+                || menu.is::<FurnaceLikeScreenHandler>();
+            if !has_recipe_book
+                || player.gamemode.load() == GameMode::Spectator
+                || !handler.can_use(player.as_ref())
+                || i32::from(packet.container_id) != i32::from(handler.sync_id())
+            {
                 return;
             }
             let win_type = handler.window_type();
@@ -196,6 +210,15 @@ impl JavaClient {
             }
         }
 
+        // Held until the end, so that nobody closes the menu while items go into it.
+        let _held = HeldCalls::start(player);
+        let mut screen_handler = screen_handler_arc
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !screen_handler.can_use(player.as_ref()) {
+            return;
+        }
+
         // Check if this exact recipe is already placed (determines stacking vs fresh fill).
         let recipe_matches = {
             let mut ok = true;
@@ -255,15 +278,7 @@ impl JavaClient {
         };
 
         if amount_to_craft == 0 {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send_content_updates();
+            screen_handler.send_content_updates();
             return;
         }
 
@@ -286,14 +301,6 @@ impl JavaClient {
             }
         }
 
-        let screen_handler_arc = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        screen_handler_arc
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .send_content_updates();
+        screen_handler.send_content_updates();
     }
 }

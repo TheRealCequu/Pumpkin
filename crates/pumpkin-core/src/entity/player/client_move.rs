@@ -257,14 +257,11 @@ impl Player {
             return ClientMoveOutcome::Applied;
         }
 
-        if self.sleeping_since.load().is_some()
-            && let Some(pos) = target
-            && (pos - last_pos).length_squared() > 1.0
-        {
-            self.reject_client_move();
-            return ClientMoveOutcome::Rejected;
-        }
         if self.is_sleeping() {
+            if target.is_some_and(|pos| (pos - last_pos).length_squared() > 1.0) {
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
             return ClientMoveOutcome::Ignored;
         }
 
@@ -304,10 +301,6 @@ impl Player {
         entity.set_pos(pos);
         let mut moves = self.moves_this_tick.load();
         moves.last = entity.pos.load();
-        if target != asked {
-            // A listener put the player somewhere else.
-            moves.start = moves.last;
-        }
         self.moves_this_tick.store(moves);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
@@ -395,6 +388,10 @@ impl Player {
         }
         entity.emit_client_movement(self, delta);
         self.progress_motion(delta);
+        if target != asked {
+            // A listener put the player somewhere else, which the client doesn't know.
+            self.send_position_correction();
+        }
 
         ClientMoveOutcome::Applied
     }
