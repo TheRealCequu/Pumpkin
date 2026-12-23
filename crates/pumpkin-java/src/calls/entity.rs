@@ -28,7 +28,7 @@ use pumpkin_util::{
 use super::{id, nbt};
 use crate::{
     host::{
-        access::{Access, Claim, claim_block, claim_entity, claim_world},
+        access::{Access, Claim, claim_block, claim_entity, claim_world, newcomer},
         ffi::CallResult,
         lock,
     },
@@ -188,6 +188,13 @@ pub fn find_entities(query: entity::EntityQuery) -> CallResult<EntityStates> {
         Some(world) => vec![Arc::clone(&*claim_world(id(Some(world))?, Access::Read)?)],
         None => crate::server()?.worlds.load().to_vec(),
     };
+    if let Some(What::Uuid(uuid)) = &query.what
+        && let Some(entity) = newcomer(id(Some(uuid))?)
+    {
+        return Ok(EntityStates {
+            entities: vec![state(entity.as_ref())],
+        });
+    }
     let find: Search = match query.what {
         Some(What::Uuid(uuid)) => {
             let uuid = id(Some(&uuid))?;
@@ -238,9 +245,10 @@ pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::Enti
     let mut gone = Vec::new();
     for uuid in request.ids {
         let parsed = id(Some(&uuid))?;
-        if !worlds
-            .iter()
-            .any(|world| world.get_entity_by_uuid(parsed).is_some())
+        if newcomer(parsed).is_none()
+            && !worlds
+                .iter()
+                .any(|world| world.get_entity_by_uuid(parsed).is_some())
         {
             gone.push(uuid);
         }

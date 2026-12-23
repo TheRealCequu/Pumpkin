@@ -2,6 +2,8 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/itemstack.proto";
 import "patchbukkit/events/block_events.proto";
 
 option java_multiple_files = true;
@@ -88,8 +90,11 @@ message PlayerAnimationEvent {
 
 message PlayerArmorStandManipulateEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 armor_stand_id = 2;
-  uint32 slot = 3;
+  patchbukkit.entity.EntityState armor_stand = 2;
+  string slot = 3;
+  bool off_hand = 4;
+  patchbukkit.itemstack.ItemStack player_item = 5;
+  patchbukkit.itemstack.ItemStack armor_stand_item = 6;
 }
 
 message PlayerBedEnterEvent {
@@ -126,8 +131,10 @@ message PlayerBucketFillEvent {
 
 message PlayerBucketEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  string bucket_item = 3;
+  patchbukkit.entity.EntityState entity = 2;
+  patchbukkit.itemstack.ItemStack original_bucket = 3;
+  patchbukkit.itemstack.ItemStack entity_bucket = 4;
+  bool off_hand = 5;
 }
 
 message PlayerChangeWorldEvent {
@@ -293,8 +300,9 @@ message PlayerKickEvent {
 
 message PlayerLeashEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  int32 holder_id = 3;
+  patchbukkit.entity.EntityState entity = 2;
+  patchbukkit.entity.EntityState holder = 3;
+  bool off_hand = 4;
 }
 
 message PlayerLeaveEvent {
@@ -429,8 +437,10 @@ message PlayerRiptideEvent {
 
 message PlayerShearEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  uint32 hand = 3;
+  patchbukkit.entity.EntityState entity = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  bool off_hand = 4;
+  repeated patchbukkit.itemstack.ItemStack drops = 5;
 }
 
 message PlayerShowEntityEvent {
@@ -505,7 +515,9 @@ message PlayerToggleSprintEvent {
 
 message PlayerUnleashEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
+  patchbukkit.entity.EntityState entity = 2;
+  bool off_hand = 3;
+  bool drop_leash = 4;
 }
 
 message PlayerUnregisterChannelEvent {
@@ -518,4 +530,11 @@ message PlayerVelocityEvent {
   double velocity_x = 2;
   double velocity_y = 3;
   double velocity_z = 4;
+}
+
+message PlayerItemFrameChangeEvent {
+  patchbukkit.common.UUID player_uuid = 1;
+  patchbukkit.entity.EntityState frame = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  string action = 4;
 }

@@ -33,6 +33,7 @@ use crate::{
 
 mod block;
 mod entity;
+mod interaction;
 mod inventory;
 mod player;
 mod protection;
@@ -127,6 +128,7 @@ pub fn listen_to(class: &str, plugin: &str) {
     let areas = [
         block::connect,
         entity::connect,
+        interaction::connect,
         inventory::connect,
         player::connect,
         protection::connect,

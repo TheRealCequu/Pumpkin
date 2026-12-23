@@ -2,6 +2,8 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/events/entity_events.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -18,21 +20,23 @@ message VehicleCollisionEvent {
 }
 
 message VehicleCreateEvent {
-  int32 vehicle_id = 1;
+  patchbukkit.entity.EntityState vehicle = 1;
 }
 
 message VehicleDamageEvent {
-  int32 vehicle_id = 1;
+  patchbukkit.entity.EntityState vehicle = 1;
   float damage = 2;
+  DamageSource source = 3;
 }
 
 message VehicleDestroyEvent {
-  int32 vehicle_id = 1;
+  patchbukkit.entity.EntityState vehicle = 1;
+  DamageSource source = 2;
 }
 
 message VehicleEnterEvent {
-  int32 vehicle_id = 1;
-  int32 entered_id = 2;
+  patchbukkit.entity.EntityState vehicle = 1;
+  patchbukkit.entity.EntityState entered = 2;
 }
 
 message VehicleEntityCollisionEvent {
@@ -41,8 +45,8 @@ message VehicleEntityCollisionEvent {
 }
 
 message VehicleExitEvent {
-  int32 vehicle_id = 1;
-  int32 exited_id = 2;
+  patchbukkit.entity.EntityState vehicle = 1;
+  patchbukkit.entity.EntityState exited = 2;
 }
 
 message VehicleMoveEvent {

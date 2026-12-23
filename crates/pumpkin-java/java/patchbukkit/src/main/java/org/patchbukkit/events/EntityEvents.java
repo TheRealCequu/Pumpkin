@@ -71,7 +71,7 @@ final class EntityEvents {
         return given ? ShadowEntities.of(state) : null;
     }
 
-    private static DamageSource source(Entity victim, patchbukkit.events.DamageSource data) {
+    static DamageSource source(Entity victim, patchbukkit.events.DamageSource data) {
         ResourceKey<DamageType> type = ResourceKey.create(Registries.DAMAGE_TYPE, Identifier.parse(data.getType()));
         Vec3 position = data.hasPosition()
             ? new Vec3(data.getPosition().getX(), data.getPosition().getY(), data.getPosition().getZ()) : null;

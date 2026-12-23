@@ -35,6 +35,7 @@ use super::{
 };
 use crate::{
     calls::{entity::state, itemstack},
+    host::access::introduce,
     proto::patchbukkit::events::{self, Event, ItemContainer, NewBlock, event::Data},
 };
 
@@ -120,7 +121,10 @@ impl JavaEvent for BlockGrowEvent {
 impl JavaEvent for EntityChangeBlockEvent {
     fn to_java(&self) -> Option<Event> {
         let entity = match &self.entity {
-            Some(entity) => entity.clone(),
+            Some(entity) => {
+                introduce(entity);
+                entity.clone()
+            }
             None => find(None, self.entity_id)?,
         };
         Some(Event {

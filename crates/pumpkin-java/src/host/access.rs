@@ -7,7 +7,12 @@
 //! changes anything else, it stops all other ticks until the job ends. Other Java threads are not
 //! held back by anything: plugins may not change the world there.
 
-use std::{cell::RefCell, marker::PhantomData, ops::Deref, sync::Arc};
+use std::{
+    cell::RefCell,
+    marker::PhantomData,
+    ops::Deref,
+    sync::{Arc, Mutex, Weak},
+};
 
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
@@ -17,7 +22,7 @@ use pumpkin_region::Stopped;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use uuid::Uuid;
 
-use super::{ffi::CallResult, server_thread};
+use super::{ffi::CallResult, lock, server_thread};
 
 /// What a call does with the thing it asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -185,11 +190,31 @@ pub fn claim_block(world: Uuid, block: &BlockPos, access: Access) -> CallResult<
     }
 }
 
+/// Entities that plugins hear of before they are in the world.
+static NEWCOMERS: Mutex<Vec<Weak<dyn EntityBase>>> = Mutex::new(Vec::new());
+
+/// Lets plugins use an entity that an event is about and that isn't in the world yet.
+pub fn introduce(entity: &Arc<dyn EntityBase>) {
+    let mut newcomers = lock(&NEWCOMERS);
+    newcomers.retain(|known| known.strong_count() > 0);
+    newcomers.push(Arc::downgrade(entity));
+}
+
+pub fn newcomer(id: Uuid) -> Option<Arc<dyn EntityBase>> {
+    lock(&NEWCOMERS)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .find(|entity| entity.get_entity().entity_uuid == id && !entity.get_entity().is_removed())
+}
+
 /// An entity or a player.
 pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase>> {
     claim(access, || {
         let worlds = crate::server()?.worlds.load();
-        let entity = worlds.iter().find_map(|world| world.get_entity_by_uuid(id));
+        let entity = worlds
+            .iter()
+            .find_map(|world| world.get_entity_by_uuid(id))
+            .or_else(|| newcomer(id));
         let entity = entity.ok_or_else(|| format!("there is no entity {id}"))?;
         let (world, chunk) = place(entity.as_ref());
         Ok((entity, world, chunk))

@@ -224,11 +224,11 @@ message EntityPickupItemEvent {
 }
 
 message EntityPlaceEvent {
-  int32 entity_id = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string block_name = 5;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.common.UUID player_uuid = 2;
+  BlockAt block = 3;
+  int32 face = 4;
+  bool off_hand = 5;
 }
 
 message EntityPortalEvent {
@@ -351,8 +351,9 @@ message EntityTransformEvent {
 }
 
 message EntityUnleashEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   string reason = 2;
+  bool drop_leash = 3;
 }
 
 message ExpBottleEvent {

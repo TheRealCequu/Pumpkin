@@ -37,6 +37,7 @@ public final class Dispatch {
             }
             return null;
         }
+        if (fired == Fired.NOTHING) return null;
         if (event.getCancelled() && fired.event() instanceof Cancellable cancellable) {
             cancellable.setCancelled(true);
         }
@@ -59,6 +60,7 @@ public final class Dispatch {
     private static Fired build(Event event) {
         Fired fired = BlockEvents.build(event);
         if (fired == null) fired = EntityEvents.build(event);
+        if (fired == null) fired = InteractionEvents.build(event);
         if (fired == null) fired = InventoryEvents.build(event);
         if (fired == null) fired = PlayerEvents.build(event);
         if (fired == null) fired = ProtectionEvents.build(event);

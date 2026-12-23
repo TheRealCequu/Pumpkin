@@ -73,7 +73,7 @@ fn harmful_block(entity: &dyn EntityBase, damage_type: &DamageType) -> Option<Bl
     })
 }
 
-fn source(
+pub(super) fn source(
     entity: &dyn EntityBase,
     damage_type: &DamageType,
     direct: Option<&Arc<dyn EntityBase>>,

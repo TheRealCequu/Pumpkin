@@ -304,6 +304,7 @@ message Event {
     EnchantItemEvent enchant_item = 278;
     PrepareItemEnchantEvent prepare_item_enchant = 279;
     EntityToggleSitEvent entity_toggle_sit = 280;
+    PlayerItemFrameChangeEvent player_item_frame_change = 290;
   }
 }
 
