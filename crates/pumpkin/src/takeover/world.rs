@@ -16,6 +16,7 @@ use pumpkin_nbt::{
     tag::NbtTag,
 };
 use pumpkin_util::{math::vector2::Vector2, world_seed::Seed};
+use pumpkin_world::world_info::uid::UID_FILE;
 use pumpkin_world::{
     chunk::{
         ChunkReadingError,
@@ -42,8 +43,6 @@ const END: &str = "DIM1";
 const CHUNKS_PER_REGION: usize = 32 * 32;
 /// The locations of the chunks and when they were saved.
 const ANVIL_HEADER_BYTES: u64 = 8 * CHUNKS_PER_REGION as u64;
-/// `WorldBorder.MAX_SIZE`
-const MAX_BORDER_SIZE: f64 = 5.999_996_8E7;
 /// The first version that Phynix can read.
 const FIRST_VERSION: &str = "1.21.11";
 /// Room for the files that are not copied as they are.
@@ -145,6 +144,14 @@ pub fn find(
             .transpose()?;
         files.retain(|file: &OldFile| !file.to.starts_with(dimension));
         list_files(&old, Path::new(dimension), &mut files)?;
+        let uid = separate.join(UID_FILE);
+        if uid.is_file() {
+            files.push(OldFile {
+                from: uid,
+                to: Path::new("dimensions/minecraft").join(name).join(UID_FILE),
+                size: 0,
+            });
+        }
         worlds.push(shown(folder, &separate));
         Ok::<_, String>(level)
     };
@@ -628,31 +635,8 @@ fn check_players(target: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-/// What is in the copy, but Phynix doesn't use yet.
+/// What is in the copy, but Phynix does not use.
 fn report_unused(target: &Path, report: &mut Report) {
-    let data = |file: &str| {
-        read_nbt(&target.join(file)).and_then(|mut root| match root.child_tags.remove("data") {
-            Some(NbtTag::Compound(data)) => Some(data),
-            _ => None,
-        })
-    };
-    if data("data/minecraft/scoreboard.dat").is_some_and(|scoreboard| {
-        scoreboard
-            .get_list("Objectives")
-            .is_some_and(|objectives| !objectives.is_empty())
-    }) {
-        report
-            .notes
-            .push("The scoreboard is in the new world, but Phynix doesn't read it yet".to_owned());
-    }
-    if let Some(size) = data("dimensions/minecraft/overworld/data/minecraft/world_border.dat")
-        .and_then(|border| border.get_double("size"))
-        && size < MAX_BORDER_SIZE
-    {
-        report.notes.push(format!(
-            "There is no world border: Phynix doesn't read the one of {size} blocks yet"
-        ));
-    }
     let worlds: Vec<_> = names(&target.join("dimensions/minecraft"))
         .into_iter()
         .filter(|name| !["overworld", "the_nether", "the_end"].contains(&name.as_str()))

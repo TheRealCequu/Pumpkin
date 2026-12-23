@@ -25,6 +25,7 @@ use crate::{
     net::bedrock::{BedrockClient, nethernet::MAX_FRAME_SIZE},
 };
 
+mod saved;
 #[cfg(test)]
 mod server_tests;
 mod shared;
@@ -148,6 +149,7 @@ pub struct Scoreboard {
     teams: FxHashMap<String, Arc<Team>>,
     /// Whether `teams` has changes that a [`SharedScoreboard`] has to publish.
     teams_changed: bool,
+    sources: saved::Sources,
 }
 
 impl Scoreboard {
@@ -438,6 +440,7 @@ impl Scoreboard {
         }
 
         self.objectives.remove(name);
+        self.sources.objectives.remove(name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
     }
@@ -621,6 +624,7 @@ impl Scoreboard {
         });
 
         self.teams_mut().remove(name);
+        self.sources.teams.remove(name);
     }
 
     pub fn add_player_to_team(

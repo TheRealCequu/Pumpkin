@@ -533,7 +533,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(SharedScoreboard::load(&world_path)),
             players: ArcSwap::default(),
             sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
@@ -676,13 +676,15 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
+            let mut world = World::load(
                 level.clone(),
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
+            );
+            world.keep_id_apart(&worlds_vec);
+            let world = Arc::new(world);
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
@@ -1020,6 +1022,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.keep_id_apart(&self.worlds.load());
         if let Some(sibling) = self
             .worlds
             .load()
@@ -1384,7 +1387,7 @@ impl Server {
                 result = result.and(self.save_world_spawn(world));
             }
         }
-        result
+        result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {

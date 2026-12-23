@@ -146,6 +146,19 @@ impl LoadConfiguration for PumpkinConfig {
         Some(Path::new("pumpkin.toml"))
     }
 
+    fn check_guards(source: &str, config_dir: &Path) -> Result<(), String> {
+        settings::check_guards(source)?;
+        // A file that lost its end, for example on a full disk, has lost the setting.
+        let invited = fs::read_to_string(config_dir.join("data/whitelist.json"));
+        if settings::lacks(source, "white_list") && invited.is_ok_and(|list| list.contains("uuid"))
+        {
+            return Err(
+                "white_list is missing, but there are players on the whitelist".to_string(),
+            );
+        }
+        Ok(())
+    }
+
     fn correct(&mut self) -> Vec<String> {
         let networking = &mut self.advanced.networking;
         let (java, bedrock) = (&mut networking.java, &mut networking.bedrock);
@@ -493,6 +506,12 @@ pub trait LoadConfiguration {
                 .map_err(|err| format!("Can't read {}: {err}", path.display()))?;
             let (mut merged_config, changed, diagnostics) =
                 read_configuration::<Self>(&file_content, &path)?;
+            Self::check_guards(&file_content, config_dir).map_err(|problem| {
+                format!(
+                    "{} can't be used: {problem}. Nothing was changed",
+                    path.display()
+                )
+            })?;
             let corrections = merged_config.correct();
             merged_config
                 .validate()
@@ -600,6 +619,11 @@ pub trait LoadConfiguration {
         None
     }
 
+    /// Fails if a setting that keeps somebody out is there, but not where it has an effect.
+    fn check_guards(_source: &str, _config_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Puts the nearest allowed value where one is too high or too low, so that the server still
     /// starts. Returns a sentence about each. The file stays as it is.
     fn correct(&mut self) -> Vec<String> {
@@ -616,14 +640,18 @@ pub trait LoadConfiguration {
     fn fill_in(&self, source: &str) -> Result<Option<String>, String>;
 }
 
-/// Settings whose default can let in somebody the owner has kept out.
-const GUARDS: [&str; 6] = [
+/// Settings whose default can let in somebody the owner has kept out, or start another world.
+const GUARDS: [&str; 10] = [
     "white_list",
     "enforce_whitelist",
     "op_permission_level",
     "commands",
     "networking.proxy",
     "networking.management",
+    "networking.java.address",
+    "networking.bedrock.address",
+    "plugins",
+    "default_level_name",
 ];
 
 /// The parser gives up after this many mistakes.
@@ -1142,12 +1170,23 @@ default_level_name = "my-precious-world"
                 "[networking.java]\nkeep_alive_time = 0\n",
                 "keep_alive_time",
             ),
+            ("tps = 20.0\nwhite-list = true\n", "line 2 (white-list)"),
+            ("[world]\nwhite_list = true\n", "line 2 (white_list)"),
+            ("default_level_name = 5\n", "line 1"),
+            ("[networking.java]\naddress = 25565\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
             assert!(error.contains(line), "{error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), source);
         }
+        fs::create_dir(dir.path().join("data")).unwrap();
+        let list = dir.path().join("data/whitelist.json");
+        fs::write(&path, "tps = 20.0\n").unwrap();
+        fs::write(&list, r#"[{"uuid": "a", "name": "b"}]"#).unwrap();
+        let error = PumpkinConfig::load(dir.path()).err().unwrap();
+        assert!(error.contains("white_list is missing"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "tps = 20.0\n");
         fs::write(&path, b"motd = \"\xff\"\nwhite_list = true").unwrap();
         assert!(PumpkinConfig::load(dir.path()).is_err());
         let secret = "[networking.proxy.velocity]\nsecret = xyzzy\n";
