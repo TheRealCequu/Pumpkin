@@ -77,7 +77,8 @@ pub async fn run(options: DedicatedServerOptions) {
     if let Some(report) = takeover {
         if !report.is_new && !report.taken.is_empty() {
             say(text(
-                "Took over the server that ran here before. Its files are unchanged",
+                "Took over the server that ran here before. Its world, lists and server.properties are \
+                 unchanged",
             ));
         }
         for line in report.taken {
@@ -306,7 +307,12 @@ pub async fn run(options: DedicatedServerOptions) {
 /// One of the plugins may be what protects the server.
 #[cfg(feature = "java-plugins")]
 fn without_plugins(error: &impl Display) -> String {
-    format!("The server does not start without its Java plugins. {error:#}")
+    let error = format!("{error:#}");
+    format!(
+        "The server does not start without its Java plugins. {}. To start without them, and without \
+         what they protect, set enabled = false under [plugins.java] in phynix.toml",
+        error.trim_end_matches('.')
+    )
 }
 
 fn text(text: &'static str) -> TextComponent {
