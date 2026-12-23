@@ -50,7 +50,7 @@ use crate::{
 
 use super::listener_lock_tests::listen;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Runs `work` on its own thread, so that an endless loop fails the test instead of hanging it.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> TestResult<T> {
@@ -67,15 +67,15 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
         .map_err(|error| format!("endless loop or panic: {error}").into())
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _folder: tempfile::TempDir,
-    server: Arc<Server>,
-    world: Arc<World>,
-    player: Arc<Player>,
+    pub(super) server: Arc<Server>,
+    pub(super) world: Arc<World>,
+    pub(super) player: Arc<Player>,
     _peer: tokio::io::DuplexStream,
 }
 
-async fn fixture() -> TestResult<Fixture> {
+pub(super) async fn fixture() -> TestResult<Fixture> {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
@@ -224,7 +224,7 @@ async fn a_second_move_does_not_undo_where_a_listener_put_the_player() -> TestRe
     let fixture = fixture().await?;
     let (server, player) = (&fixture.server, &fixture.player);
     let start = player.get_entity().pos.load();
-    let elsewhere = start.add_raw(0.0, 50.0, 0.0);
+    let elsewhere = start.add_raw(0.0, 1.0, 0.0);
     let redirected = AtomicBool::new(false);
     listen(server, move |event: &mut PlayerMoveEvent| {
         if !redirected.swap(true, Ordering::Relaxed) {
