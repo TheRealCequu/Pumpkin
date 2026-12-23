@@ -24,6 +24,7 @@ use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
 use crate::server::Server;
+use crate::world::chunker;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -325,6 +326,45 @@ async fn a_slow_world_change_does_not_undo_a_later_teleport() -> TestResult {
     assert!(Arc::ptr_eq(&player.world(), overworld));
 
     travel_to_nether(&player, nether).await;
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// Waits until `player` watches the chunk they are in, which a task of the server does.
+async fn watch_chunks(player: &Arc<Player>) -> TestResult {
+    chunker::update_position(player);
+    let (world, chunk) = (player.world(), player.living_entity.entity.chunk_pos.load());
+    let watched = async {
+        while !world.level.is_chunk_watched(&chunk) {
+            tokio::task::yield_now().await;
+        }
+    };
+    Ok(tokio::time::timeout(Duration::from_secs(10), watched).await?)
+}
+
+#[tokio::test]
+async fn nobody_waits_for_a_save_of_the_world_they_leave() -> TestResult {
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let client = Client::join(&server, overworld, 1)?;
+    let player = &client.player;
+
+    watch_chunks(player).await?;
+    let saving = overworld.dimension_data_save_lock.lock().await;
+    tokio::time::timeout(LIMIT, travel_to_nether(player, nether)).await?;
+    drop(saving);
+
+    watch_chunks(player).await?;
+    let _saving = nether.dimension_data_save_lock.lock().await;
+    tokio::time::timeout(LIMIT, player.remove()).await?;
+    let chunk = player.living_entity.entity.chunk_pos.load();
+    assert!(!nether.level.is_chunk_watched(&chunk));
     shutdown(&server).await;
     Ok(())
 }

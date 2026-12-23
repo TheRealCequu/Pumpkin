@@ -6068,7 +6068,7 @@ impl World {
                         if self.remove_player(player, false).await.is_none() {
                             return;
                         }
-                        player.unload_watched_chunks(self).await;
+                        player.unload_watched_chunks(self);
                         player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
                         destination.players.rcu(|current_list| {
@@ -7543,6 +7543,16 @@ impl World {
         }
         chunks.extend(missing);
         chunks
+    }
+
+    /// Saves and unloads the entities of chunks that nobody watches any more. Waits for a save of
+    /// this world, so a player must never wait for this.
+    pub(crate) async fn unload_unwatched_entities(self: &Arc<Self>, mut chunks: Vec<Vector2<i32>>) {
+        self.retain_active_raid_entity_chunks(&mut chunks);
+        if !chunks.is_empty() {
+            self.remove_entities_in_chunks(&chunks).await;
+            self.level.clean_entity_chunks(&chunks);
+        }
     }
 
     pub async fn remove_entities_in_chunks(
