@@ -44,9 +44,37 @@ const MAP_BRIGHTNESS_NORMAL: u8 = 1;
 const MAP_BRIGHTNESS_HIGH: u8 = 2;
 const MAP_BRIGHTNESS_LOWEST: u8 = 3;
 
+struct CachedMap {
+    /// `None` for an id without a saved map.
+    data: Option<Arc<Mutex<MapData>>>,
+    used_since_save: AtomicBool,
+}
+
+impl CachedMap {
+    const fn new(data: Option<Arc<Mutex<MapData>>>) -> Self {
+        Self {
+            data,
+            used_since_save: AtomicBool::new(true),
+        }
+    }
+
+    /// Whether nobody asked for the map between the last two saves and its file has all of it.
+    fn can_be_dropped(&self) -> bool {
+        !self.used_since_save.swap(false, Ordering::Relaxed)
+            && self.data.as_ref().is_none_or(|map| {
+                let is_saved = |map: &MapData| !map.save_dirty && map.decorations.is_empty();
+                Arc::strong_count(map) == 1
+                    && is_saved(
+                        &map.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    )
+            })
+    }
+}
+
 pub struct MapManager {
     world_path: PathBuf,
-    pub maps: DashMap<i32, Option<Arc<Mutex<MapData>>>>,
+    maps: DashMap<i32, CachedMap>,
     last_map_id: AtomicI32,
     index_dirty: AtomicBool,
 }
@@ -80,7 +108,8 @@ impl MapManager {
     #[must_use]
     pub fn get_map(&self, id: i32) -> Option<Arc<Mutex<MapData>>> {
         if let Some(cached) = self.maps.get(&id) {
-            return cached.value().clone();
+            cached.used_since_save.store(true, Ordering::Relaxed);
+            return cached.data.clone();
         }
         let loaded = match read_map_data(&self.world_path, id) {
             Ok(Some(saved)) => MapData::from_saved_data(saved).map(|map| Arc::new(Mutex::new(map))),
@@ -90,7 +119,11 @@ impl MapManager {
                 None
             }
         };
-        self.maps.entry(id).or_insert(loaded).value().clone()
+        self.maps
+            .entry(id)
+            .or_insert(CachedMap::new(loaded))
+            .data
+            .clone()
     }
 
     #[must_use]
@@ -103,7 +136,7 @@ impl MapManager {
         scale: i8,
     ) -> Arc<Mutex<MapData>> {
         let map = Arc::new(Mutex::new(MapData::new(dimension, x, z, scale)));
-        self.maps.insert(id, Some(map.clone()));
+        self.maps.insert(id, CachedMap::new(Some(map.clone())));
         map
     }
 
@@ -117,7 +150,7 @@ impl MapManager {
         scale: i8,
     ) -> Arc<Mutex<MapData>> {
         let map = Arc::new(Mutex::new(MapData::create_fresh(dimension, x, z, scale)));
-        self.maps.insert(id, Some(map.clone()));
+        self.maps.insert(id, CachedMap::new(Some(map.clone())));
         map
     }
 
@@ -135,12 +168,7 @@ impl MapManager {
         let entries: Vec<(i32, Arc<Mutex<MapData>>)> = self
             .maps
             .iter()
-            .filter_map(|entry| {
-                entry
-                    .value()
-                    .as_ref()
-                    .map(|map| (*entry.key(), map.clone()))
-            })
+            .filter_map(|entry| entry.data.as_ref().map(|map| (*entry.key(), map.clone())))
             .collect();
 
         for (id, map_arc) in entries {
@@ -165,6 +193,7 @@ impl MapManager {
                 }
             }
         }
+        self.maps.retain(|_, cached| !cached.can_be_dropped());
 
         if let Some(err) = first_err {
             return Err(err);
@@ -359,6 +388,7 @@ impl MapData {
     #[must_use]
     pub fn from_saved_data(saved: MapSavedData) -> Option<Self> {
         let dimension = Dimension::from_name(&saved.dimension)?.clone();
+        let fully_updated = saved.colors.iter().any(|color| *color != 0);
         let mut map = Self {
             scale: saved.scale.clamp(0, MAX_MAP_SCALE),
             locked: saved.locked,
@@ -374,7 +404,8 @@ impl MapData {
             frames: saved.frames,
             dirty: true,
             save_dirty: false,
-            fully_updated: true,
+            // A map that nobody held yet still has to be drawn as a whole.
+            fully_updated,
             synced_players: HashSet::new(),
         };
         for mut saved in saved.banners {
@@ -1061,6 +1092,34 @@ mod tests {
         frame.kill(frame.as_ref());
         assert_eq!(markers().len(), 1);
         assert_eq!(markers()[0].pos, [8, 64, 1]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_map_nobody_uses_leaves_the_memory_and_comes_back_from_its_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let maps = MapManager::new(folder.path().to_path_buf(), 0);
+        drop(maps.create_map(3, Dimension::OVERWORLD.clone(), 640, 0, 1));
+        let held = maps.create_map(4, Dimension::OVERWORLD.clone(), 0, 0, 1);
+        // The file does not hold the cross of a treasure map.
+        maps.create_map(5, Dimension::OVERWORLD.clone(), 0, 0, 1)
+            .lock()
+            .map_err(|_| "poisoned")?
+            .add_target_decoration(BlockPos::new(8, 64, 8), 26);
+        assert!(maps.get_map(99).is_none());
+        maps.save_all()?;
+        assert_eq!(maps.maps.len(), 4);
+        maps.save_all()?;
+        assert_eq!(maps.maps.len(), 2);
+        let treasure = maps.get_map(5).ok_or("missing map")?;
+        assert_eq!(
+            treasure.lock().map_err(|_| "poisoned")?.decorations.len(),
+            1
+        );
+        assert!(Arc::ptr_eq(&held, &maps.get_map(4).ok_or("missing map")?));
+        let reloaded = maps.get_map(3).ok_or("missing map")?;
+        assert_eq!(reloaded.lock().map_err(|_| "poisoned")?.center_x, 640);
         Ok(())
     }
 }

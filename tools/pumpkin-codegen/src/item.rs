@@ -840,7 +840,7 @@ impl ToTokens for ItemComponents {
             tokens.extend(quote! { (ChickenVariant, &ChickenVariantImpl { value: Cow::Borrowed(#val_lit) }), });
         }
         if self.container.is_some() {
-            tokens.extend(quote! { (Container, &ContainerImpl { items: Vec::new() }), });
+            tokens.extend(quote! { (Container, &ContainerImpl::EMPTY), });
         }
         if let Some(color) = &self.cushion_color {
             let color_ident = format_ident!("{}", color.to_pascal_case());
