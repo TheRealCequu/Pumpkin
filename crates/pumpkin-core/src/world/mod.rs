@@ -7769,7 +7769,22 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+        self.write_block_state_checked(position, block_state_id, condition, |_| true, false)
+    }
+
+    /// Takes the block out of the world together with its block entity, so only one of several
+    /// breakers gets its drops. The caller finishes with [`Self::on_block_state_set`].
+    fn claim_block(
+        &self,
+        position: &BlockPos,
+        expected: BlockStateId,
+        replacement: BlockStateId,
+    ) -> Option<BlockChange> {
+        if expected.to_block().has_block_entity() {
+            // A saved one only gets its world when it goes live.
+            self.get_block_entity(position);
+        }
+        self.write_block_state_checked(position, replacement, |id| id == expected, |_| true, true)
     }
 
     fn write_block_state_checked(
@@ -7778,6 +7793,7 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
+        detach: bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
@@ -7797,7 +7813,8 @@ impl World {
                         // A later placement can install another entity of the same type
                         // before the callbacks run. Claim the outgoing one with the write.
                         if old_block != new_block
-                            && detach_before_callbacks(old_block, new_block)
+                            && ((detach && old_block.has_block_entity())
+                                || detach_before_callbacks(old_block, new_block))
                             && !self
                                 .block_registry
                                 .get_pumpkin_block(new_block.id)
@@ -8169,7 +8186,7 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
+        let mut rolled = (infested && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
         let block_entity = cause
             .filter(|player| !player.is_creative())
@@ -8178,6 +8195,14 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
+        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
+            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
+        } else {
+            None
+        };
+        let drops = drops && creative_beehive_drop.is_none();
+        let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
+        let mut claimed = None;
         // Publish the removal before a drop listener can refill a hive or replace the air.
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
@@ -8190,31 +8215,35 @@ impl World {
         } else if infested || evacuating_player.is_some() {
             Some(self.remove_block_before_loot(position, state.id, flags)?)
         } else {
-            None
-        };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
-            Some((previous, replacement))
-        } else {
+            // A pot's sherds come from the block entity, which leaves with the block.
+            rolled = drops.then(|| crate::block::roll_loot(self, broken_block, &params));
+            claimed = Some(self.claim_block(position, state.id, replacement)?);
             None
         };
 
-        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
-        } else {
-            None
-        };
-        let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
-        if drops
-            && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
-        {
-            return None;
+        if drops {
+            let entity = claimed
+                .as_ref()
+                .and_then(|change| change.outgoing_entity.as_deref());
+            let items =
+                rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params));
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                entity,
+                items,
+            );
         }
 
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        let (broken_state_id, new_state_id) = if let Some(change) = claimed {
+            let broken = self.on_block_state_set(position, change, replacement, flags);
+            (broken, replacement)
+        } else {
+            removed?
+        };
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
@@ -8261,23 +8290,6 @@ impl World {
         }
     }
 
-    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
-    /// still `pending` removal, which stops the break; a moved player still loses the block,
-    /// or it could be mined again.
-    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
-    fn drop_break_loot(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        broken_block: &'static Block,
-        params: &loot::LootContextParameters,
-        rolled: Option<Vec<ItemStack>>,
-        pending: Option<BlockStateId>,
-    ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
-        pending.is_none_or(|state| self.get_block_state_id(position) == state)
-    }
-
     pub(crate) fn remove_creaking_heart(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -8296,6 +8308,7 @@ impl World {
                 (None, None) => true,
                 _ => false,
             },
+            false,
         )?;
         // A death or drop listener can place a new heart, even with the same state.
         if let Some(entity) = change.outgoing_entity.as_deref() {
@@ -8317,28 +8330,6 @@ impl World {
         let previous =
             self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
         Some((previous, replacement))
-    }
-
-    fn replace_broken_block_state(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        flags: BlockFlags,
-        committed: Option<(BlockChange, BlockStateId)>,
-    ) -> (BlockStateId, BlockStateId) {
-        if let Some((previous, replacement)) = committed {
-            return (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            );
-        }
-        // Level.destroyBlock: the fluid's legacy block, air when empty.
-        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-        (
-            self.set_block_state(position, replacement, flags),
-            replacement,
-        )
     }
 
     fn fire_block_break_event(
@@ -8511,23 +8502,37 @@ impl World {
         };
         let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
+        let broken_state_id = broken_block_state.id;
+        let new_state_id = Fluid::fluid_state_of(broken_state_id).1.block_state_id;
+        let mut claimed = None;
         let removed = if infested {
-            let Some(change) =
-                self.remove_block_before_loot(position, broken_block_state.id, flags)
-            else {
-                return false;
-            };
-            Some(change)
+            self.remove_block_before_loot(position, broken_state_id, flags)
+                .is_some()
         } else {
-            None
+            claimed = self.claim_block(position, broken_state_id, new_state_id);
+            claimed.is_some()
         };
-
-        if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+        if !removed {
+            return false;
         }
 
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
+        if let Some(items) = items {
+            let entity = claimed
+                .as_ref()
+                .and_then(|change| change.outgoing_entity.as_deref());
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                entity,
+                items,
+            );
+        }
+        if let Some(change) = claimed {
+            self.on_block_state_set(position, change, new_state_id, flags);
+        }
         if let Some(spawn_tool) = spawn_tool {
             InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }

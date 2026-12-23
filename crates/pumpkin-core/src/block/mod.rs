@@ -18,6 +18,7 @@ pub mod placement;
 pub mod registry;
 pub mod viewer;
 
+use crate::block::entities::BlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::server::Server;
@@ -545,6 +546,7 @@ pub fn collect_loot(
         block,
         pos,
         params.tool.as_ref(),
+        world.get_block_entity(pos).as_deref(),
         roll_loot(world, block, params),
     )
 }
@@ -578,13 +580,9 @@ pub(crate) fn finish_loot(
     block: &Block,
     pos: &BlockPos,
     tool: Option<&ItemStack>,
+    block_entity: Option<&dyn BlockEntity>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
-    if items.is_empty() {
-        return items;
-    }
-    // A drop listener can replace the block entity at this position.
-    let block_entity = world.get_block_entity(pos);
     let mut items = fire_block_drop_event(world, pos, items);
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
@@ -626,7 +624,17 @@ pub fn drop_loot(
     params: &LootContextParameters,
 ) {
     let items = roll_loot(world, block, params);
-    drop_rolled_loot(world, block, pos, experience, params, items);
+    // A drop listener can replace the block entity at this position.
+    let entity = world.get_block_entity(pos);
+    drop_rolled_loot(
+        world,
+        block,
+        pos,
+        experience,
+        params,
+        entity.as_deref(),
+        items,
+    );
 }
 
 pub(crate) fn drop_rolled_loot(
@@ -635,9 +643,11 @@ pub(crate) fn drop_rolled_loot(
     pos: &BlockPos,
     experience: bool,
     params: &LootContextParameters,
+    block_entity: Option<&dyn BlockEntity>,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
+    let tool = params.tool.as_ref();
+    for stack in finish_loot(world, block, pos, tool, block_entity, items) {
         world.drop_stack(pos, stack);
     }
 
