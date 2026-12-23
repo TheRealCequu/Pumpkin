@@ -88,7 +88,7 @@ message Food {
 message Experience {
   int32 level = 1;
   float progress = 2;
-  // Only Java wants to know it.
+  // All points the player ever got, whatever the level says.
   int32 total = 3;
 }
 
@@ -150,6 +150,10 @@ message ChangePlayerRequest {
     Skin skin = 18;
     // Makes the client build its own player anew.
     bool reload_client = 19;
+    // Writes the file of the player.
+    bool save = 20;
+    // Brings a dead player back.
+    bool respawn = 21;
   }
 }
 

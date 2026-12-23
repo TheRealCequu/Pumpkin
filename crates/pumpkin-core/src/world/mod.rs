@@ -6988,10 +6988,14 @@ impl World {
         player.set_client_loaded(false);
         match player.after_death.take() {
             Some(after) if !after.keep_level => {
+                player.total_experience.store(0, Ordering::Relaxed);
                 player.set_experience(after.level, 0.0, 0);
                 player.add_experience_points(after.exp);
             }
-            None if !keep_inventory => player.set_experience(0, 0.0, 0),
+            None if !keep_inventory => {
+                player.total_experience.store(0, Ordering::Relaxed);
+                player.set_experience(0, 0.0, 0);
+            }
             _ => {}
         }
 
