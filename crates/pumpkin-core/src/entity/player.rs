@@ -8727,6 +8727,11 @@ impl Player {
             return;
         }
 
+        let checked_screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -8736,12 +8741,7 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = checked_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -9015,6 +9015,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // A listener of the events above can close the window or open another one.
+        if !Arc::ptr_eq(&screen_handler_arc, &checked_screen_handler) {
+            self.resync_container();
+            return;
+        }
         let _held = HeldCalls::start(self);
         let mut screen_handler = screen_handler_arc
             .lock()
