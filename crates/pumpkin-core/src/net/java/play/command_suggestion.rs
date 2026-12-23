@@ -1,6 +1,8 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::command::commands::phynix::hide_secret;
 use crate::command::context::command_source::Origin;
+use crate::command::dispatcher::CommandDispatcher;
 use crate::net::ClientPlatform;
 use crate::plugin::player::player_tab_complete::PlayerTabCompleteEvent;
 use pumpkin_protocol::java::client::play::CommandSuggestion;
@@ -66,9 +68,18 @@ fn lock(suggesting: &std::sync::Mutex<Suggesting>) -> std::sync::MutexGuard<'_, 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Plugins neither see nor answer a command of the server that they can't replace, and no secret
+/// in another one.
+fn is_private(buffer: &str, dispatcher: &CommandDispatcher) -> bool {
+    let name = buffer.trim_start_matches('/').split_whitespace().next();
+    name.is_some_and(|name| dispatcher.is_protected(name)) || hide_secret(buffer) != buffer
+}
+
 async fn suggest(player: &Arc<Player>, server: &Arc<Server>, id: VarInt, buffer: String) {
-    let event = PlayerTabCompleteEvent::new(player.clone(), buffer);
-    let event = server.plugin_manager.fire(server, event).await;
+    let mut event = PlayerTabCompleteEvent::new(player.clone(), buffer);
+    if !is_private(&event.buffer, &server.command_dispatcher.load()) {
+        event = server.plugin_manager.fire(server, event).await;
+    }
     if event.cancelled {
         return;
     }
@@ -132,5 +143,18 @@ mod tests {
         assert_eq!(suggesting.take_next().map(|(id, _)| id.0), Some(3));
         assert!(suggesting.take_next().is_none());
         assert!(suggesting.starts(request(4)));
+    }
+
+    #[test]
+    fn plugins_see_no_secret_that_somebody_types() {
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.protect("phynix");
+        for line in [
+            "/phynix ",
+            "/execute run phynix config set proxy.velocity.secret hun",
+        ] {
+            assert!(is_private(line, &dispatcher), "{line}");
+        }
+        assert!(!is_private("/home set ", &dispatcher));
     }
 }
