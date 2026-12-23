@@ -273,7 +273,14 @@ impl SimulatedPlayer {
                 };
                 let placed = server
                     .block_registry
-                    .place_block(&self.player, placed_block, &server, &place_context, &held)
+                    .place_block(
+                        &self.player,
+                        placed_block,
+                        &server,
+                        &place_context,
+                        &held,
+                        hand,
+                    )
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {

@@ -266,6 +266,7 @@ mod tests {
             &server,
             &clicked,
             &overridden,
+            pumpkin_util::Hand::Right,
         );
         assert!(matches!(blocked, Ok(None)));
         player.get_entity().set_pos(pos.add(0, 0, 2).to_f64());
@@ -275,6 +276,7 @@ mod tests {
             &server,
             &clicked,
             &stack,
+            pumpkin_util::Hand::Right,
         );
         assert!(matches!(placed, Ok(Some(_))));
         assert_eq!(

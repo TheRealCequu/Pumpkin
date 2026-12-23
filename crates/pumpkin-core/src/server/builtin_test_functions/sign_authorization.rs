@@ -71,7 +71,11 @@ pub(super) async fn test_sign_authorization_click_commands_and_applicators(
         .await?;
     other.teleport_to(home)?;
 
-    server_player.open_sign_editor(sign_ref.block_pos(), true);
+    server_player.open_sign_editor(
+        sign_ref.block_pos(),
+        true,
+        crate::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
+    );
     other.set_held_item(Hand::Right, ItemStack::new(1, &Item::HONEYCOMB))?;
     // A simulated player reports an unhandled interaction when both the sign and item pass.
     let rejected = other.use_block(&sign_ref.block_pos(), Hand::Right).is_err();
@@ -203,7 +207,11 @@ fn check_authorization(
         stored_text(sign) == "LEGIT",
         "A registered editor in range could not update the sign",
     )?;
-    server_player.open_sign_editor(pos, true);
+    server_player.open_sign_editor(
+        pos,
+        true,
+        crate::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
+    );
     server_player.update_sign_text(pos, true, ["PLUGIN", "", "", ""]);
     test.assert_true(
         stored_text(sign) == "PLUGIN",

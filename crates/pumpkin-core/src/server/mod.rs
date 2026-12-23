@@ -1047,6 +1047,12 @@ impl Server {
         self.gate.pause()
     }
 
+    /// Waits for a thread that may call [`Self::stop_others`]. The tick of this thread, if it has
+    /// one, stands still meanwhile.
+    pub fn parked<R>(&self, wait: impl FnOnce() -> R) -> R {
+        self.gate.parked(wait)
+    }
+
     /// Stops every tick except the one that waits for this thread, until the guard is dropped.
     /// A thread that ticks wait for calls it before it changes something of another region.
     ///
@@ -1066,7 +1072,7 @@ impl Server {
     }
 
     /// From now on, everything in a tick that can fire an event happens on the thread of the tick
-    /// and in order. For plugins that know only one thread. Call it before the first tick.
+    /// and in order. For plugins that know only one thread. Call it before they get events.
     pub fn tick_in_order(&self) {
         self.ticks_in_order.store(true, Ordering::Release);
     }

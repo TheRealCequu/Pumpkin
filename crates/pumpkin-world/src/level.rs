@@ -27,7 +27,7 @@ use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_region::Section;
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
@@ -63,7 +63,11 @@ pub trait ChunkSaveHook: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    Loaded {
+        pos: Vector2<i32>,
+        /// It has just been generated.
+        new: bool,
+    },
     Unloaded(Vector2<i32>),
 }
 
@@ -1224,7 +1228,7 @@ impl Level {
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
         if self.loaded_chunks.insert(pos, chunk).is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .push(LoadedChunkChange::Loaded { pos, new: false });
         }
     }
 
@@ -1257,7 +1261,7 @@ impl Level {
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| {
             let change = self.loaded_chunk_changes.pop()?;
-            if let LoadedChunkChange::Loaded(pos) = change
+            if let LoadedChunkChange::Loaded { pos, .. } = change
                 && self
                     .read_chunk_sync(&pos, |chunk| {
                         chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
@@ -1684,6 +1688,31 @@ impl Level {
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let (chunk, quart) = self.biome_cell(position)?;
+        Biome::from_id(
+            chunk
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
+        )
+    }
+
+    /// Changes the quart cell that [`Self::try_get_biome`] reads for this block. Its other
+    /// blocks change with it. `None` if the chunk is not loaded.
+    pub fn set_biome(&self, position: &BlockPos, biome: &'static Biome) -> Option<()> {
+        let (chunk, quart) = self.biome_cell(position)?;
+        let height = quart.y - (chunk.section.min_y >> 2);
+        chunk.section.set_relative_biome(
+            (quart.x & 3) as usize,
+            height.clamp(0, chunk.section.count as i32 * 4 - 1) as usize,
+            (quart.z & 3) as usize,
+            biome.id,
+        );
+        chunk.mark_dirty(true);
+        Some(())
+    }
+
+    /// The chunk and the quart position that hold the biome of a block.
+    fn biome_cell(&self, position: &BlockPos) -> Option<(SyncChunk, Vector3<i32>)> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1698,21 +1727,14 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return Some((neighbor, quart));
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
-            quart.x.clamp(x, x + 3),
-            quart.y,
-            quart.z.clamp(z, z + 3),
-        )?)
+        let edge = Vector3::new(quart.x.clamp(x, x + 3), quart.y, quart.z.clamp(z, z + 3));
+        Some((chunk, edge))
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -1830,7 +1852,7 @@ impl Level {
         &self,
         block: &Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         // SAFETY: Existing callers pass blocks from the static registry.
@@ -1843,7 +1865,7 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
@@ -1860,14 +1882,14 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
         persist: bool,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: block,
@@ -1893,13 +1915,13 @@ impl Level {
         &self,
         fluid: &'static Fluid,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: fluid,
@@ -2025,7 +2047,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
         set_entities_live(&level, pos, true);
 
@@ -2157,7 +2179,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
     }
 

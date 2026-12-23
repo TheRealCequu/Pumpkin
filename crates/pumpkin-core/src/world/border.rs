@@ -20,8 +20,18 @@ pub struct Worldborder {
     pub portal_teleport_boundary: i32,
     pub warning_blocks: i32,
     pub warning_time: i32,
-    pub damage_per_block: f32,
-    pub buffer: f32,
+    pub damage_per_block: f64,
+    pub buffer: f64,
+    lerp: Option<BorderLerp>,
+}
+
+/// The way of a border to another size.
+#[derive(Clone, Copy)]
+struct BorderLerp {
+    from: f64,
+    to: f64,
+    ticks: i64,
+    left: i64,
 }
 
 impl Worldborder {
@@ -43,8 +53,9 @@ impl Worldborder {
             portal_teleport_boundary: 29_999_984,
             warning_blocks,
             warning_time,
-            damage_per_block: 0.0,
-            buffer: 0.0,
+            damage_per_block: 0.2,
+            buffer: 5.0,
+            lerp: None,
         }
     }
 
@@ -52,9 +63,9 @@ impl Worldborder {
         if let Ok(data) = client.serialize_packet(&CInitializeWorldBorder::new(
             self.center_x,
             self.center_z,
-            self.old_diameter,
             self.new_diameter,
-            self.speed.into(),
+            self.target_diameter(),
+            self.lerp_ticks().into(),
             self.portal_teleport_boundary.into(),
             self.warning_blocks.into(),
             self.warning_time.into(),
@@ -72,19 +83,52 @@ impl Worldborder {
 
     pub fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
         self.old_diameter = self.new_diameter;
-        self.new_diameter = diameter;
+        self.lerp = None;
 
-        match speed {
-            Some(speed) => {
+        match speed.filter(|ticks| *ticks > 0) {
+            Some(ticks) => {
+                self.lerp = Some(BorderLerp {
+                    from: self.old_diameter,
+                    to: diameter,
+                    ticks,
+                    left: ticks,
+                });
                 world.broadcast_packet_all(&CSetBorderLerpSize::new(
                     self.old_diameter,
-                    self.new_diameter,
-                    speed.into(),
+                    diameter,
+                    ticks.into(),
                 ));
             }
             None => {
+                self.new_diameter = diameter;
                 world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
             }
+        }
+    }
+
+    /// Where the border is going, or where it is.
+    #[must_use]
+    pub fn target_diameter(&self) -> f64 {
+        self.lerp.map_or(self.new_diameter, |lerp| lerp.to)
+    }
+
+    /// The ticks until the border has its target size.
+    #[must_use]
+    pub fn lerp_ticks(&self) -> i64 {
+        self.lerp.map_or(0, |lerp| lerp.left)
+    }
+
+    /// Moves a border that is on its way to another size.
+    pub fn tick(&mut self) {
+        let Some(lerp) = &mut self.lerp else {
+            return;
+        };
+        lerp.left -= 1;
+        let progress = (lerp.ticks - lerp.left) as f64 / lerp.ticks as f64;
+        self.new_diameter = lerp.from + (lerp.to - lerp.from) * progress;
+        if lerp.left <= 0 {
+            self.new_diameter = lerp.to;
+            self.lerp = None;
         }
     }
 
@@ -104,23 +148,24 @@ impl Worldborder {
         world.broadcast_packet_all(&CSetBorderWarningDistance::new(self.warning_blocks.into()));
     }
 
-    pub const fn set_damage_buffer(&mut self, buffer: f32) {
+    pub const fn set_damage_buffer(&mut self, buffer: f64) {
         self.buffer = buffer;
     }
 
-    pub const fn set_damage_per_block(&mut self, damage: f32) {
+    pub const fn set_damage_per_block(&mut self, damage: f64) {
         self.damage_per_block = damage;
     }
 
     pub fn reset(&mut self, world: &World) {
+        self.lerp = None;
         self.center_x = 0.0;
         self.center_z = 0.0;
-        self.old_diameter = 29_999_984.0;
-        self.new_diameter = 29_999_984.0;
+        self.old_diameter = 5.999_996_8E7;
+        self.new_diameter = 5.999_996_8E7;
         self.speed = 0;
         self.portal_teleport_boundary = 29_999_984;
         self.warning_blocks = 5;
-        self.warning_time = 15;
+        self.warning_time = 300;
         self.damage_per_block = 0.2;
         self.buffer = 5.0;
 
@@ -287,6 +332,24 @@ mod tests {
 
     fn centered_border(diameter: f64) -> Worldborder {
         Worldborder::new(0.0, 0.0, diameter, 0, 5, 300)
+    }
+
+    #[test]
+    fn a_moving_border_is_between_both_sizes() {
+        let mut border = centered_border(100.0);
+        border.lerp = Some(super::BorderLerp {
+            from: 100.0,
+            to: 60.0,
+            ticks: 4,
+            left: 4,
+        });
+        border.tick();
+        assert_eq!((border.new_diameter, border.lerp_ticks()), (90.0, 3));
+        assert!(!border.contains(46.0, 0.0));
+        for _ in 0..4 {
+            border.tick();
+        }
+        assert_eq!((border.new_diameter, border.lerp_ticks()), (60.0, 0));
     }
 
     /// `find_safe_location` only falls through to the `clamp_block` fallback

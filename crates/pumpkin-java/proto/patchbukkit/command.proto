@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package patchbukkit.command;
+
+import "google/protobuf/empty.proto";
+
+option java_multiple_files = true;
+option java_package = "patchbukkit.command";
+
+service CommandCalls {
+  rpc RegisterCommands(RegisterCommandsRequest) returns (google.protobuf.Empty);
+}
+
+message RegisterCommandsRequest {
+  repeated PluginCommand commands = 1;
+}
+
+message PluginCommand {
+  // Also an alias or a name with the plugin in front, like essentials:eco.
+  string name = 1;
+  string description = 2;
+}

@@ -44,7 +44,7 @@ use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase};
 use crate::item::items::boat::BoatItem;
-use crate::item::items::bone_meal::BoneMealItem;
+use crate::item::items::bone_meal::{BoneMealItem, Fertilized, fertilize};
 use crate::item::items::bucket::{dispense_filled_bucket_at, try_pickup_fluid_at};
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
@@ -121,6 +121,8 @@ struct DispenseContext<'a> {
     position: &'a BlockPos,
     facing: Facing,
     spawn_refused: Cell<bool>,
+    /// The speed that a listener gives to the next item that is thrown out.
+    velocity: Cell<Option<Vector3<f64>>>,
 }
 
 impl DispenseContext<'_> {
@@ -298,6 +300,7 @@ impl BlockBehaviour for DispenserBlock {
                     position: args.position,
                     facing: props.facing,
                     spawn_refused: Cell::new(false),
+                    velocity: Cell::new(None),
                 };
                 Self::dispense(&ctx, dispenser, &mut item);
                 dispenser.set_stack(slot_index, item);
@@ -339,9 +342,23 @@ impl From<bool> for DispenseResult {
 
 impl DispenserBlock {
     fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
+        let kinds = Self::behaviors_of(item);
+        let drops = kinds.iter().all(|kind| {
+            matches!(
+                kind,
+                DispenseBehaviorKind::EquipSulfurCube | DispenseBehaviorKind::DropItem
+            )
+        });
+        let velocity = if drops {
+            Self::drop_velocity(ctx)
+        } else {
+            ctx.position.to_f64().add(&to_normal(ctx.facing))
+        };
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
-            item.item.registry_key.to_string(),
+            ctx.world.clone(),
+            item.copy_with_count(1),
+            velocity,
         );
         if let Some(server) = ctx.world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
@@ -352,18 +369,42 @@ impl DispenserBlock {
             return;
         }
 
-        Self::run_behaviors(ctx, dispenser, item);
+        if Self::behaviors_of(&event.item) != kinds {
+            // An item of another kind comes on top, and the dispenser keeps its own.
+            Self::run_behaviors(ctx, dispenser, &mut event.item);
+            return;
+        }
+        if drops {
+            ctx.velocity.set(Some(event.velocity));
+        }
+        if event.item.item_count == 1 && event.item.are_equal(&item.copy_with_count(1)) {
+            Self::run_behaviors(ctx, dispenser, item);
+        } else if drops {
+            item.decrement(1);
+            Self::eject_item(ctx, event.item);
+            Self::play_animation(ctx);
+            Self::play_default_sound(ctx, WorldEvent::SoundDispenserDispense);
+        } else {
+            event.item.item_count = 1;
+            if Self::run_behaviors(ctx, dispenser, &mut event.item) {
+                Self::consume_with_remainder(ctx, dispenser, item, event.item);
+            }
+        }
     }
 
+    fn behaviors_of(item: &ItemStack) -> &'static [DispenseBehaviorKind] {
+        item.get_data_component::<DispenseBehaviorImpl>()
+            .and_then(|behavior| behavior_kinds(&behavior.behavior))
+            .unwrap_or(&[])
+    }
+
+    /// Returns whether the item was used.
     fn run_behaviors(
         ctx: &DispenseContext<'_>,
         dispenser: &DispenserBlockEntity,
         item: &mut ItemStack,
-    ) {
-        let kinds = item
-            .get_data_component::<DispenseBehaviorImpl>()
-            .and_then(|behavior| behavior_kinds(&behavior.behavior))
-            .unwrap_or(&[]);
+    ) -> bool {
+        let kinds = Self::behaviors_of(item);
         let shoot_config = Self::shoot_config(item);
         for &kind in kinds {
             let offered = item.clone();
@@ -378,7 +419,7 @@ impl DispenserBlock {
                 continue;
             }
             if kind == DispenseBehaviorKind::InsertIntoContainer {
-                return;
+                return true;
             }
             Self::play_animation(ctx);
             if result == DispenseResult::Success {
@@ -386,10 +427,11 @@ impl DispenserBlock {
             } else {
                 Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
             }
-            return;
+            return result == DispenseResult::Success;
         }
         Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
         Self::play_animation(ctx);
+        false
     }
 
     fn execute(
@@ -1015,9 +1057,11 @@ impl DispenserBlock {
 
     fn dispense_bone_meal(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target = Self::target_position(ctx);
-        if !BoneMealItem::grow_crop(item, ctx.world, &target)
-            && !BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
-        {
+        let grown = fertilize(ctx.world, &target, None, || {
+            BoneMealItem::grow_crop(item, ctx.world, &target)
+                || BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
+        });
+        if grown == Fertilized::Nothing {
             return false;
         }
         ctx.world
@@ -1520,6 +1564,16 @@ impl DispenserBlock {
         Self::eject_item(ctx, drop_item);
     }
 
+    fn drop_velocity(ctx: &DispenseContext<'_>) -> Vector3<f64> {
+        let facing = to_normal(ctx.facing);
+        let rd = rng().random::<f64>().mul_add(0.1, 0.2);
+        Vector3::new(
+            triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
+            triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
+            triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
+        )
+    }
+
     fn eject_item(ctx: &DispenseContext<'_>, stack: ItemStack) {
         let facing = to_normal(ctx.facing);
         let mut position = ctx.position.to_centered_f64().add(&(facing * 0.7));
@@ -1530,13 +1584,10 @@ impl DispenserBlock {
         };
 
         let entity = Entity::new(ctx.world.clone(), position, &EntityType::ITEM);
-        let rd = rng().random::<f64>().mul_add(0.1, 0.2);
-
-        let velocity = Vector3::new(
-            triangle(&mut rng(), facing.x * rd, 0.017_227_5 * 6.),
-            triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
-            triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
-        );
+        let velocity = ctx
+            .velocity
+            .take()
+            .unwrap_or_else(|| Self::drop_velocity(ctx));
 
         let item_entity = Arc::new(ItemEntity::new_with_velocity(entity, stack, velocity, 40));
         let _exempt = ExemptionScope::enter(Exemption::Items);
@@ -1599,6 +1650,7 @@ mod tests {
             position: &position,
             facing: Facing::East,
             spawn_refused: Cell::new(false),
+            velocity: Cell::new(None),
         };
         let mut shears = ItemStack::new(1, &Item::SHEARS);
         DispenserBlock::dispense_shears(&ctx, &mut shears);
@@ -1645,6 +1697,7 @@ mod tests {
             position: &pos,
             facing,
             spawn_refused: Cell::new(false),
+            velocity: Cell::new(None),
         };
         DispenserBlock::dispense(&ctx, &dispenser, &mut dispensed);
         dispenser.set_stack(0, dispensed);
