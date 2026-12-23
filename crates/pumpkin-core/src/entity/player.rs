@@ -790,6 +790,8 @@ pub struct Player {
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
+    /// Where the items of a dead player have to fall, see [`Self::drop_items_of_death`].
+    death_drops: AtomicCell<Option<BlockPos>>,
     /// The player's sleep status
     pub sleeping_since: AtomicCell<Option<u8>>,
     /// Head position of the bed the player is currently sleeping in.
@@ -1214,6 +1216,7 @@ impl Player {
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
             last_death_location: std::sync::Mutex::new(None),
+            death_drops: AtomicCell::new(None),
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
@@ -1775,6 +1778,7 @@ impl Player {
         let claimed = async {
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
+                    self.drop_items_of_death();
                     std::mem::forget(claim);
                     return;
                 }
@@ -2585,7 +2589,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let before = self.inventory.get_slot(slot_index);
+        let mut stack = before.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2597,7 +2602,13 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            // Another player can hit while this one moves the item.
+            if !self
+                .inventory
+                .replace_slot(slot_index, &before, updated_stack.clone())
+            {
+                return false;
+            }
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -3674,6 +3685,7 @@ impl Player {
             self.send_block_change_ack(client);
         }
 
+        self.drop_items_of_death();
         if self.inbound_packets.is_empty() {
             return;
         }
@@ -3764,6 +3776,7 @@ impl Player {
 
                 ClientPlatform::SimulatedPlayer(_) => {}
             });
+            self.drop_items_of_death();
             if handled.is_err() {
                 containment::disconnect(&self.client);
                 break;
@@ -7508,6 +7521,27 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            self.death_drops.store(Some(block_pos));
+            if let Some(_claim) = self.get_entity().claim_tick() {
+                self.drop_items_of_death();
+            }
+        }
+
+        // Reset air supply & drowning ticks on death
+        self.breath_manager.reset(self);
+
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+            self.set_client_loaded(false);
+        }
+        self.send_combat_death(death_msg);
+        self.send_health();
+        self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
+    }
+
+    /// Drops everything after a death. Only for who claimed the tick of this player: another
+    /// player can kill this one in the middle of a click, which would move the same items.
+    pub(crate) fn drop_items_of_death(&self) {
+        if let Some(block_pos) = self.death_drops.take() {
             let _exempt = ExemptionScope::enter(Exemption::Items);
             let (main_inv, equipment) = {
                 let inventory = self.inventory();
@@ -7543,16 +7577,6 @@ impl Player {
                 self.world().drop_stack(&block_pos, stack);
             }
         }
-
-        // Reset air supply & drowning ticks on death
-        self.breath_manager.reset(self);
-
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
-        }
-        self.send_combat_death(death_msg);
-        self.send_health();
-        self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
     pub fn set_gamemode(self: &Arc<Self>, gamemode: GameMode) -> bool {
@@ -8480,9 +8504,15 @@ impl Player {
                 }
             }
 
+            let before = stack.clone();
             stack.repair_item(repair);
-            let updated_stack = stack.clone();
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            let updated_stack = stack;
+            if !self
+                .inventory
+                .replace_slot(slot_index, &before, updated_stack.clone())
+            {
+                return xp;
+            }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
