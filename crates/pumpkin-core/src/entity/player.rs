@@ -408,6 +408,9 @@ const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
+/// How long the save of a leaving player waits for the tick that still has them.
+const LAST_TICK_WAIT: Duration = Duration::from_secs(10);
+
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
 
@@ -1712,11 +1715,32 @@ impl Player {
     // The connection task waits for in-flight rewards. A reward callback
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
+        self.end_ticks().await;
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
             pumpkin_world::chunk::io::write_failed(format_args!(
                 "Failed to save player on disconnect: {error}"
             ));
+        }
+    }
+
+    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
+    /// player could pick up an item after the save, and it would be gone.
+    async fn end_ticks(&self) {
+        let claimed = async {
+            loop {
+                if let Some(claim) = self.get_entity().claim_tick() {
+                    std::mem::forget(claim);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if tokio::time::timeout(LAST_TICK_WAIT, claimed).await.is_err() {
+            warn!(
+                "Saving {} while a tick still has them: it takes too long",
+                self.gameprofile.name
+            );
         }
     }
 
