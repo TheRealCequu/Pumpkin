@@ -1395,6 +1395,9 @@ impl TextComponent {
     /// Returns None for malformed components when a codec must reject the enclosing value.
     #[must_use]
     pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if !nbt_de::is_affordable(tag) {
+            return None;
+        }
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 
@@ -2071,6 +2074,9 @@ impl Serialize for ProfileNbt {
 impl ProfileNbt {
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if !nbt_de::is_affordable(tag) {
+            return None;
+        }
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 }
