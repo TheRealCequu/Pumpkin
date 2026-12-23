@@ -292,7 +292,10 @@ async fn benchmark(
         });
     }
 
-    let result = summary(&runs, f64::from(settings.tps));
+    let mut result = summary(&runs, f64::from(settings.tps));
+    result.push(text(
+        "Without plugins and without new land being generated: both can cost a lot on a real server.",
+    ));
     let notes = notes(&runs, &config, from_phynix_toml);
     let plain = |texts: &[TextComponent]| {
         texts
