@@ -3372,7 +3372,9 @@ impl World {
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| is_here(player));
+                if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.process_inbound_packets(|_| is_here(player));
+                }
             }
         }
     }

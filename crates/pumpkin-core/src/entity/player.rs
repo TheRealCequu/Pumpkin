@@ -766,6 +766,18 @@ impl Drop for Respawning {
     }
 }
 
+/// In [`Player::hits`]: the player leaves, and nothing hits them any more.
+const LEAVING: u32 = 1 << 31;
+
+/// Ends when it is dropped, see [`Player::begin_hit`].
+pub(crate) struct Hit<'a>(&'a AtomicU32);
+
+impl Drop for Hit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -939,6 +951,8 @@ pub struct Player {
     pub won_game: AtomicBool,
     /// See [`Self::begin_respawn`].
     respawning: AtomicBool,
+    /// The hits that are dealt to the player right now, and [`LEAVING`].
+    hits: AtomicU32,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1298,6 +1312,7 @@ impl Player {
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             respawning: AtomicBool::new(false),
+            hits: AtomicU32::new(0),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -1737,6 +1752,9 @@ impl Player {
         {
             return Ok(());
         }
+        if persist {
+            self.end_ticks().await;
+        }
         // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
         let result = if persist {
@@ -1760,11 +1778,16 @@ impl Player {
         }
     }
 
-    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
-    /// player could pick up an item after the save, or a stack in a container that is closed
-    /// already, and it would be gone.
+    /// Waits for the tick that still has the player and for the hits that others deal to them, and
+    /// lets no other one begin. Otherwise the player could pick up an item after the save, or a
+    /// stack in a container that is closed already, and it would be gone. A killing blow drops the
+    /// inventory only while the player is still in the world.
     pub(crate) async fn end_ticks(&self) {
+        self.hits.fetch_or(LEAVING, Ordering::AcqRel);
         let claimed = async {
+            while self.hits.load(Ordering::Acquire) != LEAVING {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
                     std::mem::forget(claim);
@@ -1779,6 +1802,13 @@ impl Player {
                 self.gameprofile.name
             );
         }
+    }
+
+    /// `None` if the player leaves and can't be hit any more, see [`Self::end_ticks`].
+    pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
+        let hits = self.hits.fetch_add(1, Ordering::AcqRel);
+        let hit = Hit(&self.hits);
+        (hits & LEAVING == 0).then_some(hit)
     }
 
     async fn save_with_kills(
