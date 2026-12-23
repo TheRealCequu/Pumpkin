@@ -89,12 +89,15 @@ impl BedrockClient {
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
-                if request
-                    .actions
-                    .iter()
-                    .any(|action| touches_unroutable_slot(&*screen_handler, action))
+                if player.living_entity.is_dead_or_dying()
+                    || request
+                        .actions
+                        .iter()
+                        .any(|action| touches_unroutable_slot(&*screen_handler, action))
                 {
-                    tracing::debug!("Item stack request targets a slot outside the open screen");
+                    tracing::debug!(
+                        "Item stack request of a dead player or for a slot outside the open screen"
+                    );
                     result = 1;
                     request.actions.clear();
                 }
