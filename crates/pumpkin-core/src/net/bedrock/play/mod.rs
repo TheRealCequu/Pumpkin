@@ -4,9 +4,7 @@ use std::{
 };
 
 use pumpkin_data::{
-    data_component_impl::{
-        ConsumableImpl, ConsumeAnimation, EquipmentSlot, EquippableImpl, FoodImpl,
-    },
+    data_component_impl::{ConsumableImpl, ConsumeAnimation, EquipmentSlot, FoodImpl},
     item_stack::ItemStack,
 };
 use pumpkin_inventory::{
@@ -29,7 +27,6 @@ use pumpkin_protocol::{
             command_request::SCommandRequest,
             container_close::SContainerClose,
             emote::SEmote,
-            emote_list::SEmoteList,
             interact::{Action, SInteract},
             inventory_transaction::{
                 SInventoryTransaction, TransactionData, WINDOW_ID_ARMOUR, WINDOW_ID_INVENTORY,
@@ -85,10 +82,9 @@ fn descriptor_to_stack(desc: &NetworkItemDescriptor) -> ItemStack {
         )
         .map_or_else(
             || {
-                tracing::warn!(
+                debug!(
                     "Failed to map bedrock item id {} and data {} to Java item",
-                    desc.id.0,
-                    desc.aux_value.0
+                    desc.id.0, desc.aux_value.0
                 );
                 ItemStack::EMPTY.clone()
             },
@@ -225,7 +221,6 @@ pub mod chat_command;
 pub mod chat_message;
 pub mod container_close;
 pub mod emote;
-pub mod emote_list;
 pub mod interaction;
 pub mod inventory_action;
 pub mod item_stack_request;
@@ -243,6 +238,9 @@ pub mod respawn;
 pub mod set_local_player_as_initialized;
 pub mod show_credits;
 pub mod stonecutter;
+
+#[cfg(test)]
+mod client_tests;
 
 #[cfg(test)]
 mod tests {

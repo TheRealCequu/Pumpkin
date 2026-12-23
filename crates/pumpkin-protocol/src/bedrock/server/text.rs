@@ -4,7 +4,19 @@ use crate::{
 };
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use std::io::{Error, Read, Write};
+use std::io::{Error, ErrorKind, Read, Write};
+
+const MAX_PARAMETERS: u32 = 64;
+
+fn parameter_count(count: VarUInt) -> Result<u32, Error> {
+    if count.0 > MAX_PARAMETERS {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "too many text parameters",
+        ));
+    }
+    Ok(count.0)
+}
 
 /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
 #[derive(Debug)]
@@ -153,7 +165,7 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
                 message = read_str_slice(buf)?;
-                let count = VarUInt::read_slice(buf)?.0 as usize;
+                let count = parameter_count(VarUInt::read_slice(buf)?)?;
                 for _ in 0..count {
                     parameters.push(Cow::Borrowed(read_str_slice(buf)?));
                 }
@@ -209,7 +221,7 @@ impl PacketRead for SText<'static> {
             }
             TextPacketType::Translation | TextPacketType::Popup | TextPacketType::JukeboxPopup => {
                 message = String::read(reader)?;
-                let count = VarUInt::read(reader)?.0 as usize;
+                let count = parameter_count(VarUInt::read(reader)?)?;
                 for _ in 0..count {
                     parameters.push(Cow::Owned(String::read(reader)?));
                 }
@@ -341,5 +353,14 @@ mod tests {
         let decoded_slice = SText::read_slice(&mut slice).expect("decode slice");
         assert!(decoded_slice.queue);
         assert!(slice.is_empty());
+    }
+
+    #[test]
+    fn a_text_has_few_parameters() {
+        let packet = SText::translation("a".into(), vec![String::new(); 1000]);
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).unwrap();
+        assert!(SText::read(&mut encoded.as_slice()).is_err());
+        assert!(SText::read_slice(&mut encoded.as_slice()).is_err());
     }
 }
