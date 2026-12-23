@@ -1,12 +1,14 @@
 use crate::containment::IgnorePoison;
 use std::sync::atomic::Ordering;
 
+use pumpkin_config::settings::{Actor, Change, To};
 use pumpkin_config::whitelist::WhitelistEntry;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 
+use crate::command::CommandSender;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::game_profile::GameProfileArgumentType;
 use crate::command::context::command_context::CommandContext;
@@ -65,6 +67,21 @@ pub fn kick_non_whitelisted_players(server: &Server) {
     }
 }
 
+/// Writes the switch into the settings file, so that it outlasts a restart. That also kicks.
+fn keep(context: &CommandContext, on: bool) {
+    let source = &context.source;
+    let who = Actor {
+        name: source.name.clone(),
+        console: matches!(source.output, CommandSender::Console),
+    };
+    let change = Change::new("white_list", To::Value(on.to_string()));
+    if let Err(error) = source.server().change_settings(&who, &[change]) {
+        let text = format!("This only counts until the server restarts. {error}");
+        source.send_error(TextComponent::text(text));
+        kick_non_whitelisted_players(source.server());
+    }
+}
+
 struct OnExecutor;
 
 impl CommandExecutor for OnExecutor {
@@ -81,7 +98,7 @@ impl CommandExecutor for OnExecutor {
                 ),
                 true,
             );
-            kick_non_whitelisted_players(server);
+            keep(context, true);
             Ok(1)
         }
     }
@@ -101,6 +118,7 @@ impl CommandExecutor for OffExecutor {
                 ),
                 true,
             );
+            keep(context, false);
             Ok(1)
         } else {
             Err(ERROR_ALREADY_OFF.create_without_context())
@@ -358,4 +376,41 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(literal("reload").executes(ReloadExecutor)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test]
+    async fn the_switch_outlasts_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "# Mine\nwhite_list = false\n")?;
+        server.use_settings_file(file.clone(), Vec::new());
+        let run = |line: &str| {
+            let source = CommandSender::Console.into_source(&server);
+            let dispatcher = server.command_dispatcher.load();
+            dispatcher.handle_command(&source, line);
+            server.white_list.load(Ordering::Relaxed)
+        };
+
+        assert!(run("whitelist on"));
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "# Mine\nwhite_list = true\n"
+        );
+        assert!(!run("whitelist off"));
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "# Mine\nwhite_list = false\n"
+        );
+
+        // It still counts now if the file can't be changed.
+        std::fs::write(&file, "white_list = false\ntps = [\n")?;
+        assert!(run("whitelist on"));
+        Ok(())
+    }
 }
