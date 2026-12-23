@@ -45,6 +45,17 @@ static OPENRPC_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     .expect("assets/json-rpc-api-schema.json must be valid JSON")
 });
 
+/// Tells online players about their new level. The command tree they get depends on ops.json, so
+/// this must not run while that is locked.
+fn set_permission_levels(server: &Arc<Server>, levels: &[(Uuid, PermissionLvl)]) {
+    let dispatcher = server.command_dispatcher.load();
+    for (uuid, level) in levels {
+        if let Some(player) = server.get_player_by_uuid(*uuid) {
+            player.set_permission_lvl(server, *level, &dispatcher);
+        }
+    }
+}
+
 fn extract_param<'a>(params: Option<&'a Value>, param_name: &str) -> Result<&'a Value, RpcError> {
     match params {
         Some(Value::Object(map)) => map.get(param_name).ok_or_else(|| {
@@ -640,6 +651,7 @@ async fn execute_method(
         }
         "minecraft:operators/add" => {
             let add_ops: Vec<OperatorDto> = parse_param(params, "add")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -657,18 +669,16 @@ async fn execute_method(
                     op_guard.ops.push(Op::new(uuid, name, level, bypass));
                     server.management_hub.broadcast_player_oped(op);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
+                    levels.push((uuid, level));
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/remove" => {
             let to_remove: Vec<PlayerDto> = parse_param(params, "remove")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -688,19 +698,17 @@ async fn execute_method(
                         };
                         server.management_hub.broadcast_player_deoped(&dto);
 
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == removed.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
+                        levels.push((removed.uuid, PermissionLvl::Zero));
                     }
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/clear" => {
             check_no_params(params)?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -715,18 +723,16 @@ async fn execute_method(
                     };
                     server.management_hub.broadcast_player_deoped(&dto);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == removed.uuid {
-                            player.permission_lvl.store(PermissionLvl::Zero);
-                        }
-                    }
+                    levels.push((removed.uuid, PermissionLvl::Zero));
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(json!([]))
         }
         "minecraft:operators/set" => {
             let new_ops: Vec<OperatorDto> = parse_param(params, "operators")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -745,11 +751,7 @@ async fn execute_method(
                             bypasses_player_limit: Some(old.bypasses_player_limit),
                         };
                         server.management_hub.broadcast_player_deoped(&dto);
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == old.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
+                        levels.push((old.uuid, PermissionLvl::Zero));
                     }
                 }
 
@@ -766,16 +768,13 @@ async fn execute_method(
                     if !op_guard.ops.iter().any(|o| o.uuid == uuid) {
                         server.management_hub.broadcast_player_oped(op);
                     }
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
+                    levels.push((uuid, level));
                 }
 
                 op_guard.ops = final_ops;
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
 

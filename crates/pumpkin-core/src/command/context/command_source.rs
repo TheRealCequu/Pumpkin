@@ -26,6 +26,18 @@ pub const REQUIRES_ENTITY: CommandErrorType<0> = CommandErrorType::new(
     translation::java::PERMISSIONS_REQUIRES_ENTITY,
 );
 
+/// Who came up with a command. The output of a [`CommandSource`] doesn't tell, because functions,
+/// signs, command blocks and plugins run commands in the name of players and of the console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// Anything that is not a person, or not certainly.
+    Program,
+    /// The output typed it.
+    Typed,
+    /// The output clicked on it in the menu of `/phynix`.
+    Menu,
+}
+
 /// Represents a source of a command, which
 /// contains its own state, which could keep track of its:
 /// - position
@@ -58,6 +70,7 @@ pub struct CommandSource {
     pub silent: bool,
     pub command_result_taker: ResultValueTaker,
     pub entity_anchor: EntityAnchor,
+    pub origin: Origin,
 }
 
 impl CommandSource {
@@ -85,6 +98,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker::new(),
             entity_anchor: EntityAnchor::Feet,
+            origin: Origin::Program,
         }
     }
 
@@ -112,6 +126,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker(Vec::new()),
             entity_anchor: EntityAnchor::Feet,
+            origin: Origin::Program,
         }
     }
 
@@ -131,7 +146,16 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: Origin::Program,
         }
+    }
+
+    /// Returns a new [`CommandSource`] with the specified origin and everything else from the
+    /// `source` provided.
+    #[must_use]
+    pub const fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Returns a new [`CommandSource`] with the specified world and
@@ -150,6 +174,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -171,6 +196,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -190,6 +216,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -209,6 +236,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -236,6 +264,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -255,6 +284,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -274,6 +304,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor,
+            origin: self.origin,
         }
     }
 

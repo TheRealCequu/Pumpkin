@@ -515,7 +515,9 @@ impl Completer for PumpkinCommandCompleter {
         };
 
         let dispatcher = server.command_dispatcher.load();
-        let source = CommandSender::Console.into_source(server);
+        let source = CommandSender::Console
+            .into_source(server)
+            .with_origin(crate::command::context::command_source::Origin::Typed);
 
         // Temporary setups to unify both dispatchers for now:
 

@@ -17,10 +17,12 @@ impl JavaClient {
             return;
         };
 
-        let suggestions = server
-            .command_dispatcher
-            .load()
-            .suggest(cmd, &player.get_command_source(server));
+        let suggestions = server.command_dispatcher.load().suggest(
+            cmd,
+            &player
+                .get_command_source(server)
+                .with_origin(crate::command::context::command_source::Origin::Typed),
+        );
 
         let response = CCommandSuggestions::new(
             packet.id,

@@ -796,7 +796,9 @@ fn setup_stdin_console(server: &Arc<Server>) {
             event = server_clone.plugin_manager.fire(&server_clone, event).await;
             if !event.cancelled {
                 server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
+                    &command::CommandSender::Console
+                        .into_source(&server_clone)
+                        .with_origin(crate::command::context::command_source::Origin::Typed),
                     command.as_str(),
                 );
             }
@@ -868,7 +870,9 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
                 event = server.plugin_manager.fire(&server, event).await;
                 if !event.cancelled {
                     server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
+                        &command::CommandSender::Console
+                            .into_source(&server)
+                            .with_origin(crate::command::context::command_source::Origin::Typed),
                         &line,
                     );
                 }
