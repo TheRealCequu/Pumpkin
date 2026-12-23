@@ -619,7 +619,7 @@ mod view_tests {
                 let change = event
                     .player
                     .teleport_world(self.0.clone(), target, None, None);
-                event.player.spawn_task(change);
+                assert!(change.await);
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let stayed = !Arc::ptr_eq(&event.player.world(), &self.0);
                 self.1.store(stayed, Ordering::Relaxed);
@@ -627,19 +627,17 @@ mod view_tests {
         }
     }
 
-    /// Otherwise the client ends up in the world of whichever packet comes last.
+    /// Otherwise the client ends up in the world of whichever packet comes last. The listener can
+    /// wait for the change, so the respawn must not wait for the listener.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_world_change_waits_for_the_respawn() -> TestResult<()> {
         let (_directory, server, nether, player, _peer) =
             java_player_in(&Dimension::THE_NETHER).await?;
-        let overworld = load_spawn_chunk(&server);
+        let _overworld = load_spawn_chunk(&server);
         nether
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-        assert!(nether.remove_player(&player, false).await.is_some());
-        player.get_entity().set_world(overworld.clone());
-        overworld.add_player(&player)?;
         let stayed = Arc::new(AtomicBool::new(false));
         server
             .plugin_manager
@@ -651,12 +649,11 @@ mod view_tests {
         player.living_entity.health.store(0.0);
         perform_respawn(&player)?;
         tokio::time::timeout(Duration::from_secs(60), async {
-            while !Arc::ptr_eq(&player.world(), &nether) {
+            while !stayed.load(Ordering::Relaxed) || !Arc::ptr_eq(&player.world(), &nether) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await?;
-        assert!(stayed.load(Ordering::Relaxed));
         assert!(player.living_entity.health.load() > 0.0);
         Ok(())
     }
@@ -682,6 +679,19 @@ mod view_tests {
         .await?;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(player.position(), target);
+
+        // Who leaves waits for the world change that runs, and no other one begins.
+        let wait = Duration::from_millis(300);
+        assert!(
+            tokio::time::timeout(wait, player.end_ticks())
+                .await
+                .is_err()
+        );
+        let (leaving, _peer) = join_test_player(&server, &overworld, "Leaving")?;
+        leaving.end_ticks().await;
+        let change = leaving.teleport_world(nether, target, None, None);
+        assert!(!change.await);
+        assert!(Arc::ptr_eq(&leaving.world(), &overworld));
         Ok(())
     }
 

@@ -772,6 +772,14 @@ impl Drop for Respawning {
 /// In [`Player::hits`]: the player leaves, and nothing hits them any more.
 const LEAVING: u32 = 1 << 31;
 
+struct RespawnMoves<'a>(&'a AtomicBool);
+
+impl Drop for RespawnMoves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Ends when it is dropped, see [`Player::begin_hit`].
 pub(crate) struct Hit<'a>(&'a AtomicU32);
 
@@ -958,6 +966,8 @@ pub struct Player {
     hits: AtomicU32,
     /// Held during a respawn or a world change: both move the player and tell the client.
     moving: tokio::sync::Mutex<()>,
+    /// Whether it is a respawn that holds `moving`.
+    respawn_moves: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1319,6 +1329,7 @@ impl Player {
             respawning: AtomicBool::new(false),
             hits: AtomicU32::new(0),
             moving: tokio::sync::Mutex::new(()),
+            respawn_moves: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -1787,10 +1798,13 @@ impl Player {
     /// Waits for the tick that still has the player and for the hits that others deal to them, and
     /// lets no other one begin. Otherwise the player could pick up an item after the save, or a
     /// stack in a container that is closed already, and it would be gone. A killing blow drops the
-    /// inventory only while the player is still in the world.
+    /// inventory only while the player is still in the world. A world change that goes on after the
+    /// removal would list the player again for good.
     pub(crate) async fn end_ticks(&self) {
         self.hits.fetch_or(LEAVING, Ordering::AcqRel);
         let claimed = async {
+            // Leaves time for the tick.
+            let _ = timeout(LAST_TICK_WAIT / 2, self.moving.lock()).await;
             while self.hits.load(Ordering::Acquire) != LEAVING {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
@@ -1808,6 +1822,10 @@ impl Player {
                 self.gameprofile.name
             );
         }
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & LEAVING != 0
     }
 
     /// `None` if the player leaves and can't be hit any more, see [`Self::end_ticks`].
@@ -6027,7 +6045,8 @@ impl Player {
         }
     }
 
-    /// The request counts from this call on, not from the first poll of the future.
+    /// The request counts from this call on, not from the first poll of the future. During a
+    /// respawn, `true` only means that the change follows it.
     pub(crate) fn teleport_world_with_vehicle(
         self: &Arc<Self>,
         transition: TeleportTransition,
@@ -6037,6 +6056,18 @@ impl Player {
         let request = self.count_teleport_request();
         let player = self.clone();
         async move {
+            // The respawn can wait for whoever asks, a listener of its events.
+            if player.respawn_moves.load(Ordering::Acquire) {
+                let after = player.clone();
+                player.spawn_task(async move {
+                    drop(after.moving.lock().await);
+                    let request = after.count_teleport_request();
+                    after
+                        .change_world(transition, cause, mount_vehicle_id, request)
+                        .await
+                });
+                return true;
+            }
             player
                 .change_world(transition, cause, mount_vehicle_id, request)
                 .await
@@ -6115,6 +6146,7 @@ impl Player {
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if self.teleport_requests.load(Ordering::Acquire) != request
+                    || self.is_leaving()
                     || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
                     || current_world
                         .get_online_player_by_uuid(self.gameprofile.id)
@@ -6952,6 +6984,10 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        // Already here, because a parrot leaves the shoulder below.
+        let Some(_hit) = self.begin_hit() else {
+            return false;
+        };
         if self
             .abilities
             .lock()
@@ -7291,8 +7327,13 @@ impl Player {
     pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
         // Whoever waits for this respawn can hold it. A late respawn is better than none.
         let _moving = timeout(TRANSFER_WAIT, self.moving.lock()).await;
-        // Now and not at its end: a world change requested meanwhile is newer.
+        if self.is_leaving() {
+            return;
+        }
+        // A world change that already waits is older. One requested from now on comes after this.
         self.count_teleport_request();
+        self.respawn_moves.store(true, Ordering::Release);
+        let _moves = RespawnMoves(&self.respawn_moves);
         self.world().respawn_player(self, false, respawning).await;
     }
 
