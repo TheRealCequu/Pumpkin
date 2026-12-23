@@ -179,7 +179,10 @@ use pumpkin_util::{
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{
+        io::{Dirtiable, write_failed},
+        palette::bedrock_water_state,
+    },
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -1355,8 +1358,8 @@ impl World {
         let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
         match tokio::task::spawn_blocking(save).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => error!("Failed to save POI: {e}"),
-            Err(e) => error!("Failed to save POI: {e}"),
+            Ok(Err(e)) => write_failed(format_args!("Failed to save POI: {e}")),
+            Err(e) => write_failed(format_args!("Failed to save POI: {e}")),
         }
     }
 
@@ -10656,8 +10659,8 @@ impl World {
         .await
         {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
+            Ok(Err(error)) => write_failed(format_args!("Failed to save forced chunks: {error}")),
+            Err(error) => write_failed(format_args!("Failed to save forced chunks: {error}")),
         }
     }
 
