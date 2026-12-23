@@ -463,6 +463,7 @@ impl ArrowEntity {
             ambient: false,
             show_particles: true,
             show_icon: true,
+            hidden_effect: None,
         });
         item_stack.set_data_component(contents);
         drop(item_stack);
@@ -1198,6 +1199,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1217,6 +1219,7 @@ mod tests {
                 ambient: false,
                 show_particles: false,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1541,6 +1544,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });

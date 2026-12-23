@@ -79,6 +79,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
                 let with: Vec<_> = with.into_iter().map(Self::in_english).collect();
                 let key = format!("minecraft:{translate}").to_lowercase();
@@ -88,6 +89,7 @@ impl TextComponentBase {
                         translate,
                         bedrock_translate,
                         with,
+                        fallback,
                     }
                 } else {
                     let (text, slices) = Self::split_translation(&english, with);

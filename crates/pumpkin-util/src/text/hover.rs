@@ -98,6 +98,7 @@ pub enum HoverEvent {
         id: Cow<'static, str>,
         /// The entity's UUID
         /// The UUID cannot use `uuid::Uuid` because its serialization parses it into bytes, so its double bytes serialized.
+        #[serde(deserialize_with = "super::short_form::uuid")]
         uuid: Cow<'static, str>,
         /// Optional custom name for the entity.
         #[serde(

@@ -294,6 +294,7 @@ impl EntityBase for AreaEffectCloudEntity {
                                     ambient,
                                     show_particles,
                                     show_icon,
+                                    hidden_effect: None,
                                 }
                             },
                         )

@@ -576,7 +576,7 @@ impl Mob for FoxEntity {
                     consumable
                         .effects
                         .iter()
-                        .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(_)))
+                        .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(..)))
                 })
     }
 

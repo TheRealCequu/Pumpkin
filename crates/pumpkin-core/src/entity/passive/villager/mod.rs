@@ -578,7 +578,7 @@ impl VillagerEntity {
             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
             stack.patch.push((
                 DataComponent::ItemName,
-                Some(ItemNameImpl { name: name.into() }.to_dyn()),
+                Some(ItemNameImpl::translate(name.into()).to_dyn()),
             ));
             stack
         } else {
