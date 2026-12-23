@@ -163,6 +163,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             .worlds
             .load()
             .iter()
+            .filter(|world| !world.is_unloading())
             .map(|world| {
                 self.add(world.clone())
                     .expect("failed to add world resource")

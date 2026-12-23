@@ -34,7 +34,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::serial::{PacketRead, PacketWrite};
 use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
-use pumpkin_region::{SECTION_SHIFT, Section};
+use pumpkin_region::{SECTION_SHIFT, Section, section_of};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -45,17 +45,20 @@ use uuid::Uuid;
 
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
+use crate::entity::seq_cell::SeqCell;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
-use crate::world::chunker::get_view_distance;
-use crate::world::region::{ROOT_REGION, RegionJobs, RegionState};
+use crate::world::chunker::{ViewDistanceLimits, get_view_distance};
+use crate::world::region::{RegionJobs, RegionState};
 
 /// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 /// Ticks until the root region looked at every player.
 const ROOT_VIEWER_TURNS: i32 = 10;
+/// Stands for the region of an entity that no region updated yet.
+const NO_REGION: u64 = u64::MAX;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
 fn encode_pos(value: f64) -> i64 {
@@ -281,15 +284,17 @@ pub struct TrackedEntity {
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
-    pub last_section_pos: AtomicCell<Vector3<i32>>,
+    pub last_section_pos: SeqCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
-    /// The region that updated the viewers last.
+    /// The region that updated the viewers last. A new entity starts without one, so its first
+    /// update looks at all players: [`EntityTracker::update_player_chunks`] misses an entity that
+    /// is not in the entity store yet.
     region: AtomicU64,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
-    bedrock_pos: AtomicCell<Vector3<f64>>,
+    bedrock_pos: SeqCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
     bedrock_rot: AtomicCell<[u8; 3]>,
 }
@@ -329,14 +334,14 @@ impl TrackedEntity {
             seen_by: RwLock::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
-            last_section_pos: AtomicCell::new(last_section_pos),
+            last_section_pos: SeqCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
-            region: AtomicU64::new(ROOT_REGION),
+            region: AtomicU64::new(NO_REGION),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
-            bedrock_pos: AtomicCell::new(bedrock_pos),
+            bedrock_pos: SeqCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
         }
     }
@@ -779,12 +784,19 @@ impl TrackedEntity {
             {
                 return;
             }
+            // A player who changes worlds is already on the list of the new one while their
+            // chunks are still those of the old one.
+            let arrived = Arc::ptr_eq(
+                &player.get_entity().world.load(),
+                &self.entity.get_entity().world.load(),
+            );
             // Vanilla `isChunkTracked`: never spawn before the chunk packet.
-            if player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_chunk_ready(&entity_chunk)
+            if arrived
+                && player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_chunk_ready(&entity_chunk)
             {
                 if chunk_changed
                     && self
@@ -850,16 +862,30 @@ impl TrackedEntity {
             return;
         }
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
-        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
-        for snap in snapshots {
-            if snap.entity_id == self.entity_id {
-                continue;
-            }
-            if !snap
-                .watched
+        let in_view = |snap: &&PlayerViewSnapshot<'_>| {
+            snap.watched
                 .is_within_distance(entity_chunk.x, entity_chunk.y)
-            {
-                self.remove_player(snap.player);
+        };
+        // Most players are far away and never saw the entity, so one lock answers for all.
+        let gone: Vec<_> = {
+            let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+            if seen_by.is_empty() {
+                Vec::new()
+            } else {
+                snapshots
+                    .iter()
+                    .filter(|snap| {
+                        !in_view(snap) && seen_by.contains_key(&snap.player.gameprofile.id)
+                    })
+                    .collect()
+            }
+        };
+        for snap in gone {
+            self.remove_player(snap.player);
+        }
+        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
+        for snap in snapshots.iter().filter(in_view) {
+            if snap.entity_id == self.entity_id {
                 continue;
             }
             let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
@@ -1661,6 +1687,9 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        if !self.is_seen_by(&player.gameprofile.id) {
+            return;
+        }
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
@@ -1705,6 +1734,17 @@ impl TrackedEntity {
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return None;
         };
+        // The caller's list can still have a player who left. `World::remove_player` takes them
+        // off the list before it cleans up here, so either it or this check catches them.
+        let world = self.entity.get_entity().world.load();
+        if !world
+            .players
+            .load()
+            .iter()
+            .any(|other| Arc::ptr_eq(other, player))
+        {
+            return None;
+        }
         let viewer = Arc::new(TrackingViewer {
             bedrock_spawn_queued: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
@@ -2074,15 +2114,37 @@ impl EntityTracker {
         world: &World,
         chunks: &[Vector2<i32>],
     ) {
-        if chunks.is_empty() {
+        // The others follow once their packet is queued.
+        let ready: FxHashSet<_> = {
+            let sender = player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            chunks
+                .iter()
+                .copied()
+                .filter(|chunk| sender.is_chunk_ready(chunk))
+                .collect()
+        };
+        if ready.is_empty() {
             return;
         }
-        let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for tracked in self.tracking_snapshot(|tracked| {
-            tracked.entity_id != entity_id
-                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
-        }) {
+        let sections: Vec<_> = ready
+            .iter()
+            .map(|chunk| section_of(chunk.x, chunk.y))
+            .collect();
+        let entities = world.entities.in_sections(&sections);
+        let players = world.players.load();
+        let nearby = entities
+            .iter()
+            .map(|entity| entity.get_entity())
+            .chain(players.iter().map(|player| player.get_entity()))
+            .filter(|entity| {
+                entity.entity_id != entity_id && ready.contains(&entity.chunk_pos.load())
+            })
+            .filter_map(|entity| self.get_tracked_entity(entity.entity_id));
+        for tracked in nearby {
             tracked.update_player(player, world);
         }
     }
@@ -2128,6 +2190,7 @@ impl EntityTracker {
         players: &[Arc<Player>],
     ) {
         let region = jobs.region;
+        let limits = ViewDistanceLimits::of(world);
         let all_players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = all_players
             .iter()
@@ -2138,7 +2201,7 @@ impl EntityTracker {
                     entity_id: entity.entity_id,
                     pos: entity.pos.load(),
                     watched: player.watched_section.load(),
-                    view_distance: get_view_distance(player).get() as i32,
+                    view_distance: std::num::NonZeroI32::from(limits.view_distance(player)).get(),
                 }
             })
             .collect();
@@ -2288,7 +2351,7 @@ impl SectionBounds {
 mod tests {
     use super::*;
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, server},
+        entity::ai::test_support::{self, java_sound_recipient, server},
         plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
         server::Server,
     };
@@ -2300,8 +2363,204 @@ mod tests {
         client::play::{CBundleDelimiter, CEntityStatus, CKeepAlive, CSpawnEntity},
         packet_decoder::TCPNetworkDecoder,
     };
-    use std::time::Duration;
+    use std::{num::NonZeroU8, time::Duration};
     use tokio::io::BufReader;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A mob of `world` with its tracker.
+    fn tracked_mob(
+        world: &Arc<World>,
+        pos: Vector3<f64>,
+    ) -> Result<Arc<TrackedEntity>, Box<dyn std::error::Error>> {
+        let mob = crate::entity::r#type::from_type(&EntityType::COW, pos, world, Uuid::new_v4());
+        assert!(world.add_entity_silent(mob.clone()));
+        world
+            .entity_tracker
+            .get_tracked_entity(mob.get_entity().entity_id)
+            .ok_or_else(|| "Expected a tracker for the mob".into())
+    }
+
+    /// Lets the client of `player` have the chunk, as if its packet was sent.
+    fn send_chunk(player: &Player, chunk: Vector2<i32>) {
+        player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mark_sent_out_of_band(chunk);
+    }
+
+    fn view_of(player: &Arc<Player>) -> PlayerViewSnapshot<'_> {
+        let entity = player.get_entity();
+        PlayerViewSnapshot {
+            player,
+            entity_id: entity.entity_id,
+            pos: entity.pos.load(),
+            watched: Cylindrical::new(entity.chunk_pos.load(), NonZeroU8::MIN.saturating_add(3)),
+            view_distance: 4,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_who_left_is_not_paired_from_an_old_snapshot() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Leaving")?;
+        let entity = viewer.get_entity();
+        let tracked = tracked_mob(&world, entity.pos.load())?;
+        send_chunk(&viewer, entity.chunk_pos.load());
+        let snapshot = view_of(&viewer);
+
+        world
+            .remove_player(&viewer, false)
+            .await
+            .ok_or("Expected the viewer in the world")?;
+        tracked.update_players_from_snapshots(&[snapshot], true);
+        assert!(!tracked.is_seen_by(&viewer.gameprofile.id));
+
+        world.add_player(&viewer)?;
+        tracked.update_players_from_snapshots(&[snapshot], true);
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_changing_worlds_is_paired_once_the_old_chunks_are_gone() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let destination_folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let destination =
+            test_support::world_in_dimension(&destination_folder, Dimension::THE_NETHER.clone());
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Travelling")?;
+        let entity = viewer.get_entity();
+        let tracked = tracked_mob(&destination, entity.pos.load())?;
+        send_chunk(&viewer, entity.chunk_pos.load());
+
+        // The order of `Player::teleport_world`.
+        world
+            .remove_player(&viewer, false)
+            .await
+            .ok_or("Expected the viewer in the old world")?;
+        destination.add_player(&viewer)?;
+        tracked.update_players_from_snapshots(&[view_of(&viewer)], true);
+        assert!(!tracked.is_seen_by(&viewer.gameprofile.id));
+
+        viewer.change_world_chunks(&world.level, &destination);
+        entity.set_world(destination.clone());
+        send_chunk(&viewer, entity.chunk_pos.load());
+        tracked.update_players_from_snapshots(&[view_of(&viewer)], true);
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    /// Runs `work` on another thread. Returns whether it ended while `held` was locked.
+    fn ends_despite<G>(held: G, work: impl FnOnce() + Send) -> bool {
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                work();
+                let _ = done.send(());
+            });
+            let ended = ended.recv_timeout(Duration::from_secs(5)).is_ok();
+            drop(held);
+            ended
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_out_of_range_takes_no_lock_of_an_entity_they_never_saw() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Stranger")?;
+        let tracked = tracked_mob(&world, viewer.get_entity().pos.load())?;
+        let mut out_of_view = view_of(&viewer);
+        out_of_view.watched.center.x += 100;
+        let mut out_of_range = view_of(&viewer);
+        out_of_range.pos.x += 100.0;
+
+        assert!(ends_despite(tracked.lock_pairing_transitions(), || {
+            tracked.update_players_from_snapshots(&[out_of_view, out_of_range], false);
+        }));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sent_chunk_pairs_its_entities_without_a_look_at_the_others() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let tracker = &world.entity_tracker;
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Arriving")?;
+        let (other, _other_peer) = java_sound_recipient(&server, &world, "Resident")?;
+        world.add_arriving_player(&other);
+        let entity = viewer.get_entity();
+        let (pos, chunk) = (entity.pos.load(), entity.chunk_pos.load());
+        viewer.watched_section.store(view_of(&viewer).watched);
+        let mob = tracked_mob(&world, pos)?;
+        let player = tracker
+            .get_tracked_entity(other.entity_id())
+            .ok_or("Expected a tracker for the player")?;
+        let neighbour = tracked_mob(&world, pos.add_raw(16.0, 0.0, 0.0))?;
+        for (x, z) in [(0, 0), (1, 0)] {
+            send_chunk(&viewer, chunk.add_raw(x, z));
+        }
+
+        // A region that adds an entity somewhere else locks its part of the map.
+        let mut locked = None;
+        while locked.is_none() {
+            let far = tracked_mob(&world, pos.add_raw(5000.0, 0.0, 0.0))?.entity_id;
+            let guard = tracker.entity_map.get_mut(&far);
+            if [&mob, &player]
+                .iter()
+                .all(|near| tracker.entity_map.try_get(&near.entity_id).is_present())
+            {
+                locked = guard;
+            }
+        }
+        assert!(ends_despite(locked, || {
+            tracker.update_player_chunks(&viewer, &world, &[chunk]);
+        }));
+        let viewer = viewer.gameprofile.id;
+        assert!(mob.is_seen_by(&viewer));
+        assert!(player.is_seen_by(&viewer));
+        assert!(!neighbour.is_seen_by(&viewer));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    /// A spawn puts the entity into the tracker first, and a sent chunk looks for it in the store.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_entity_that_spawns_while_its_chunk_is_sent_gets_paired() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let tracker = &world.entity_tracker;
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Arriving")?;
+        let entity = viewer.get_entity();
+        let (pos, chunk) = (entity.pos.load(), entity.chunk_pos.load());
+        viewer.watched_section.store(view_of(&viewer).watched);
+
+        let mob = crate::entity::r#type::from_type(&EntityType::COW, pos, &world, Uuid::new_v4());
+        tracker.add_entity(&mob, &world);
+        send_chunk(&viewer, chunk);
+        tracker.update_player_chunks(&viewer, &world, &[chunk]);
+        assert!(world.entities.insert(mob.clone()));
+
+        let tracked = tracker
+            .get_tracked_entity(mob.get_entity().entity_id)
+            .ok_or("Expected a tracker for the mob")?;
+        let jobs = RegionJobs::without_server(&world);
+        tracker.update_region(&world, &jobs, &[mob], std::slice::from_ref(&viewer));
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        server.shutdown().await;
+        Ok(())
+    }
 
     // The writer emits event extras before processing a replacement pairing.
     // The handler may enqueue that pairing behind the first marker.

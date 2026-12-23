@@ -1,10 +1,12 @@
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.security.DigestOutputStream;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -18,6 +20,9 @@ import java.util.Properties;
  * it like any other server.jar.
  */
 public final class Starter extends Thread {
+    /** In MB. Without a heap that is filled in advance it is about 50. */
+    private static final long MAX_MEMORY = 300;
+
     /** Guarded by the class. */
     private static Process server;
 
@@ -60,14 +65,27 @@ public final class Starter extends Thread {
         List<String> command = new ArrayList<>();
         command.add(binary.getPath());
         command.addAll(Arrays.asList(args));
-        String port = System.getenv("SERVER_PORT");
-        if (port != null && !port.isEmpty() && !hasPort(args)) {
-            command.add("--port");
-            command.add(port);
+        Properties properties = serverProperties();
+        if (!hasOption(args, "-p", "--port")) {
+            // Pterodactyl sets the variable, other panels write vanilla's file.
+            String port = System.getenv("SERVER_PORT");
+            if (port != null && !port.isEmpty()) {
+                command.add("--port");
+                command.add(port);
+            } else {
+                addProperty(command, "--port", properties, "server-port");
+            }
         }
+        if (!hasOption(args, "-h", "--host")) {
+            addProperty(command, "--host", properties, "server-ip");
+        }
+        ProcessBuilder builder = new ProcessBuilder(command).inheritIO();
+        // The server stops when this process is killed, instead of holding the port and the world.
+        builder.environment().put("PHYNIX_STARTER", "1");
+        warnAboutMemory();
         try {
             synchronized (Starter.class) {
-                server = new ProcessBuilder(command).inheritIO().start();
+                server = builder.start();
             }
         } catch (IOException e) {
             fail("Could not start the server: " + e.getMessage());
@@ -176,13 +194,50 @@ public final class Starter extends Thread {
         directory.delete();
     }
 
-    private static boolean hasPort(String[] args) {
+    private static boolean hasOption(String[] args, String shortName, String name) {
         for (String arg : args) {
-            if (arg.equals("--port") || arg.startsWith("--port=")) {
+            if (arg.equals(shortName) || arg.equals(name) || arg.startsWith(name + "=")) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static Properties serverProperties() {
+        Properties properties = new Properties();
+        try (InputStream in = new FileInputStream("server.properties")) {
+            properties.load(in);
+        } catch (IOException | IllegalArgumentException e) {
+            return new Properties();
+        }
+        return properties;
+    }
+
+    private static void addProperty(
+            List<String> command, String option, Properties properties, String key) {
+        String value = properties.getProperty(key, "").trim();
+        if (!value.isEmpty()) {
+            say("Using " + key + "=" + value + " from server.properties");
+            command.add(option);
+            command.add(value);
+        }
+    }
+
+    /** With -XX:+AlwaysPreTouch this process occupies its whole heap, which only waits here. */
+    private static void warnAboutMemory() {
+        try {
+            for (String line : Files.readAllLines(Paths.get("/proc/self/status"))) {
+                if (line.startsWith("VmRSS:")) {
+                    long used = Long.parseLong(line.replaceAll("[^0-9]", "")) / 1024;
+                    if (used > MAX_MEMORY) {
+                        say("Java occupies " + used + " MB that the server can't use. Remove"
+                                + " -XX:+AlwaysPreTouch from the start command or use -Xms128M.");
+                    }
+                }
+            }
+        } catch (IOException | NumberFormatException ignored) {
+            // Only a hint is lost.
+        }
     }
 
     /** The dynamic linker refuses to start the server with exit code 1 and a cryptic message. */

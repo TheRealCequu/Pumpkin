@@ -110,7 +110,8 @@ pub fn may_skip_entity_tick(entity: &dyn EntityBase) -> bool {
         && !is_vehicle()
 }
 
-/// Whether `block_entity` can do without some of its ticks.
+/// Whether `block_entity` can do without some of its ticks. One that waits for
+/// `World::world_age_passed` can't, it could miss that tick every time.
 pub fn may_skip_block_entity_tick(block_entity: &dyn BlockEntity) -> bool {
     block_entity.game_event_listener().is_none()
         && !matches!(
@@ -125,6 +126,7 @@ pub fn may_skip_block_entity_tick(block_entity: &dyn BlockEntity) -> bool {
                 | "minecraft:mob_spawner"
                 | "minecraft:piston"
                 | "minecraft:potent_sulfur"
+                | "minecraft:trial_spawner"
         )
 }
 
@@ -176,6 +178,8 @@ impl BlockTickBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
+    use pumpkin_util::math::position::BlockPos;
 
     const START: f64 = 0.4;
     const FULL: f64 = 0.9;
@@ -215,6 +219,23 @@ mod tests {
         }
         let share = f64::from(MAX_SKIP) / f64::from(MAX_SKIP + 1);
         assert_eq!(last, (MAX_SKIP, (100.0 * TICKS as f64 * share) as u32));
+    }
+
+    /// A trial spawner only looks for players when its position plus the world age passes a
+    /// multiple of 20. The world age can be ahead of the clock that the throttle counts with.
+    #[test]
+    fn a_trial_spawner_under_load_still_looks_for_players() {
+        let spawner = TrialSpawnerBlockEntity::new(BlockPos::new(3, 64, 5));
+        let id = spawner.position.as_long();
+        for ahead in 0..2 {
+            let looks = (0..TICKS).any(|now| {
+                let throttle = Throttle::new(0.8, (START, FULL), 2, 3.0, now);
+                let skipped = may_skip_block_entity_tick(&spawner)
+                    && throttle.is_some_and(|throttle| throttle.skips(id.cast_unsigned()));
+                !skipped && (id + now + ahead) % 20 == 0
+            });
+            assert!(looks, "never, {ahead} ticks ahead");
+        }
     }
 
     #[test]

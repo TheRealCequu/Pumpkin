@@ -20,4 +20,6 @@ pub use regionizer::{
     Region, RegionData, RegionHooks, Regionizer, RegionizerConfig, SECTION_SHIFT, Section,
     SectionMap, section_of,
 };
-pub use scheduler::{RegionScheduler, RunningTick, TickHandle, TickOutcome, TickStats, Tickable};
+pub use scheduler::{
+    MAX_CATCH_UP_TICKS, RegionScheduler, RunningTick, TickHandle, TickOutcome, TickStats, Tickable,
+};

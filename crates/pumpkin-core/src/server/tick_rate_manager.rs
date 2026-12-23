@@ -1,4 +1,6 @@
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
+use std::thread::Thread;
 use std::time::Instant;
 
 use crossbeam::atomic::AtomicCell;
@@ -27,6 +29,19 @@ fn nanoseconds_for_rate(rate: f32) -> i64 {
     (NANOSECONDS_PER_SECOND as f64 / f64::from(rate)) as i64
 }
 
+/// What a region does when its next tick is due.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RegionTurn {
+    /// A tick on the region's own schedule.
+    Free,
+    /// One of the ticks the server tick counts, for `/tick step` and `/tick sprint`.
+    Counted,
+    /// Only the players tick, the game is frozen.
+    Frozen,
+    /// Nothing until the server tick counts the next tick of the sprint.
+    Wait,
+}
+
 pub struct ServerTickRateManager {
     tickrate: AtomicCell<f32>,
     nanoseconds_per_tick: AtomicI64,
@@ -40,6 +55,12 @@ pub struct ServerTickRateManager {
     sprint_time_spend: AtomicI64,
     scheduled_current_sprint_ticks: AtomicI64,
     previous_is_frozen: AtomicBool,
+
+    /// Whether the current server tick belongs to a sprint.
+    is_sprint_tick: AtomicBool,
+    /// The server ticks of all steps and sprints. Every region runs each of them once.
+    counted_ticks: AtomicI64,
+    ticker: OnceLock<Thread>,
 }
 
 impl ServerTickRateManager {
@@ -57,19 +78,66 @@ impl ServerTickRateManager {
             sprint_time_spend: AtomicI64::new(0),
             scheduled_current_sprint_ticks: AtomicI64::new(0),
             previous_is_frozen: AtomicBool::new(false),
+            is_sprint_tick: AtomicBool::new(false),
+            counted_ticks: AtomicI64::new(0),
+            ticker: OnceLock::new(),
         }
     }
 }
 
 impl ServerTickRateManager {
-    pub fn tick(&self) {
+    /// Starts a server tick. Returns whether regions may wait for this and have to be woken.
+    pub fn tick(&self, sprinting: bool) -> bool {
+        let frozen = self.is_frozen.load(Ordering::Relaxed);
         let frozen_ticks = self.frozen_ticks_to_run.load(Ordering::Relaxed);
-        let run_game = !self.is_frozen.load(Ordering::Relaxed) || frozen_ticks > 0;
+        let run_game = !frozen || frozen_ticks > 0;
         self.run_game_elements.store(run_game, Ordering::Relaxed);
 
         if frozen_ticks > 0 {
             self.frozen_ticks_to_run.fetch_sub(1, Ordering::Relaxed);
         }
+
+        let waited = self.is_sprint_tick.swap(sprinting, Ordering::Relaxed);
+        if sprinting || (frozen && frozen_ticks > 0) {
+            self.counted_ticks.fetch_add(1, Ordering::Release);
+        }
+        sprinting || waited
+    }
+
+    /// Takes the next turn of a region that ran `done` of the counted ticks.
+    pub(crate) fn region_turn(&self, done: &AtomicI64) -> RegionTurn {
+        // Read first: whoever sees a new tick also sees what it was counted for.
+        let counted = self.counted_ticks.load(Ordering::Acquire);
+        let sprinting = self.is_sprint_tick();
+        // A sprint that is not one yet starts with the next server tick.
+        if !sprinting && !self.is_frozen() && !self.is_sprinting() {
+            done.store(counted, Ordering::Relaxed);
+            return RegionTurn::Free;
+        }
+        if done.load(Ordering::Relaxed) < counted {
+            done.fetch_add(1, Ordering::Relaxed);
+            if sprinting && let Some(ticker) = self.ticker.get() {
+                ticker.unpark();
+            }
+            RegionTurn::Counted
+        } else if sprinting {
+            RegionTurn::Wait
+        } else {
+            RegionTurn::Frozen
+        }
+    }
+
+    pub(crate) fn counted_ticks(&self) -> i64 {
+        self.counted_ticks.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_sprint_tick(&self) -> bool {
+        self.is_sprint_tick.load(Ordering::Relaxed)
+    }
+
+    /// The thread to unpark when a region starts a tick of a sprint.
+    pub(crate) fn set_ticker(&self, thread: Thread) {
+        let _ = self.ticker.set(thread);
     }
 
     // Getters
@@ -82,7 +150,7 @@ impl ServerTickRateManager {
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.is_frozen.load(Ordering::Relaxed)
+        self.is_frozen.load(Ordering::Acquire)
     }
 
     pub fn runs_normally(&self) -> bool {
@@ -111,7 +179,8 @@ impl ServerTickRateManager {
     }
 
     pub fn set_frozen(&self, server: &Server, frozen: bool) {
-        self.is_frozen.store(frozen, Ordering::Relaxed);
+        // Whoever sees that a sprint ended the freeze also sees the sprint.
+        self.is_frozen.store(frozen, Ordering::Release);
         self.update_state_to_clients(server);
     }
 
@@ -204,7 +273,7 @@ impl ServerTickRateManager {
             .add_child(TextComponent::text("]"))
             .italic();
 
-        World::broadcast_server_message(&final_report, server.player_list().iter());
+        World::broadcast_server_message(&final_report, &server.player_list().iter());
 
         // Reset state after sending the report
         self.scheduled_current_sprint_ticks

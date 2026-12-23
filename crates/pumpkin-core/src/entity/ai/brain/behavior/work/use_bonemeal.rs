@@ -19,6 +19,7 @@ use crate::entity::EntityBase;
 use crate::entity::passive::villager::{VillagerEntity, add_to_inventory};
 use crate::item::items::bone_meal::BoneMealItem;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 const BONEMEALING_DURATION: i32 = 80;
 const WORK_CYCLE_INTERVAL: i64 = 40;
@@ -198,6 +199,7 @@ pub(in super::super) fn use_bonemeal(
         add_to_inventory(&mut lock_inventory(), &mut bone_meal);
         // A listener may have filled the inventory.
         if !bone_meal.is_empty() {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             villager.get_entity().spawn_at_location(bone_meal);
         }
         return false;

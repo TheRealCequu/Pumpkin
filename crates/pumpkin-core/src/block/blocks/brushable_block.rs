@@ -12,6 +12,7 @@ use crate::block::{
     PlacedArgs,
 };
 use crate::entity::falling::FallingEntity;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct BrushableBlock;
 
@@ -51,6 +52,7 @@ impl BrushableBlock {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take();
                 if let Some(item_stack) = item {
+                    let _exempt = ExemptionScope::enter(Exemption::Items);
                     world.drop_stack(pos, item_stack);
                 }
 

@@ -74,6 +74,7 @@ impl Ticker {
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
+        server.tick_rate_manager.set_ticker(park_thread.clone());
         let stop = server.stop_token.clone();
         let gate = server.gate.clone();
         server.runtime.spawn(async move {
@@ -106,13 +107,18 @@ impl Ticker {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
                 );
+                server.age_worlds(ticks);
             }
 
             // Deadline for the next wait. Work below may finish late; then the
             // following iteration catch-up-runs with no park.
             schedule.next_tick_nanos += this_tick_nanos;
 
-            manager.tick();
+            if manager.tick(sprinting)
+                && let Some(threads) = server.region_threads()
+            {
+                threads.wake_all();
+            }
 
             let tick_number = server.tick_count.load(Ordering::Relaxed);
             if server.plugin_manager.has_handlers::<ServerTickStartEvent>() {
@@ -126,6 +132,8 @@ impl Ticker {
             if sprinting {
                 manager.start_sprint_tick_work();
                 server.tick();
+                // A plugin can stop the regions meanwhile.
+                server.gate.parked(|| wait_for_regions(server));
 
                 if manager.end_sprint_tick_work() {
                     manager.finish_tick_sprint(server);
@@ -232,6 +240,23 @@ fn wait_until_next_tick(server: &Server, base: Instant, next_tick_nanos: i64) {
         }
 
         std::thread::park_timeout(Duration::from_nanos(remaining as u64));
+    }
+}
+
+/// Waits until every region started the current tick of the sprint, so the whole world ages by
+/// the same number of ticks.
+fn wait_for_regions(server: &Server) {
+    let Some(threads) = server.region_threads() else {
+        return;
+    };
+    let manager = &server.tick_rate_manager;
+    while manager.is_sprinting()
+        && !server.stop_token.is_cancelled()
+        && !threads.all_ran(manager.counted_ticks())
+    {
+        // Every region that starts the tick unparks this thread. The timeout is for the ones
+        // that disappear instead.
+        std::thread::park_timeout(Duration::from_millis(1));
     }
 }
 

@@ -909,11 +909,7 @@ impl TrialSpawner {
             1,
         );
         self.is_ominous = true;
-        let game_time = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_gametime();
+        let game_time = world.get_world_age();
 
         for &id in &self.data.current_mobs {
             if let Some(entity) = world.get_entity_by_uuid(id) {
@@ -1446,11 +1442,7 @@ impl TrialSpawner {
         });
 
         if removed {
-            let game_time = world
-                .level_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .query_gametime();
+            let game_time = world.get_world_age();
             self.data.next_mob_spawns_at =
                 game_time + i64::from(self.active_config().ticks_between_spawn);
         }
@@ -1471,11 +1463,7 @@ impl TrialSpawner {
         current_state: TrialSpawnerState,
         spawned: &mut Option<TrialSpawnerSpawn>,
     ) -> TrialSpawnerState {
-        let game_time = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_gametime();
+        let game_time = world.get_world_age();
         let can_spawn = self.can_spawn_in_level(world);
         let has_mob = self.data.has_mob_to_spawn(self.active_config());
 

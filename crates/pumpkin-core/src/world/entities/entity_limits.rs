@@ -62,7 +62,7 @@ const GLOBAL: usize = Category::Items as usize + 1;
 /// Entities of every [`Category`] and in total.
 type Counts = [u32; GLOBAL + 1];
 
-fn count(counts: &mut Counts, category: Option<Category>) {
+const fn count(counts: &mut Counts, category: Option<Category>) {
     counts[GLOBAL] += 1;
     if let Some(category) = category {
         counts[category as usize] += 1;
@@ -654,7 +654,10 @@ mod tests {
         block::{
             BlockHitResult, OnScheduledTickArgs,
             blocks::composter::ComposterBlock,
-            entities::{brewing_stand::BrewingStandBlockEntity, campfire::CampfireBlockEntity},
+            entities::{
+                brewing_stand::BrewingStandBlockEntity, campfire::CampfireBlockEntity,
+                jukebox::JukeboxBlockEntity,
+            },
         },
         command::CommandSender,
         entity::{
@@ -836,6 +839,15 @@ mod tests {
         set_with_item(&Block::JUKEBOX, &Item::MUSIC_DISC_CAT)?;
         set(BlockStateId::AIR);
         note("jukebox");
+        set_with_item(&Block::JUKEBOX, &Item::MUSIC_DISC_CAT)?;
+        world
+            .get_block_entity(&pos)
+            .ok_or("no block entity")?
+            .as_any()
+            .downcast_ref::<JukeboxBlockEntity>()
+            .ok_or("no jukebox")?
+            .pop_out_the_item(&world);
+        note("disc taken by hand");
         set(Block::CAMPFIRE.default_state.id);
         let campfire = world.get_block_entity(&pos).ok_or("no block entity")?;
         let slots = campfire
@@ -909,6 +921,13 @@ mod tests {
         let boat = from_type(&EntityType::OAK_BOAT, center, &world, Uuid::new_v4());
         boat.damage_with_context(boat.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
         note("boat");
+        let cart = from_type(&EntityType::MINECART, center, &world, Uuid::new_v4());
+        cart.damage_with_context(cart.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
+        note("minecart");
+        let cow = from_type(&EntityType::COW, center, &world, Uuid::new_v4());
+        cow.get_entity().attach_leash(&boat);
+        assert!(cow.get_entity().drop_leash());
+        note("lead");
         server.command_dispatcher.load().handle_command(
             &CommandSender::Dummy.into_source(&server),
             "summon item 8 64 8 {Item:{id:\"minecraft:dirt\",count:1}}",
@@ -940,6 +959,7 @@ mod tests {
             ("an item dropped by a plugin", vec!["dirt"]),
             ("crafter", vec!["oak_planks"]),
             ("jukebox", vec!["music_disc_cat"]),
+            ("disc taken by hand", vec!["music_disc_cat"]),
             ("campfire", vec!["cooked_beef"]),
             ("composter", vec!["bone_meal"]),
             ("enderman", vec!["dirt"]),
@@ -951,6 +971,8 @@ mod tests {
             ("mob of a structure", vec!["vindicator"]),
             ("leash knot", vec!["leash_knot"]),
             ("boat", vec!["oak_boat"]),
+            ("minecart", vec!["minecart"]),
+            ("lead", vec!["lead"]),
             ("summoned item", vec!["dirt"]),
             ("brewing stand", vec!["glass_bottle"]),
         ];

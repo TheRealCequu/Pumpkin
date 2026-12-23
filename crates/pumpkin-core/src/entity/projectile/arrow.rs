@@ -4,6 +4,7 @@ use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -904,6 +905,7 @@ impl ArrowEntity {
                         .read()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.spawn_at_location_with_offset(
                     pickup,
                     Vector3::new(0.0, f64::from(0.1f32), 0.0),
