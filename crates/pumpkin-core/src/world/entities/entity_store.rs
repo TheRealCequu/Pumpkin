@@ -19,7 +19,7 @@ use std::sync::{
 };
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use crossbeam::{atomic::AtomicCell, queue::SegQueue, utils::CachePadded};
+use crossbeam::{queue::SegQueue, utils::CachePadded};
 use dashmap::{DashMap, DashSet};
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3};
@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::cell_range::{Cell, CellRange, Section};
 use crate::entity::EntityBase;
 use crate::entity::mob::has_game_event_listener;
+use crate::entity::seq_cell::SeqCell;
 
 type EntityList = Vec<Arc<dyn EntityBase>>;
 /// A part with the entry of the entity it belongs to.
@@ -68,7 +69,7 @@ struct Entry {
     /// Rank in insertion order.
     order: AtomicU64,
     /// Copy of the entity's bounds, so exact tests skip the entity itself.
-    bounds: AtomicCell<BoundingBox>,
+    bounds: SeqCell<BoundingBox>,
     /// Where the index lists the entity, `None` once it left.
     placement: Mutex<Option<Placement>>,
 }
@@ -427,7 +428,7 @@ impl EntityStore {
             uuid: base.entity_uuid,
             entity_type: base.entity_type,
             order: AtomicU64::new(self.next_order()),
-            bounds: AtomicCell::new(base.bounding_box.load()),
+            bounds: SeqCell::new(base.bounding_box.load()),
             placement: Mutex::new(None),
             entity,
         });
@@ -833,7 +834,7 @@ impl EntityStore {
     }
 
     /// Stores an entity's bounds in `bounds` and in the index.
-    pub fn set_bounds(&self, entity_id: i32, bounds: &AtomicCell<BoundingBox>, area: BoundingBox) {
+    pub fn set_bounds(&self, entity_id: i32, bounds: &SeqCell<BoundingBox>, area: BoundingBox) {
         let next = CellRange::of_entity(&area);
         self.update(
             entity_id,
@@ -872,7 +873,7 @@ impl EntityStore {
     pub fn set_chunk_pos(
         &self,
         entity_id: i32,
-        chunk_pos: &AtomicCell<Vector2<i32>>,
+        chunk_pos: &SeqCell<Vector2<i32>>,
         chunk: Vector2<i32>,
     ) {
         let home = section_of(chunk);

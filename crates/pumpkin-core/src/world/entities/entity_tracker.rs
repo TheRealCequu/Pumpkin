@@ -45,6 +45,7 @@ use uuid::Uuid;
 
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::player::Player;
+use crate::entity::seq_cell::SeqCell;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
@@ -281,7 +282,7 @@ pub struct TrackedEntity {
     retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
-    pub last_section_pos: AtomicCell<Vector3<i32>>,
+    pub last_section_pos: SeqCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
     /// The region that updated the viewers last.
     region: AtomicU64,
@@ -289,7 +290,7 @@ pub struct TrackedEntity {
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
-    bedrock_pos: AtomicCell<Vector3<f64>>,
+    bedrock_pos: SeqCell<Vector3<f64>>,
     /// Packed pitch, yaw, head yaw.
     bedrock_rot: AtomicCell<[u8; 3]>,
 }
@@ -329,14 +330,14 @@ impl TrackedEntity {
             seen_by: RwLock::default(),
             retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
-            last_section_pos: AtomicCell::new(last_section_pos),
+            last_section_pos: SeqCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
             region: AtomicU64::new(ROOT_REGION),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
-            bedrock_pos: AtomicCell::new(bedrock_pos),
+            bedrock_pos: SeqCell::new(bedrock_pos),
             bedrock_rot: AtomicCell::new(rot),
         }
     }
