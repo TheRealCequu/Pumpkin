@@ -14,7 +14,10 @@ use pumpkin_core::{
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
-use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
+use pumpkin_world::{
+    CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION,
+    world_info::directory_lock::DirectoryLock,
+};
 use tracing::{debug, info, warn};
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -44,10 +47,21 @@ pub async fn run(options: DedicatedServerOptions) {
         networking.java.address.set_port(port);
         start_options.push(("networking.java.address", "--port"));
     }
+    if let Some(host) = options.host {
+        let networking = &mut config.advanced.networking;
+        networking.java.address.set_ip(host);
+        networking.query.address.set_ip(host);
+        networking.bedrock.nethernet.address.set_ip(host);
+    }
 
     let vanilla_data = VanillaData::load();
 
     pumpkin_core::init_logger(&config.advanced);
+
+    // Converting and upgrading change the world before the server opens and locks it itself.
+    let world_dir = exec_dir.join(config.basic.get_world_path());
+    let world_lock =
+        DirectoryLock::create(&world_dir).unwrap_or_else(|error| fail(error.to_string()));
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {
@@ -63,7 +77,6 @@ pub async fn run(options: DedicatedServerOptions) {
         };
         let target_format =
             pumpkin_world::chunk::io::converter::RegionFormat::from_config(&target_config);
-        let world_dir = exec_dir.join(config.basic.get_world_path());
         say(text("Converting world at ")
             .add_child(value(world_dir.display()))
             .add_child(text(" to "))
@@ -116,7 +129,6 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     say(text("Report issues on ").add_child(value(ISSUES_URL)));
 
-    let world_dir = exec_dir.join(config.basic.get_world_path());
     if options.force_upgrade {
         let anvil_cfg = match &config.advanced.world.chunk {
             pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
@@ -161,6 +173,8 @@ pub async fn run(options: DedicatedServerOptions) {
             Err(err) => fail(format!("Legacy .pump upgrade task panicked: {err}")),
         }
     }
+
+    drop(world_lock);
 
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,

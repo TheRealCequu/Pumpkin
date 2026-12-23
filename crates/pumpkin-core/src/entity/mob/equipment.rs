@@ -40,6 +40,7 @@ use rand::RngExt;
 use crate::entity::EntityBase;
 use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::player::Player;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 // ══════════════════════════════════════════════════════════════════
 // Global constants extracted from vanilla Minecraft 26.2
@@ -970,6 +971,7 @@ pub fn equip_in_slot<M: Mob + ?Sized>(mob: &M, slot: &EquipmentSlot, to_equip: I
     let current = item_in(mob_entity, slot);
     let drop_chance = mob_entity.drop_chance(slot);
     if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         mob_entity.living_entity.entity.spawn_at_location(current);
     }
 

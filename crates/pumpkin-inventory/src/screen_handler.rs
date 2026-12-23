@@ -1396,7 +1396,10 @@ pub trait ScreenHandler: Send + Sync {
                     if !source_slot.replace_stack(&source_stack, &moved) {
                         return;
                     }
-                    if !button_stack.is_empty() {
+                    if button_stack.is_empty() {
+                        player_inventory.set_stack(button as usize, source_stack.clone());
+                        source_slot.on_take_item(player, &source_stack);
+                    } else {
                         player_inventory.set_stack(button as usize, button_stack);
                         source_slot.on_take_item(player, &source_stack);
 
@@ -1405,9 +1408,6 @@ pub trait ScreenHandler: Send + Sync {
                         if !displaced_stack.is_empty() {
                             player.drop_item(displaced_stack, true);
                         }
-                    } else {
-                        player_inventory.set_stack(button as usize, source_stack.clone());
-                        source_slot.on_take_item(player, &source_stack);
                     }
                 }
             }

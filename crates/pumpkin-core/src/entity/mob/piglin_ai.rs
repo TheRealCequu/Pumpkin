@@ -38,6 +38,7 @@ use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::entity::piglin_barter::PiglinBarterEvent;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct PiglinAi;
 
@@ -528,6 +529,7 @@ impl PiglinAi {
     pub fn hold_in_off_hand(piglin: &PiglinEntity, item: ItemStack) {
         let current_offhand = piglin.off_hand_item();
         if !current_offhand.is_empty() {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             piglin
                 .mob_entity
                 .living_entity
@@ -546,6 +548,7 @@ impl PiglinAi {
     pub fn cancel_admiring(piglin: &PiglinEntity) {
         let offhand = piglin.off_hand_item();
         if Self::is_admiring_item(piglin) && !offhand.is_empty() {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             piglin
                 .mob_entity
                 .living_entity

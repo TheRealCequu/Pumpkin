@@ -32,7 +32,7 @@ use rustyline::Editor;
 use rustyline::history::FileHistory;
 use rustyline::{Config, error::ReadlineError};
 use std::collections::HashMap;
-use std::io::{ErrorKind, IsTerminal, stdin};
+use std::io::{BufRead, ErrorKind, IsTerminal, stdin};
 use std::process::exit;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -759,16 +759,14 @@ fn setup_stdin_console(server: &Arc<Server>) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
         while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let mut line = String::new();
-            if let Ok(size) = stdin().read_line(&mut line) {
-                // if no bytes were read, we may have hit EOF
-                if size == 0 {
-                    break;
-                }
-            } else {
+            let mut line = Vec::new();
+            // if no bytes were read, we may have hit EOF
+            if !matches!(stdin().lock().read_until(b'\n', &mut line), Ok(1..)) {
                 break;
             }
-            if line.is_empty() || line.as_bytes()[line.len() - 1] != b'\n' {
+            // A panel can send another encoding, which must not end the console.
+            let line = String::from_utf8_lossy(&line);
+            if !line.ends_with('\n') {
                 warn!("Console command was not terminated with a newline");
             }
             let command = line.trim();
@@ -844,6 +842,9 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
                     info!("CTRL-D");
                     stop_server();
                     break;
+                }
+                Err(ReadlineError::Io(err)) if err.kind() == ErrorKind::InvalidData => {
+                    warn!("Ignoring a console command that is not valid UTF-8");
                 }
                 Err(err) => {
                     error!("Error reading console input: {err}");

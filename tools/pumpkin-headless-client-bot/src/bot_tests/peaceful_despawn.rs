@@ -56,7 +56,7 @@ pub fn run_peaceful_despawn_test(
     let tick_rate = &server.tick_rate_manager;
     let originally_frozen = tick_rate.is_frozen();
     let tick = || {
-        tick_rate.tick();
+        tick_rate.tick(false);
         server.tick();
     };
     let verify = |expected_ticks, peaceful_tick| {
@@ -94,7 +94,7 @@ pub fn run_peaceful_despawn_test(
     })();
     server.set_difficulty(original_difficulty, true);
     tick_rate.set_frozen(server, originally_frozen);
-    tick_rate.tick();
+    tick_rate.tick(false);
     for (mob, _, _) in mobs {
         world.remove_entity(mob.as_ref());
     }
@@ -161,7 +161,7 @@ pub fn run_mid_tick_difficulty_test(
     world.set_block_state(&floor, old_floor, BlockFlags::NOTIFY_ALL);
     server.set_difficulty(difficulty, true);
     tick_rate.set_frozen(server, frozen);
-    tick_rate.tick();
+    tick_rate.tick(false);
     result?;
     summary_lines.push("[PASS] bot:peaceful_despawn_uses_mid_tick_difficulty".into());
     Ok(())
@@ -175,7 +175,7 @@ fn check_mid_tick_transitions(
 ) -> Result<(), String> {
     let marker_count = fixtures.len();
     let tick = || {
-        server.tick_rate_manager.tick();
+        server.tick_rate_manager.tick(false);
         server.tick();
     };
     let mut failures = Vec::new();

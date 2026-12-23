@@ -18,7 +18,7 @@ use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::SharedScoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -48,6 +48,7 @@ use pumpkin_util::world_seed::Seed;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
+use pumpkin_world::world_info::directory_lock::{DirectoryLock, LOCK_FILE_NAME};
 use pumpkin_world::world_info::{
     DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
 };
@@ -151,6 +152,9 @@ pub struct Server {
     pub worlds: ArcSwap<Vec<Arc<World>>>,
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
+    /// One entry for the server and one for each world it created later. Worlds in the same
+    /// folder share the lock, and the last entry releases it.
+    world_locks: std::sync::Mutex<Vec<Arc<DirectoryLock>>>,
     metadata_save: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
@@ -167,7 +171,7 @@ pub struct Server {
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
-    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub scoreboard: Arc<SharedScoreboard>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
@@ -255,6 +259,7 @@ impl Server {
         );
 
         let world_path = basic_config.get_world_path();
+        let world_lock = Arc::new(DirectoryLock::create(&world_path)?);
 
         let block_registry = super::block::registry::default_registry();
 
@@ -407,6 +412,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             worlds: ArcSwap::from_pointee(vec![]),
             world_creation: std::sync::Mutex::default(),
+            world_locks: std::sync::Mutex::new(vec![world_lock]),
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
@@ -665,6 +671,7 @@ impl Server {
                 }
                 return Ok(world);
             }
+            let lock = self.lock_world_folder(&path)?;
             let info = if let Some(info) = self.level_info_for_root(&path)? {
                 let saved = info.load().world_gen_settings.seed;
                 if let Some(custom_seed) = seed
@@ -680,13 +687,7 @@ impl Server {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
                 if let Some(custom_seed) = seed {
-                    if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
-                        warn!(
-                            "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
-                            path.display(),
-                            primary.world_gen_settings.seed
-                        );
-                    } else {
+                    if is_new_world(&path) {
                         info.world_gen_settings
                             .clone_from(&primary.world_gen_settings);
                         info.world_gen_settings.seed = custom_seed;
@@ -701,6 +702,12 @@ impl Server {
                                 path.display()
                             )
                         })?;
+                    } else {
+                        warn!(
+                            "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                            path.display(),
+                            primary.world_gen_settings.seed
+                        );
                     }
                 }
                 Arc::new(ArcSwap::from_pointee(info))
@@ -712,7 +719,7 @@ impl Server {
             let level =
                 Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
                     .map_err(|err| format!("failed to open world storage: {err}"))?;
-            self.publish_world(level, dimension, info)
+            self.publish_world(level, dimension, info, lock)
         };
         self.fire_world_init(&world);
         Ok(world)
@@ -736,6 +743,12 @@ impl Server {
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
             }
+            // A folder that is not there holds nothing to protect, and a failing worker creates none.
+            let lock = if path.exists() {
+                Some(self.lock_world_folder(&path)?)
+            } else {
+                None
+            };
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
@@ -770,9 +783,11 @@ impl Server {
             if world_gen.dimension().minecraft_name != dimension.minecraft_name {
                 return Err("worker generator dimension mismatch".into());
             }
-            let initialize = existing.is_none()
-                && (!path.exists()
-                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()));
+            let lock = match lock {
+                Some(lock) => lock,
+                None => self.lock_world_folder(&path)?,
+            };
+            let initialize = existing.is_none() && is_new_world(&path);
             let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
                 .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {
@@ -803,7 +818,7 @@ impl Server {
                 folder,
                 world_gen,
             );
-            self.publish_world(level, dimension, info)
+            self.publish_world(level, dimension, info, lock)
         };
         self.fire_world_init(&world);
         Ok(world)
@@ -813,6 +828,23 @@ impl Server {
         self.world_creation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn world_locks(&self) -> std::sync::MutexGuard<'_, Vec<Arc<DirectoryLock>>> {
+        self.world_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Locks the folder of a world, or shares the lock of the loaded worlds in it.
+    fn lock_world_folder(&self, path: &Path) -> Result<Arc<DirectoryLock>, String> {
+        let locks = self.world_locks();
+        if let Some(lock) = locks.iter().find(|lock| same_folder(lock.folder(), path)) {
+            return Ok(lock.clone());
+        }
+        DirectoryLock::create(path)
+            .map(Arc::new)
+            .map_err(|err| err.to_string())
     }
 
     // Dimensions share level.dat, but each has its own chunk storage.
@@ -860,6 +892,7 @@ impl Server {
         level: Arc<Level>,
         dimension: Dimension,
         l_info: Arc<ArcSwap<LevelData>>,
+        lock: Arc<DirectoryLock>,
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
@@ -876,6 +909,7 @@ impl Server {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
+        self.world_locks().push(lock);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -1005,8 +1039,8 @@ impl Server {
     /// Saves a world and takes it off the server.
     ///
     /// Returns before that is done if a region of the world does not end its tick, as that tick
-    /// can wait for the plugin call this runs in. The world cannot be found or entered any more
-    /// then, and creating it again fails until it is gone.
+    /// can wait for the plugin call this runs in, or if another call is at it already. The world
+    /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let world = self
             .get_world_by_name(name)
@@ -1028,18 +1062,17 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let nobody_is_in = || {
-            let players = world_to_unload.players.load().len()
+        let check_empty = || {
+            let player_count = world_to_unload.players.load().len()
                 + world_to_unload.players_in_credits.load().len();
-            if players == 0 {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Cannot unload world '{name}': {players} players are still in this world"
-                ))
+            if player_count == 0 {
+                return Ok(());
             }
+            Err(format!(
+                "Cannot unload world '{name}': {player_count} players are still in this world"
+            ))
         };
-        nobody_is_in()?;
+        check_empty()?;
 
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
@@ -1047,12 +1080,12 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        // From here on nobody can enter. Another call for the same world may have been faster.
         if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            // Another call for the same world ends it.
             return Ok(());
         }
-        // Somebody may have come in during the save.
-        if let Err(err) = nobody_is_in() {
+        // Somebody can have entered during the save.
+        if let Err(err) = check_empty() {
             world_to_unload.unloading.store(false, Ordering::Release);
             return Err(err);
         }
@@ -1073,11 +1106,9 @@ impl Server {
 
     /// Saves and closes a world whose regions have stopped.
     async fn finish_unload(&self, world: &Arc<World>) {
-        // The last region ticks came after the first save. What they moved between an entity and
-        // a block would be in the files twice or not at all.
-        if world.regions.regionizer().is_some()
-            && let Err(err) = world.save_for_shutdown().await
-        {
+        // The last ticks came after the first save. What they moved between an entity and a block
+        // would be in the files twice or not at all.
+        if let Err(err) = world.save_for_shutdown().await {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;
@@ -1100,6 +1131,17 @@ impl Server {
             new_list.retain(|w| !Arc::ptr_eq(w, world));
             new_list
         });
+
+        // The entry of the server itself comes first and stays.
+        let root = &world.level.level_folder.root_folder;
+        let mut locks = self.world_locks();
+        if let Some(index) = locks
+            .iter()
+            .skip(1)
+            .position(|lock| same_folder(lock.folder(), root))
+        {
+            locks.remove(index + 1);
+        }
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
@@ -1671,6 +1713,7 @@ impl Server {
         if let Err(err) = self.save_all_world_info() {
             error!("Failed to save level.dat: {err}");
         }
+        self.world_locks().clear();
         info!("Completed worlds");
     }
 
@@ -2351,6 +2394,13 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
+/// Whether nothing was saved in this folder yet.
+fn is_new_world(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut entries| {
+        entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == LOCK_FILE_NAME))
+    })
+}
+
 /// Resolves a portable world name below `root`. The primary world also accepts its own name.
 /// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
@@ -2386,7 +2436,7 @@ fn world_folder(name: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod worldgen_tests {
-    use super::{Path, world_folder};
+    use super::{DirectoryLock, Path, WorldInfoError, world_folder};
 
     #[tokio::test]
     async fn worker_world_creation_uses_storage_identity_and_saved_generator()
@@ -2483,6 +2533,36 @@ mod worldgen_tests {
         assert!(Arc::ptr_eq(&found, &top));
         assert!(!folder.path().join("bad").exists());
         server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn two_servers_never_open_the_same_world() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let level_dat = folder.path().join("level.dat");
+        let first = test_support::server(&folder).await?;
+        let saved = std::fs::metadata(&level_dat)?.modified()?;
+        let refused = test_support::server(&folder).await;
+        assert!(matches!(refused, Err(WorldInfoError::InUse(_))));
+        assert_eq!(std::fs::metadata(&level_dat)?.modified()?, saved);
+
+        // A world that is loaded later. Its dimensions share the lock.
+        let arena = first.create_world("arena".into(), Dimension::OVERWORLD)?;
+        let arena = arena.level.level_folder.root_folder.clone();
+        first.create_world("arena".into(), Dimension::THE_NETHER)?;
+        first.unload_world("arena").await?;
+        assert!(DirectoryLock::create(&arena).is_err());
+        first.unload_world("arena").await?;
+        let other = DirectoryLock::create(&arena)?;
+        let refused = first.create_world("arena".into(), Dimension::OVERWORLD);
+        assert!(refused.is_err_and(|err| err.contains("used by another server")));
+        drop(other);
+
+        first.shutdown().await;
+        test_support::server(&folder).await?.shutdown().await;
         Ok(())
     }
 

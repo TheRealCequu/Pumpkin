@@ -36,6 +36,7 @@ use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
+use crate::entity::seq_cell::SeqCell;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
@@ -122,7 +123,7 @@ pub struct LivingEntity {
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
-    pub movement_input: AtomicCell<Vector3<f64>>,
+    pub movement_input: SeqCell<Vector3<f64>>,
     speed: AtomicCell<f32>,
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
 
@@ -135,7 +136,7 @@ pub struct LivingEntity {
     pub climbing: AtomicBool,
 
     /// The position where the entity was last climbing, used for death messages
-    pub climbing_pos: AtomicCell<Option<BlockPos>>,
+    pub climbing_pos: SeqCell<Option<BlockPos>>,
 
     last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
     last_hurt_by_mob_timestamp: AtomicI32,
@@ -160,7 +161,7 @@ pub struct LivingEntity {
     livings_flags: AtomicU8,
 
     /// The last block position the entity occupied, used to trigger location changed effects.
-    pub last_block_pos: AtomicCell<Option<BlockPos>>,
+    pub last_block_pos: SeqCell<Option<BlockPos>>,
 
     /// Vanilla `currentImpulseImpactPos` (persisted as `current_explosion_impact_pos`).
     pub current_impulse_impact_pos: AtomicCell<Option<Vector3<f64>>>,
@@ -560,7 +561,7 @@ impl LivingEntity {
             discard_friction: AtomicBool::new(false),
             jumping_cooldown: AtomicU8::new(0),
             climbing: AtomicBool::new(false),
-            climbing_pos: AtomicCell::new(None),
+            climbing_pos: SeqCell::new(None),
             last_hurt_by_mob: AtomicCell::new(None),
             last_hurt_by_mob_timestamp: AtomicI32::new(0),
             last_damage_type: std::sync::Mutex::new(None),
@@ -572,10 +573,10 @@ impl LivingEntity {
             last_hurt_by_player: AtomicCell::new(None),
             last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
-            movement_input: AtomicCell::new(Vector3::default()),
+            movement_input: SeqCell::new(Vector3::default()),
             speed: AtomicCell::new(0.0),
             water_movement_speed_multiplier,
-            last_block_pos: AtomicCell::new(None),
+            last_block_pos: SeqCell::new(None),
             current_impulse_impact_pos: AtomicCell::new(None),
             current_impulse_context_reset_grace_time: AtomicI32::new(0),
             auto_spin_attack_ticks: AtomicI32::new(0),
@@ -2487,7 +2488,7 @@ impl LivingEntity {
 
         let world = self.entity.world.load();
         let entity_bb = self.entity.bounding_box.load();
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        let mut own_team: Option<Option<Arc<crate::world::scoreboard::Team>>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -2501,7 +2502,7 @@ impl LivingEntity {
                     return false;
                 }
                 let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                is_allowed_by_team_rules(own.as_deref(), entity.get_team().as_deref())
             })
             .collect();
 
