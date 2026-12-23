@@ -360,6 +360,9 @@ impl BedrockClient {
                                     inventory.set_stack(slot_index, used_stack);
                                 }
                             }
+                            if matches!(item_result, BlockActionResult::Fail) {
+                                player.sync_hand_slot(slot_index, inventory.get_stack(slot_index));
+                            }
                         }
                     }
                 } else if data.action_type.0 == 1 {

@@ -20,17 +20,19 @@ The region bar, region profiler, health report and everything else about regions
 | `end_crystals`, `primed_tnt`, `armor_stands` | 300 each | ported | same |
 | `falling_blocks` | 500 | ported. A block that can't fall yet tries again a second later | same, `entity/falling.rs` |
 | `items` | 3000 | ported | same |
-| `global` | 10000 | ported | same |
-| `portal_transfers_per_second` | 20 | ported | same, `entity/mod.rs` (`tick_portal`) |
+| `global` | 10000 | ported. Per region whatever `scope` says, for the whole world without region threading | same |
+| `portal_transfers_per_second` | 20 | ported, per region | same, `entity/mod.rs` (`tick_portal`) |
 | `warning_cooldown_ticks` | 100 | ported | same |
 | `exempt_entity_types` | empty | ported | same |
 | `exempt_items` | 21 valuable items | ported | same |
 
 Limits only refuse new entities. Never refused are players, experience orbs, everything with a
 custom name, projectiles of players, villagers with a profession, items with a thrower, items with
-contents, enchantments, a name or similar components, drops of players, containers and equipment,
-and entities that replace another one (conversions, buckets, hatching eggs, trial spawners, the
-dragon fight). Loaded chunks, raids and mobs from chunk generation aren't refused, but they count.
+contents, enchantments, a name or similar components, drops of players, containers, equipment,
+commands and plugins, products of blocks that used up something for them (crafters, campfires,
+composters), and entities that replace another one or a block (conversions, buckets, hatching eggs,
+dried ghasts, trial spawners, the dragon fight). Loaded chunks, raids, structures and mobs from chunk
+generation aren't refused, but they count.
 
 ## Throttling by load
 

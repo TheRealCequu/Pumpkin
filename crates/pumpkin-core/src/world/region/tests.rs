@@ -3,15 +3,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::dimension::Dimension;
+use pumpkin_config::performance::EntityLimitsConfig;
+use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
+use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
 use crate::{
     block::entities::BlockEntity,
-    entity::ai::test_support,
+    entity::{EntityBase, ai::test_support, r#type::from_type},
     plugin::{
         BoxFuture, EventRoHandler,
         api::events::{
@@ -22,6 +24,7 @@ use crate::{
         },
     },
     server::{Server, ticker::Ticker},
+    world::portal::{PortalProcessor, PortalType},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -341,13 +344,18 @@ impl RegionHooks<RegionCell> for RootInherits {
     }
 }
 
-/// A world with regions that only tick by hand.
-fn unscheduled_world(folder: &tempfile::TempDir) -> Arc<World> {
-    let world = test_support::world(folder);
+/// Lets the world have regions, which nothing ticks.
+fn attach_idle_regions(world: &World) {
     let hooks = Arc::new(RootInherits(world.regions.root.clone()));
     let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
     let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
     assert!(world.regions.threaded.set(regionizer).is_ok());
+}
+
+/// A world with regions that only tick by hand.
+fn unscheduled_world(folder: &tempfile::TempDir) -> Arc<World> {
+    let world = test_support::world(folder);
+    attach_idle_regions(&world);
     world
 }
 
@@ -449,5 +457,93 @@ async fn no_mail_gets_lost_or_doubled() -> TestResult {
         .for_each_mailbox(|mail| arrived.extend(mail.mounts.iter().map(|(id, _)| *id)));
     arrived.sort_unstable();
     assert_eq!(arrived, (0..3 * PER_THREAD).collect::<Vec<_>>());
+    Ok(())
+}
+
+const LEFT: i32 = 0;
+const RIGHT: i32 = 100;
+
+/// A world with regions at the chunks [`LEFT`] and [`RIGHT`].
+async fn two_limited_regions(
+    folder: &tempfile::TempDir,
+    limits: EntityLimitsConfig,
+) -> Result<(Arc<Server>, Arc<World>, [Arc<RegionState>; 2]), Box<dyn std::error::Error>> {
+    let server = test_support::server_with(folder, |config| {
+        config.performance.entities.limits = limits;
+    })
+    .await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    attach_idle_regions(&world);
+    world.regions.update_active(&chunks([LEFT, RIGHT]), &[]);
+    let regions = [LEFT, RIGHT].map(|x| world.region_at(Vector2::new(x, 0)));
+    assert_ne!(regions[0].id, regions[1].id);
+    Ok((server, world, regions))
+}
+
+fn cow(world: &Arc<World>, chunk_x: i32) -> Arc<dyn EntityBase> {
+    let position = Vector3::new(f64::from(chunk_x * 16) + 8.0, 64.0, 8.0);
+    from_type(&EntityType::COW, position, world, Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn the_global_limit_counts_every_region_for_itself() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        global: 2,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, _regions) = two_limited_regions(&folder, limits).await?;
+    let spawn = |x| world.spawn_entity(cow(&world, x));
+    assert!(spawn(LEFT) && spawn(LEFT));
+    assert!(!spawn(LEFT));
+    assert!(spawn(RIGHT));
+    // Long enough for a full region to be counted anew.
+    sleep(Duration::from_millis(60));
+    assert!(!spawn(LEFT));
+    assert!(spawn(RIGHT));
+    assert!(!spawn(RIGHT));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_region_uses_up_only_its_own_portal_transfers() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        portal_transfers_per_second: 1,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, [left, right]) = two_limited_regions(&folder, limits).await?;
+    let position = BlockPos::new(0, 64, 0);
+    let portal = PortalProcessor::new(PortalType::EndGateway, position, world.clone());
+    let leaves = |region, x| {
+        let _scope = RegionScope::enter(&world, region);
+        world.admits_transfer(cow(&world, x).as_ref(), &portal)
+    };
+    assert!(leaves(&left, LEFT));
+    assert!(!leaves(&left, LEFT));
+    assert!(leaves(&right, RIGHT));
+    Ok(())
+}
+
+/// A lagging root leaves the regions with world ages far apart.
+#[tokio::test]
+async fn regions_with_other_world_ages_share_one_entity_count() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        animals: 1,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, [left, right]) = two_limited_regions(&folder, limits).await?;
+    left.start_world_age(1000);
+    right.start_world_age(1040);
+    world.hold_entity_count();
+    let admits = |region, x| {
+        let _scope = RegionScope::enter(&world, region);
+        world.admits_spawn(cow(&world, x).as_ref())
+    };
+    // No cow is ever added to the world, so a new count would forget the first one.
+    assert!(admits(&left, LEFT));
+    assert!(admits(&right, RIGHT));
+    assert!(!admits(&left, LEFT));
     Ok(())
 }

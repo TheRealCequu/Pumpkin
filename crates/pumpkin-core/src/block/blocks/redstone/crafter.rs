@@ -13,6 +13,7 @@ use crate::block::{
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::block_properties::{CrafterLikeProperties, HorizontalFacing, Orientation};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -286,7 +287,10 @@ impl CrafterBlock {
             let item_entity = Arc::new(ItemEntity::new_with_velocity(
                 entity, drop_stack, velocity, 40,
             ));
-            world.spawn_entity(item_entity);
+            {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
+                world.spawn_entity(item_entity);
+            }
 
             world.sync_world_event(WorldEvent::SoundCrafterCraft, *pos, 0);
             world.sync_world_event(
