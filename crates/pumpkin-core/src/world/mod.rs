@@ -3070,18 +3070,23 @@ impl World {
         if !region.is_root() && !lock_raids().raid_map.values().any(owned) {
             return;
         }
-        let _raids_tick = self
+        let raids_tick = self
             .raids_tick_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Raids of other regions stay visible while these tick.
         let mut raids = lock_raids().take(owned);
-        raids.tick(self);
+        let effects = raids.tick(self);
         let mut guard = lock_raids();
         if region.is_root() {
             guard.tick_counter += 1;
         }
         guard.raid_map.extend(raids.raid_map);
+        drop(guard);
+        drop(raids_tick);
+        for effect in effects {
+            effect.apply();
+        }
     }
 
     #[expect(clippy::too_many_lines)]
