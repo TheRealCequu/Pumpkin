@@ -861,16 +861,30 @@ impl TrackedEntity {
             return;
         }
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
-        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
-        for snap in snapshots {
-            if snap.entity_id == self.entity_id {
-                continue;
-            }
-            if !snap
-                .watched
+        let in_view = |snap: &&PlayerViewSnapshot<'_>| {
+            snap.watched
                 .is_within_distance(entity_chunk.x, entity_chunk.y)
-            {
-                self.remove_player(snap.player);
+        };
+        // Most players are far away and never saw the entity, so one lock answers for all.
+        let gone: Vec<_> = {
+            let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+            if seen_by.is_empty() {
+                Vec::new()
+            } else {
+                snapshots
+                    .iter()
+                    .filter(|snap| {
+                        !in_view(snap) && seen_by.contains_key(&snap.player.gameprofile.id)
+                    })
+                    .collect()
+            }
+        };
+        for snap in gone {
+            self.remove_player(snap.player);
+        }
+        let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
+        for snap in snapshots.iter().filter(in_view) {
+            if snap.entity_id == self.entity_id {
                 continue;
             }
             let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
@@ -1672,6 +1686,9 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
+        if !self.is_seen_by(&player.gameprofile.id) {
+            return;
+        }
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
@@ -2450,6 +2467,25 @@ mod tests {
             drop(held);
             ended
         })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_out_of_range_takes_no_lock_of_an_entity_they_never_saw() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Stranger")?;
+        let tracked = tracked_mob(&world, viewer.get_entity().pos.load())?;
+        let mut out_of_view = view_of(&viewer);
+        out_of_view.watched.center.x += 100;
+        let mut out_of_range = view_of(&viewer);
+        out_of_range.pos.x += 100.0;
+
+        assert!(ends_despite(tracked.lock_pairing_transitions(), || {
+            tracked.update_players_from_snapshots(&[out_of_view, out_of_range], false);
+        }));
+        server.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
