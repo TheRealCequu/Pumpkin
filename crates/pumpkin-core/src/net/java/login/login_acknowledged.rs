@@ -98,6 +98,7 @@ impl PendingConnection {
                 },
             );
 
+            self.resource_pack_sent = true;
             self.send_packet_now(&resource_pack).await;
         } else {
             self.start_known_packs(server).await;
