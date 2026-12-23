@@ -33,8 +33,8 @@ use tracing::{debug, error, info, trace, warn};
 pub mod chunks;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
-pub(crate) use entities::EntityIndex;
-pub use entities::{entity_islands, entity_tracker};
+pub(crate) use entities::PlayerIndex;
+pub use entities::{entity_islands, entity_store::EntityStore, entity_tracker};
 mod block_update;
 pub mod explosion;
 pub mod game_event;
@@ -388,10 +388,9 @@ pub struct World {
     /// portal. Like vanilla `removePlayerImmediately` they are out of the level (not
     /// ticked, tracked or counted here) but still online, so the server finds them.
     pub players_in_credits: ArcSwap<Vec<Arc<Player>>>,
-    /// A map of active entities within the world, keyed by their unique UUID.
-    /// This does not include players.
-    pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
-    pub(crate) entity_index: Arc<EntityIndex>,
+    /// The active entities within the world. This does not include players.
+    pub entities: Arc<EntityStore>,
+    pub(crate) player_index: Arc<PlayerIndex>,
     pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
     /// returns the server's.
@@ -613,8 +612,8 @@ impl World {
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
-            entities: ArcSwap::new(Arc::new(Vec::new())),
-            entity_index: Arc::default(),
+            entities: Arc::default(),
+            player_index: Arc::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
             worldborder: std::sync::Mutex::new(Worldborder::new(
@@ -1196,13 +1195,16 @@ impl World {
 
     /// The entities of a region in tick order, without players.
     pub(crate) fn entities_of(&self, region: &RegionState) -> Arc<Vec<Arc<dyn EntityBase>>> {
-        let entities = self.entities.load_full();
         if self.regions.regionizer().is_none() {
-            return entities;
+            return self.entities.load_full();
+        }
+        if let Some(sections) = &region.view().sections {
+            let sections: Vec<_> = sections.iter().copied().collect();
+            return Arc::new(self.entities.in_sections(&sections));
         }
         let owned =
             |entity: &&Arc<dyn EntityBase>| self.owns(region, entity.get_entity().chunk_pos.load());
-        Arc::new(entities.iter().filter(owned).cloned().collect())
+        Arc::new(self.entities.load().iter().filter(owned).cloned().collect())
     }
 
     fn process_poi_chunks(&self) {
@@ -3348,8 +3350,7 @@ impl World {
             .navigation_change_sequence
             .fetch_add(1, Ordering::AcqRel)
             + 1;
-        let entities = self.entities.load_full();
-        for entity in entities.iter() {
+        for entity in self.entities.navigating_mobs() {
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity()
                     .on_navigation_block_changed(*position, self.uuid, sequence);
@@ -4623,10 +4624,7 @@ impl World {
             Vector3::new(bb.max.x, support_top, bb.max.z),
         );
         let subject_id = subject.get_entity().entity_id;
-        for other in self
-            .entity_index
-            .query(self.entities.load_full(), support_box)
-        {
+        for other in self.entities.query(support_box) {
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
@@ -6399,8 +6397,8 @@ impl World {
 
     /// Gets a `Player` by an entity id
     pub fn get_player_by_id(&self, id: i32) -> Option<Arc<Player>> {
-        self.entity_index
-            .player_by_id(&self.players.load_full(), id)
+        self.player_index
+            .by_id(&self.players.load_full(), id)
             .inspect(|_| entity_islands::check_reached(id))
     }
 
@@ -6424,19 +6422,16 @@ impl World {
 
     pub(crate) fn get_entity_or_part(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
         self.get_entity_by_id(id)
-            .or_else(|| self.entity_index.part_by_id(&self.entities.load_full(), id))
+            .or_else(|| self.entities.part_by_id(id))
     }
 
     /// Gets an entity by an entity id
     pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
+        if let Some(entity) = self.entities.by_id(id) {
             entity_islands::check_reached(id);
             return Some(entity);
         }
-        if let Some(player) = self
-            .entity_index
-            .player_by_id(&self.players.load_full(), id)
-        {
+        if let Some(player) = self.player_index.by_id(&self.players.load_full(), id) {
             entity_islands::check_reached(id);
             return Some(player as Arc<dyn EntityBase>);
         }
@@ -6455,11 +6450,11 @@ impl World {
 
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(self.entities.load_full(), *aabb)
+        self.entities
+            .query(*aabb)
             .chain(
-                self.entity_index
-                    .query_players(self.players.load_full(), *aabb)
+                self.player_index
+                    .query(self.players.load_full(), *aabb)
                     .map(|p| p as Arc<dyn EntityBase>),
             )
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
@@ -6468,8 +6463,8 @@ impl World {
 
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query(self.entities.load_full(), *aabb)
+        self.entities
+            .query(*aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -6480,16 +6475,16 @@ impl World {
         aabb: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
-            .query_types(self.entities.load_full(), *aabb, matches)
+        self.entities
+            .query_types(*aabb, matches)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
 
     // Gets all Player entities at a Box
     pub fn get_players_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<Player>> {
-        self.entity_index
-            .query_players(self.players.load_full(), *aabb)
+        self.player_index
+            .query(self.players.load_full(), *aabb)
             .inspect(|player| entity_islands::check_reached(player.entity_id()))
             .collect()
     }
@@ -6507,8 +6502,8 @@ impl World {
     ///
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not.
     pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
-        self.entity_index
-            .player_by_uuid(&self.players.load_full(), id)
+        self.player_index
+            .by_uuid(&self.players.load_full(), id)
             .inspect(|player| entity_islands::check_reached(player.entity_id()))
     }
 
@@ -6525,8 +6520,8 @@ impl World {
     ///
     /// An `Option<Arc<dyn EntityBase>>` containing the player if found, or `None` if not.
     pub fn get_entity_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
-        self.entity_index
-            .by_uuid(&self.entities.load_full(), id)
+        self.entities
+            .by_uuid(id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .or_else(|| {
                 self.get_player_by_uuid(id)
@@ -6589,13 +6584,13 @@ impl World {
         let radius_squared = radius.powi(2);
 
         self.entities
-            .load()
-            .iter()
+            .near(&pos, radius)
+            .into_iter()
             .filter_map(|entity| {
                 let entity_pos = entity.get_entity().pos.load();
                 (entity_pos.squared_distance_to_vec(&pos) <= radius_squared).then(|| {
                     entity_islands::check_reached(entity.get_entity().entity_id);
-                    (entity.get_entity().entity_uuid, entity.clone())
+                    (entity.get_entity().entity_uuid, entity)
                 })
             })
             .collect()
@@ -6690,8 +6685,8 @@ impl World {
             return;
         }
         for player in self
-            .entity_index
-            .query_players(self.players.load_full(), bounding_box)
+            .player_index
+            .query(self.players.load_full(), bounding_box)
         {
             if predicate(player.as_ref()) {
                 entity_islands::check_reached(player.entity_id());
@@ -6701,10 +6696,7 @@ impl World {
                 }
             }
         }
-        for entity in self
-            .entity_index
-            .query(self.entities.load_full(), bounding_box)
-        {
+        for entity in self.entities.query(bounding_box) {
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);
@@ -7180,11 +7172,7 @@ impl World {
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
 
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        self.entities.insert(entity.clone());
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
     }
@@ -7219,20 +7207,8 @@ impl World {
             return;
         }
         spawns.sort_unstable();
-        let rank: FxHashMap<i32, usize> = spawns
-            .iter()
-            .enumerate()
-            .map(|(rank, (_, entity_id))| (*entity_id, rank))
-            .collect();
-        self.entities.rcu(|current_entities| {
-            let (mut spawned, mut kept): (Vec<_>, Vec<_>) = current_entities
-                .iter()
-                .cloned()
-                .partition(|entity| rank.contains_key(&entity.get_entity().entity_id));
-            spawned.sort_by_key(|entity| rank[&entity.get_entity().entity_id]);
-            kept.append(&mut spawned);
-            kept
-        });
+        self.entities
+            .move_to_end(spawns.into_iter().map(|(_, entity_id)| entity_id));
     }
 
     /// Adds the riders a mob queued while being finalized (vanilla `addFreshEntityWithPassengers`).
@@ -7347,20 +7323,12 @@ impl World {
         // Atomically reserve the UUID against concurrent spawns, existing entities, and online
         // players before touching `spawn_state` or `entity_tracker`. Keeping insertion into
         // `self.entities` last guarantees `remove_entity` cannot outrun tracker registration.
-        let Some(pending_guard) =
-            self.entity_index
-                .try_claim_entity_uuid(base_entity.entity_uuid, || {
-                    self.entities
-                        .load()
-                        .iter()
-                        .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid)
-                        || self
-                            .players
-                            .load()
-                            .iter()
-                            .any(|p| p.get_entity().entity_uuid == base_entity.entity_uuid)
-                })
-        else {
+        let Some(pending_guard) = self.entities.try_claim_uuid(base_entity.entity_uuid, || {
+            self.players
+                .load()
+                .iter()
+                .any(|p| p.get_entity().entity_uuid == base_entity.entity_uuid)
+        }) else {
             return false;
         };
 
@@ -7374,11 +7342,7 @@ impl World {
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        self.entities.insert(entity.clone());
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
@@ -7429,11 +7393,7 @@ impl World {
 
         self.spawn_state_of(base_entity).remove_entity(self, entity);
         self.entity_tracker.remove_entity(entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
-            new_entities
-        });
+        self.entities.remove(base_entity.entity_id);
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
@@ -7490,22 +7450,9 @@ impl World {
         if chunks_set.is_empty() {
             return;
         }
-        let mut entities_to_remove = Vec::new();
-
-        self.entities.rcu(|current_entities| {
-            entities_to_remove.clear();
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|entity| {
-                let pos = saved_chunk_pos(entity.as_ref());
-                if chunks_set.contains(&pos) {
-                    entities_to_remove.push(entity.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            new_entities
-        });
+        let entities_to_remove = self
+            .entities
+            .remove_where(|entity| chunks_set.contains(&saved_chunk_pos(entity)));
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
@@ -10133,7 +10080,7 @@ impl World {
 
         let mut hits = Vec::new();
 
-        for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
+        for entity in self.entities.query(ray_box) {
             let bb = entity.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
@@ -10143,10 +10090,7 @@ impl World {
             }
         }
 
-        for player in self
-            .entity_index
-            .query_players(self.players.load_full(), ray_box)
-        {
+        for player in self.player_index.query(self.players.load_full(), ray_box) {
             let bb = player.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)

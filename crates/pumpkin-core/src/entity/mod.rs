@@ -1889,7 +1889,7 @@ pub struct Entity {
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
-    pub chunk_pos: AtomicCell<Vector2<i32>>,
+    pub chunk_pos: EntityChunkPos,
     /// Indicates whether the entity is sneaking
     pub sneaking: AtomicBool,
     /// Indicates whether the entity is sprinting
@@ -2104,11 +2104,26 @@ impl EntityVelocity {
     }
 }
 
+/// Where a world looks up an entity by its position.
+enum SpatialIndex {
+    Entities(Arc<crate::world::EntityStore>),
+    Players(Arc<crate::world::PlayerIndex>),
+}
+
+impl SpatialIndex {
+    fn of(world: &World, entity_type: &EntityType) -> Self {
+        if entity_type == &EntityType::PLAYER {
+            Self::Players(world.player_index.clone())
+        } else {
+            Self::Entities(world.entities.clone())
+        }
+    }
+}
+
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
     value: AtomicCell<BoundingBox>,
-    index: std::sync::RwLock<std::sync::Weak<crate::world::EntityIndex>>,
-    is_player: bool,
+    index: std::sync::RwLock<SpatialIndex>,
     entity_id: i32,
 }
 
@@ -2116,8 +2131,7 @@ impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
             value: AtomicCell::new(bounds),
-            index: std::sync::RwLock::new(Arc::downgrade(&world.entity_index)),
-            is_player: entity_type == &EntityType::PLAYER,
+            index: std::sync::RwLock::new(SpatialIndex::of(world, entity_type)),
             entity_id,
         }
     }
@@ -2130,31 +2144,47 @@ impl EntityBoundingBox {
 
     /// Publishes bounds and their spatial index membership together.
     pub fn store(&self, bounds: BoundingBox) {
-        let index = self
-            .index
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = index.upgrade() {
-            if self.is_player {
-                index.set_player_bounds(self.entity_id, &self.value, bounds);
-            } else {
+        match &*self.index() {
+            SpatialIndex::Entities(store) => {
+                store.set_bounds(self.entity_id, &self.value, bounds);
+            }
+            SpatialIndex::Players(index) => {
                 index.set_bounds(self.entity_id, &self.value, bounds);
             }
-        } else {
-            self.value.store(bounds);
         }
     }
 
-    fn set_index(&self, index: &Arc<crate::world::EntityIndex>) {
-        let mut owner = self
+    fn index(&self) -> std::sync::RwLockReadGuard<'_, SpatialIndex> {
+        self.index
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_index(&self, index: SpatialIndex) {
+        *self
             .index
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *owner = Arc::downgrade(index);
-        if self.is_player {
-            index.set_player_bounds(self.entity_id, &self.value, self.value.load());
-        } else {
-            index.set_bounds(self.entity_id, &self.value, self.value.load());
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = index;
+    }
+}
+
+/// An entity's chunk, which keeps the world's sections current when written.
+pub struct EntityChunkPos(AtomicCell<Vector2<i32>>);
+
+impl EntityChunkPos {
+    /// Returns the current chunk.
+    #[must_use]
+    pub fn load(&self) -> Vector2<i32> {
+        self.0.load()
+    }
+
+    /// Publishes the chunk and the entity's section together, in the index that `bounds` uses.
+    fn store(&self, chunk: Vector2<i32>, bounds: &EntityBoundingBox) {
+        match &*bounds.index() {
+            SpatialIndex::Entities(store) => {
+                store.set_chunk_pos(bounds.entity_id, &self.0, chunk);
+            }
+            SpatialIndex::Players(_) => self.0.store(chunk),
         }
     }
 }
@@ -2296,10 +2326,10 @@ impl Entity {
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: AtomicCell::new(Vector2::new(
+            chunk_pos: EntityChunkPos(AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
-            )),
+            ))),
             sneaking: AtomicBool::new(false),
             swimming: AtomicBool::new(false),
             invisible: AtomicBool::new(false),
@@ -2401,7 +2431,12 @@ impl Entity {
         let biome = world.level.get_biome(&block_pos);
         self.current_biome.store(Arc::new(biome));
         self.last_biome_update_pos.store(block_pos);
-        self.bounding_box.set_index(&world.entity_index);
+        self.bounding_box
+            .set_index(SpatialIndex::of(&world, self.entity_type));
+        // The entity may already be listed in the new world.
+        self.bounding_box.store(self.bounding_box.load());
+        self.chunk_pos
+            .store(self.chunk_pos.load(), &self.bounding_box);
         self.world.store(world);
     }
 
@@ -2829,10 +2864,13 @@ impl Entity {
                 if get_section_cord(floor_x) != chunk_pos.x
                     || get_section_cord(floor_z) != chunk_pos.y
                 {
-                    self.chunk_pos.store(Vector2::new(
-                        get_section_cord(new_block_pos.x),
-                        get_section_cord(new_block_pos.z),
-                    ));
+                    self.chunk_pos.store(
+                        Vector2::new(
+                            get_section_cord(new_block_pos.x),
+                            get_section_cord(new_block_pos.z),
+                        ),
+                        &self.bounding_box,
+                    );
                 }
             }
             if let Some(behavior) = &self.behavior {
@@ -5818,11 +5856,7 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
+        source_world.entities.remove(self.entity_id);
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

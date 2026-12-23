@@ -180,12 +180,14 @@ impl GlobalStructureCache {
         };
         self.stronghold_job_started.call_once(|| {
             let (seed, placement) = (job.seed, job.placement);
-            let target = self.stronghold_chunks.clone();
+            let target = Arc::downgrade(&self.stronghold_chunks);
             let router = job.multi_noise.clone();
             let spawned = std::thread::Builder::new()
                 .name("Stronghold-Rings".to_string())
                 .spawn(move || {
-                    let compute = || Self::calculate_strongholds(seed, placement, &router);
+                    // Nobody needs the result of an unloaded world.
+                    let is_needed = || target.strong_count() > 0;
+                    let compute = || Self::search_rings(seed, placement, &router, &is_needed);
                     // Global Rayon workers may block on this result, so the search must never
                     // run on that pool: use a private pool, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -194,15 +196,24 @@ impl GlobalStructureCache {
                             .build()
                             .map_or_else(
                                 |_| {
-                                    Self::calculate_strongholds_sequential(seed, placement, &router)
+                                    Some(Self::calculate_strongholds_sequential(
+                                        seed, placement, &router,
+                                    ))
                                 },
                                 |pool| pool.install(compute),
                             )
                     }));
-                    if result.is_err() {
-                        tracing::error!("Stronghold ring calculation panicked");
+                    let result = match result {
+                        Ok(Some(chunks)) => Some(chunks),
+                        Ok(None) => return,
+                        Err(_) => {
+                            tracing::error!("Stronghold ring calculation panicked");
+                            None
+                        }
+                    };
+                    if let Some(target) = target.upgrade() {
+                        let _ = target.set(result);
                     }
-                    let _ = target.set(result.ok());
                 });
             if let Err(err) = spawned {
                 tracing::warn!("Failed to spawn stronghold ring thread, computing inline: {err}");
@@ -270,11 +281,21 @@ impl GlobalStructureCache {
         placement: &ConcentricRingsStructurePlacement,
         multi_noise: &ProtoMultiNoiseRouter,
     ) -> Vec<(i32, i32)> {
+        Self::search_rings(seed, placement, multi_noise, &|| true).unwrap_or_default()
+    }
+
+    /// `None` when `is_needed` turned false before the search was done.
+    fn search_rings(
+        seed: i64,
+        placement: &ConcentricRingsStructurePlacement,
+        multi_noise: &ProtoMultiNoiseRouter,
+        is_needed: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Vec<(i32, i32)>> {
         let (tasks, preferred_biomes) = Self::ring_tasks(seed, placement);
         tasks
             .into_par_iter()
             .panic_fuse()
-            .map(|task| Self::search_ring(task, multi_noise, preferred_biomes))
+            .map(|task| is_needed().then(|| Self::search_ring(task, multi_noise, preferred_biomes)))
             .collect()
     }
 

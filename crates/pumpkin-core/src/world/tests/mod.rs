@@ -1,3 +1,4 @@
+mod entity_store_bench;
 mod late_peaceful_tests;
 mod tnt_bench;
 
@@ -2508,6 +2509,92 @@ async fn listener_collision_changes_in_ticking_chunks_invalidate_nearby_routes()
     world.level.shutdown().await;
     assert_eq!(index, Some(0));
     assert!(cow.mob_entity.is_no_ai());
+    Ok(())
+}
+
+/// Some goals pass the rider to the navigator of the mob it steers.
+#[tokio::test]
+async fn block_changes_reach_a_route_started_with_the_rider()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase,
+        ai::{
+            pathfinder::{Navigator, node::Node, path::Path},
+            test_support::world,
+        },
+        passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    let folder = tempfile::tempdir()?;
+    let world = world(&folder);
+    world
+        .level_time
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .world_age = 21;
+    let near = BlockPos::new(4, 64, 0);
+    let chunk = near.chunk_position();
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk);
+    world.update_active_chunks();
+    let [vehicle, rider] = std::array::from_fn(|_| {
+        CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ))
+    });
+    assert!(world.add_entity_silent(vehicle.clone()));
+    assert!(world.add_entity_silent(rider.clone()));
+    assert!(
+        vehicle
+            .get_entity()
+            .add_passenger_forced(vehicle.clone(), rider.clone())
+    );
+    let navigator = || {
+        vehicle
+            .mob_entity
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    *navigator() = Navigator::flying();
+    let place = |block: &Block| {
+        world.set_block_state(
+            &near,
+            block.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS
+                | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+    };
+    place(&Block::STONE);
+    assert!(world.entities.navigating_mobs().is_empty());
+
+    let target = BlockPos::new(8, 64, 0);
+    let mut route = Path::new(
+        [BlockPos::new(0, 64, 0), near, target]
+            .map(Node::new)
+            .to_vec(),
+        target,
+        true,
+    );
+    route.set_next_node_index(1);
+    navigator().move_to_path(Some(route), 1.0, &rider.mob_entity.living_entity);
+    place(&Block::AIR);
+    let index = navigator().get_path().map(Path::get_next_node_index);
+    world.level.shutdown().await;
+    assert_eq!(index, Some(0));
     Ok(())
 }
 

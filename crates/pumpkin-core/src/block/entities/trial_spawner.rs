@@ -97,20 +97,19 @@ impl PlayerDetector {
                     })
                     .collect()
             }
-            Self::Sheep => {
-                let entities = world.entities.load();
-                entities
-                    .iter()
-                    .filter_map(|e| {
-                        let ent = e.get_entity();
-                        (ent.entity_type.id == EntityType::SHEEP.id
-                            && ent.is_alive()
-                            && ent.pos.load().squared_distance_to_vec(&center) <= max_dist_sq
-                            && can_see_spawner(e.get_eye_pos()))
-                        .then_some(ent.entity_uuid)
-                    })
-                    .collect()
-            }
+            Self::Sheep => world
+                .entities
+                .near(&center, f64::from(range))
+                .iter()
+                .filter_map(|e| {
+                    let ent = e.get_entity();
+                    (ent.entity_type.id == EntityType::SHEEP.id
+                        && ent.is_alive()
+                        && ent.pos.load().squared_distance_to_vec(&center) <= max_dist_sq
+                        && can_see_spawner(e.get_eye_pos()))
+                    .then_some(ent.entity_uuid)
+                })
+                .collect(),
         }
     }
 }
