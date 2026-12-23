@@ -779,12 +779,19 @@ impl TrackedEntity {
             {
                 return;
             }
+            // A player who changes worlds is already on the list of the new one while their
+            // chunks are still those of the old one.
+            let arrived = Arc::ptr_eq(
+                &player.get_entity().world.load(),
+                &self.entity.get_entity().world.load(),
+            );
             // Vanilla `isChunkTracked`: never spawn before the chunk packet.
-            if player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_chunk_ready(&entity_chunk)
+            if arrived
+                && player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_chunk_ready(&entity_chunk)
             {
                 if chunk_changed
                     && self
@@ -2299,7 +2306,7 @@ impl SectionBounds {
 mod tests {
     use super::*;
     use crate::{
-        entity::ai::test_support::{java_sound_recipient, server},
+        entity::ai::test_support::{self, java_sound_recipient, server},
         plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
         server::Server,
     };
@@ -2369,6 +2376,37 @@ mod tests {
 
         world.add_player(&viewer)?;
         tracked.update_players_from_snapshots(&[snapshot], true);
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_changing_worlds_is_paired_once_the_old_chunks_are_gone() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let destination_folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let destination =
+            test_support::world_in_dimension(&destination_folder, Dimension::THE_NETHER.clone());
+        let (viewer, _peer) = java_sound_recipient(&server, &world, "Travelling")?;
+        let entity = viewer.get_entity();
+        let tracked = tracked_mob(&destination, entity.pos.load())?;
+        send_chunk(&viewer, entity.chunk_pos.load());
+
+        // The order of `Player::teleport_world`.
+        world
+            .remove_player(&viewer, false)
+            .await
+            .ok_or("Expected the viewer in the old world")?;
+        destination.add_player(&viewer)?;
+        tracked.update_players_from_snapshots(&[view_of(&viewer)], true);
+        assert!(!tracked.is_seen_by(&viewer.gameprofile.id));
+
+        viewer.change_world_chunks(&world.level, &destination);
+        entity.set_world(destination.clone());
+        send_chunk(&viewer, entity.chunk_pos.load());
+        tracked.update_players_from_snapshots(&[view_of(&viewer)], true);
         assert!(tracked.is_seen_by(&viewer.gameprofile.id));
         server.shutdown().await;
         Ok(())
