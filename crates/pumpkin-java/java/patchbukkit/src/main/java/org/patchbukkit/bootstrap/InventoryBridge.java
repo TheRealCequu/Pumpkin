@@ -116,21 +116,6 @@ public final class InventoryBridge {
                     .or(ElementMatchers.named("removeItemNoUpdate"))
             ))
         );
-
-        // 5. Hook CraftEntityEquipment for non-player LivingEntities
-        BridgePatcher.register(CraftEntityEquipment.class, "InventoryBridge", builder -> builder
-            .visit(Advice.to(OnGetEntityEquipmentAdvice.class).on(
-                ElementMatchers.named("getEquipment").and(ElementMatchers.takesArguments(EquipmentSlot.class))
-            ))
-            .visit(Advice.to(OnSetEntityEquipmentAdvice.class).on(
-                ElementMatchers.named("setEquipment").and(
-                    ElementMatchers.takesArguments(EquipmentSlot.class, org.bukkit.inventory.ItemStack.class, boolean.class)
-                )
-            ))
-            .visit(Advice.to(OnClearEntityEquipmentAdvice.class).on(
-                ElementMatchers.named("clear").and(ElementMatchers.takesNoArguments())
-            ))
-        );
     }
 
     public static void syncFromPumpkin(CraftHumanEntity human) {

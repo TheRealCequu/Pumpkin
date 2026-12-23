@@ -3176,6 +3176,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Called on the entity credited with a kill; `false` skips the victim's death loot.
+    /// Called before `killed` drops anything, to add to that.
+    fn about_to_kill(&self, _killed: &dyn EntityBase) {}
+
     fn killed_entity(&self, _killed: &dyn EntityBase) -> bool {
         true
     }

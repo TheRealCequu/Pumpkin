@@ -446,7 +446,11 @@ impl EntityBase for FallingEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn entity_bedrock_spawn_metadata(

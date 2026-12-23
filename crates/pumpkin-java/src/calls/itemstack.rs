@@ -1,15 +1,9 @@
 //! Items between the server and Java. Every event and every call with an item goes through here.
 //! `Convert.item` is the other half.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no call or event with an item is connected")
-)]
-
-use std::io::Cursor;
 
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava};
 
+use super::nbt;
 use crate::{host::ffi::CallResult, proto::patchbukkit::itemstack};
 
 /// The item with everything that is stored on it, the way a player file has it.
@@ -20,7 +14,7 @@ pub fn to_java(stack: &ItemStack) -> itemstack::ItemStack {
     itemstack::ItemStack {
         r#type: stack.item.registry_key.to_owned(),
         amount: u32::from(stack.item_count),
-        item_nbt: Nbt::new(String::new(), item).write().to_vec(),
+        item_nbt: nbt::to_java(item),
     }
 }
 
@@ -28,11 +22,7 @@ pub fn from_java(item: &itemstack::ItemStack) -> CallResult<ItemStack> {
     if item.item_nbt.is_empty() {
         return Ok(ItemStack::EMPTY.clone());
     }
-    let nbt = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(
-        item.item_nbt.as_slice(),
-    )))
-    .map_err(|error| format!("an item can't be read: {error}"))?;
-    ItemStack::read_item_stack(&nbt.root_tag)
+    ItemStack::read_item_stack(&nbt::from_java(&item.item_nbt)?)
         .ok_or_else(|| format!("there is no item {}", item.r#type).into())
 }
 
