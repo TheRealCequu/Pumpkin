@@ -84,6 +84,9 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     }
 }
 
+/// Until the next clean-up. Anybody can ask for one, with any sender address.
+const MAX_CHALLENGES: usize = 10_000;
+
 // Errors of packets that don't meet the format aren't returned since we won't handle them anyway
 // The only errors that are thrown are because of a null terminator in a CString
 // since those errors need to be corrected by server owner
@@ -113,7 +116,10 @@ async fn handle_packet(
                         let _ = socket.send_to(encoded.as_slice(), addr).await;
                     }
 
-                    clients.write().await.insert(challenge_token, addr);
+                    let mut clients = clients.write().await;
+                    if clients.len() < MAX_CHALLENGES {
+                        clients.insert(challenge_token, addr);
+                    }
                 }
             }
             PacketType::Status => {
