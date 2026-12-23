@@ -655,6 +655,7 @@ mod tests {
             BlockHitResult, OnScheduledTickArgs, blocks::composter::ComposterBlock,
             entities::campfire::CampfireBlockEntity,
         },
+        command::CommandSender,
         entity::{
             ai::test_support,
             decoration::{item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity},
@@ -903,6 +904,11 @@ mod tests {
         let boat = from_type(&EntityType::OAK_BOAT, center, &world, Uuid::new_v4());
         boat.damage_with_context(boat.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
         note("boat");
+        server.command_dispatcher.load().handle_command(
+            &CommandSender::Dummy.into_source(&server),
+            "summon item 8 64 8 {Item:{id:\"minecraft:dirt\",count:1}}",
+        );
+        note("summoned item");
 
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
@@ -920,6 +926,7 @@ mod tests {
             ("mob of a structure", vec!["vindicator"]),
             ("leash knot", vec!["leash_knot"]),
             ("boat", vec!["oak_boat"]),
+            ("summoned item", vec!["dirt"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())
