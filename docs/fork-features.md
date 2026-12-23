@@ -20,8 +20,8 @@ The region bar, region profiler, health report and everything else about regions
 | `end_crystals`, `primed_tnt`, `armor_stands` | 300 each | ported | same |
 | `falling_blocks` | 500 | ported. A block that can't fall yet tries again a second later | same, `entity/falling.rs` |
 | `items` | 3000 | ported | same |
-| `global` | 10000 | ported | same |
-| `portal_transfers_per_second` | 20 | ported | same, `entity/mod.rs` (`tick_portal`) |
+| `global` | 10000 | ported. Per region whatever `scope` says, for the whole world without region threading | same |
+| `portal_transfers_per_second` | 20 | ported, per region | same, `entity/mod.rs` (`tick_portal`) |
 | `warning_cooldown_ticks` | 100 | ported | same |
 | `exempt_entity_types` | empty | ported | same |
 | `exempt_items` | 21 valuable items | ported | same |

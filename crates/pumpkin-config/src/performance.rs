@@ -97,10 +97,10 @@ pub struct EntityLimitsConfig {
     /// Dropped items. Set to 0 to disable.
     #[toml(default = Self::default().items)]
     pub items: u32,
-    /// All entities together, always counted across all areas.
+    /// All entities of a region together. Without region threading, of the whole world.
     #[toml(default = Self::default().global)]
     pub global: u32,
-    /// Entities that may change dimension per second. Set to 0 to disable.
+    /// Entities of a region that may use a portal per second. Set to 0 to disable.
     #[toml(default = Self::default().portal_transfers_per_second)]
     pub portal_transfers_per_second: u32,
     /// Ticks between two warnings to the same player.

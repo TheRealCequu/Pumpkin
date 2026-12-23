@@ -15,6 +15,7 @@ use crate::{
     block::entities::BlockEntity,
     entity::{EntityBase, ai::test_support, r#type::from_type},
     server::Server,
+    world::portal::{PortalProcessor, PortalType},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -285,6 +286,46 @@ async fn two_limited_regions(
 fn cow(world: &Arc<World>, chunk_x: i32) -> Arc<dyn EntityBase> {
     let position = Vector3::new(f64::from(chunk_x * 16) + 8.0, 64.0, 8.0);
     from_type(&EntityType::COW, position, world, Uuid::new_v4())
+}
+
+#[tokio::test]
+async fn the_global_limit_counts_every_region_for_itself() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        global: 2,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, _regions) = two_limited_regions(&folder, limits).await?;
+    let spawn = |x| world.spawn_entity(cow(&world, x));
+    assert!(spawn(LEFT) && spawn(LEFT));
+    assert!(!spawn(LEFT));
+    assert!(spawn(RIGHT));
+    // Long enough for a full region to be counted anew.
+    sleep(Duration::from_millis(60));
+    assert!(!spawn(LEFT));
+    assert!(spawn(RIGHT));
+    assert!(!spawn(RIGHT));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_region_uses_up_only_its_own_portal_transfers() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let limits = EntityLimitsConfig {
+        portal_transfers_per_second: 1,
+        ..EntityLimitsConfig::default()
+    };
+    let (_server, world, [left, right]) = two_limited_regions(&folder, limits).await?;
+    let position = BlockPos::new(0, 64, 0);
+    let portal = PortalProcessor::new(PortalType::EndGateway, position, world.clone());
+    let leaves = |region, x| {
+        let _scope = RegionScope::enter(&world, region);
+        world.admits_transfer(cow(&world, x).as_ref(), &portal)
+    };
+    assert!(leaves(&left, LEFT));
+    assert!(!leaves(&left, LEFT));
+    assert!(leaves(&right, RIGHT));
+    Ok(())
 }
 
 /// A lagging root leaves the regions with world ages far apart.

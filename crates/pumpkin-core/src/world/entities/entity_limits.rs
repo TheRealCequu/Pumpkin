@@ -271,7 +271,7 @@ impl Tally {
 
     fn is_full(&self, limits: &EntityLimitsConfig, spawn: Spawn) -> bool {
         let in_region = self.regions.get(&spawn.region).copied().unwrap_or_default();
-        if self.total[GLOBAL] >= limits.global {
+        if in_region[GLOBAL] >= limits.global {
             return true;
         }
         let Some((category, limit)) = spawn
@@ -329,8 +329,6 @@ pub struct EntityLimiter {
     exempt: OnceLock<ExemptTypes>,
     /// Time of the last warning to a player.
     warned: Mutex<FxHashMap<Uuid, Instant>>,
-    /// Start of the current second and the dimension changes in it.
-    transfers: Mutex<Option<(Instant, u32)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -547,7 +545,7 @@ impl World {
         )
     }
 
-    /// Whether `entity` may use the portal now: the server only moves so many entities per
+    /// Whether `entity` may use the portal now: a region only sends off so many entities per
     /// second, and none into a full area. Checked before the expensive search for the exit.
     pub(crate) fn admits_transfer(
         &self,
@@ -570,9 +568,10 @@ impl World {
         {
             return true;
         }
+        let region = self.current_region();
         let rate = limits.portal_transfers_per_second;
         let rate_reached = || {
-            let mut transfers = lock(&self.entity_limiter.transfers);
+            let mut transfers = lock(&region.portal_transfers);
             transfers.take_if(|(start, _)| start.elapsed() >= Duration::from_secs(1));
             transfers.is_some_and(|(_, count)| count >= rate)
         };
@@ -592,7 +591,7 @@ impl World {
             self.warn_about_entity_limit(base);
             return false;
         }
-        lock(&self.entity_limiter.transfers)
+        lock(&region.portal_transfers)
             .get_or_insert_with(|| (Instant::now(), 0))
             .1 += 1;
         true

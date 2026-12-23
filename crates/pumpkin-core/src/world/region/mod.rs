@@ -30,7 +30,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use arc_swap::ArcSwap;
@@ -122,6 +122,8 @@ pub struct RegionState {
     pub spawn_state: ArcSwap<SpawnState>,
     pub(super) island_schedule: Mutex<entity_islands::Schedule>,
     natural_spawn_chunks: Mutex<NaturalSpawnChunkCache>,
+    /// Start of the current second and the entities that left through portals in it.
+    pub(super) portal_transfers: Mutex<Option<(Instant, u32)>>,
     /// Chunk packets the region's players share during one tick.
     pub encoded_chunks: DashMap<Vector2<i32>, EncodedChunk>,
     /// Odd while the block changes go out to the players.
@@ -153,6 +155,7 @@ impl RegionState {
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             island_schedule: Mutex::default(),
             natural_spawn_chunks: Mutex::default(),
+            portal_transfers: Mutex::default(),
             encoded_chunks: DashMap::new(),
             flushes: AtomicU64::new(0),
             average_tick: AtomicU64::new(0),
