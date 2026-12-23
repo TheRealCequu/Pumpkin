@@ -549,6 +549,11 @@ impl pumpkin_command::source::CommandSource for CommandSource {
         self.has_permission(permission)
     }
 
+    fn max_command_forks(&self) -> usize {
+        let level_info = self.world().level_info.load();
+        usize::try_from(level_info.game_rules.max_command_forks).unwrap_or(0)
+    }
+
     fn position(&self) -> Vector3<f64> {
         self.position
     }
