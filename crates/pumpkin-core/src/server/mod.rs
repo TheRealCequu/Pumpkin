@@ -363,7 +363,7 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) => {
+            Err(WorldInfoError::InfoNotFound) if read_world_gen_settings(&world_path).is_none() => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -401,7 +401,7 @@ impl Server {
                 error!("Failed to load the world data in {}!", world_path.display());
                 error!("{error}");
                 error!(
-                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore {LEVEL_DAT_FILE_NAME} from {LEVEL_DAT_BACKUP_FILE_NAME}, which also holds a copy of the world seed, or move the world folder aside to start a new world."
+                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore the file from a copy ({LEVEL_DAT_BACKUP_FILE_NAME} is one of {LEVEL_DAT_FILE_NAME} and also has the world seed), or move the world folder aside to start a new world."
                 );
                 error!("Failed to load the world data! See the logs for more info.");
                 return Err(error);

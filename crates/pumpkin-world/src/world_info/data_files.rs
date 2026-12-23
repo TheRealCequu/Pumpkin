@@ -13,6 +13,7 @@ use pumpkin_util::math::vector2::Vector2;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::chunk::io::write_file_atomically;
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
 };
@@ -557,6 +558,30 @@ fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound
     }
 }
 
+/// A crash in the middle of the write leaves the file as it was.
+fn write_whole(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
+    let mut bytes = Vec::new();
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut bytes)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    write_file_atomically(path, &bytes, true)?;
+    Ok(())
+}
+
+/// Fails if a file is damaged whose default values would change the world for good.
+pub(super) fn check_world_files(level_folder: &Path) -> Result<(), WorldInfoError> {
+    for name in ["world_gen_settings.dat", "game_rules.dat"] {
+        if let Some(path) = find_overworld_data_file(level_folder, name) {
+            read_gzip_compound_tag(File::open(&path)?).map_err(|error| {
+                WorldInfoError::DeserializationError(format!(
+                    "{} is damaged: {error}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_world_gen_settings(
     level_folder: &Path,
     settings: &WorldGenSettings,
@@ -564,7 +589,6 @@ pub fn write_world_gen_settings(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
-    let file = File::create(&path)?;
     let mut inner = NbtCompound::new();
     inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
@@ -612,8 +636,7 @@ pub fn write_world_gen_settings(
 
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 #[must_use]
@@ -705,10 +728,7 @@ pub fn write_game_rules(
     let path = dir.join("game_rules.dat");
 
     let compound = game_rules_to_nbt(level, data_version);
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(compound, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, compound)
 }
 
 pub fn read_world_clocks(level_folder: &Path) -> WorldClocksData {
