@@ -23,7 +23,7 @@ struct QueuedCommand {
 }
 
 #[derive(Default)]
-pub(super) struct CommandQueue(SegQueue<QueuedCommand>);
+pub struct CommandQueue(SegQueue<QueuedCommand>);
 
 /// `stop` changes no world, and it must also work while a tick hangs.
 fn is_stop(command: &str) -> bool {
@@ -65,7 +65,7 @@ impl Server {
 }
 
 /// Hands the commands of the console to the server tick.
-pub(crate) struct ConsoleCommands {
+pub struct ConsoleCommands {
     server: Arc<Server>,
     last: Option<oneshot::Receiver<()>>,
 }

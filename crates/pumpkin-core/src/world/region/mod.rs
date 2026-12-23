@@ -98,7 +98,7 @@ impl Mailbox {
 
 /// What a region does to an entity that another one ticks. A death takes the inventory, and only
 /// there no packet of the player uses it at the same time.
-pub(crate) enum RemoteEffect {
+pub enum RemoteEffect {
     /// For the owner of the pearl.
     PearlLanding(PearlLanding),
     Damage {
