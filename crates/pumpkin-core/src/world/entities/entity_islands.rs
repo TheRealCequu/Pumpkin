@@ -65,7 +65,10 @@ use crate::plugin::api::events::{
         inventory_move_item::InventoryMoveItemEvent,
         inventory_pickup_item::InventoryPickupItemEvent,
     },
-    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
+    vehicle::{
+        vehicle_enter::VehicleEnterEvent, vehicle_move::VehicleMoveEvent,
+        vehicle_update::VehicleUpdateEvent,
+    },
     world::GenericGameEvent,
 };
 use crate::plugin::{PluginManager, server::packet::PacketSentEvent};
@@ -228,6 +231,7 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<VehicleExitEvent>()
         || plugins.has_handlers::<VehicleCreateEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
+        || plugins.has_handlers::<VehicleMoveEvent>()
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()

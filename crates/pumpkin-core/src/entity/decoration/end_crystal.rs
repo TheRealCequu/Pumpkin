@@ -171,15 +171,20 @@ impl EntityBase for EndCrystalEntity {
         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
             && !self.exploding.swap(true, Ordering::Relaxed)
         {
+            let Some((radius, fire)) = self.entity.may_explode(6.0, false) else {
+                self.exploding.store(false, Ordering::Relaxed);
+                return false;
+            };
             let pos = self.entity.pos.load();
             let cause =
                 cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
             let explosion = Explosion::new(
-                6.0,
+                radius,
                 pos,
                 world.get_block_interaction(ExplosionInteraction::Block),
             )
-            .with_source(self);
+            .with_source(self)
+            .with_fire(fire);
             // Vanilla removes it first, but then the events of the explosion have no source.
             // Without an attacker nobody gets the credit.
             world.run_explosion(&explosion.with_indirect_source(cause));

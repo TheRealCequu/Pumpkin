@@ -389,16 +389,16 @@ message EntityUnleashEvent {
 }
 
 message ExpBottleEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState bottle = 1;
   int32 experience = 2;
-  int32 location_x = 3;
-  int32 location_y = 4;
-  int32 location_z = 5;
-  bool show_effect = 6;
+  bool show_effect = 3;
+  patchbukkit.entity.EntityState hit_entity = 4;
+  BlockAt hit_block = 5;
+  int32 face = 6;
 }
 
 message ExplosionPrimeEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float radius = 2;
   bool fire = 3;
 }

@@ -493,14 +493,26 @@ impl SulfurCubeEntity {
         }
 
         let entity = self.get_entity();
+        let world = entity.world.load();
+        let blast = if world.level_info.load().game_rules.tnt_explodes {
+            let blast = entity.may_explode(explosion.power as f32, explosion.causes_fire);
+            if blast.is_none() {
+                self.fuse.store(-1, Ordering::Relaxed);
+                entity.set_synced_data(tracked_data::sulfur_cube::MAX_FUSE, -1i32);
+                entity.set_invulnerable(false);
+                return;
+            }
+            blast
+        } else {
+            None
+        };
         entity.drop_leash(UnleashReason::LeashedGone);
         self.mob_entity
             .living_entity
             .dead
             .store(true, Ordering::Relaxed);
 
-        let world = entity.world.load();
-        if world.level_info.load().game_rules.tnt_explodes {
+        if let Some(blast) = blast {
             let interaction = if world.level_info.load().game_rules.mob_griefing {
                 ExplosionInteraction::Tnt
             } else {
@@ -510,7 +522,7 @@ impl SulfurCubeEntity {
             world.explode_from(
                 self,
                 Vector3::new(pos.x, entity.get_y(0.0625), pos.z),
-                explosion.power as f32,
+                blast,
                 interaction,
             );
         }

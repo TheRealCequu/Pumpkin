@@ -179,18 +179,18 @@ impl CreeperEntity {
         } else {
             1.0
         };
+        let Some(blast) = entity.may_explode(radius * multiplier, false) else {
+            self.current_fuse_time.store(0, Ordering::Relaxed);
+            self.set_ignited(false);
+            return;
+        };
         self.mob_entity
             .living_entity
             .dead
             .store(true, Ordering::Relaxed);
         let world = entity.world.load();
         let pos = entity.pos.load();
-        world.explode_from(
-            self,
-            pos,
-            radius * multiplier,
-            crate::world::ExplosionInteraction::Mob,
-        );
+        world.explode_from(self, pos, blast, crate::world::ExplosionInteraction::Mob);
         self.spawn_lingering_cloud();
         self.mob_entity
             .living_entity

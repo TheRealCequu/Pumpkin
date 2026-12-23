@@ -369,7 +369,6 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
     }
 }
 
-
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);

@@ -7,9 +7,12 @@ use pumpkin_core::plugin::entity::{
     entity_shoot_bow::EntityShootBowEvent,
     entity_transform::EntityTransformEvent,
     entity_zap::EntityZapEvent,
+    exp_bottle::ExpBottleEvent,
+    explosion_prime::ExplosionPrimeEvent,
     pig_zap::PigZapEvent,
     projectile_hit::ProjectileHitEvent,
 };
+use pumpkin_core::plugin::vehicle::vehicle_move::VehicleMoveEvent;
 use pumpkin_util::{Hand, math::vector3::Vector3};
 
 use super::{
@@ -23,7 +26,7 @@ use crate::{
     calls::{entity::state, itemstack},
     host::access::finish_spawning,
     proto::patchbukkit::{
-        common::Vec3,
+        common::{self, Vec3},
         events::{self, Event, event::Data},
     },
 };
@@ -31,6 +34,9 @@ use crate::{
 pub fn connect(class: &str) -> bool {
     match class {
         "org.bukkit.event.entity.ProjectileHitEvent" => listen::<ProjectileHitEvent>(),
+        "org.bukkit.event.entity.ExpBottleEvent" => listen::<ExpBottleEvent>(),
+        "org.bukkit.event.entity.ExplosionPrimeEvent" => listen::<ExplosionPrimeEvent>(),
+        "org.bukkit.event.vehicle.VehicleMoveEvent" => listen::<VehicleMoveEvent>(),
         "org.bukkit.event.entity.EntityShootBowEvent" => listen::<EntityShootBowEvent>(),
         "org.bukkit.event.entity.EntityTransformEvent" => listen::<EntityTransformEvent>(),
         "com.destroystokyo.paper.event.entity.EntityZapEvent"
@@ -234,4 +240,76 @@ impl JavaEvent for EntityKnockbackByEntityEvent {
             self.z = knockback.z;
         }
     }
+}
+
+impl JavaEvent for ExpBottleEvent {
+    fn to_java(&self) -> Option<Event> {
+        let bottle = find(None, self.entity_id)?;
+        let world = bottle.get_entity().world.load();
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::ExpBottle(events::ExpBottleEvent {
+                bottle: Some(state(bottle.as_ref())),
+                experience: self.experience,
+                show_effect: self.show_effect,
+                hit_entity: self.hit_entity.as_deref().map(state),
+                hit_block: self.hit_block.map(|(block, _)| at(&world, block)),
+                face: self.hit_block.map_or(0, |(_, face)| face.to_index().into()),
+            })),
+        })
+    }
+
+    /// Who cancels it only cancels the hit, the bottle breaks nevertheless.
+    fn apply(&mut self, _cancelled: bool, data: Data) {
+        if let Data::ExpBottle(data) = data {
+            self.experience = data.experience;
+            self.show_effect = data.show_effect;
+        }
+    }
+}
+
+impl JavaEvent for ExplosionPrimeEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::ExplosionPrime(events::ExplosionPrimeEvent {
+                entity: Some(known(self.entity_id)?),
+                radius: self.radius,
+                fire: self.fire,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::ExplosionPrime(data) = data {
+            self.radius = data.radius;
+            self.fire = data.fire;
+        }
+    }
+}
+
+impl JavaEvent for VehicleMoveEvent {
+    fn to_java(&self) -> Option<Event> {
+        let vehicle = find(None, self.vehicle_id)?;
+        let world = vehicle.get_entity().world.load().uuid;
+        let location = |position, (yaw, pitch)| common::Location {
+            world: Some(common::World {
+                uuid: Some(world.into()),
+            }),
+            position: Some(vec3(position)),
+            yaw,
+            pitch,
+        };
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::VehicleMove(events::VehicleMoveEvent {
+                vehicle: Some(state(vehicle.as_ref())),
+                from: Some(location(self.from, self.from_rotation)),
+                to: Some(location(self.to, self.to_rotation)),
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, _data: Data) {}
 }

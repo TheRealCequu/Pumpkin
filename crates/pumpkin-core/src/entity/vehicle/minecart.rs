@@ -582,6 +582,7 @@ impl EntityBase for AbstractMinecart {
         }
         entity.update_last_pos();
         let last_yaw = entity.yaw.load();
+        let from = self.vehicle.location();
 
         self.vehicle.tick();
         entity.check_out_of_world(caller);
@@ -593,6 +594,7 @@ impl EntityBase for AbstractMinecart {
             MinecartBehavior::Old => self.tick_old(caller, last_yaw),
             MinecartBehavior::New(behavior) => self.tick_new(caller, behavior),
         }
+        self.vehicle.tell_move(from);
         // Lava's ignite, hurt and fall distance halving run in `update_fluid_state`.
         entity.update_fluid_state(caller);
         entity.first_tick.store(false, Ordering::Relaxed);

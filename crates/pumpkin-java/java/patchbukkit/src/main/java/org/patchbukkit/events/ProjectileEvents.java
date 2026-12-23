@@ -10,22 +10,29 @@ import com.destroystokyo.paper.event.entity.EntityZapEvent;
 import io.papermc.paper.event.entity.EntityKnockbackEvent.Cause;
 import io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent;
 import java.util.List;
+import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Pig;
 import org.bukkit.entity.PigZombie;
 import org.bukkit.entity.Projectile;
+import org.bukkit.entity.ThrownExpBottle;
+import org.bukkit.entity.Vehicle;
 import org.bukkit.event.entity.EntityKnockbackByEntityEvent;
 import org.bukkit.event.entity.EntityKnockbackEvent;
 import org.bukkit.event.entity.EntityKnockbackEvent.KnockbackCause;
 import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.entity.EntityTransformEvent;
 import org.bukkit.event.entity.EntityTransformEvent.TransformReason;
+import org.bukkit.event.entity.ExpBottleEvent;
+import org.bukkit.event.entity.ExplosionPrimeEvent;
 import org.bukkit.event.entity.PigZapEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.vehicle.VehicleMoveEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
+import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
 import patchbukkit.events.Event;
 
@@ -37,6 +44,12 @@ final class ProjectileEvents {
     static Fired build(Event event) {
         return switch (event.getDataCase()) {
             case PROJECTILE_HIT -> hit(event.getProjectileHit());
+            case EXP_BOTTLE -> bottle(event.getExpBottle());
+            case EXPLOSION_PRIME -> prime(event.getExplosionPrime());
+            case VEHICLE_MOVE -> new Fired(new VehicleMoveEvent(
+                (Vehicle) entity(event.getVehicleMove().getVehicle()),
+                location(event.getVehicleMove().getFrom()),
+                location(event.getVehicleMove().getTo())));
             case ENTITY_SHOOT_BOW -> shoot(event.getEntityShootBow());
             case ENTITY_TRANSFORM -> transform(event.getEntityTransform());
             case ENTITY_ZAP -> new Fired(new EntityZapEvent(
@@ -59,6 +72,31 @@ final class ProjectileEvents {
             data.hasHitEntity() ? entity(data.getHitEntity()) : null,
             data.hasHitBlock() ? block(data.getHitBlock()) : null,
             data.hasHitBlock() ? face(data.getFace()) : null));
+    }
+
+    private static Fired bottle(patchbukkit.events.ExpBottleEvent data) {
+        ExpBottleEvent event = new ExpBottleEvent(
+            (ThrownExpBottle) entity(data.getBottle()),
+            data.hasHitEntity() ? entity(data.getHitEntity()) : null,
+            data.hasHitBlock() ? block(data.getHitBlock()) : null,
+            data.hasHitBlock() ? face(data.getFace()) : null,
+            data.getExperience());
+        event.setShowEffect(data.getShowEffect());
+        return new Fired(event, answer -> answer.setExpBottle(
+            data.toBuilder().setExperience(event.getExperience()).setShowEffect(event.getShowEffect())));
+    }
+
+    private static Fired prime(patchbukkit.events.ExplosionPrimeEvent data) {
+        ExplosionPrimeEvent event = new ExplosionPrimeEvent(entity(data.getEntity()), data.getRadius(), data.getFire());
+        return new Fired(event, answer -> answer.setExplosionPrime(
+            data.toBuilder().setRadius(event.getRadius()).setFire(event.getFire())));
+    }
+
+    private static Location location(patchbukkit.common.Location location) {
+        return new Location(
+            Convert.world(location.getWorld().getUuid()),
+            location.getPosition().getX(), location.getPosition().getY(), location.getPosition().getZ(),
+            location.getYaw(), location.getPitch());
     }
 
     private static Fired shoot(patchbukkit.events.EntityShootBowEvent data) {

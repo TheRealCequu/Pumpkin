@@ -2089,6 +2089,8 @@ impl ToFromWasmEvent for ExpBottleEvent {
             experience: data.experience,
             location: from_wasm_block_position(data.location),
             show_effect: data.show_effect,
+            hit_entity: None,
+            hit_block: None,
             cancelled: data.cancelled,
         }
     }

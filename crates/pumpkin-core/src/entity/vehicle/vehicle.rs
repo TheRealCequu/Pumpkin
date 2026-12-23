@@ -6,6 +6,7 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::vehicle::{
     vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
+    vehicle_move::VehicleMoveEvent,
 };
 use crate::world::entity_consent::Hit;
 use crate::world::game_event::GameEventContext;
@@ -14,9 +15,13 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::math::vector3::Vector3;
 
 /// More breaks the vehicle.
 const MAX_DAMAGE: f32 = 40.0;
+
+/// The position, and yaw and pitch.
+pub type VehicleLocation = (Vector3<f64>, (f32, f32));
 
 pub struct VehicleEntity {
     pub entity: Entity,
@@ -55,18 +60,22 @@ impl VehicleEntity {
         }
     }
 
-    pub async fn move_vehicle(
-        &self,
-        from: pumpkin_util::math::vector3::Vector3<f64>,
-        to: pumpkin_util::math::vector3::Vector3<f64>,
-    ) {
-        let move_event = crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent::new(
-            self.entity.entity_id,
-            from,
-            to,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire(&server, move_event).await;
+    /// Where the vehicle is and how it is turned.
+    pub fn location(&self) -> VehicleLocation {
+        let entity = &self.entity;
+        (entity.pos.load(), (entity.yaw.load(), entity.pitch.load()))
+    }
+
+    /// Tells the plugins that the vehicle isn't at `from` any more, if that is so.
+    pub fn tell_move(&self, from: VehicleLocation) {
+        let to = self.location();
+        if from != to {
+            self.entity.world.load().plugin_event(|| {
+                let mut event = VehicleMoveEvent::new(self.entity.entity_id, from.0, to.0);
+                event.from_rotation = from.1;
+                event.to_rotation = to.1;
+                event
+            });
         }
     }
 

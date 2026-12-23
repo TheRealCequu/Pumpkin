@@ -24,6 +24,7 @@ use crate::{
             entity_place::EntityPlaceEvent,
             entity_shoot_bow::EntityShootBowEvent,
             entity_transform::EntityTransformEvent,
+            explosion_prime::ExplosionPrimeEvent,
         },
         hanging::{HangingBreakByEntityEvent, HangingBreakCause, HangingBreakEvent},
     },
@@ -168,6 +169,20 @@ impl Entity {
         }
         .unwrap_or((false, seconds));
         (!cancelled).then_some(duration)
+    }
+
+    /// The radius of the explosion that the entity is about to make and whether it makes fire,
+    /// `None` if the plugins are against it.
+    pub(crate) fn may_explode(&self, radius: f32, fire: bool) -> Option<(f32, bool)> {
+        match self
+            .world
+            .load()
+            .plugin_event(|| ExplosionPrimeEvent::new(self.entity_id, radius, fire))
+        {
+            Some(event) if event.cancelled => None,
+            Some(event) => Some((event.radius, event.fire)),
+            None => Some((radius, fire)),
+        }
     }
 
     /// Whether the plugins let the entity turn `into` others, which aren't in the world yet.

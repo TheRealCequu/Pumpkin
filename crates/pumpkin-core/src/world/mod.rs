@@ -6429,16 +6429,18 @@ impl World {
         self.run_explosion(&explosion);
     }
 
-    /// Explodes at `position` with `source` as the entity that exploded.
+    /// Explodes at `position` with `source` as the entity that exploded, see
+    /// [`Entity::may_explode`] for the power and the fire.
     pub fn explode_from(
         self: &Arc<Self>,
         source: &dyn EntityBase,
         position: Vector3<f64>,
-        power: f32,
+        (power, fire): (f32, bool),
         interaction: ExplosionInteraction,
     ) {
         let explosion = Explosion::new(power, position, self.get_block_interaction(interaction))
-            .with_source(source);
+            .with_source(source)
+            .with_fire(fire);
         self.run_explosion(&explosion);
     }
 

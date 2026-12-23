@@ -1,6 +1,6 @@
 use pumpkin_macros::{Event, cancellable};
 
-/// An event that occurs when an entity is primed to explode.
+/// An event that occurs when an entity is about to explode.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct ExplosionPrimeEvent {

@@ -239,6 +239,8 @@ impl ToFromWasmEvent for VehicleMoveEvent {
                 data.from_position.2,
             ),
             to: Vector3::new(data.to_position.0, data.to_position.1, data.to_position.2),
+            from_rotation: (0.0, 0.0),
+            to_rotation: (0.0, 0.0),
             cancelled: data.cancelled,
         }
     }

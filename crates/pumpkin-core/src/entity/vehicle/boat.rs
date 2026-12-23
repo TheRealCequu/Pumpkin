@@ -33,7 +33,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::vehicle::vehicle::VehicleEntity;
+use crate::entity::vehicle::vehicle::{VehicleEntity, VehicleLocation};
 
 const FRONT_SEAT_OFFSET: f32 = 0.2;
 const BACK_SEAT_OFFSET: f32 = -0.6;
@@ -83,6 +83,8 @@ pub struct BoatEntity {
     status: AtomicCell<Option<BoatStatus>>,
     old_status: AtomicCell<Option<BoatStatus>>,
     out_of_control_ticks: AtomicCell<f32>,
+    /// The location in the last tick, the plugins know it.
+    told_location: AtomicCell<Option<VehicleLocation>>,
     water_level: AtomicCell<f64>,
     land_friction: AtomicCell<f32>,
     /// Vanilla `lastYd`: the vertical speed at the last fall check.
@@ -104,6 +106,7 @@ impl BoatEntity {
             status: AtomicCell::new(None),
             old_status: AtomicCell::new(None),
             out_of_control_ticks: AtomicCell::new(0.0),
+            told_location: AtomicCell::new(None),
             water_level: AtomicCell::new(0.0),
             land_friction: AtomicCell::new(0.0),
             last_yd: AtomicCell::new(0.0),
@@ -611,6 +614,10 @@ impl EntityBase for BoatEntity {
             self.float_boat();
             entity.move_entity(caller, entity.velocity.load());
         }
+        if let Some(from) = self.told_location.load() {
+            self.vehicle.tell_move(from);
+        }
+        self.told_location.store(Some(self.vehicle.location()));
         // Vanilla applies the block effects twice per tick.
         entity.apply_effects_from_blocks(caller);
         entity.apply_effects_from_blocks(caller);

@@ -96,19 +96,6 @@ impl TNTBlock {
             return false;
         }
 
-        let mut prime_event =
-            crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
-                tnt.get_entity().entity_id,
-                TNTEntity::DEFAULT_POWER,
-                false,
-            );
-        if let Some(server) = world.server.upgrade() {
-            prime_event = server.plugin_manager.fire_blocking(&server, prime_event);
-        }
-        if prime_event.cancelled {
-            return false;
-        }
-
         let pos = tnt.get_entity().pos.load();
         {
             // Another region can take the last room in the meantime.
