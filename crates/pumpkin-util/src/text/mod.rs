@@ -957,7 +957,8 @@ impl TextComponentBase {
     #[expect(clippy::wrong_self_convention)]
     fn to_pretty_console_inner(self, current_styles: &Style) -> String {
         fn osc8_link(url: &str, text: &str) -> String {
-            format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
+            // The id keeps a link whole whose letters have different colors.
+            format!("\x1b]8;id=1;{url}\x1b\\{text}\x1b]8;;\x1b\\")
         }
         /// Prioritizes `a`.
         fn combine_styles(a: Style, b: &Style) -> Style {
