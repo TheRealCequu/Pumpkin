@@ -210,6 +210,18 @@ fn run(source: &CommandSource, line: &str) {
         .handle_command(source, line);
 }
 
+/// Like [`run`], for commands that ask Mojang about a name or write a list. Neither a region nor the
+/// console waits for them.
+fn run_apart(source: &CommandSource, line: String) {
+    let source = source.clone();
+    source.server().clone().spawn_task(async move {
+        let running = tokio::task::spawn_blocking(move || run(&source, &line));
+        if let Err(error) = running.await {
+            tracing::error!("A command of the menu failed: {error}");
+        }
+    });
+}
+
 /// Asks before something that can't be undone. `command` is what does it.
 fn ask(source: &CommandSource, question: impl Into<String>, command: &str, back: &str) {
     Page::new("Are you sure?")

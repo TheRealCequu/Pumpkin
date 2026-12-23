@@ -347,6 +347,20 @@ impl PumpkinServer {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
 
+        let networking = &server.advanced_config.networking;
+        let proxy = &networking.proxy;
+        // The login asks for the others first.
+        let uses_bungeecord = networking.java.enabled
+            && proxy.enabled
+            && proxy.bungeecord.enabled
+            && !proxy.vine.enabled
+            && !proxy.velocity.enabled;
+        if uses_bungeecord && proxy.bungeecord.secret.is_empty() {
+            warn!(
+                "networking.proxy.bungeecord has no secret, so whoever reaches the port of this server directly can join as anybody, also as an operator. Only the proxy may reach it"
+            );
+        }
+
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
         } else {
@@ -643,12 +657,10 @@ impl PumpkinServer {
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
-                        let formatted_address = if self.server.basic_config.scrub_ips {
-                            scrub_address(&format!("{client_addr}"))
-                        } else {
-                            format!("{client_addr}")
-                        };
-                        debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
+                        debug!(
+                            "Accepted connection from Java Edition: {} (id {client_id})",
+                            net::logged(client_addr)
+                        );
                         let server_clone = self.server.clone();
 
                         tasks.spawn(async move {
@@ -887,12 +899,6 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
         drop(rx);
         debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }
 
 #[cfg(target_family = "unix")]
