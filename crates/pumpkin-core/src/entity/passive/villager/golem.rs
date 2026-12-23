@@ -28,14 +28,20 @@ impl VillagerEntity {
         slept_recently && !state.has_memory_value(types::GOLEM_DETECTED_RECENTLY.id())
     }
 
+    /// Must run without a held brain: it locks the brains of the villagers around, one at a time,
+    /// and the spawn fires events.
     pub fn spawn_golem_if_needed(
         &self,
-        state: &mut BrainState,
         world: &Arc<World>,
         timestamp: i64,
         villagers_needed_to_agree: i32,
     ) {
-        if !self.wants_to_spawn_golem(state, timestamp) {
+        let wants_golem = |villager: &Self| {
+            villager.mob_entity.with_brain(villager, |brain| {
+                villager.wants_to_spawn_golem(brain, timestamp)
+            })
+        };
+        if !wants_golem(self) {
             return;
         }
         let search_box = self.get_entity().bounding_box.load().expand(
@@ -48,22 +54,16 @@ impl VillagerEntity {
             .into_iter()
             .filter(|entity| entity.get_entity().entity_type == &EntityType::VILLAGER)
             .collect();
-        let self_id = self.get_entity().entity_id;
         let mut agreeing = 0;
         for entity in &nearby_villagers {
             if agreeing >= VILLAGER_AGREEMENT_LIMIT {
                 break;
             }
-            let wants_golem = if entity.get_entity().entity_id == self_id {
-                self.wants_to_spawn_golem(state, timestamp)
-            } else if let Some(villager) = entity.cast_any().downcast_ref::<Self>() {
-                villager.mob_entity.with_brain(villager, |brain| {
-                    villager.wants_to_spawn_golem(brain, timestamp)
-                })
-            } else {
-                false
-            };
-            if wants_golem {
+            if entity
+                .cast_any()
+                .downcast_ref::<Self>()
+                .is_some_and(wants_golem)
+            {
                 agreeing += 1;
             }
         }
@@ -87,9 +87,7 @@ impl VillagerEntity {
             return;
         }
         for entity in &nearby_villagers {
-            if entity.get_entity().entity_id == self_id {
-                golem_detected(state);
-            } else if let Some(villager) = entity.cast_any().downcast_ref::<Self>() {
+            if let Some(villager) = entity.cast_any().downcast_ref::<Self>() {
                 villager
                     .mob_entity
                     .with_brain(villager, |brain| golem_detected(brain));

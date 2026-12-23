@@ -1,13 +1,16 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for player-versus-player mechanics.
 ///
 /// Controls whether PVP is enabled, combat effects, and player protections.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct PVPConfig {
-    /// Whether PVP is enabled on the server.
+    /// Whether players can hurt each other, also with arrows and wolves. The game rule `pvp` has to
+    /// allow it too.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Whether to show the red hurt animation and FOV bobbing when hit.
@@ -19,7 +22,7 @@ pub struct PVPConfig {
     /// Whether knockback from attacks is applied.
     #[toml(default = Self::default().knockback)]
     pub knockback: bool,
-    /// Whether players swing their hand when attacking.
+    /// Whether players see the arms of others swing.
     #[toml(default = Self::default().swing)]
     pub swing: bool,
     /// Ender pearls thrown by hand fly exactly where the player looks, without vanilla's
@@ -33,7 +36,8 @@ pub struct PVPConfig {
     /// are too fast for vanilla's check.
     #[toml(default = Self::default().precise_pearl_catches)]
     pub precise_pearl_catches: bool,
-    /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks.
+    /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks. Counts
+    /// for projectiles shot from now on.
     #[toml(default = Self::default().track_moving_projectiles_every_tick)]
     pub track_moving_projectiles_every_tick: bool,
     /// Sends a hit between players at once instead of at the end of the tick.

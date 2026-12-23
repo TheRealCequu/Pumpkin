@@ -5,7 +5,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 
 impl JavaClient {
     pub fn handle_use_item(&self, player: &Arc<Player>, use_item: &SUseItem, server: &Arc<Server>) {
-        if !player.has_client_loaded() {
+        if !player.can_act() {
             return;
         }
         player.update_last_action_time();

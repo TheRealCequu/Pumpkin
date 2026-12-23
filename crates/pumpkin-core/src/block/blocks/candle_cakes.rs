@@ -12,6 +12,7 @@ use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     block::{
         BlockBehaviour, CanPlaceAtArgs, ExplodeArgs, GetComparatorOutputArgs,
@@ -77,6 +78,7 @@ impl CandleCakeBlock {
         );
         if result.consumes_action() {
             let candle_item = candle_from_cake(block);
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(location, ItemStack::new(1, candle_item));
         }
         result

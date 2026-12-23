@@ -106,6 +106,7 @@ impl JavaPlugins {
             error!("The Java plugins are not loaded: {error:#}");
             return None;
         }
+        server.tick_in_order();
         watchdog::start(bridge);
 
         let [plugins, cache] = [&self.0.layout.plugins, &self.0.layout.cache]

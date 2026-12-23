@@ -2,9 +2,14 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use bytes::Bytes;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_inventory::Inventory;
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket,
-    java::{client::login::CSetCompression, packet_decoder::TCPNetworkDecoder},
+    java::{
+        client::login::CSetCompression, packet_decoder::TCPNetworkDecoder,
+        server::config::SAcknowledgeFinishConfig,
+    },
     packet::MultiVersionJavaPacket,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -12,7 +17,11 @@ use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
 use super::*;
-use crate::{data::VanillaData, net::PacketRateLimiter};
+use crate::{
+    data::VanillaData,
+    entity::ai::test_support::server_with,
+    net::{ClientPlatform, PacketRateLimiter, PlayerConfig, java::JavaClient},
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -207,6 +216,104 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     assert!(payload.is_empty());
     assert!(request.verify_token.is_empty());
     assert!(connection.session_key_exchange.is_some());
+
+    for world in server.worlds.load().iter() {
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+/// The skin of a player behind a proxy, whose profile comes with the handshake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_textures_players_join_without_a_skin() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |config| {
+        config.networking.proxy.enabled = true;
+        config.networking.proxy.bungeecord.enabled = true;
+        config.networking.java.authentication.textures.enabled = false;
+    })
+    .await?;
+    let (mut connection, _client) = login_connection(&server, CURRENT_MC_VERSION);
+    let properties = r#"[{"name":"textures","value":"e30="},{"name":"rank","value":"1"}]"#;
+    connection.server_address = format!("host\0203.0.113.7\0{}\0{properties}", Uuid::from_u128(1));
+
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    assert!(connection.handle_packet(&server, &start).await?.is_none());
+
+    let profile = connection.gameprofile.as_ref().ok_or("no profile")?;
+    let properties = profile.properties.load();
+    let names: Vec<_> = properties
+        .iter()
+        .map(|property| property.name.as_ref())
+        .collect();
+    assert_eq!(names, ["rank"]);
+    Ok(())
+}
+
+/// The end of the configuration of `profile`, after which their data is loaded.
+fn configured_connection(server: &Arc<Server>, profile: &GameProfile) -> PendingConnection {
+    let (mut connection, _) = login_connection(server, CURRENT_MC_VERSION);
+    connection.connection_state.store(ConnectionState::Config);
+    connection.gameprofile = Some(profile.clone());
+    connection.finish_config_sent = true;
+    connection
+}
+
+/// Nobody finds a player who is leaving in a world, but their data is not saved yet. Of several
+/// logins that wait for it, only one may load it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    let profile = GameProfile {
+        id: Uuid::from_u128(1),
+        name: "Steve".into(),
+        properties: ArcSwap::default(),
+        profile_actions: None,
+    };
+    let finish = serverbound(&SAcknowledgeFinishConfig, CURRENT_MC_VERSION)?;
+    let join = |connection| {
+        let client = JavaClient::from_pending(connection, profile.clone(), PlayerConfig::default());
+        let client = Arc::new(ClientPlatform::Java(client));
+        server
+            .add_player(client, profile.clone(), None)
+            .ok_or("the server did not admit the player")
+    };
+
+    let (player, _) = join(configured_connection(&server, &profile))?;
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    player.client.java().ok_or("a Java client")?.close();
+    player.remove().await;
+    assert!(server.get_player_by_uuid(profile.id).is_none());
+
+    let mut connection = configured_connection(&server, &profile);
+    let mut second = configured_connection(&server, &profile);
+    // Has no configuration.
+    let (mut old_version, _) = login_connection(&server, JavaMinecraftVersion::V_1_20);
+    {
+        let mut login = std::pin::pin!(connection.handle_packet(&server, &finish));
+        let mut second_login = std::pin::pin!(second.handle_packet(&server, &finish));
+        let mut old_login = std::pin::pin!(old_version.finish_login(&server, &profile));
+        assert!(futures::poll!(&mut login).is_pending());
+        assert!(futures::poll!(&mut second_login).is_pending());
+        assert!(futures::poll!(&mut old_login).is_pending());
+        player.save_on_disconnect(&server).await;
+        assert!(futures::poll!(&mut login).is_pending());
+        server.remove_player(&player);
+        for result in [login.await?, second_login.await?, old_login.await] {
+            assert!(matches!(result, Some(PacketHandlerResult::ReadyToPlay(..))));
+        }
+    }
+    let (player, _) = join(connection)?;
+    assert!(join(second).is_err() && join(old_version).is_err());
+    let stack = player.inventory.get_stack(0);
+    assert_eq!((stack.item.id, stack.item_count), (Item::DIAMOND.id, 5));
 
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;

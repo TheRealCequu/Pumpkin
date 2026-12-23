@@ -9,6 +9,25 @@ use syn::spanned::Spanned;
 use syn::{self, Attribute, DeriveInput, Token, Type, parse_quote};
 use syn::{Block as SynBlock, Expr, Field, Fields, ItemStruct, Stmt, parse_macro_input};
 
+mod settings;
+
+/// Describes the settings in a configuration type of `pumpkin-config`: their names, types and doc
+/// comments, and what `#[setting(...)]` says about them.
+///
+/// - `live`, `next = "players who join from now on"`, `restart` or `new_world`: when a change takes
+///   effect. On a struct it counts for every field that doesn't say it itself. A field without it
+///   doesn't compile, so that nobody adds a setting without looking at how it is read.
+/// - `console`: only the console may change it, because it gives power over the machine.
+/// - `secret`: like `console`, and nobody ever sees the value.
+/// - `range = 2..=64`, `choices = ["debug", "info"]`: what is allowed.
+/// - `multiline`: the text may have several lines.
+#[proc_macro_derive(Settings, attributes(setting))]
+pub fn settings(item: TokenStream) -> TokenStream {
+    settings::derive(&parse_macro_input!(item as DeriveInput))
+        .unwrap_or_else(|error| error.to_compile_error())
+        .into()
+}
+
 /// Derives the `Payload` trait for an event struct, enabling it to be used in the plugin system.
 ///
 /// # Arguments

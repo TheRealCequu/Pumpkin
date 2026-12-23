@@ -9,6 +9,7 @@ use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::block_properties::SuspiciousSandLikeProperties;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -44,9 +45,12 @@ fn get_archaeology_loot(
         {
             return item;
         }
-        if let Ok(mut table_guard) = brushable.loot_table.lock()
-            && let Some(loot_key) = table_guard.take()
-        {
+        let loot_key = brushable
+            .loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(loot_key) = loot_key {
             if let Some(p) = player {
                 p.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
@@ -202,6 +206,7 @@ impl ItemBehaviour for BrushItem {
                     Entity::new(world.clone(), spawn_pos, &EntityType::ITEM),
                     loot_item,
                 ));
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 world.spawn_entity(item_entity);
             }
 

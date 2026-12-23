@@ -4,6 +4,7 @@ use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -898,12 +899,15 @@ impl ArrowEntity {
         );
         if entity.velocity.load().length_squared() < 1.0e-7 {
             if self.pickup.load() == ArrowPickup::Allowed {
-                let item_stack = self
-                    .item_stack
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pickup = Self::pickup_item_stack(
+                    &self
+                        .item_stack
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.spawn_at_location_with_offset(
-                    Self::pickup_item_stack(&item_stack),
+                    pickup,
                     Vector3::new(0.0, f64::from(0.1f32), 0.0),
                 );
             }
@@ -1013,7 +1017,8 @@ impl ArrowEntity {
         let item_stack = self
             .item_stack
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let scale = item_stack
             .get_data_component::<PotionDurationScaleImpl>()
             .map_or(1.0, |component| component.scale);

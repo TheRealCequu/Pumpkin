@@ -3332,6 +3332,8 @@ impl LivingEntity {
                     }
                 }
             }
+            // `/data` on another thread may have restored it since the hit.
+            self.health.store(0.0);
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(cause.or(source));
             }
@@ -3509,7 +3511,8 @@ impl LivingEntity {
         let drop_chances = self
             .equipment_drop_chances
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
 
         let slots_to_drop: Vec<EquipmentSlot> = {
             let mut slots: Vec<_> = self.equipment_slots.values().cloned().collect();
@@ -4575,7 +4578,10 @@ impl LivingEntity {
             nbt.get_numeric_float("Health")
                 .unwrap_or_else(|| self.get_max_health()),
         );
-        if let Some(death_time) = nbt.get_short("DeathTime") {
+        if self.dead.load(Relaxed) {
+            // The loot is out already. An older snapshot must not bring the entity back.
+            self.health.store(0.0);
+        } else if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
         }
         self.entity
@@ -7688,5 +7694,67 @@ mod equipment_enchantment_tests {
         bow.enchant(&Enchantment::PUNCH, 2);
         assert_eq!(EnchantmentHelper::modify_melee_knockback(&bow, 0.0), 0.0);
         assert!(EnchantmentHelper::modify_knockback(&bow, 0.0) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod revival_tests {
+    use std::sync::{Arc, atomic::Ordering};
+
+    use pumpkin_data::{damage::DamageType, dimension::Dimension, entity::EntityType};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector3::Vector3;
+
+    use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        api::events::entity::entity_death::EntityDeathEvent,
+    };
+    use crate::server::Server;
+
+    /// Finishes a `/data` command that read the mob before the hit.
+    struct WriteBack(Arc<dyn EntityBase>, NbtCompound);
+    impl EventRwHandler<EntityDeathEvent> for WriteBack {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut EntityDeathEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { self.0.read_nbt_non_mut(&self.1) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_snapshot_does_not_revive_a_dying_mob() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let cow = from_type(&EntityType::COW, pos, &world, uuid::Uuid::new_v4());
+        assert!(world.add_entity_silent(cow.clone()));
+        let living = cow.get_living_entity().ok_or("a cow lives")?;
+        let mut snapshot = NbtCompound::new();
+        cow.write_nbt(&mut snapshot);
+        server
+            .plugin_manager
+            .register_blocking::<EntityDeathEvent, _>(
+                Arc::new(WriteBack(cow.clone(), snapshot.clone())),
+                EventPriority::Normal,
+                None,
+            );
+
+        assert!(cow.damage(cow.as_ref(), 100.0, DamageType::GENERIC_KILL));
+        let during = living.health.load();
+        living.death_time.store(7, Ordering::Relaxed);
+        cow.read_nbt_non_mut(&snapshot);
+        let after = (
+            living.health.load(),
+            living.death_time.load(Ordering::Relaxed),
+        );
+
+        assert_eq!((during, after), (0.0, (0.0, 7)));
+        server.shutdown().await;
+        Ok(())
     }
 }

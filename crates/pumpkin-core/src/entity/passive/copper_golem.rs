@@ -42,6 +42,7 @@ use crate::entity::{
     player::Player,
     shearable::{Shearable, shear_by_player_in_hand},
 };
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub(crate) mod ai;
 
@@ -339,6 +340,7 @@ impl Shearable for CopperGolemEntity {
         let world = entity.world.load();
         let pos = entity.pos.load();
         world.play_sound(Sound::EntityCopperGolemShear, category, &pos);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         entity.spawn_at_location_with_offset(antenna_item, Vector3::new(0.0, 1.5, 0.0));
         true
     }

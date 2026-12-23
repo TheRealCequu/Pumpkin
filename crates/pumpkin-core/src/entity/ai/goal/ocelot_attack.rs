@@ -101,9 +101,10 @@ impl Goal for OcelotAttackGoal {
             0.8
         };
 
-        let steered = mob_entity.steered();
-        let mut navigator = steered.navigator();
-        navigator.set_progress(NavigatorGoal::new(mob_pos, target_pos, speed_modifier));
+        mob_entity
+            .steered()
+            .navigator()
+            .set_progress(NavigatorGoal::new(mob_pos, target_pos, speed_modifier));
 
         self.attack_time = (self.attack_time - 1).max(0);
         if dist_sq <= f64::from(melee_radius_sq) && self.attack_time <= 0 {

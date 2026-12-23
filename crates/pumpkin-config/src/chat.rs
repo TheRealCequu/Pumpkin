@@ -1,15 +1,17 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for in-game chat behaviour.
 ///
 /// Controls chat formatting, display, and anti-spam protection.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct ChatConfig {
     /// The custom chat format.
     /// `Note`: it does not apply when secure chat is enabled.
     #[toml(default = Self::default().format)]
+    #[setting(live)]
     pub format: String,
     /// Anti-spam protection settings for player chat and commands.
     #[toml(default = Self::default().anti_spam)]
@@ -26,36 +28,42 @@ impl Default for ChatConfig {
 }
 
 /// Configuration for chat and command anti-spam protection.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct AntiSpamConfig {
     /// Whether anti-spam protection is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Legacy tick-based spam threshold. Kept for compatibility.
+    /// A player is kicked when their spam points go above this. Each message adds `message_cost`
+    /// points, and `decay_per_tick` points go away every tick.
     #[toml(default = Self::default().spam_threshold)]
+    #[setting(range = 20..)]
     pub spam_threshold: u32,
-    /// Chat spam threshold in seconds. Overrides the legacy tick threshold when set.
+    /// The same as `spam_threshold`, in seconds and only for chat messages. It is used instead if it
+    /// is set.
     #[serde(
         alias = "chat-spam-threshold-seconds",
         alias = "chat_spam_threshold_seconds"
     )]
     #[toml(default = Self::default().chat_spam_threshold_seconds, alias = "chat-spam-threshold-seconds")]
+    #[setting(range = 1..)]
     pub chat_spam_threshold_seconds: Option<u32>,
-    /// Command spam threshold in seconds. Overrides the legacy tick threshold when set.
+    /// The same as `spam_threshold`, in seconds and only for commands. It is used instead if it is
+    /// set.
     #[serde(
         alias = "command-spam-threshold-seconds",
         alias = "command_spam_threshold_seconds"
     )]
     #[toml(default = Self::default().command_spam_threshold_seconds, alias = "command-spam-threshold-seconds")]
+    #[setting(range = 1..)]
     pub command_spam_threshold_seconds: Option<u32>,
-    /// The amount added to the spam counter for each chat message or command sent.
-    /// Vanilla default is 20 ticks.
+    /// Spam points for each chat message or command. Vanilla uses 20.
     #[toml(default = Self::default().message_cost)]
+    #[setting(range = 0..=1000)]
     pub message_cost: u32,
-    /// The amount decayed from the spam counter per server tick.
-    /// Vanilla default is 1 tick.
+    /// Spam points that go away every tick. Vanilla uses 1.
     #[toml(default = Self::default().decay_per_tick)]
     pub decay_per_tick: u32,
     /// Whether operators/admins bypass the anti-spam check.

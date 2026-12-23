@@ -1,10 +1,12 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Fixes for bugs of the vanilla server. `mc<number>` is the bug's number in Mojang's issue
 /// tracker.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct VanillaFixesConfig {
     /// A piercing arrow hits entities in the order it reaches them, not in the order of their
     /// feet positions.

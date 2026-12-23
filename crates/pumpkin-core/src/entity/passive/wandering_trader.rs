@@ -45,7 +45,7 @@ use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::mob::{Mob, MobEntity};
-use crate::entity::player::Player;
+use crate::entity::player::{Player, held_calls::call_or_hold};
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 
@@ -607,10 +607,15 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
 
         let trade_weak = self_weak;
         handler.on_trade = Some(Box::new(move |offer_index| {
-            let trade_weak = trade_weak.clone();
-            let world = world.clone();
             if let Some(trader) = trade_weak.upgrade() {
-                trader.complete_trade(offer_index, &world, player_uuid);
+                let world = world.clone();
+                let Some(player) = world.get_player_by_uuid(player_uuid) else {
+                    trader.complete_trade(offer_index, &world, player_uuid);
+                    return;
+                };
+                call_or_hold(&player, move |_| {
+                    trader.complete_trade(offer_index, &world, player_uuid);
+                });
             }
         }));
 
