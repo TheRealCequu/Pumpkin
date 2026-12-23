@@ -9,6 +9,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.util.UUID;
+import org.patchbukkit.inventory.Mirrors;
 
 /**
  * Calls that plugins make thousands of times in a tick. They pass numbers instead of messages. The
@@ -95,6 +96,9 @@ public final class NativeFastPathFfi {
      * @return whether there is a different block now
      */
     public static boolean setBlockStateId(UUID world, int x, int y, int z, int state, int flags) {
+        // The block can be a chest.
+        Mirrors.flushSlots();
+        Mirrors.expire();
         try {
             return check("setBlockStateId", (int) setBlockStateId.invokeExact(
                 world.getMostSignificantBits(), world.getLeastSignificantBits(), x, y, z, state, flags)) != 0;

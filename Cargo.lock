@@ -3480,6 +3480,7 @@ dependencies = [
  "protoc-bin-vendored",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-inventory",
  "pumpkin-nbt",
  "pumpkin-util",
  "pumpkin-world",

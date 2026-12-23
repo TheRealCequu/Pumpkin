@@ -58,6 +58,7 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.entity.EntityCalls;
 import patchbukkit.bridge.LocationCalls;
 import patchbukkit.world.WorldCalls;
@@ -313,9 +314,6 @@ public final class EntityBridge {
             .visit(Advice.to(OnLivingGetAttributeAdvice.class).on(
                 ElementMatchers.named("getAttribute").and(ElementMatchers.takesArguments(Attribute.class))
             ))
-            .visit(Advice.to(OnLivingDamageItemStackAdvice.class).on(
-                ElementMatchers.named("damageItemStack")
-            ))
         );
 
         // 5. Intercept CraftAttributeInstance reads & writes
@@ -453,6 +451,7 @@ public final class EntityBridge {
                 LegacyComponentSerializer.legacySection().deserialize(customName)
             ));
         }
+        Mirrors.attach(entity);
         MIRRORED_FROM_PUMPKIN.add(entityUuid);
         targetLevel.addWithUUID(entity);
         return entity.getBukkitEntity();
@@ -1764,15 +1763,6 @@ public final class EntityBridge {
         public static void onExit(@Advice.This CraftAttributeInstance inst, @Advice.Argument(0) UUID uuid) {
             if (uuid != null) {
                 EntityBridge.pushRemoveAttributeModifierIdToPumpkin(inst, uuid.toString());
-            }
-        }
-    }
-
-    public static final class OnLivingDamageItemStackAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(@Advice.This CraftLivingEntity living) {
-            if (living instanceof CraftHumanEntity human && human.getHandle() != null) {
-                InventoryBridge.pushAllToPumpkin(human.getHandle().getInventory());
             }
         }
     }

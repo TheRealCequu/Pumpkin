@@ -16,6 +16,7 @@ import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.event.server.ServerCommandEvent;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.PluginCommand;
 import patchbukkit.command.RegisterCommandsRequest;
@@ -85,6 +86,15 @@ public final class CommandBridge {
      * @return whether there is such a command
      */
     public static boolean dispatch(String player, String line) {
+        Mirrors.begin();
+        try {
+            return run(player, line);
+        } finally {
+            Mirrors.end();
+        }
+    }
+
+    private static boolean run(String player, String line) {
         CommandSender sender;
         if (player == null) {
             sender = Bukkit.getConsoleSender();

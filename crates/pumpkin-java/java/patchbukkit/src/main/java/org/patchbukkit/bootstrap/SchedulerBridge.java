@@ -15,6 +15,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.VirtualChannelManager;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
@@ -42,6 +43,7 @@ public final class SchedulerBridge {
         DedicatedServer server = HeadlessPaperServer.get();
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
+        Mirrors.begin();
 
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
@@ -59,6 +61,8 @@ public final class SchedulerBridge {
         }
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
+        run("The inventories", Mirrors::flushAll);
+        Mirrors.end();
     }
 
     private static void runAllTasks(DedicatedServer server) {
