@@ -8872,9 +8872,10 @@ impl Player {
                     reason,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-            self.closing_screen.store(0, Ordering::Relaxed);
+            // An opened screen takes the address away, even if it is this one again.
+            let is_opened = self.closing_screen.swap(0, Ordering::Relaxed) != address;
             // A listener has closed this one already, and may have opened another.
-            if !self.is_current_screen(&current_screen_handler) {
+            if is_opened || !self.is_current_screen(&current_screen_handler) {
                 return;
             }
         }
@@ -8977,6 +8978,7 @@ impl Player {
 
         // Plugins can open the same menu more than once.
         screen_handler.get_behaviour_mut().is_closed = false;
+        self.closing_screen.store(0, Ordering::Relaxed);
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }

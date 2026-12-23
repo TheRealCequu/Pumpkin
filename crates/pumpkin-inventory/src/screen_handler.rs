@@ -280,7 +280,7 @@ pub trait InventoryPlayer: Send + Sync {
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
     if !player.is_alive() {
-        // The death has emptied the inventory already.
+        // Like vanilla, even if the inventory is kept.
         if !stack.is_empty() {
             player.drop_item(stack, false);
         }
