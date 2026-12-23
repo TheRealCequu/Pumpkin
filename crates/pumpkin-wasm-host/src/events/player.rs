@@ -95,6 +95,7 @@ use crate::{
     uuid::UuidExt,
 };
 use bytes::Bytes;
+use pumpkin_core::net::DisconnectReason;
 use pumpkin_core::plugin::player::{
     async_player_chat::AsyncPlayerChatEvent,
     async_player_pre_login::AsyncPlayerPreLoginEvent,
@@ -150,7 +151,7 @@ use pumpkin_core::plugin::player::{
     player_recipe_discover::PlayerRecipeDiscoverEvent,
     player_register_channel::PlayerRegisterChannelEvent,
     player_resource_pack_status::PlayerResourcePackStatusEvent,
-    player_respawn::PlayerRespawnEvent,
+    player_respawn::{PlayerRespawnEvent, RespawnPlace},
     player_riptide::PlayerRiptideEvent,
     player_shear_entity::PlayerShearEntityEvent,
     player_show_entity::PlayerShowEntityEvent,
@@ -307,8 +308,15 @@ impl ToFromWasmEvent for PlayerLeaveEvent {
         Self {
             player: consume_player(state, &data.player),
             leave_message: consume_text_component(state, &data.leave_message),
+            kicked: false,
             cancelled: data.cancelled,
         }
+    }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        *self = Self {
+            kicked: self.kicked,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -406,8 +414,17 @@ impl ToFromWasmEvent for PlayerChatEvent {
                 .map(|recipient| consume_player(state, &recipient))
                 .collect(),
             signature: data.signature,
+            deliveries: None,
             cancelled: data.cancelled,
         }
+    }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let changed = data.message != self.message;
+        let deliveries = self.deliveries.take().filter(|_| !changed);
+        *self = Self {
+            deliveries,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -501,7 +518,7 @@ pub(super) const fn to_wasm_teleport_cause(cause: TeleportCause) -> WasmTeleport
         TeleportCause::ConsumableEffect => WasmTeleportCause::ConsumableEffect,
         TeleportCause::Dismount => WasmTeleportCause::Dismount,
         TeleportCause::ExitBed => WasmTeleportCause::ExitBed,
-        TeleportCause::Unknown => WasmTeleportCause::Unknown,
+        TeleportCause::Spawn | TeleportCause::Unknown => WasmTeleportCause::Unknown,
     }
 }
 
@@ -538,8 +555,10 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        let player = consume_player(state, &data.player);
         Self {
-            player: consume_player(state, &data.player),
+            to_world: player.world(),
+            player,
             from: from_wasm_position(data.from_position),
             to: from_wasm_position(data.to_position),
             yaw: None,
@@ -551,6 +570,7 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         *self = Self {
+            to_world: self.to_world.clone(),
             yaw: self.yaw,
             pitch: self.pitch,
             cause: self.cause,
@@ -631,7 +651,15 @@ impl ToFromWasmEvent for PlayerRespawnEvent {
             yaw: data.yaw,
             pitch: data.pitch,
             alive: data.alive,
+            place: RespawnPlace::WorldSpawn,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        *self = Self {
+            place: self.place,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -1750,15 +1778,20 @@ impl ToFromWasmEvent for PlayerKickEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-        self.reason = data.reason;
+        if self.reason != data.reason {
+            self.message = pumpkin_util::text::TextComponent::text(data.reason.clone());
+            self.reason = data.reason;
+        }
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            reason: data.reason,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            consume_player(state, &data.player),
+            pumpkin_util::text::TextComponent::text(data.reason),
+            DisconnectReason::Kicked,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
