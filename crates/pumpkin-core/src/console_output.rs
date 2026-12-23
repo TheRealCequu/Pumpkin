@@ -24,9 +24,7 @@ static OUTPUT: LazyLock<Arc<Output>> = LazyLock::new(|| {
     });
     // SAFETY: the function has no arguments, doesn't unwind and only uses statics, which Rust
     // never drops.
-    unsafe {
-        libc::atexit(flush_at_exit);
-    }
+    unsafe { libc::atexit(flush_at_exit) };
     output
 });
 

@@ -484,7 +484,7 @@ impl CommandSource {
         }
         if self.origin == Origin::Function
             && let Some(server) = &self.server
-            && !self.function_may(server, permission)
+            && !Self::function_may(server, permission)
         {
             return false;
         }
@@ -498,7 +498,7 @@ impl CommandSource {
     }
 
     /// Vanilla compiles functions with permission level 2, so more isn't in them for anybody.
-    fn function_may(&self, server: &Server, permission: &str) -> bool {
+    fn function_may(server: &Server, permission: &str) -> bool {
         let default = server
             .permission_manager
             .get_permission(permission)
