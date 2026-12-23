@@ -50,13 +50,14 @@ def summon(t, kind, position, more=""):
 
 def gone(t):
     t.console(f"kill @e[tag=guest{t.number}]", "kill @e[type=item]")
+    time.sleep(1.2)  # What dies still pushes others for a second.
 
 
 @test(alone=True, broken={"no plugin is against it": "falling sand: nothing happens when a plugin is against it"})
 def protection_world(t):
     """Plants, trees, ice, portals, and what mobs do to blocks."""
     bot = t.bot("Builder", op=True)
-    t.server.probe(f"record 4 {' '.join(RECORDED)}")
+    t.server.probe(f"record 200 {' '.join(RECORDED)}")
     t.console("gamerule minecraft:random_tick_speed 0")
 
     cane, above = Place(t, 3, 3), Place(t, 3, 3, 1)
@@ -121,16 +122,26 @@ def protection_world(t):
     values_like_paper(t, [event for event in RECORDED if event not in ("BlockFadeEvent", "EntityChangeBlockEvent")])
 
 
+# What is refused is tried again and again, or a step before it was rolled.
+AGAIN = ("InventoryPickupItemEvent", "InventoryMoveItemEvent", "EntityInteractEvent", "StructureGrowEvent")
+
+
 def values_like_paper(t, events):
     lines = [line for line in t.server.journal() if "event" in line]
     counts = t.server.probe("counts")
     for event in events:
         seen = [settled(normal(t, line)) for line in lines if line["event"] == event]
-        for values in seen:
+        if event in ("MoistureChangeEvent", "BlockGrowEvent"):  # How far it gets is rolled.
+            seen = [next(iter([values for values in seen if values["cancelled"] == cancelled]), None) for cancelled in (True, False)]
+        for values in filter(None, seen):
             if event == "StructureGrowEvent":  # How high it grows and which corners have leaves is rolled.
                 values["getBlocks"] = values["getBlocks"][:200]
             if "getDrops" in values:  # So is how much a sheep gives.
-                values["getDrops"] = values["getDrops"].split("',")[0]
+                values["getDrops"] = values["getDrops"].split("',")[0].strip("[]'")
+            if event == "PortalCreateEvent":  # The order of the frame doesn't matter.
+                values["getBlocks"] = sorted(values["getBlocks"].strip("[]'").split("', '"))
+        if event in AGAIN:
+            seen = [values for at, values in enumerate(seen) if values not in seen[:at]]
         t.equal(f"{event} comes", True, bool(counts.get(event)))
         t.same_as_paper(f"{event}, all values", seen)
 
@@ -148,7 +159,7 @@ def protection_things(t):
     """What players do with frames, stands, vehicles and animals, and what hoppers take."""
     bot = t.bot("Builder", op=True)
     t.console(f"effect give {bot.name} minecraft:resistance infinite 255 true")
-    t.server.probe(f"record 4 {' '.join(THINGS)}")
+    t.server.probe(f"record 200 {' '.join(THINGS)}")
     t.console("gamerule minecraft:random_tick_speed 0", "gamerule minecraft:spawn_mobs false")
 
     def there(kind, more=""):
@@ -168,7 +179,7 @@ def protection_things(t):
         time.sleep(0.4)
 
     def holds(item):
-        return f'"minecraft:{item}"' in t.query(f"data get entity {bot.name} SelectedItem.id", "entity data|Found no elements")
+        return f'"minecraft:{item}"' in t.query(f"data get entity {bot.name} Inventory[{{Slot:0b}}].id", "entity data|Found no elements")
 
     def clear():
         # What is killed may leave items.
@@ -276,10 +287,9 @@ def protection_things(t):
     hopper.set("air")
 
     field = Place(t, 4, -4, -1)
-    check(t, "a field dries", "MoistureChangeEvent", lambda: field.set("farmland[moisture=7]"), lambda: fast_ticks(t, 1),
+    check(t, "a field dries", "MoistureChangeEvent", lambda: field.set("farmland[moisture=7]"), lambda: fast_ticks(t),
           lambda: not field.has("farmland[moisture=7]"), lambda: field.has("farmland[moisture=7]"))
     values_like_paper(t, [event for event in THINGS if event != "HangingBreakByEntityEvent"])
-
 
 
 FIGHTS = [
@@ -300,9 +310,9 @@ def protection_fights(t):
         return "passed" in t.query(f"execute if entity @e[type={kind},distance=..64,x={t.x},y={t.y},z={t.z}{more}]", "Test (passed|failed)")
 
     def clear():
-        for _ in range(4):  # Slimes split, and what is killed leaves items.
+        for _ in range(4):  # Slimes split a second after they died, and what is killed leaves items.
             t.console(f"kill @e[type=!player,distance=..64,x={t.x},y={t.y},z={t.z}]")
-            time.sleep(0.2)
+            time.sleep(1.2 if there("slime") else 0.2)
 
     def with_mobs(*commands):
         return lambda: (clear(), t.console(*commands), time.sleep(0.5))
@@ -378,6 +388,7 @@ def protection_fights(t):
     for kind, other, event in (("pig", "zombified_piglin", "PigZapEvent"), ("villager", "witch", "EntityTransformEvent"), ("villager", "witch", "EntityZapEvent")):
         check(t, f"lightning turns a {kind}, {event}", event, with_mobs(f"summon minecraft:{kind} {x}.5 {y} {z}.5 {sturdy}"), run(bolt),
               lambda: there(other) and not there(kind), lambda: there(kind) and not there(other))
+    t.console(f"fill {x - 1} {y} {z - 1} {x + 1} {y} {z + 1} minecraft:air")  # The fire of the lightning.
     slime = f"summon minecraft:slime {x}.5 {y} {z}.5 {{Size:1,NoAI:1b}}"
     check(t, "a slime splits", "EntityTransformEvent", with_mobs(slime), run(f"damage @e[type=slime,limit=1,distance=..64,x={x},y={y},z={z}] 100", wait=2.5),
           lambda: there("slime"), lambda: not there("slime"))
