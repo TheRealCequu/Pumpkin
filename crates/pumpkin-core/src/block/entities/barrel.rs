@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::block_properties::{BarrelLikeProperties, BlockProperties};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, FacingExt, item_stack::ItemStack};
@@ -132,7 +133,7 @@ impl BlockEntity for BarrelBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(guard) = self.items.try_read() {
+        if let Ok(guard) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(&*guard, &mut nbt);
         }
         Some(nbt)

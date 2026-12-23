@@ -42,6 +42,7 @@ mod server;
 mod tests;
 mod worlds;
 
+pub use access::may_change_plugins;
 pub use config::hide_secret;
 
 const DESCRIPTION: &str = "Shows and changes everything about the server.";
@@ -208,6 +209,18 @@ fn run(source: &CommandSource, line: &str) {
         .command_dispatcher
         .load()
         .handle_command(source, line);
+}
+
+/// Like [`run`], for commands that ask Mojang about a name or write a list. Neither a region nor the
+/// console waits for them.
+fn run_apart(source: &CommandSource, line: String) {
+    let source = source.clone();
+    source.server().clone().spawn_task(async move {
+        let running = tokio::task::spawn_blocking(move || run(&source, &line));
+        if let Err(error) = running.await {
+            tracing::error!("A command of the menu failed: {error}");
+        }
+    });
 }
 
 /// Asks before something that can't be undone. `command` is what does it.

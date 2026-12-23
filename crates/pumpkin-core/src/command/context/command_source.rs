@@ -33,6 +33,8 @@ pub const REQUIRES_ENTITY: CommandErrorType<0> = CommandErrorType::new(
 pub enum Origin {
     /// Anything that is not a person, or not certainly.
     Program,
+    /// A line of a function. It can do what a command block can, whoever runs the function.
+    Function,
     /// The output typed it.
     Typed,
     /// The output clicked on it in the menu of `/phynix`.
@@ -480,6 +482,12 @@ impl CommandSource {
                 )
             });
         }
+        if self.origin == Origin::Function
+            && let Some(server) = &self.server
+            && !Self::function_may(server, permission)
+        {
+            return false;
+        }
         self.server.as_ref().map_or(
             matches!(
                 self.output,
@@ -487,6 +495,30 @@ impl CommandSource {
             ),
             |server| self.output.has_permission(server, permission),
         )
+    }
+
+    /// The permission level of the output, but in a function not more than that of the function.
+    #[must_use]
+    pub fn permission_lvl(&self) -> PermissionLvl {
+        let level = self.output.permission_lvl();
+        match self.origin {
+            Origin::Nobody => PermissionLvl::Zero,
+            Origin::Function => level.min(PermissionLvl::Two),
+            Origin::Program | Origin::Typed | Origin::Menu => level,
+        }
+    }
+
+    /// Vanilla compiles functions with permission level 2, so more isn't in them for anybody.
+    fn function_may(server: &Server, permission: &str) -> bool {
+        let default = server
+            .permission_manager
+            .get_permission(permission)
+            .map(|permission| permission.default.clone());
+        match default {
+            Some(PermissionDefault::Allow) => true,
+            Some(PermissionDefault::Op(level)) => level <= PermissionLvl::Two,
+            Some(PermissionDefault::Deny) | None => false,
+        }
     }
 
     /// Returns whether this source has the permission provided.
@@ -525,6 +557,11 @@ impl pumpkin_command::source::CommandSource for CommandSource {
 
     fn has_permission(&self, permission: &str) -> bool {
         self.has_permission(permission)
+    }
+
+    fn max_command_forks(&self) -> usize {
+        let level_info = self.world().level_info.load();
+        usize::try_from(level_info.game_rules.max_command_forks).unwrap_or(0)
     }
 
     fn position(&self) -> Vector3<f64> {

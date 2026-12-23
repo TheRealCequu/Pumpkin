@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(live)]
 pub struct PVPConfig {
-    /// Whether PVP is enabled on the server.
+    /// Whether players can hurt each other, also with arrows and wolves. The game rule `pvp` has to
+    /// allow it too.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Whether to show the red hurt animation and FOV bobbing when hit.
@@ -21,7 +22,7 @@ pub struct PVPConfig {
     /// Whether knockback from attacks is applied.
     #[toml(default = Self::default().knockback)]
     pub knockback: bool,
-    /// Has no effect yet.
+    /// Whether players see the arms of others swing.
     #[toml(default = Self::default().swing)]
     pub swing: bool,
     /// Ender pearls thrown by hand fly exactly where the player looks, without vanilla's

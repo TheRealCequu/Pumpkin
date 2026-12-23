@@ -25,6 +25,8 @@ pumpkin-bot-client.workspace = true
 pumpkin-core.workspace = true
 pumpkin-wasm-host.workspace = true
 pumpkin-config.workspace = true
+pumpkin-datafix.workspace = true
+pumpkin-nbt.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-gametest.workspace = true
 pumpkin-util.workspace = true
@@ -35,8 +37,10 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
-time = { workspace = true, features = ["formatting", "local-offset", "macros"] }
+time = { workspace = true, features = ["formatting", "local-offset", "macros", "parsing"] }
 toml.workspace = true
+uuid.workspace = true
+yaml-rust2.workspace = true
 clap.workspace = true
 zip.workspace = true
 rustls.workspace = true

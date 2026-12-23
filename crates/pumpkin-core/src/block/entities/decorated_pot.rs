@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use crate::world::World;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
 use pumpkin_data::data_component_impl::{
@@ -63,7 +64,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(decorations) = self.decorations.lock()
+        if let Ok(decorations) = self.decorations.lock().ignore_poison()
             && !decorations.is_empty()
         {
             nbt.put("sherds", decorations.write_data());
@@ -79,7 +80,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Ok(item) = self.item.lock()
+        } else if let Ok(item) = self.item.lock().ignore_poison()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -89,7 +90,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(decorations) = self.decorations.try_lock()
+        if let Ok(decorations) = self.decorations.try_lock().ignore_poison()
             && !decorations.is_empty()
         {
             nbt.put("sherds", decorations.write_data());
@@ -97,9 +98,10 @@ impl BlockEntity for DecoratedPotBlockEntity {
         let has_loot = self
             .loot_table
             .try_lock()
+            .ignore_poison()
             .map_or(true, |guard| guard.is_some());
         if !has_loot
-            && let Ok(item) = self.item.try_lock()
+            && let Ok(item) = self.item.try_lock().ignore_poison()
             && let Some(ref it) = *item
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -112,7 +114,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let tags = self.decorations.lock().ok().map(|dec| {
+        let tags = self.decorations.lock().ignore_poison().ok().map(|dec| {
             [&dec.back, &dec.left, &dec.right, &dec.front]
                 .into_iter()
                 .map(|side| {

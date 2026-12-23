@@ -29,6 +29,8 @@ use tracing::{debug, trace, warn};
 use webrtc::peer_connection::RTCIceCandidateInit;
 
 use super::{peer::negotiate, state::NetherNetState};
+use crate::containment::contain_future;
+use crate::net::logged;
 use crate::server::Server;
 
 const DISCOVERY_PORT: u16 = 7551;
@@ -142,7 +144,7 @@ impl ReliableSender {
                     _ = &mut ack_rx => break,
                     () = tokio::time::sleep(delay) => {
                         if let Err(error) = socket.send_to(&datagram, address).await {
-                            warn!("Failed to retransmit NetherNet LAN signal to {address}: {error}");
+                            warn!("Failed to retransmit NetherNet LAN signal to {address}: {error}", address = logged(address));
                             break;
                         }
                         delay = (delay * 2).min(MAX_RETRANSMIT_DELAY);
@@ -196,9 +198,10 @@ impl NetherNetDiscovery {
         buffer: &mut [u8],
     ) -> Result<(), Error> {
         let (length, address) = self.socket.recv_from(buffer).await?;
+        let peer = logged(address);
         match decode_packet(&buffer[..length]) {
             Some(Packet::Request) => {
-                trace!("Received NetherNet LAN discovery request from {address}");
+                trace!("Received NetherNet LAN discovery request from {peer}");
                 if let Some(server) = state.server.upgrade() {
                     self.advertise(&server, address).await?;
                 }
@@ -214,7 +217,7 @@ impl NetherNetDiscovery {
                     signal = data
                         .split_once(' ')
                         .map_or(data.as_str(), |(signal, _)| signal),
-                    "Received NetherNet LAN signal from {address}"
+                    "Received NetherNet LAN signal from {peer}"
                 );
                 self.handle_signal(state, address, sender_id, data).await;
             }
@@ -241,7 +244,7 @@ impl NetherNetDiscovery {
                     Ok(ack) => {
                         if let Err(error) = self.socket.send_to(&ack, address).await {
                             warn!(
-                                "Failed to send NetherNet LAN acknowledgement to {address}: {error}"
+                                "Failed to send NetherNet LAN acknowledgement to {peer}: {error}"
                             );
                         }
                     }
@@ -256,7 +259,7 @@ impl NetherNetDiscovery {
                         signal = data
                             .split_once(' ')
                             .map_or(data.as_str(), |(signal, _)| signal),
-                        "Received reliable NetherNet LAN signal from {address}"
+                        "Received reliable NetherNet LAN signal from {peer}"
                     );
                     self.handle_signal(state, address, sender_id, data).await;
                 }
@@ -279,7 +282,7 @@ impl NetherNetDiscovery {
             }) if recipient_id == self.network_id => {
                 if !self.reliable.acknowledge(sender_id, nonce, sequence).await {
                     debug!(
-                        %address,
+                        address = %peer,
                         sender_id,
                         nonce,
                         sequence,
@@ -288,7 +291,7 @@ impl NetherNetDiscovery {
                 }
             }
             Some(Packet::Acknowledgement { .. }) => {}
-            None => trace!("Ignored invalid {length}-byte NetherNet LAN packet from {address}"),
+            None => trace!("Ignored invalid {length}-byte NetherNet LAN packet from {peer}"),
         }
         Ok(())
     }
@@ -316,7 +319,7 @@ impl NetherNetDiscovery {
         let response = encode_discovery_response(server, self.network_id, self.advertisement_id)?;
         self.socket.send_to(&response, address).await?;
         trace!(
-            %address,
+            address = %logged(address),
             network_id = self.network_id,
             advertisement_id = format_args!("{:016x}", self.advertisement_id),
             version = SERVER_DATA_VERSION,
@@ -334,13 +337,16 @@ impl NetherNetDiscovery {
         data: String,
     ) {
         if data.eq_ignore_ascii_case("ping") {
-            trace!(%address, sender_id, "Responding to NetherNet LAN Ping signal");
+            trace!(address = %logged(address), sender_id, "Responding to NetherNet LAN Ping signal");
             if let Err(error) = self
                 .reliable
                 .send_signal(address, sender_id, "Pong", &state.stop_token)
                 .await
             {
-                warn!("Failed to send NetherNet LAN Pong signal to {address}: {error}");
+                warn!(
+                    "Failed to send NetherNet LAN Pong signal to {address}: {error}",
+                    address = logged(address)
+                );
             }
             return;
         }
@@ -348,18 +354,18 @@ impl NetherNetDiscovery {
         let (Some(signal_type), Some(connection_id), Some(data)) =
             (parts.next(), parts.next(), parts.next())
         else {
-            trace!(%address, sender_id, "Ignored empty or malformed NetherNet LAN signal");
+            trace!(address = %logged(address), sender_id, "Ignored empty or malformed NetherNet LAN signal");
             return;
         };
         let Ok(connection_id) = connection_id.parse::<u64>() else {
-            trace!(%address, sender_id, "Ignored NetherNet LAN signal with invalid connection ID");
+            trace!(address = %logged(address), sender_id, "Ignored NetherNet LAN signal with invalid connection ID");
             return;
         };
         let key = (sender_id, connection_id);
 
         match signal_type {
             "CONNECTREQUEST" => {
-                trace!(%address, sender_id, connection_id, "Accepted NetherNet LAN connection request");
+                trace!(address = %logged(address), sender_id, connection_id, "Accepted NetherNet LAN connection request");
                 let (candidate_sender, candidate_receiver) = mpsc::unbounded_channel();
                 self.candidates.lock().await.insert(key, candidate_sender);
 
@@ -368,19 +374,20 @@ impl NetherNetDiscovery {
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 tokio::spawn(async move {
-                    let signal = match Box::pin(negotiate(
-                        &state,
-                        address,
-                        &offer,
-                        Some(candidate_receiver),
-                    ))
-                    .await
+                    let session =
+                        Box::pin(negotiate(&state, address, &offer, Some(candidate_receiver)));
+                    let signal = match contain_future("a NetherNet login", session)
+                        .await
+                        .unwrap_or_else(|_| Err("it panicked".to_owned()))
                     {
                         Ok((answer, _session)) => {
                             format!("CONNECTRESPONSE {connection_id} {answer}")
                         }
                         Err(error) => {
-                            warn!("NetherNet LAN negotiation with {address} failed: {error}");
+                            warn!(
+                                "NetherNet LAN negotiation with {address} failed: {error}",
+                                address = logged(address)
+                            );
                             format!("CONNECTERROR {connection_id} 11")
                         }
                     };
@@ -388,9 +395,12 @@ impl NetherNetDiscovery {
                         .send_signal(address, sender_id, &signal, &state.stop_token)
                         .await
                     {
-                        warn!("Failed to send NetherNet LAN signal to {address}: {error}");
+                        warn!(
+                            "Failed to send NetherNet LAN signal to {address}: {error}",
+                            address = logged(address)
+                        );
                     } else {
-                        trace!(%address, sender_id, connection_id, "Sent NetherNet LAN connection response");
+                        trace!(address = %logged(address), sender_id, connection_id, "Sent NetherNet LAN connection response");
                     }
                     tokio::select! {
                         () = state.stop_token.cancelled() => {},
@@ -407,9 +417,9 @@ impl NetherNetDiscovery {
                     });
                 if let Some(sender) = self.candidates.lock().await.get(&key) {
                     let _ = sender.send(candidate);
-                    trace!(%address, sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate");
+                    trace!(address = %logged(address), sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate");
                 } else {
-                    trace!(%address, sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
+                    trace!(address = %logged(address), sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
                 }
             }
             signal_type => debug!("Ignoring NetherNet LAN signal {signal_type}"),

@@ -556,6 +556,45 @@ mod view_tests {
         Ok(())
     }
 
+    /// A second one would clear what the player has picked up since the first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_respawn_packets_respawn_once() -> TestResult<()> {
+        let (_directory, server, _world, player, _peer) =
+            java_player_in(&Dimension::OVERWORLD).await?;
+        let respawns = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let respawns = respawns.clone();
+            move |_: &mut crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent| {
+                respawns.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // The centre chunk goes out once the player is alive, who can die again from then on.
+        let respawns_again = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let (respawns_again, player) = (respawns_again.clone(), player.clone());
+            move |_: &mut crate::plugin::api::events::world::chunk_send::ChunkSend| {
+                if player.begin_respawn().is_some() {
+                    respawns_again.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+        load_spawn_chunk(&server);
+        player.living_entity.health.store(0.0);
+        perform_respawn(&player)?;
+        perform_respawn(&player)?;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while player.living_entity.health.load() <= 0.0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        // Time for a second one.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(respawns.load(Ordering::Relaxed), 1);
+        assert_eq!(respawns_again.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_nether_portal_in_the_end_rolls_no_credits() -> TestResult<()> {
         let (_directory, server, _end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
@@ -717,6 +756,7 @@ mod view_tests {
                 acknowledged: &[],
                 checksum: 0,
             },
+            crate::command::context::command_source::Origin::Typed,
         )
         .await;
         sender.set_tab_list_latency(42);

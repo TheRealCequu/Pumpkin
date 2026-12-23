@@ -139,8 +139,8 @@ fn read_orders(base: PathBuf) -> mpsc::UnboundedReceiver<Order> {
 }
 
 async fn serve(folder: &Path, orders: mpsc::UnboundedReceiver<Order>) -> Result<(), String> {
-    let config = PumpkinConfig::load(folder);
-    let vanilla_data = VanillaData::load();
+    let config = PumpkinConfig::load(folder)?;
+    let vanilla_data = VanillaData::load()?;
     pumpkin_core::init_logger(&config.advanced);
     let pumpkin = PumpkinServer::new(
         config.basic,

@@ -1,3 +1,4 @@
+use crate::containment::contain_future;
 use crate::{
     entity::player::{ChatMode, Player},
     net::{
@@ -7,6 +8,12 @@ use crate::{
     server::Server,
 };
 use arc_swap::ArcSwap;
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 use bytes::Bytes;
 use pumpkin_world::level::SyncChunk;
 use std::{
@@ -30,6 +37,10 @@ use tokio::task::JoinHandle;
 
 use thiserror::Error;
 use uuid::Uuid;
+
+mod logged;
+pub(crate) use logged::set_hidden_in_log;
+pub use logged::{hide_addresses, logged};
 pub mod authentication;
 pub mod bedrock;
 pub mod chat;
@@ -39,6 +50,8 @@ pub mod java;
 pub mod lan_broadcast;
 pub mod packet_limiter;
 pub use packet_limiter::PacketRateLimiter;
+mod pending_slots;
+pub use pending_slots::{PendingSlot, PendingSlots};
 pub mod management;
 mod proxy;
 pub mod query;
@@ -229,6 +242,15 @@ impl ClientPlatform {
         None
     }
 
+    /// Closes the connection without a word to the client.
+    pub fn cancel(&self) {
+        match self {
+            Self::Java(java) => java.close(),
+            Self::Bedrock(bedrock) => bedrock.close_token.cancel(),
+            Self::SimulatedPlayer(_) => {}
+        }
+    }
+
     #[must_use]
     pub fn closed(&self) -> bool {
         match self {
@@ -311,6 +333,7 @@ impl ClientPlatform {
         }
     }
 
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -483,6 +506,13 @@ impl ClientPlatform {
             Self::SimulatedPlayer(_) => {}
         }
     }
+}
+
+/// An HTTP request of somebody who may not have logged in.
+pub(crate) async fn contained_request(request: Request, next: Next) -> Response {
+    contain_future("an HTTP request", next.run(request))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub async fn can_not_join(

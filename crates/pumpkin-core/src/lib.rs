@@ -7,8 +7,10 @@
 #[macro_use]
 extern crate pumpkin_macros;
 
+use crate::containment::{contain, contain_future};
 use crate::crash::CrashReport;
 use crate::data::VanillaData;
+use crate::entity::player::Player;
 use crate::logging::{
     ConsoleWriter, GzipRollingLogger, PumpkinCommandCompleter, ReadlineLogWrapper,
 };
@@ -27,6 +29,7 @@ use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
+use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
 use rustyline::Editor;
 use rustyline::history::FileHistory;
@@ -53,6 +56,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub mod benchmark;
 pub mod block;
 pub mod command;
+pub mod console_output;
+pub mod containment;
 pub mod crash;
 pub mod data;
 pub mod enchantment;
@@ -117,10 +122,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             }
         };
 
-        let (logger, rl): (
-            ConsoleWriter,
-            Option<Editor<PumpkinCommandCompleter, FileHistory>>,
-        ) = if advanced_config.commands.use_tty && stdin().is_terminal() {
+        let rl = if advanced_config.commands.use_tty && stdin().is_terminal() {
             let rl_config = Config::builder()
                 .auto_add_history(true)
                 .completion_type(rustyline::CompletionType::List)
@@ -131,25 +133,24 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             match Editor::with_config(rl_config) {
                 Ok(mut rl) => {
                     rl.set_helper(Some(helper));
-                    let printer = rl.create_external_printer().ok().map(|p| {
-                        let boxed: Box<dyn rustyline::ExternalPrinter + Send> = Box::new(p);
-                        boxed
-                    });
-                    (ConsoleWriter::new(printer), Some(rl))
+                    if let Ok(printer) = rl.create_external_printer() {
+                        console_output::use_printer(Box::new(printer));
+                    }
+                    Some(rl)
                 }
                 Err(e) => {
                     eprintln!(
                         "Failed to initialize console input ({e}); falling back to simple logger"
                     );
-                    (ConsoleWriter::new(None), None)
+                    None
                 }
             }
         } else {
-            (ConsoleWriter::new(None), None)
+            None
         };
 
         let fmt_layer = fmt::layer()
-            .with_writer(std::sync::Mutex::new(logger))
+            .with_writer(|| ConsoleWriter)
             .with_ansi(advanced_config.logging.color)
             .with_ansi_sanitization(false)
             .with_target(advanced_config.logging.target)
@@ -230,9 +231,12 @@ pub fn stop_or_exit_server() {
 /// Runs one Java connection from handshake to disconnect: login, configuration, play, and the
 /// player save when they leave.
 pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConnection) {
+    let login = format!("the login of connection {}", pending.id);
     // Stop waiting on a pending login once this server stops
     let login_result = select! {
-        result = pending.handle_login_sequence(&server) => result,
+        result = contain_future(login, Box::pin(pending.handle_login_sequence(&server))) => {
+            result.unwrap_or(PacketHandlerResult::Stop)
+        }
         () = server.stop_token.cancelled() => PacketHandlerResult::Stop,
     };
 
@@ -245,33 +249,57 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
             java_client.start_outgoing_packet_task();
 
-            if let Some((player, world)) = server.add_player(
-                Arc::new(ClientPlatform::Java(java_client)),
-                profile,
-                Some(config),
-            ) {
+            let client = Arc::new(ClientPlatform::Java(java_client));
+            if let Some((player, world)) =
+                server.add_player_contained(client, profile, config).await
+            {
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
                     client.set_player(player.clone());
                 }
-                world
-                    .spawn_java_player(&server.basic_config, &player, &server)
-                    .await;
+                let play = async {
+                    world
+                        .spawn_java_player(&server.basic_config, &player, &server)
+                        .await;
+                    if let ClientPlatform::Java(client) = player.client.as_ref() {
+                        client.progress_player_packets(&player, &server).await;
+                    }
+                };
+                let cause = format!("the connection of {}", player.gameprofile.name);
+                if contain_future(cause, Box::pin(play)).await.is_err() {
+                    containment::disconnect(&player.client);
+                }
 
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.progress_player_packets(&player, &server).await;
-
                     // Close when done
                     client.close();
                     client.await_tasks().await;
                 }
-                player.remove().await;
-                player.save_on_disconnect(&server).await;
-                // Unregister last: a login that waits for this player to disappear (see
-                // `evict_previous_session`) must then read the final saved data.
-                server.remove_player(&player);
+                end_session(&server, &player).await;
             }
         }
     }
+}
+
+/// Takes a player whose connection ended out of the server. A step that panics must not keep the
+/// others from running, or the player could never join again.
+pub(crate) async fn end_session(server: &Arc<Server>, player: &Arc<Player>) {
+    let name = &player.gameprofile.name;
+    player.end_ticks().await;
+    let _ = contain_future(
+        format!("{name} leaving the world"),
+        Box::pin(player.remove()),
+    )
+    .await;
+    let _ = contain_future(
+        format!("the save of {name}"),
+        Box::pin(player.save_on_disconnect(server)),
+    )
+    .await;
+    // Unregister last: a login that waits for this player to disappear (see
+    // `evict_previous_session`) must then read the final saved data.
+    let _ = contain(format_args!("{name} leaving the server"), || {
+        server.remove_player(player);
+    });
 }
 
 fn resolve_some<T: Future, D, F: FnOnce(D) -> T>(
@@ -347,6 +375,20 @@ impl PumpkinServer {
     async fn setup(server: Arc<Server>, standalone: bool) -> Result<Self, ServerSetupError> {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
+
+        let networking = &server.advanced_config.networking;
+        let proxy = &networking.proxy;
+        // The login asks for the others first.
+        let uses_bungeecord = networking.java.enabled
+            && proxy.enabled
+            && proxy.bungeecord.enabled
+            && !proxy.vine.enabled
+            && !proxy.velocity.enabled;
+        if uses_bungeecord && proxy.bungeecord.secret.is_empty() {
+            warn!(
+                "networking.proxy.bungeecord has no secret, so whoever reaches the port of this server directly can join as anybody, also as an operator. Only the proxy may reach it"
+            );
+        }
 
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
@@ -588,13 +630,16 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        WRITE_FAILED.store(false, Ordering::Release);
 
         if let Err(e) = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
         {
-            error!("Error saving all players during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players during shutdown: {e}"
+            ));
         }
 
         if let Err(e) = self
@@ -603,7 +648,9 @@ impl PumpkinServer {
             .save_all_players(&self.server.get_all_players())
             .await
         {
-            error!("Error saving all players advancements during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players advancements during shutdown: {e}"
+            ));
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -622,7 +669,12 @@ impl PumpkinServer {
 
         self.server.shutdown().await;
 
-        info!("Completed save!");
+        if WRITE_FAILED.load(Ordering::Acquire) {
+            error!("The save is incomplete, see the errors above");
+            SERVER_EXIT_CODE.store(1, Ordering::Release);
+        } else {
+            info!("Completed save!");
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -641,28 +693,41 @@ impl PumpkinServer {
                             warn!("Failed to set TCP_NODELAY: {e}");
                         }
 
+                        let behind_proxy =
+                            self.server.advanced_config.networking.proxy.enabled;
+                        let Some(slot) = self
+                            .server
+                            .pending_slots
+                            .take(client_addr.ip(), behind_proxy)
+                        else {
+                            debug!(
+                                "Too many connections before joining, refused {}",
+                                net::logged(client_addr)
+                            );
+                            return true;
+                        };
+
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
-                        let formatted_address = if self.server.basic_config.scrub_ips {
-                            scrub_address(&format!("{client_addr}"))
-                        } else {
-                            format!("{client_addr}")
-                        };
-                        debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
+                        debug!(
+                            "Accepted connection from Java Edition: {} (id {client_id})",
+                            net::logged(client_addr)
+                        );
                         let server_clone = self.server.clone();
 
                         tasks.spawn(async move {
                             let packet_limiter = PacketRateLimiter::from_config(
                                 &server_clone.advanced_config.networking.java.packet_limiter,
                             );
-                            let pending = PendingConnection::new(
+                            let mut pending = PendingConnection::new(
                                 connection,
                                 client_addr,
                                 client_id,
                                 packet_limiter,
                                 Arc::downgrade(&server_clone),
                             );
+                            pending.slot = Some(slot);
                             serve_java_connection(server_clone, pending).await;
                         });
                     }
@@ -705,14 +770,18 @@ impl PumpkinServer {
                     let packet_client = client.clone();
                     let packet_server = self.server.clone();
                     tasks.spawn(async move {
-                        while let Some(packet) = session.recv().await {
-                            packet_client
-                                .process_nethernet_packet(&packet_server, packet)
-                                .await;
-                            if packet_client.is_closed() {
-                                break;
+                        let receive = async {
+                            while let Some(packet) = session.recv().await {
+                                packet_client
+                                    .process_nethernet_packet(&packet_server, packet)
+                                    .await;
+                                if packet_client.is_closed() {
+                                    break;
+                                }
                             }
-                        }
+                        };
+                        let cause = format!("the packets of connection {client_id}");
+                        let _ = contain_future(cause, receive).await;
                         packet_client.close().await;
                     });
 
@@ -731,24 +800,27 @@ impl PumpkinServer {
     fn spawn_bedrock_client_task(&self, client: Arc<BedrockClient>, tasks: &Arc<TaskTracker>) {
         let server = self.server.clone();
         tasks.spawn(async move {
-            let login_result = client.handle_login_sequence(&server).await;
+            let login = format!("the login of connection {}", client.id);
+            let login_result =
+                contain_future(login, Box::pin(client.handle_login_sequence(&server)))
+                    .await
+                    .unwrap_or(PacketHandlerResult::Stop);
             match login_result {
                 PacketHandlerResult::Stop => {
                     client.close().await;
                     client.await_tasks().await;
                 }
                 PacketHandlerResult::ReadyToPlay(profile, config) => {
-                    if let Some((player, _world)) = server.add_player(
-                        Arc::new(ClientPlatform::Bedrock(client.clone())),
-                        profile,
-                        Some(config),
-                    ) {
-                        client.progress_player_packets(&player).await;
+                    let platform = Arc::new(ClientPlatform::Bedrock(client.clone()));
+                    if let Some((player, _world)) =
+                        server.add_player_contained(platform, profile, config).await
+                    {
+                        let cause = format!("the connection of {}", player.gameprofile.name);
+                        let _ =
+                            contain_future(cause, client.progress_player_packets(&player)).await;
                         client.close().await;
                         client.await_tasks().await;
-                        player.remove().await;
-                        player.save_on_disconnect(&server).await;
-                        server.remove_player(&player);
+                        end_session(&server, &player).await;
                     }
                 }
             }
@@ -888,12 +960,6 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
         drop(rx);
         debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }
 
 #[cfg(target_family = "unix")]

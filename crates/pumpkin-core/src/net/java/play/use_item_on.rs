@@ -5,6 +5,9 @@ use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
+/// Vanilla `handleUseItemOn`: how far from the block's centre a click may be on each axis.
+const MAX_CURSOR_DISTANCE: f32 = 1.000_000_1;
+
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_use_item_on(
@@ -26,6 +29,12 @@ impl JavaClient {
 
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
+            return Err(BlockPlacingError::BlockOutOfReach);
+        }
+        if ![cursor_pos.x, cursor_pos.y, cursor_pos.z]
+            .iter()
+            .all(|axis| (axis - 0.5).abs() < MAX_CURSOR_DISTANCE)
+        {
             return Err(BlockPlacingError::BlockOutOfReach);
         }
 

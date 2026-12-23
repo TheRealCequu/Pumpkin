@@ -334,7 +334,8 @@ impl NbtTag {
         Self::deserialize_data_depth(reader, tag_id, 0)
     }
 
-    /// Deserializes a payload whose type is identified by `tag_id` with depth tracking.
+    /// Deserializes a payload whose type is identified by `tag_id` with depth tracking. The sizes for
+    /// the quota are those of the tags in vanilla.
     #[allow(clippy::too_many_lines)]
     pub fn deserialize_data_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
@@ -348,26 +349,32 @@ impl NbtTag {
         match tag_id {
             END_ID => Ok(Self::End),
             BYTE_ID => {
+                reader.account(9)?;
                 let byte = reader.get_i8()?;
                 Ok(Self::Byte(byte))
             }
             SHORT_ID => {
+                reader.account(10)?;
                 let short = reader.get_i16()?;
                 Ok(Self::Short(short))
             }
             INT_ID => {
+                reader.account(12)?;
                 let int = reader.get_i32()?;
                 Ok(Self::Int(int))
             }
             LONG_ID => {
+                reader.account(16)?;
                 let long = reader.get_i64()?;
                 Ok(Self::Long(long))
             }
             FLOAT_ID => {
+                reader.account(12)?;
                 let float = reader.get_f32()?;
                 Ok(Self::Float(float))
             }
             DOUBLE_ID => {
+                reader.account(16)?;
                 let double = reader.get_f64()?;
                 Ok(Self::Double(double))
             }
@@ -381,9 +388,14 @@ impl NbtTag {
                 if len > crate::MAX_ARRAY_LENGTH {
                     return Err(Error::LargeLength(len));
                 }
+                reader.account(24 + len)?;
                 Ok(Self::ByteArray(reader.get_byte_array(len)?.into()))
             }
-            STRING_ID => Ok(Self::String(reader.get_string()?.into_owned().into())),
+            STRING_ID => {
+                let string = reader.get_string()?;
+                reader.account(36 + 2 * string.len())?;
+                Ok(Self::String(string.into_owned().into()))
+            }
             LIST_ID => {
                 let tag_type_id = reader.get_u8()?;
                 let len = reader.get_i32()?;
@@ -399,6 +411,7 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
+                reader.account(36 + 4 * len)?;
                 let mut list = Vec::with_capacity(len.min(4096));
                 for _ in 0..len {
                     let tag = Self::deserialize_data_depth(reader, tag_type_id, depth + 1)?;
@@ -425,6 +438,7 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
+                reader.account(24 + 4 * len)?;
                 Ok(Self::IntArray(reader.get_i32_array(len)?))
             }
             LONG_ARRAY_ID => {
@@ -438,6 +452,7 @@ impl NbtTag {
                     return Err(Error::LargeLength(len));
                 }
 
+                reader.account(24 + 8 * len)?;
                 Ok(Self::LongArray(reader.get_i64_array(len)?))
             }
             _ => Err(Error::UnknownTagId(tag_id)),

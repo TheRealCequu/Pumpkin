@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::containment::contain_job;
 use pumpkin_data::world::RAW;
 
 impl JavaClient {
@@ -8,12 +9,13 @@ impl JavaClient {
         server: &Arc<Server>,
         player: &Arc<Player>,
         chat_message: SChatMessage<'_>,
+        sent_by: crate::command::context::command_source::Origin,
     ) {
         player.update_last_action_time();
 
         if let Some(command) = chat_message.message.strip_prefix('/') {
             let command_packet = SChatCommand { command };
-            self.handle_chat_command(player, server, &command_packet)
+            self.handle_chat_command(player, server, &command_packet, sent_by)
                 .await;
             return;
         }
@@ -270,13 +272,15 @@ impl JavaClient {
         let public_keys = server.mojang_public_keys.load_full();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
-        server.compute_pool.spawn(move || {
-            let is_valid = public_keys.iter().any(|key| {
-                let verifying_key = VerifyingKey::<Sha1>::new(key.clone());
-                verifying_key.verify(&signable, &key_signature).is_ok()
-            });
-            let _ = tx.send(is_valid);
-        });
+        server
+            .compute_pool
+            .spawn(contain_job("the chat key of a player", move || {
+                let is_valid = public_keys.iter().any(|key| {
+                    let verifying_key = VerifyingKey::<Sha1>::new(key.clone());
+                    verifying_key.verify(&signable, &key_signature).is_ok()
+                });
+                let _ = tx.send(is_valid);
+            }));
         let is_valid = rx.await.unwrap_or(false);
 
         // Verify that the signable is valid for any one of Mojang's public keys

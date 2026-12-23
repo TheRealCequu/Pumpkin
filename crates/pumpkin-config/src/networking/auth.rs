@@ -10,9 +10,6 @@ use serde::{Deserialize, Serialize};
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct AuthenticationConfig {
-    /// Has no effect yet. Whether accounts are checked is up to `online_mode`.
-    #[toml(default = Self::default().enabled)]
-    pub enabled: bool,
     /// Optional custom authentication URL.
     #[toml(default = Self::default().url)]
     #[setting(console)]
@@ -71,7 +68,6 @@ pub struct AuthenticationConfig {
 impl Default for AuthenticationConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             prevent_proxy_connections: false,
             player_profile: PlayerProfileConfig::default(),
             textures: TextureConfig::default(),
@@ -97,11 +93,11 @@ impl Default for AuthenticationConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct PlayerProfileConfig {
-    /// Allow players flagged by Mojang (e.g. banned, forced name change).
+    /// Lets everybody in, also those whose name or skin Mojang has banned.
     #[toml(default = Self::default().allow_banned_players)]
     pub allow_banned_players: bool,
-    /// What Mojang may have flagged players for who are let in anyway. Only counts if flagged
-    /// players are allowed.
+    /// What Mojang may have banned of players who are let in all the same. Only counts while
+    /// `allow_banned_players` is off.
     #[toml(default = Self::default().allowed_actions, with = crate::toml_adapters::serde_vec)]
     pub allowed_actions: Vec<ProfileAction>,
 }
@@ -126,7 +122,7 @@ impl Default for PlayerProfileConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct TextureConfig {
-    /// Has no effect yet. Skins are always shown.
+    /// Whether players on Java have the skins and capes of their accounts.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Allowed URL schemes for texture URLs.

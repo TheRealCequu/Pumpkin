@@ -15,6 +15,8 @@ use super::discovery::{
     encode_message, encode_reliable_message,
 };
 use super::ice_socket::IceSocket;
+use crate::containment::{contain, contain_future};
+use crate::net::logged;
 use crate::server::Server;
 
 enum Command {
@@ -144,7 +146,9 @@ async fn run(
             result = public.recv_from(&mut public_buffer) => match result {
                 Ok((length, remote)) => {
                     let packet = &public_buffer[..length];
-                    let route = stun_username(packet)
+                    let route = contain("a NetherNet ICE packet", || stun_username(packet))
+                        .ok()
+                        .flatten()
                         .and_then(|username| {
                             username
                                 .split(':')
@@ -157,18 +161,18 @@ async fn run(
                         }
                         by_remote.insert(remote, internal);
                         if let Err(error) = internal_socket.send_to(packet, internal).await {
-                            trace!(%remote, %internal, %error, "Failed to route inbound NetherNet ICE packet");
+                            trace!(remote = %logged(remote), %internal, %error, "Failed to route inbound NetherNet ICE packet");
                         }
                     } else {
-                        handle_unroutable(
+                        let answer = handle_unroutable(
                             packet,
                             remote,
                             &public,
                             &server,
                             server_guid,
                             advertisement_id,
-                        )
-                        .await;
+                        );
+                        let _ = contain_future("a NetherNet ICE packet", answer).await;
                     }
                 }
                 Err(error) => trace!(%error, "Failed to receive NetherNet ICE packet"),
@@ -201,7 +205,7 @@ async fn handle_unroutable(
     advertisement_id: u64,
 ) {
     let Some(discovery_packet) = decode_packet(packet) else {
-        trace!(%remote, length = packet.len(), "Dropped unroutable NetherNet ICE packet");
+        trace!(remote = %logged(remote), length = packet.len(), "Dropped unroutable NetherNet ICE packet");
         return;
     };
     match discovery_packet {
@@ -210,7 +214,7 @@ async fn handle_unroutable(
                 && let Ok(response) =
                     encode_discovery_response(&server, server_guid, advertisement_id)
             {
-                trace!(%remote, "Received NetherNet discovery request on ICE UDP socket");
+                trace!(remote = %logged(remote), "Received NetherNet discovery request on ICE UDP socket");
                 let _ = public.send_to(&response, remote).await;
             }
         }
@@ -219,7 +223,7 @@ async fn handle_unroutable(
             recipient_id,
             data,
         } if recipient_id == server_guid && data.eq_ignore_ascii_case("ping") => {
-            trace!(%remote, sender_id, "Received NetherNet Ping signal on ICE UDP socket");
+            trace!(remote = %logged(remote), sender_id, "Received NetherNet Ping signal on ICE UDP socket");
             if let Ok(response) = encode_message(server_guid, sender_id, "Pong") {
                 let _ = public.send_to(&response, remote).await;
             }
@@ -235,7 +239,7 @@ async fn handle_unroutable(
                 let _ = public.send_to(&ack, remote).await;
             }
             if data.eq_ignore_ascii_case("ping") {
-                trace!(%remote, sender_id, "Received reliable NetherNet Ping signal on ICE UDP socket");
+                trace!(remote = %logged(remote), sender_id, "Received reliable NetherNet Ping signal on ICE UDP socket");
                 if let Ok(response) =
                     encode_reliable_message(server_guid, sender_id, nonce, sequence, "Pong")
                 {

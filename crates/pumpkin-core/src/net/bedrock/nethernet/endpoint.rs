@@ -8,6 +8,7 @@ use axum::{
         HeaderMap, HeaderValue, StatusCode, Uri,
         header::{CONTENT_TYPE, HOST},
     },
+    middleware::from_fn,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -20,7 +21,11 @@ use tokio::{
 };
 use tracing::{debug, info, trace, warn};
 
-use crate::server::Server;
+use crate::{
+    containment::contain_future,
+    net::{contained_request, logged},
+    server::Server,
+};
 
 use super::ice_socket::IceSocket;
 use super::state::NetherNetState;
@@ -79,6 +84,7 @@ impl NetherNetListener {
             .route("/status", get(status))
             .route("/v1/join/{network_id}", post(join))
             .fallback(unknown_request)
+            .layer(from_fn(contained_request))
             .layer(DefaultBodyLimit::max(MAX_SDP_SIZE))
             .with_state(state.clone());
 
@@ -93,8 +99,11 @@ impl NetherNetListener {
                     loop {
                         tokio::select! {
                             () = state.stop_token.cancelled() => break,
-                            result = discovery.receive(&state, &mut buffer) => {
-                                if let Err(error) = result {
+                            result = contain_future(
+                                "a NetherNet LAN packet",
+                                discovery.receive(&state, &mut buffer),
+                            ) => {
+                                if let Ok(Err(error)) = result {
                                     debug!("NetherNet LAN discovery packet failed: {error}");
                                 }
                             }
@@ -136,7 +145,7 @@ impl NetherNetListener {
 }
 
 async fn unknown_request(ConnectInfo(address): ConnectInfo<SocketAddr>, uri: Uri) -> Response {
-    debug!(%address, %uri, "Unhandled NetherNet signaling request");
+    debug!(address = %logged(address), %uri, "Unhandled NetherNet signaling request");
     (StatusCode::NOT_FOUND, "Unknown NetherNet endpoint").into_response()
 }
 
@@ -158,7 +167,7 @@ async fn status(
     ConnectInfo(address): ConnectInfo<SocketAddr>,
 ) -> Response {
     let Some(server) = state.server.upgrade() else {
-        warn!(%address, "Rejected NetherNet status request because the server is stopping");
+        warn!(address = %logged(address), "Rejected NetherNet status request because the server is stopping");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let players = u32::try_from(server.get_player_count()).unwrap_or(u32::MAX);
@@ -177,7 +186,7 @@ async fn status(
         game_type,
     };
     let Ok(body) = serde_json::to_vec(&status) else {
-        warn!(%address, "Failed to encode NetherNet server status");
+        warn!(address = %logged(address), "Failed to encode NetherNet server status");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut response = (StatusCode::OK, body).into_response();
@@ -185,7 +194,7 @@ async fn status(
         .headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     trace!(
-        %address,
+        address = %logged(address),
         players,
         max_players = status.max_players,
         protocol = status.protocol,
@@ -202,13 +211,13 @@ async fn join(
     headers: HeaderMap,
     offer: Bytes,
 ) -> Response {
-    trace!(%address, %network_id, length = offer.len(), "Received NetherNet SDP offer");
+    trace!(address = %logged(address), %network_id, length = offer.len(), "Received NetherNet SDP offer");
     if offer.is_empty() {
-        debug!(%address, %network_id, "Rejected empty NetherNet SDP offer");
+        debug!(address = %logged(address), %network_id, "Rejected empty NetherNet SDP offer");
         return (StatusCode::BAD_REQUEST, "Missing SDP offer").into_response();
     }
     let Ok(offer) = String::from_utf8(offer.to_vec()) else {
-        debug!(%address, %network_id, "Rejected non-UTF-8 NetherNet SDP offer");
+        debug!(address = %logged(address), %network_id, "Rejected non-UTF-8 NetherNet SDP offer");
         return (StatusCode::BAD_REQUEST, "SDP offer must be UTF-8").into_response();
     };
 
@@ -226,7 +235,7 @@ async fn join(
     );
     match Box::pin(negotiate_direct(&state, address, &offer, advertised_ip)).await {
         Ok((answer, _session)) => {
-            trace!(%address, %network_id, length = answer.len(), "Returning NetherNet SDP answer");
+            trace!(address = %logged(address), %network_id, length = answer.len(), "Returning NetherNet SDP answer");
             let mut response = (StatusCode::OK, answer).into_response();
             response
                 .headers_mut()
@@ -234,7 +243,10 @@ async fn join(
             response
         }
         Err(error) => {
-            warn!("NetherNet negotiation with {address} failed: {error}");
+            warn!(
+                "NetherNet negotiation with {address} failed: {error}",
+                address = logged(address)
+            );
             (StatusCode::BAD_REQUEST, error).into_response()
         }
     }

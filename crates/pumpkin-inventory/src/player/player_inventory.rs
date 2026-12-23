@@ -548,6 +548,8 @@ impl Clearable for PlayerInventory {
     }
 }
 
+// `update_stack` must not hold a lock here: `ScreenHandler::move_from_slot` moves stacks within this
+// inventory while it runs.
 impl Inventory for PlayerInventory {
     fn size(&self) -> usize {
         Self::MAIN_SIZE + self.equipment_slots.len()

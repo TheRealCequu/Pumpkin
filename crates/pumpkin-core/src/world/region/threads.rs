@@ -314,7 +314,9 @@ impl RegionHooks<RegionCell> for WorldHooks {
         threads
             .regions
             .insert((self.world_id, region.id), (ticker, handle.clone()));
-        self.handles.insert(region.id, handle);
+        self.handles.insert(region.id, handle.clone());
+        // Its first tick may have missed the last wake-up of a sprint.
+        threads.scheduler.wake(&handle);
     }
 
     fn ready(&self, region: &Arc<WorldRegion>) {

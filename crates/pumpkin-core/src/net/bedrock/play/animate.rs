@@ -10,6 +10,10 @@ impl BedrockClient {
         let entity = &player.get_entity();
         let world = entity.world.load();
 
+        if matches!(packet.action, AnimateAction::SwingArm) && !world.shows_swings() {
+            return;
+        }
+
         let java_animation = match packet.action {
             AnimateAction::NoAction | AnimateAction::SwingArm => None,
             AnimateAction::WakeUp => Some(Animation::LeaveBed),

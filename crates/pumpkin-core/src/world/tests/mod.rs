@@ -1,3 +1,4 @@
+mod client_input_tests;
 mod entity_store_bench;
 mod late_peaceful_tests;
 mod listener_lock_tests;
@@ -3445,12 +3446,14 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
         std::sync::atomic::Ordering::Relaxed,
     );
     server.tick();
-    let end_folder = &end.level.level_folder.dim_folder;
+    // The worlds save at the same time, so one file says nothing about the others.
     wait_until(std::time::Duration::from_secs(10), || {
-        read_saved_data(end_folder, SAVE_FILE)
-            .is_ok_and(|fight| fight.is_some_and(|f| f.get_bool("previously_killed") == Some(true)))
+        !server.autosaving.load(std::sync::atomic::Ordering::Acquire)
     })
     .await?;
+    let fight = read_saved_data(&end.level.level_folder.dim_folder, SAVE_FILE)?;
+    let fight = fight.ok_or("the fight is not saved")?;
+    assert_eq!(fight.get_bool("previously_killed"), Some(true));
 
     // The first server never shuts down. This one only finds what the autosave wrote.
     server.world_locks().clear();
@@ -3539,6 +3542,98 @@ async fn a_mob_that_leaves_an_unloading_chunk_stays_in_the_world()
             .is_empty()
     );
     world.level.shutdown().await;
+    Ok(())
+}
+
+/// Whoever takes a mob out of the world first keeps it: the unload of its chunk or a teleport to
+/// another world.
+#[tokio::test]
+async fn an_unload_claims_a_mob_before_it_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, RemovalReason, ai::test_support::world as test_world,
+        passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let position = Vector3::new(8.5, 64.0, 8.5);
+    let [stays, rider, leaves, falls_off] =
+        [(); 4].map(|()| CowEntity::new(Entity::new(world.clone(), position, &EntityType::COW)));
+    let removal = &stays.get_entity().removal_reason;
+    let chunk = stays.get_entity().chunk_pos.load();
+    let records = world.level.get_entity_chunk(chunk).await;
+    leaves
+        .get_entity()
+        .removal_reason
+        .store(Some(RemovalReason::ChangedDimension));
+
+    stays
+        .get_entity()
+        .add_passenger_silently(stays.clone(), rider.clone());
+
+    leaves
+        .get_entity()
+        .add_passenger_silently(leaves.clone(), falls_off.clone());
+    let taken: [Arc<dyn EntityBase>; 4] = [rider.clone(), stays.clone(), leaves, falls_off.clone()];
+    world.save_entities_by_chunk(&taken, [chunk], true).await;
+    let data = records
+        .data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let saved: Vec<_> = data.iter().filter_map(|r| r.get_uuid("UUID")).collect();
+    assert_eq!(
+        saved,
+        [&stays, &falls_off].map(|cow| cow.get_entity().entity_uuid)
+    );
+    let riders = data[0].get_list("Passengers").ok_or("no passengers")?;
+    let riders: Vec<_> = riders
+        .iter()
+        .filter_map(|r| r.extract_compound()?.get_uuid("UUID"))
+        .collect();
+    assert_eq!(riders, [rider.get_entity().entity_uuid]);
+    assert!(removal.load() == Some(RemovalReason::UnloadedToChunk));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// The mob stood in a chunk whose own mobs were not in the world yet when a save ran.
+#[tokio::test]
+async fn a_mob_that_left_the_world_does_not_come_back_with_a_dormant_chunk()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, ai::test_support::world as test_world, passive::cow::CowEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let position = Vector3::new(8.5, 64.0, 8.5);
+    let chunk = Vector2::new(0, 0);
+    for saves_again in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let cow = CowEntity::new(Entity::new(world.clone(), position, &EntityType::COW));
+        world.spawn_entity_non_save(cow.clone());
+        world.save().await?;
+        let records = world.level.get_entity_chunk(chunk).await;
+        let count = || {
+            records
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len()
+        };
+        assert_eq!(count(), 1);
+
+        world.discard_entity(cow.as_ref());
+        if saves_again {
+            world.save().await?;
+            assert_eq!(count(), 0);
+        }
+        let loaded = world.activate_entity_chunk(&records);
+        assert!(loaded.ok_or("already active")?.is_empty());
+        world.level.shutdown().await;
+    }
     Ok(())
 }
 
@@ -3991,5 +4086,79 @@ async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::e
     }
     assert_eq!(dropped, [1, 1, 1]);
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        entity::{Entity, EntityBase, ai::test_support, item::ItemEntity, player::Player},
+        world::touch_entities,
+    };
+    use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Leaver")?;
+    let drop_diamond = |player: &Player| {
+        let entity = Entity::new(world.clone(), player.position(), &EntityType::ITEM);
+        let diamond = ItemStack::new(1, &Item::DIAMOND);
+        let item = ItemEntity::new_with_velocity(entity, diamond, Vector3::default(), 0);
+        assert!(world.add_entity_silent(Arc::new(item)));
+    };
+    let diamonds = |player: &Player| player.inventory.get_stack(0).item_count;
+    drop_diamond(&player);
+    touch_entities(&world, &player);
+    assert_eq!(diamonds(&player), 1);
+
+    // The tick that still has the player ends before the removal and the save.
+    let last_tick = player.get_entity().claim_tick();
+    let mut save = std::pin::pin!(crate::end_session(&server, &player));
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut save).await.is_err());
+    assert!(!player.get_entity().is_removed());
+    drop(last_tick);
+    save.await;
+
+    drop_diamond(&player);
+    touch_entities(&world, &player);
+    assert_eq!(diamonds(&player), 1);
+
+    // A tick that hung for too long goes on after the removal.
+    let (late, _peer) = test_support::java_sound_recipient(&server, &world, "Late")?;
+    late.remove().await;
+    drop_diamond(&late);
+    touch_entities(&world, &late);
+    assert_eq!(diamonds(&late), 0);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::entity::ai::test_support;
+    use pumpkin_world::world_info::data_files::read_forced_chunks;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let first = world.forced_chunks_save.lock().await;
+    let mut second = std::pin::pin!(world.save_forced_chunks());
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+    // Forced while the second save waits.
+    let chunk = Vector2::new(3, -4);
+    world.forced_chunks.lock().unwrap().insert(chunk);
+    drop(first);
+    second.await;
+    let saved: Vec<_> = read_forced_chunks(&world.level.level_folder.dim_folder)
+        .into_iter()
+        .collect();
+    assert_eq!(saved, [chunk]);
+    world.level.shutdown().await;
     Ok(())
 }

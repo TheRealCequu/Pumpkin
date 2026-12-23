@@ -42,8 +42,16 @@ pub struct MaxStackSizeImpl {
     pub size: u8,
 }
 impl MaxStackSizeImpl {
+    /// Vanilla allows 1 to 99.
+    #[must_use]
+    pub fn new(size: i32) -> Option<Self> {
+        u8::try_from(size)
+            .ok()
+            .filter(|size| (1..=99).contains(size))
+            .map(|size| Self { size })
+    }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_int().map(|size| Self { size: size as u8 })
+        data.extract_int().and_then(Self::new)
     }
 }
 impl DataComponentImpl for MaxStackSizeImpl {

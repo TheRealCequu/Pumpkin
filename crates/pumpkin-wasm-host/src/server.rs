@@ -2,6 +2,7 @@ use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
 use crate::RequireServer;
 use crate::RwLockIgnorePoison;
+use pumpkin_core::containment::IgnorePoison;
 
 use pumpkin_util::text::TextComponent;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -1035,7 +1036,12 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_player_list.write().unwrap();
+        let mut list = server
+            .data
+            .banned_player_list
+            .write()
+            .ignore_poison()
+            .unwrap();
         list.banned_players
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1050,7 +1056,12 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_player_list.write().unwrap();
+        let mut list = server
+            .data
+            .banned_player_list
+            .write()
+            .ignore_poison()
+            .unwrap();
         list.banned_players
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1081,7 +1092,12 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
     ) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
-        let mut list = server.data.banned_player_list.write().unwrap();
+        let mut list = server
+            .data
+            .banned_player_list
+            .write()
+            .ignore_poison()
+            .unwrap();
         Ok(list
             .banned_players
             .iter()
@@ -1099,7 +1115,12 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
     ) -> wasmtime::Result<Vec<BannedPlayerEntry>> {
         let server = self.require_server()?;
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_player_list.write().unwrap();
+        let mut list = server
+            .data
+            .banned_player_list
+            .write()
+            .ignore_poison()
+            .unwrap();
         list.banned_players
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1133,7 +1154,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
             .parse()
             .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_ip_list.write().unwrap();
+        let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         list.banned_ips
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1150,7 +1171,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
             .parse()
             .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_ip_list.write().unwrap();
+        let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         list.banned_ips
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1178,7 +1199,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
         let ip_addr: std::net::IpAddr = ip
             .parse()
             .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
-        let mut list = server.data.banned_ip_list.write().unwrap();
+        let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         Ok(list
             .banned_ips
             .iter()
@@ -1196,7 +1217,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
     ) -> wasmtime::Result<Vec<BannedIpEntry>> {
         let server = self.require_server()?;
         let now = time::OffsetDateTime::now_utc();
-        let mut list = server.data.banned_ip_list.write().unwrap();
+        let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         list.banned_ips
             .retain(|entry| entry.expires.is_none_or(|expires| expires > now));
         list.save();
@@ -1254,7 +1275,12 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
         let log_to_console = options.log_to_console;
 
         run_blocking(accessor, move || {
-            let mut list = server.data.banned_player_list.write().unwrap();
+            let mut list = server
+                .data
+                .banned_player_list
+                .write()
+                .ignore_poison()
+                .unwrap();
             if let Some(existing) = list.banned_players.iter_mut().find(|e| e.uuid == uuid) {
                 existing.name.clone_from(&name);
                 existing.source = source_name;
@@ -1282,7 +1308,12 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned player {} ({}): {}", name, uuid, reason_text);
+                tracing::info!(
+                    "Banned player {} ({}): {}",
+                    name,
+                    uuid,
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await
@@ -1316,7 +1347,7 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
         let log_to_console = options.log_to_console;
 
         run_blocking(accessor, move || {
-            let mut list = server.data.banned_ip_list.write().unwrap();
+            let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
             if let Some(existing) = list.banned_ips.iter_mut().find(|e| e.ip == ip_addr) {
                 existing.source = source_name;
                 existing.expires = expires;
@@ -1346,7 +1377,11 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned IP {}: {}", ip_addr, reason_text);
+                tracing::info!(
+                    "Banned IP {}: {}",
+                    pumpkin_core::net::logged(ip_addr),
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await
@@ -1366,7 +1401,7 @@ impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
     ) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
-        let whitelist = server.data.whitelist_config.read().unwrap();
+        let whitelist = server.data.whitelist_config.read().ignore_poison().unwrap();
         Ok(whitelist.whitelist.iter().any(|e| e.uuid == uuid))
     }
 
@@ -1378,7 +1413,12 @@ impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
     ) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
-        let mut config = server.data.whitelist_config.write().unwrap();
+        let mut config = server
+            .data
+            .whitelist_config
+            .write()
+            .ignore_poison()
+            .unwrap();
         if config.whitelist.iter().any(|e| e.uuid == uuid) {
             Ok(false)
         } else {
@@ -1397,7 +1437,12 @@ impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
     ) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
         let uuid = WitUuid::from_wit(&id);
-        let mut config = server.data.whitelist_config.write().unwrap();
+        let mut config = server
+            .data
+            .whitelist_config
+            .write()
+            .ignore_poison()
+            .unwrap();
         Ok(config
             .whitelist
             .iter()
@@ -1414,7 +1459,7 @@ impl pumpkin::plugin::server::HostWhitelistManager for PluginHostState {
         _res: Resource<WitWhitelistManager>,
     ) -> wasmtime::Result<Vec<WitWhitelistEntry>> {
         let server = self.require_server()?;
-        let config = server.data.whitelist_config.read().unwrap();
+        let config = server.data.whitelist_config.read().ignore_poison().unwrap();
         Ok(config
             .whitelist
             .iter()
@@ -1446,7 +1491,7 @@ impl pumpkin::plugin::server::HostWhitelistManagerWithStore<PluginHostState>
                 .store(enabled, std::sync::atomic::Ordering::Relaxed);
             if enabled && server.basic_config.enforce_whitelist {
                 let to_kick: Vec<_> = {
-                    let whitelist = server.data.whitelist_config.read().unwrap();
+                    let whitelist = server.data.whitelist_config.read().ignore_poison().unwrap();
                     server
                         .get_all_players()
                         .into_iter()

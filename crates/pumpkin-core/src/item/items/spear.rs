@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::combat;
-use crate::entity::player::Player;
+use crate::entity::player::{Player, attack_delay};
 use crate::entity::{Entity, EntityBase};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
@@ -25,9 +25,9 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Enchantment, tag};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::math::boundingbox::BoundingBox;
-use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::{GameMode, Hand};
+use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 pub struct SpearItem;
 
@@ -83,8 +83,7 @@ impl ItemBehaviour for SpearItem {
             return;
         };
 
-        let tps = f64::from(server.basic_config.tps);
-        let attack_delay = tps / Self::attack_speed(player, stack);
+        let attack_delay = attack_delay(Self::attack_speed(player, stack));
         let elapsed = f64::from(player.last_attacked_ticks.load(Ordering::Acquire));
         if elapsed + 5.0 < attack_delay {
             return;
@@ -190,10 +189,8 @@ impl SpearItem {
         let mut base_damage = base_damage;
         let mut magic_boost = Self::enchantment_damage(stack, target_entity) as f32;
         if !Self::is_using_hand(player, hand) {
-            let tps = f64::from(server.basic_config.tps);
             let charge =
-                player.get_attack_cooldown_progress(tps, 0.5, Self::attack_speed(player, stack))
-                    as f32;
+                player.get_attack_cooldown_progress(0.5, Self::attack_speed(player, stack)) as f32;
             magic_boost *= charge;
             base_damage *= charge.mul_add(charge * 0.8, 0.2);
         }
@@ -634,88 +631,13 @@ impl SpearItem {
     }
 
     fn clip_blocks(world: &World, from: Vector3<f64>, to: Vector3<f64>) -> Option<Vector3<f64>> {
-        if from == to {
-            return None;
-        }
-        let start = from.lerp(&to, -1.0e-7);
-        let end = to.lerp(&from, -1.0e-7);
-        let mut block = BlockPos::floored(start.x, start.y, start.z);
-        if let Some(hit) = Self::clip_block(world, &block, from, to) {
-            return Some(hit);
-        }
-
-        let difference = end.sub(&start);
-        let step = difference.sign();
-        let delta = Vector3::new(
-            if step.x == 0 {
-                f64::MAX
-            } else {
-                f64::from(step.x) / difference.x
-            },
-            if step.y == 0 {
-                f64::MAX
-            } else {
-                f64::from(step.y) / difference.y
-            },
-            if step.z == 0 {
-                f64::MAX
-            } else {
-                f64::from(step.z) / difference.z
-            },
-        );
-        let mut next = Vector3::new(
-            delta.x
-                * (if step.x > 0 {
-                    1.0 - (start.x - start.x.floor())
-                } else {
-                    start.x - start.x.floor()
-                }),
-            delta.y
-                * (if step.y > 0 {
-                    1.0 - (start.y - start.y.floor())
-                } else {
-                    start.y - start.y.floor()
-                }),
-            delta.z
-                * (if step.z > 0 {
-                    1.0 - (start.z - start.z.floor())
-                } else {
-                    start.z - start.z.floor()
-                }),
-        );
-
-        while next.x <= 1.0 || next.y <= 1.0 || next.z <= 1.0 {
-            if next.x < next.y && next.x < next.z {
-                block.0.x += step.x;
-                next.x += delta.x;
-            } else if next.y < next.z {
-                block.0.y += step.y;
-                next.y += delta.y;
-            } else {
-                block.0.z += step.z;
-                next.z += delta.z;
-            }
-            if let Some(hit) = Self::clip_block(world, &block, from, to) {
-                return Some(hit);
-            }
-        }
-        None
-    }
-
-    fn clip_block(
-        world: &World,
-        pos: &BlockPos,
-        from: Vector3<f64>,
-        to: Vector3<f64>,
-    ) -> Option<Vector3<f64>> {
-        world
-            .get_block_state(pos)
-            .get_block_collision_shapes_at(pos)
-            .filter_map(|shape| shape.shift(pos.0.to_f64()).clip(from, to))
-            .min_by(|a, b| {
-                from.squared_distance_to_vec(a)
-                    .total_cmp(&from.squared_distance_to_vec(b))
-            })
+        let hit = world.clip(&ClipContext::new(
+            from,
+            to,
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        (!hit.is_miss).then_some(hit.location)
     }
 
     fn can_hit(user: &dyn EntityBase, server: &Server, target: &dyn EntityBase) -> bool {
@@ -736,11 +658,11 @@ impl SpearItem {
         if living.health.load() <= 0.0 {
             return false;
         }
-        if user.get_player().is_some()
+        if let Some(player) = user.get_player()
             && let Some(other) = target.get_player()
         {
             let config = &server.advanced_config.pvp;
-            if !config.enabled
+            if !player.can_harm_player(other)
                 || (config.protect_creative && other.gamemode.load() == GameMode::Creative)
             {
                 return false;

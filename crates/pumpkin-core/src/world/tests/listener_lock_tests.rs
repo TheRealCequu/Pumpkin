@@ -21,7 +21,7 @@ use pumpkin_data::{
 use pumpkin_inventory::{
     Inventory, SimpleInventory,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
-    screen_handler::InventoryPlayer,
+    generic_container_screen_handler::create_generic_9x6, screen_handler::InventoryPlayer,
 };
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
@@ -30,6 +30,7 @@ use pumpkin_protocol::{
 use pumpkin_util::{
     Difficulty, PermissionLvl,
     math::{position::BlockPos, vector2::Vector2},
+    text::TextComponent,
 };
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
@@ -56,7 +57,7 @@ use crate::{
             world::generic_game::GenericGameEvent,
         },
         player::{
-            player_command_send::PlayerCommandSendEvent,
+            inventory_interact::InventoryClickEvent, player_command_send::PlayerCommandSendEvent,
             player_level_change::PlayerLevelChangeEvent,
             player_statistic_increment::PlayerStatisticIncrementEvent,
         },
@@ -75,7 +76,7 @@ impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> 
     }
 }
 
-fn listen<E: Payload + 'static>(
+pub(super) fn listen<E: Payload + 'static>(
     server: &Server,
     listener: impl Fn(&mut E) + Send + Sync + 'static,
 ) {
@@ -494,5 +495,31 @@ async fn a_listener_may_change_the_trial_spawner_that_spawns() -> TestResult {
         assert_eq!(spawner.data.total_mobs_spawned, 0);
     };
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_is_dropped_when_a_listener_closed_the_window() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let screen = create_generic_9x6(
+        1,
+        player.inventory(),
+        Arc::new(SimpleInventory::new(54)),
+        player.as_ref(),
+    );
+    player.open_handled_screen_direct(Arc::new(Mutex::new(screen)), &TextComponent::text("Menu"));
+    player
+        .inventory()
+        .set_stack(9, ItemStack::new(3, &Item::STONE));
+    listen(&server, {
+        let player = player.clone();
+        move |_: &mut InventoryClickEvent| player.close_handled_screen()
+    });
+    // Slot 9 is a chest slot in the menu, but the stone in the inventory that is open afterwards.
+    click(&player, &server, 9, SlotActionType::Throw);
+    assert_eq!(player.inventory().get_stack(9).item_count, 3);
     Ok(())
 }
