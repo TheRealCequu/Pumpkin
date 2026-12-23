@@ -1,14 +1,18 @@
 package org.patchbukkit.bootstrap;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Logger;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.matcher.ElementMatchers;
 import org.bukkit.event.Event;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredListener;
+import patchbukkit.common.EmptyRequest;
 import patchbukkit.events.EventsCalls;
 import patchbukkit.events.RegisterEventRequest;
 
@@ -18,6 +22,7 @@ import patchbukkit.events.RegisterEventRequest;
  */
 public final class EventBridge {
 
+    private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
     private static final Set<Class<?>> KNOWN = ConcurrentHashMap.newKeySet();
 
     private EventBridge() {}
@@ -59,9 +64,43 @@ public final class EventBridge {
     public static void onListener(Class<?> event, Plugin plugin) {
         // Events that a plugin brings itself have the class loader of that plugin.
         if (event.getClassLoader() != Event.class.getClassLoader() || !KNOWN.add(event)) return;
-        EventsCalls.registerEvent(RegisterEventRequest.newBuilder()
-            .setEventType(event.getName())
-            .setPluginName(plugin.getName())
-            .build());
+        List<Class<?>> heard = heardBy(event, Connected.EVENTS);
+        for (Class<?> connected : heard.isEmpty() ? List.of(event) : heard) {
+            EventsCalls.registerEvent(RegisterEventRequest.newBuilder()
+                .setEventType(connected.getName())
+                .setPluginName(plugin.getName())
+                .build());
+        }
+    }
+
+    /** The events that reach a listener of {@code event}: also subclasses, if they share its list of listeners. */
+    static List<Class<?>> heardBy(Class<?> event, List<Class<?>> events) {
+        return events.stream()
+            .filter(other -> event.isAssignableFrom(other) && listOwner(event) == listOwner(other))
+            .toList();
+    }
+
+    private static Class<?> listOwner(Class<?> event) {
+        try {
+            return event.getMethod("getHandlerList").getDeclaringClass();
+        } catch (NoSuchMethodException e) {
+            throw new IllegalArgumentException(event.getName() + " has no listeners", e);
+        }
+    }
+
+    private static final class Connected {
+        static final List<Class<?>> EVENTS = load();
+
+        private static List<Class<?>> load() {
+            List<Class<?>> events = new ArrayList<>();
+            for (String name : EventsCalls.getConnectedEvents(EmptyRequest.getDefaultInstance()).getEventTypesList()) {
+                try {
+                    events.add(Class.forName(name, false, Event.class.getClassLoader()));
+                } catch (ClassNotFoundException e) {
+                    LOGGER.severe("The server connects " + name + ", but Paper has no such event");
+                }
+            }
+            return events;
+        }
     }
 }

@@ -2,16 +2,13 @@
 
 use pumpkin_core::plugin::block::block_break::BlockBreakEvent;
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::proto::patchbukkit::events::{self, Event, event::Data};
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.block.BlockBreakEvent" => listen::<BlockBreakEvent>(),
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[(
+    "org.bukkit.event.block.BlockBreakEvent",
+    listen::<BlockBreakEvent>,
+)];
 
 impl JavaEvent for BlockBreakEvent {
     fn to_java(&self) -> Option<Event> {

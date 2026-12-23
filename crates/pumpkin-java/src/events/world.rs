@@ -1,5 +1,5 @@
 //! Events of worlds. `WorldEvents.java` is the other half.
 
-pub const fn connect(_class: &str) -> bool {
-    false
-}
+use super::Connection;
+
+pub const EVENTS: &[Connection] = &[];

@@ -20,6 +20,7 @@ option java_package = "patchbukkit.events";
 
 service EventsCalls {
   rpc RegisterEvent(RegisterEventRequest) returns (google.protobuf.Empty);
+  rpc GetConnectedEvents(patchbukkit.common.EmptyRequest) returns (GetConnectedEventsResponse);
 }
 
 message Event {
@@ -313,4 +314,9 @@ message RegisterEventRequest {
   // The Bukkit class the plugin listens to.
   string event_type = 1;
   string plugin_name = 2;
+}
+
+message GetConnectedEventsResponse {
+  // The Bukkit classes that the server knows.
+  repeated string event_types = 1;
 }
