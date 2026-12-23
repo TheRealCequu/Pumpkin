@@ -6,7 +6,7 @@ use pumpkin_core::{
     entity::EntityBase,
     plugin::entity::{
         entity_damage::{DamageDefense, EntityDamageEvent},
-        entity_death::EntityDeathEvent,
+        entity_death::{EntityDeathEvent, PlayerDeathEvent},
     },
     world::World,
 };
@@ -31,7 +31,11 @@ pub fn connect(class: &str) -> bool {
         "org.bukkit.event.entity.EntityDamageEvent"
         | "org.bukkit.event.entity.EntityDamageByEntityEvent"
         | "org.bukkit.event.entity.EntityDamageByBlockEvent" => listen::<EntityDamageEvent>(),
-        "org.bukkit.event.entity.EntityDeathEvent" => listen::<EntityDeathEvent>(),
+        "org.bukkit.event.entity.EntityDeathEvent" => {
+            listen::<EntityDeathEvent>();
+            // Bukkit's event for players is one of these too.
+            listen::<PlayerDeathEvent>();
+        }
         _ => return false,
     }
     true
