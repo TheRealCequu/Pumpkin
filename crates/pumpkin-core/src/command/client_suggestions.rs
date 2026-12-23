@@ -7,8 +7,10 @@ use pumpkin_protocol::{
 };
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::command::CommandSource;
+use crate::command::context::command_source::Origin;
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
     dispatcher::CommandDispatcher,
@@ -55,6 +57,22 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
+/// The nodes in the order in which the client gets them.
+#[derive(Default)]
+struct SentNodes {
+    order: Vec<NodeId>,
+    numbers: FxHashMap<NodeId, i32>,
+}
+
+impl SentNodes {
+    fn number(&mut self, id: NodeId) -> i32 {
+        *self.numbers.entry(id).or_insert_with(|| {
+            self.order.push(id);
+            self.order.len() as i32 - 1
+        })
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn send_c_commands_packet(
     player: &Arc<Player>,
@@ -62,8 +80,13 @@ pub fn send_c_commands_packet(
     dispatcher: &CommandDispatcher,
 ) {
     let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
-    let source = &super::CommandSender::Player(player.clone()).into_source(server);
-    for node in &dispatcher.tree {
+    let source = &player.get_command_source(server).with_origin(Origin::Typed);
+    let nobody = source.clone().with_origin(Origin::Nobody);
+    // Only what the player can get to is sent, so nobody can read the names of the rest.
+    let mut sent = SentNodes::default();
+    sent.number(ROOT_NODE_ID);
+    while let Some(id) = sent.order.get(proto_nodes.len()).copied() {
+        let node = &dispatcher.tree[id];
         let children: Box<[VarInt]> = match node {
             AttachedNode::Root(_) => {
                 // Drop disabled, unpermitted, and plugin-filtered commands from the
@@ -105,24 +128,25 @@ pub fn send_c_commands_packet(
                         (Some(allowed), Some(name)) => allowed.contains(*name),
                         _ => true,
                     })
-                    .map(|(id, _)| VarInt((id.0.get() - 1) as i32))
+                    .map(|(id, _)| VarInt(sent.number(id)))
                     .collect()
             }
             _ => node
                 .children_ref()
                 .values()
                 .copied()
-                .filter(|id| dispatcher.tree[*id].requirements().evaluate(source))
-                .map(|id| VarInt((id.0.get() - 1) as i32))
+                .filter(|id| dispatcher.tree.can_use(*id, source))
+                .map(|id| VarInt(sent.number(id)))
                 .collect(),
         };
 
         let redirect_target = node
             .redirect()
             .and_then(|redirection| dispatcher.tree.resolve(redirection))
-            .map(|id| (id.0.get() - 1) as i32);
+            .map(|id| sent.number(id));
 
-        let satisfies_requirements = node.requirements().evaluate(source);
+        // The game asks before a click in a book, a sign or the chat runs one of these.
+        let restricted = !node.requirements().evaluate(&nobody);
 
         match node {
             AttachedNode::Root(_) => {
@@ -139,7 +163,7 @@ pub fn send_c_commands_packet(
                         name,
                         is_executable: literal_attached_node.owned.command.is_some(),
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -152,7 +176,7 @@ pub fn send_c_commands_packet(
                         name,
                         is_executable: command_attached_node.owned.command.is_some(),
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -176,7 +200,7 @@ pub fn send_c_commands_packet(
                             arg_type.override_suggestion_providers()
                         },
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -184,14 +208,14 @@ pub fn send_c_commands_packet(
         }
     }
 
-    let root_node_index = ROOT_NODE_ID.0.get() - 1;
-    let packet = CCommands::new(proto_nodes.into(), VarInt(root_node_index as i32));
+    let packet = CCommands::new(proto_nodes.into(), VarInt(0));
     player.try_send_client_packet(&packet);
 }
 
 struct BuilderContext<'a> {
     enum_values: &'a mut Vec<String>,
     enums: &'a mut Vec<EnumData>,
+    source: &'a CommandSource,
 }
 
 pub fn send_bedrock_commands_packet(
@@ -199,6 +223,7 @@ pub fn send_bedrock_commands_packet(
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
 ) {
+    let source = &player.get_command_source(server).with_origin(Origin::Typed);
     let mut enum_values: Vec<String> = Vec::new();
     let mut enums: Vec<EnumData> = Vec::new();
     let mut commands: Vec<CommandData> = Vec::new();
@@ -239,7 +264,9 @@ pub fn send_bedrock_commands_packet(
             _ => continue,
         };
 
-        if !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name) {
+        if !dispatcher.tree.can_use(child_id, source)
+            || !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name)
+        {
             continue;
         }
 
@@ -260,6 +287,7 @@ pub fn send_bedrock_commands_packet(
         let mut ctx = BuilderContext {
             enum_values: &mut enum_values,
             enums: &mut enums,
+            source,
         };
 
         let overloads =
@@ -327,6 +355,9 @@ fn collect_overloads_from_attached(
     for &child_id in child_ids {
         let idx = child_id.0.get() - 1;
         let Some(node) = tree.get(idx) else { continue };
+        if !node.requirements().evaluate(ctx.source) {
+            continue;
+        }
 
         match node {
             AttachedNode::Literal(lit) => {
@@ -488,7 +519,7 @@ mod tests {
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, PermissionLvl};
     use uuid::Uuid;
 
     use super::send_c_commands_packet;
@@ -668,13 +699,43 @@ mod tests {
 
         let mut cursor = &packet.payload[..];
         let node_count = cursor.get_var_int()?.0;
-        assert_eq!(node_count, 4);
+        // The root and `allowed_cmd`. Nobody gets the name of a command they can't use.
+        assert_eq!(node_count, 2);
         let root_flags = cursor.get_u8()?;
         assert_eq!(root_flags, 0);
         let root_children_len = cursor.get_var_int()?.0;
         assert_eq!(root_children_len, 1);
         let only_child_idx = cursor.get_var_int()?.0;
         assert_eq!(only_child_idx, 1);
+
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_game_asks_before_a_click_runs_what_only_operators_can()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const RESTRICTED: u8 = 0x20;
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        player.permission_lvl.store(PermissionLvl::Four);
+
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("op_only_cmd", "op")
+                .requires("minecraft:command.op")
+                .executes(NoopExecutor),
+        );
+        send_c_commands_packet(&player, &server, &dispatcher);
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet =
+            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        // Two nodes; the root with one child, node 1; then the flags of the command.
+        assert_eq!(packet.payload[..4], [2, 0, 1, 1]);
+        assert_eq!(packet.payload[4] & RESTRICTED, RESTRICTED);
 
         if let Some(client) = player.client.java() {
             client.close();

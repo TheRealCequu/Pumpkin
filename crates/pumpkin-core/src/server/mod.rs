@@ -26,7 +26,8 @@ use crate::{
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_config::settings::SettingsFile;
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
 use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::Pause;
 use pumpkin_util::permission::PermissionManager;
@@ -77,6 +78,7 @@ pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
 pub mod session_key_exchange;
+mod settings;
 pub mod status;
 pub mod structure_editor;
 mod test_environment;
@@ -134,9 +136,11 @@ impl Drop for SessionClaim<'_> {
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
-    pub basic_config: BasicConfiguration,
-    pub advanced_config: AdvancedConfiguration,
-    pub telemetry_config: TelemetryConfig,
+    /// Read these where they are needed instead of keeping a copy, see [`settings`].
+    pub basic_config: Live<BasicConfiguration>,
+    pub advanced_config: Live<AdvancedConfiguration>,
+    pub telemetry_config: Live<TelemetryConfig>,
+    settings_file: std::sync::OnceLock<SettingsFile>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -309,6 +313,7 @@ impl Server {
                 );
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                default_data.difficulty = basic_config.default_difficulty;
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
@@ -364,7 +369,6 @@ impl Server {
         let players_dir = world_path.join("players");
         let player_data_storage = ServerPlayerData::new(
             players_dir.join("data"),
-            Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
@@ -418,9 +422,10 @@ impl Server {
         );
 
         let server = Self {
-            basic_config,
-            advanced_config,
-            telemetry_config,
+            basic_config: basic_config.into(),
+            advanced_config: advanced_config.into(),
+            telemetry_config: telemetry_config.into(),
+            settings_file: std::sync::OnceLock::new(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
@@ -1022,15 +1027,60 @@ impl Server {
             .then(|| Arc::clone(first))
     }
 
+    /// A name for people. The dimensions of the main world are called by the dimension alone.
+    #[must_use]
+    pub fn name_of_world(&self, world: &Arc<World>) -> String {
+        let short = world.get_world_name();
+        let dimension = world.dimension.minecraft_name;
+        if world.dimension == Dimension::OVERWORLD {
+            short.to_string()
+        } else if world.level.level_folder.root_folder == self.basic_config.get_world_path() {
+            dimension.to_string()
+        } else {
+            format!("{short} {}", dimension.trim_start_matches("minecraft:"))
+        }
+    }
+
+    /// The dimensions of a world that are saved, whether it is loaded or not. An error if no new
+    /// world can be called that either.
+    pub(crate) fn saved_dimensions(&self, name: &str) -> Result<Vec<Dimension>, String> {
+        let path = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            .ok_or_else(|| "A world can't be called that.".to_string())?;
+        let saved: Vec<_> = [
+            Dimension::OVERWORLD,
+            Dimension::THE_NETHER,
+            Dimension::THE_END,
+        ]
+        .into_iter()
+        .filter(|dimension| {
+            let folder = Level::dimension_folder(&path, dimension);
+            folder.join("region").is_dir()
+        })
+        .collect();
+        if saved.is_empty() && path.exists() {
+            return Err(format!("The folder {name} has something else in it."));
+        }
+        Ok(saved)
+    }
+
     /// Saves a world and takes it off the server.
     ///
     /// Returns before that is done if a region of the world does not end its tick, as that tick
     /// can wait for the plugin call this runs in, or if another call is at it already. The world
     /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
-        let world_to_unload = self
+        let world = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
+        self.unload(world).await
+    }
+
+    /// Like [`Self::unload_world`], for a world that another one shares its name with.
+    pub(crate) async fn unload(
+        self: &Arc<Self>,
+        world_to_unload: Arc<World>,
+    ) -> Result<(), String> {
+        let name = self.name_of_world(&world_to_unload);
         let worlds = self.worlds.load();
 
         if let Some(first_world) = worlds.first()
@@ -2083,7 +2133,7 @@ impl Server {
 
     /// Returns the maximum number of players allowed on the server.
     #[must_use]
-    pub const fn max_players(&self) -> u32 {
+    pub fn max_players(&self) -> u32 {
         self.advanced_config.networking.java.max_players
     }
 

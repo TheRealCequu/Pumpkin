@@ -228,6 +228,7 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
         &server.get_world_from_dimension(&nether),
         &arena
     ));
+    assert_eq!(server.name_of_world(&arena), "arena the_nether");
     let probe = Probe::add(&arena, 0, Duration::ZERO);
     let gate = probe.gate.lock().await;
     arena.regions.update_active(&chunks([0]), &[]);

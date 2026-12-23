@@ -130,6 +130,7 @@ Maintainers and CodeRabbit read every diff line by line, and they read ports nex
 ### Keep it as small as the task
 
 - Don't add abstractions, config options, feature flags or traits for hypothetical future use. Three similar lines are fine. A helper called from one place usually isn't worth it unless vanilla has the same method. Vanilla parity comes before deduplication: if vanilla keeps two similar pieces of code in different methods, keeping them separate is fine. Deduplicate logic that really is the same thing.
+- A new config option shows up in the settings by itself. Its doc comment is what the owner of a server reads, and `#[setting(...)]` says when a change takes effect. `live` has to be true: read the option where it is used, or add what keeps a copy to `FOLLOWERS` in `server/settings.rs`. An option that gives power over the machine and not only the game is `console`, a password or token is `secret`.
 - Don't add error handling or fallbacks for cases that can't happen. Validate at the boundaries: network input, files on disk, config, plugin calls.
 - Handle `Result` and `Option` for real. Clippy denies `unwrap`, `expect`, `panic`, `todo!` and printing to stdout/stderr. Log with `tracing`. If you really need an exception, use a local `#[expect(..., reason = "...")]`.
 - Don't block Tokio workers, because it stalls ticks for every player. CPU-heavy work goes to Rayon, and sync locks or `DashMap` guards are never held across `.await`.

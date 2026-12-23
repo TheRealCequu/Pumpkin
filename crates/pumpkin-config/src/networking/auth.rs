@@ -1,51 +1,64 @@
+use pumpkin_macros::Settings;
 use pumpkin_util::ProfileAction;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for server authentication.
 ///
 /// Handles Mojang authentication, proxy restrictions, player profiles, and textures.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct AuthenticationConfig {
-    /// Whether to use Mojang authentication.
+    /// Has no effect yet. Whether accounts are checked is up to `online_mode`.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Optional custom authentication URL.
     #[toml(default = Self::default().url)]
+    #[setting(console)]
     pub url: Option<String>,
     /// Fallback authentication server URLs to use if the primary/official server is down.
     #[serde(alias = "fallback_urls")]
     #[toml(default = Self::default().fallbacks, alias = "fallback_urls")]
+    #[setting(console)]
     pub fallbacks: Vec<String>,
     /// Optional custom profile lookup by username URL (template parameter `{username}`).
     #[toml(default = Self::default().profile_by_name_url)]
+    #[setting(console)]
     pub profile_by_name_url: Option<String>,
     /// Optional fallback profile lookup by username URLs.
     #[serde(alias = "profile_by_name_fallback_urls")]
     #[toml(default = Self::default().profile_by_name_fallbacks, alias = "profile_by_name_fallback_urls")]
+    #[setting(console)]
     pub profile_by_name_fallbacks: Vec<String>,
     /// Optional custom profile lookup by UUID URL (template parameter `{uuid}`).
     #[toml(default = Self::default().profile_by_uuid_url)]
+    #[setting(console)]
     pub profile_by_uuid_url: Option<String>,
     /// Optional fallback profile lookup by UUID URLs.
     #[serde(alias = "profile_by_uuid_fallback_urls")]
     #[toml(default = Self::default().profile_by_uuid_fallbacks, alias = "profile_by_uuid_fallback_urls")]
+    #[setting(console)]
     pub profile_by_uuid_fallbacks: Vec<String>,
-    /// Connection timeout in milliseconds.
+    /// Milliseconds to wait for a connection to the login service.
     #[toml(default = Self::default().connect_timeout)]
+    #[setting(range = 500..=60000)]
     pub connect_timeout: u32,
-    /// Read timeout in milliseconds.
+    /// Milliseconds to wait for an answer of the login service.
     #[toml(default = Self::default().read_timeout)]
+    #[setting(range = 500..=60000)]
     pub read_timeout: u32,
-    /// Whether to prevent connections via proxy.
+    /// Rejects players who log in to Minecraft from another IP address than they join from, like
+    /// with some VPNs.
     #[toml(default = Self::default().prevent_proxy_connections)]
     pub prevent_proxy_connections: bool,
     /// Optional auth URL used when preventing proxy connections.
     #[toml(default = Self::default().prevent_proxy_connection_auth_url)]
+    #[setting(console)]
     pub prevent_proxy_connection_auth_url: Option<String>,
     /// Public services URL (used by Drasl and Mojang).
     #[toml(default = Self::default().services_url)]
+    #[setting(restart, console)]
     pub services_url: Option<String>,
     /// Player profile handling.
     #[toml(default = Self::default().player_profile)]
@@ -79,14 +92,16 @@ impl Default for AuthenticationConfig {
 /// Configuration for player profile handling.
 ///
 /// Controls whether banned players are allowed and which profile actions are permitted.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct PlayerProfileConfig {
     /// Allow players flagged by Mojang (e.g. banned, forced name change).
     #[toml(default = Self::default().allow_banned_players)]
     pub allow_banned_players: bool,
-    /// Depends on [`PlayerProfileConfig::allow_banned_players`].
+    /// What Mojang may have flagged players for who are let in anyway. Only counts if flagged
+    /// players are allowed.
     #[toml(default = Self::default().allowed_actions, with = crate::toml_adapters::serde_vec)]
     pub allowed_actions: Vec<ProfileAction>,
 }
@@ -106,11 +121,12 @@ impl Default for PlayerProfileConfig {
 /// Configuration for player textures.
 ///
 /// Controls whether textures are applied, allowed URL schemes/domains, and texture types.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct TextureConfig {
-    /// Whether to use player textures.
+    /// Has no effect yet. Skins are always shown.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Allowed URL schemes for texture URLs.
@@ -136,17 +152,18 @@ impl Default for TextureConfig {
 }
 
 /// Specifies which player texture types are supported.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct TextureTypes {
-    /// Use player skins.
+    /// Has no effect yet. Skins are always shown.
     #[toml(default = Self::default().skin)]
     pub skin: bool,
-    /// Use player capes.
+    /// Has no effect yet. Capes are always shown.
     #[toml(default = Self::default().cape)]
     pub cape: bool,
-    /// Use player elytras.
+    /// Has no effect yet. Elytra textures are always shown.
     #[toml(default = Self::default().elytra)]
     pub elytra: bool,
 }

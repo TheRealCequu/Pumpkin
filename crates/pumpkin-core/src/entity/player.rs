@@ -822,6 +822,8 @@ pub struct Player {
     pub watched_section: AtomicCell<Cylindrical>,
     /// The status bars the player switched on.
     pub(crate) status_bars: Mutex<Vec<ShownBar>>,
+    /// The view distance of the server and the simulation distance that the client was told.
+    pub(crate) known_distances: AtomicCell<Option<(NonZero<u8>, NonZero<u8>)>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -835,6 +837,8 @@ pub struct Player {
     pub last_food_saturation: AtomicBool,
     /// The player's permission level.
     pub permission_lvl: AtomicCell<PermissionLvl>,
+    /// Clicks in the menu of `/phynix` carry it, so nobody else can make them up for this player.
+    pub(crate) menu_token: uuid::Uuid,
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
@@ -1185,6 +1189,7 @@ impl Player {
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
             status_bars: Mutex::default(),
+            known_distances: AtomicCell::new(None),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
@@ -1198,6 +1203,7 @@ impl Player {
             using_hand: AtomicCell::new(None),
             // Minecraft has no way to change the default permission level of new players.
             // Minecraft's default permission level is 0.
+            menu_token: uuid::Uuid::new_v4(),
             permission_lvl: server
                 .data
                 .operator_config
@@ -3652,6 +3658,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
@@ -10000,10 +10007,16 @@ impl EntityBase for Player {
         self.raid_omen_position
             .store(nbt.get("raid_omen_position").and_then(block_pos_from_tag));
 
+        let forced = self
+            .world()
+            .server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.force_gamemode);
         let gamemode = nbt
             .get_int("playerGameType")
             .or_else(|| nbt.get_byte("playerGameType").map(i32::from))
             .and_then(|val| GameMode::try_from(val).ok())
+            .filter(|_| !forced)
             .unwrap_or_else(|| self.gamemode.load());
 
         self.gamemode.store(gamemode);

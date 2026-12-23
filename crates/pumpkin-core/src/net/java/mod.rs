@@ -1602,6 +1602,11 @@ impl JavaClient {
                     &mut payload,
                     &version,
                 )?;
+                // Plugins don't get these. The form of a menu can contain a password.
+                if packet.action_id == crate::command::commands::phynix::menu::ACTION {
+                    crate::command::commands::phynix::menu::clicked(server, player, packet.payload);
+                    return Ok(());
+                }
                 let event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
                     player.clone(),
                     packet.action_id.to_string(),

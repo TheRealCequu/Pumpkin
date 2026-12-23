@@ -1,21 +1,26 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for checking for new Phynix updates on startup.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct UpdateCheckerConfig {
     /// Whether to check for new Phynix updates on server startup.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Whether to notify server operators in chat when they join if an update is available.
     #[toml(default = Self::default().notify_ops_on_join)]
+    #[setting(live)]
     pub notify_ops_on_join: bool,
-    /// Connection timeout in milliseconds.
+    /// Milliseconds to wait for a connection.
     #[toml(default = Self::default().connect_timeout)]
+    #[setting(range = 500..=60000)]
     pub connect_timeout: u32,
-    /// Read timeout in milliseconds.
+    /// Milliseconds to wait for an answer.
     #[toml(default = Self::default().read_timeout)]
+    #[setting(range = 500..=60000)]
     pub read_timeout: u32,
 }
 

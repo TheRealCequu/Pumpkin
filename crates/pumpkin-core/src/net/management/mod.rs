@@ -97,19 +97,22 @@ impl ManagementServer {
 }
 
 async fn run_heartbeat_loop(server: Arc<Server>) {
+    let mut waited = 0;
     loop {
+        tokio::select! {
+            () = server.stop_token.cancelled() => break,
+            () = tokio::time::sleep(Duration::from_secs(1)) => waited += 1,
+        }
+        // It can change at any time.
         let interval = server
             .management_hub
             .settings
             .status_heartbeat_interval
             .load(Ordering::Relaxed);
-        tokio::select! {
-            () = server.stop_token.cancelled() => break,
-            () = tokio::time::sleep(Duration::from_secs(interval.max(1))) => {}
-        }
-        if interval == 0 {
+        if interval == 0 || waited < interval {
             continue;
         }
+        waited = 0;
 
         let status = ServerState {
             started: true,

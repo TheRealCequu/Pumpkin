@@ -1,10 +1,12 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 /// Configuration for advancements
 ///
 /// Controls whether the advancements should be saved and loaded
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct AdvancementConfig {
     /// Whether advancements can be earned and shown to players.
     #[toml(default = Self::default().enabled)]
