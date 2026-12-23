@@ -292,6 +292,8 @@ pub struct Server {
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
     command_queue: command_queue::CommandQueue,
+    /// Whether a tick that doesn't end holds up the functions of datapacks.
+    functions_wait: AtomicBool,
     /// The last command that had to look up a player, see `GameProfileArgumentType`.
     pub(crate) last_profile_command: std::sync::Mutex<Option<JoinHandle<()>>>,
     tasks: TaskTracker,
@@ -552,6 +554,7 @@ impl Server {
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             command_queue: command_queue::CommandQueue::default(),
+            functions_wait: AtomicBool::new(false),
             last_profile_command: std::sync::Mutex::default(),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(idle_timeout),
@@ -1063,9 +1066,28 @@ impl Server {
     /// something and write it back later.
     ///
     /// Only for the server tick. A plugin call must not wait here: a running region tick can
-    /// wait for that call.
-    pub(crate) fn pause_regions(&self) -> Option<Pause> {
-        self.gate.pause()
+    /// wait for that call. The error names the ticks that did not end in time.
+    pub(crate) fn pause_regions(&self) -> Result<Pause, String> {
+        self.gate
+            .pause_within(gate::PAUSE_LIMIT)
+            .map_err(|err| self.describe_stop_error(err))
+    }
+
+    /// Like [`Self::pause_regions`], for the functions of datapacks. They have to wait for the
+    /// next tick if this is `None`.
+    pub(crate) fn pause_for_functions(&self) -> Option<Pause> {
+        match self.pause_regions() {
+            Ok(pause) => {
+                self.functions_wait.store(false, Ordering::Relaxed);
+                Some(pause)
+            }
+            Err(err) => {
+                if !self.functions_wait.swap(true, Ordering::Relaxed) {
+                    warn!("The functions of datapacks have to wait, {err}");
+                }
+                None
+            }
+        }
     }
 
     /// Stops every tick except the one that waits for this thread, until the guard is dropped.
@@ -1074,8 +1096,14 @@ impl Server {
     /// Works only with [`Self::tick_in_order`], and never wait for the end of the server with the
     /// guard. The error names the ticks that did not stop in time. Nothing may be changed then.
     pub fn stop_others(&self) -> Result<Stopped, String> {
-        self.gate.stop_others().map_err(|err| match err {
-            StopError::Taken => err.to_string(),
+        self.gate
+            .stop_others()
+            .map_err(|err| self.describe_stop_error(err))
+    }
+
+    fn describe_stop_error(&self, err: StopError) -> String {
+        match err {
+            StopError::InRegion | StopError::Taken => err.to_string(),
             StopError::StillRunning(ticks) => {
                 let names = ticks.into_iter().map(|id| match self.region_threads() {
                     Some(threads) if id != gate::SERVER_TICK => threads.describe(id),
@@ -1083,7 +1111,7 @@ impl Server {
                 });
                 format!("still running: {}", names.collect::<Vec<_>>().join("; "))
             }
-        })
+        }
     }
 
     /// From now on, everything in a tick that can fire an event happens on the thread of the tick
@@ -2550,11 +2578,12 @@ impl Server {
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
     pub fn tick_worlds(self: &Arc<Self>) {
         const TICK_FUNCTIONS: &str = "#minecraft:tick";
-        if self.datapack_manager.has_commands(TICK_FUNCTIONS) {
+        if self.datapack_manager.has_commands(TICK_FUNCTIONS)
+            && let Some(_pause) = self.pause_for_functions()
+        {
             let source = crate::command::CommandSender::Console
                 .into_source(self)
                 .with_silent();
-            let _pause = self.pause_regions();
             let _ = self
                 .datapack_manager
                 .execute_function(self, &source, TICK_FUNCTIONS);

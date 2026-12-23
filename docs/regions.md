@@ -108,13 +108,17 @@ Never wait for a region in a plugin call. The region may be waiting for that plu
 
 - **Players:** the region of the player runs the command in its tick, right when it handles the
   packet. A slow command holds up that region only. What it changes in other regions happens while
-  those keep ticking.
+  those keep ticking. What `/give`, `/loot` and `/item` hand to a player of another region arrives at
+  the start of that player's next tick.
 - **Console:** the next server tick runs the command, and no region ticks meanwhile. So each one
-  waits for the ticks in progress, and a slow one holds up everything.
+  waits for the ticks in progress, and a slow one holds up everything. After 5 seconds the command
+  fails, and the console says which region it waited for.
 - **Datapacks:** the same goes for the functions of `#minecraft:tick` and `/schedule`. A datapack
-  with a tick function therefore ties the regions together again.
-- `stop` from the console runs outside the ticks, because it has to work when a tick hangs. Any
-  other console command then waits, and so do all regions.
+  with a tick function therefore ties the regions together again. While a tick hangs, the functions
+  of `#minecraft:tick` are left out and those of `/schedule` wait. The log says so once.
+- Console commands that change no world need no pause and also work while a tick hangs: `stop`,
+  `list`, `tps`, `regionprofile`, `say`, `msg`, `kick`, `ban`, `op`, `whitelist`, `save-all`, the
+  pages of `/phynix` and a few more.
 - `ban`, `pardon`, `op`, `deop` and `whitelist` may have to ask a web service for a player. They
   return at once then, and answer when the service does.
 - `save-all`, `spreadplayers`, `fetchprofile`, `test`, `plugin` and `perf` finish in the
