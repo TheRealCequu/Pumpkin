@@ -31,12 +31,14 @@ use rand::RngExt;
 use uuid::Uuid;
 
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
-use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
+use crate::entity::vehicle::vehicle::VehicleEntity;
+use crate::entity::vehicle::vehicle::VehicleHurt;
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use behavior::MinecartBehavior;
 use chest::ChestMinecart;
 use command_block::CommandBlockMinecart;
@@ -454,9 +456,6 @@ impl AbstractMinecart {
         }
 
         // `destroy(level, dropItem)`
-        if !self.vehicle.destroy_event_allows(source) {
-            return;
-        }
         self.vehicle.kill();
         let world = entity.world.load();
         if world.level_info.load().game_rules.entity_drops {
@@ -723,7 +722,7 @@ impl EntityBase for AbstractMinecart {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
@@ -731,10 +730,17 @@ impl EntityBase for AbstractMinecart {
         if !entity.is_alive() {
             return true;
         }
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
         // Plugins cancel the hit before a TNT cart can prime or explode.
-        if !self.vehicle.damage_event_allows(amount, source) {
+        let Some(amount) = self.vehicle.allowed_damage(&hit) else {
             return false;
-        }
+        };
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
@@ -762,11 +768,11 @@ impl EntityBase for AbstractMinecart {
         // `MinecartTNT.shouldSourceDestroy`
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
-        if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source);
-        } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
+        match self.vehicle.hurt(amount, &hit, should_source_destroy) {
+            VehicleHurt::Shaken => {}
+            VehicleHurt::Destroyed => self.destroy(&damage_type, source),
             // A creative player's projectile discards the cart too (MC-21098).
-            self.discard();
+            VehicleHurt::Discarded => self.discard(),
         }
         true
     }

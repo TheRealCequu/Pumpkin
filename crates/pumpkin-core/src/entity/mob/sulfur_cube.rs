@@ -52,6 +52,7 @@ use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::shearable::Shearable;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::world::ExplosionInteraction;
 use crate::world::World;
@@ -491,7 +492,7 @@ impl SulfurCubeEntity {
         }
 
         let entity = self.get_entity();
-        entity.drop_leash();
+        entity.drop_leash(UnleashReason::LeashedGone);
         self.mob_entity
             .living_entity
             .dead
@@ -582,7 +583,7 @@ impl SulfurCubeEntity {
     }
 
     /// Ejects the body item and returns it, or `None` when another shear took it first.
-    fn shear(&self) -> Option<ItemStack> {
+    fn eject_body_item(&self, drops: Vec<ItemStack>) -> Option<ItemStack> {
         // Taking the item and emptying the slot in one step keeps two shears from both ejecting it.
         let body_item = self
             .mob_entity
@@ -591,7 +592,9 @@ impl SulfurCubeEntity {
             return None;
         }
         self.detect_body_item_change();
-        self.spawn_at_attachment(body_item.clone());
+        for drop in drops {
+            self.spawn_at_attachment(drop);
+        }
         self.play_sound(Sound::EntitySulfurCubeEject);
         self.pickup_timer
             .store(PICKUP_TIMER_DURATION, Ordering::Relaxed);
@@ -814,8 +817,12 @@ impl Bucketable for SulfurCubeEntity {
 
 /// Sulfur cubes eject their body item with their own sound, whatever the shearer.
 impl Shearable for SulfurCubeEntity {
-    fn shear(&self, _sound_category: SoundCategory, _tool: &ItemStack) -> bool {
-        Self::shear(self).is_some()
+    fn shearing_drops(&self, _tool: &ItemStack) -> Vec<ItemStack> {
+        vec![self.body_item()]
+    }
+
+    fn shear(&self, _sound_category: SoundCategory, drops: Vec<ItemStack>) -> bool {
+        self.eject_body_item(drops).is_some()
     }
 
     fn ready_for_shearing(&self) -> bool {
@@ -1161,20 +1168,22 @@ impl Mob for SulfurCubeEntity {
             if item.id == Item::SHEARS.id && self.has_body_item() {
                 let entity = self.get_entity();
                 let world = entity.world.load();
-                if let Some(server) = world.server.upgrade() {
-                    let mut event = PlayerShearEntityEvent {
-                        player: player.clone(),
-                        entity_id: entity.entity_id,
-                        hand: 0,
-                        cancelled: false,
-                    };
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
+                let mut drops = self.shearing_drops(item_stack);
+                if let Some(event) = world.plugin_event(|| PlayerShearEntityEvent {
+                    player: player.clone(),
+                    entity_id: entity.entity_id,
+                    hand: player.hand_with(item_stack).packet_id(),
+                    item: item_stack.clone(),
+                    drops: drops.clone(),
+                    cancelled: false,
+                }) {
+                    if event.cancelled || entity.is_removed() {
                         return false;
                     }
+                    drops = event.drops;
                 }
 
-                let Some(sheared_item) = Self::shear(self) else {
+                let Some(sheared_item) = self.eject_body_item(drops) else {
                     return false;
                 };
                 world.emit_game_event(GameEvent::Shear.name(), entity.pos.load());

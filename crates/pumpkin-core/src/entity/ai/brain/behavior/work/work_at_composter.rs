@@ -82,7 +82,7 @@ fn compost_items(
 ) {
     let mut state_id = state_id;
     if ComposterLikeProperties::from_state_id(state_id).level == 8 {
-        state_id = ComposterBlock::extract_produce(Some(villager), state_id, world, &pos);
+        state_id = ComposterBlock::extract_produce(villager, state_id, world, &pos);
     }
 
     let original_state_id = state_id;
@@ -130,13 +130,22 @@ fn compost_items(
                     }
                     inventory[i].split(1)
                 };
-                temp_state_id = ComposterBlock::insert_item(
+                let Some(new_state_id) = ComposterBlock::insert_item(
                     Some(villager),
                     temp_state_id,
                     world,
                     &mut item,
                     &pos,
-                );
+                ) else {
+                    let mut inventory = lock_inventory();
+                    if inventory[i].is_empty() {
+                        inventory[i] = item;
+                    } else if inventory[i].item.id == item_id {
+                        inventory[i].increment(1);
+                    }
+                    return;
+                };
+                temp_state_id = new_state_id;
                 if ComposterLikeProperties::from_state_id(temp_state_id).level == 7 {
                     spawn_composter_fill_effects(world, &pos, original_state_id, temp_state_id);
                     return;

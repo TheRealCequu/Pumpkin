@@ -29,6 +29,7 @@ use crate::block::{
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::copper_golem::CopperGolemEntity;
+use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
@@ -466,17 +467,22 @@ impl CopperGolemStatueBlock {
         }
     }
 
-    fn update_pose(world: &Arc<World>, block: &Block, pos: &BlockPos) {
+    fn update_pose(world: &Arc<World>, block: &Block, pos: &BlockPos, player: &Player) -> bool {
         let state_id = world.get_block_state_id(pos);
         let mut props = CopperGolemStatueLikeProperties::from_state_id(state_id);
         props.copper_golem_pose = Self::next_pose(props.copper_golem_pose);
-        world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+        let posed = props.to_state_id(block);
+        if !world.entity_may_change_block(player.get_entity(), pos, posed) {
+            return false;
+        }
+        world.set_block_state(pos, posed, BlockFlags::NOTIFY_ALL);
         world.play_sound(
             Sound::EntityCopperGolemBecomeStatue,
             SoundCategory::Blocks,
             &pos.to_f64(),
         );
         world.update_neighbour_for_output_signal(pos, block);
+        true
     }
 }
 
@@ -511,6 +517,13 @@ impl BlockBehaviour for CopperGolemStatueBlock {
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if args.item_stack.item.has_tag(&tag::Item::MINECRAFT_AXES) {
             if args.block == &Block::COPPER_GOLEM_STATUE {
+                if !args.world.entity_may_break_block(
+                    args.player.get_entity(),
+                    args.position,
+                    false,
+                ) {
+                    return BlockActionResult::Fail;
+                }
                 let state_id = args.world.get_block_state_id(args.position);
                 let props = CopperGolemStatueLikeProperties::from_state_id(state_id);
                 let custom_name = args.world.get_block_entity(args.position).and_then(|be| {
@@ -572,8 +585,11 @@ impl BlockBehaviour for CopperGolemStatueBlock {
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        Self::update_pose(args.world, args.block, args.position);
-        BlockActionResult::Success
+        if Self::update_pose(args.world, args.block, args.position, args.player) {
+            BlockActionResult::Success
+        } else {
+            BlockActionResult::Pass
+        }
     }
 
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {

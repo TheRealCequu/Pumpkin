@@ -172,8 +172,13 @@ impl BlockBehaviour for PitcherCropBlock {
     }
 
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        if args.entity.get_entity().entity_type == &EntityType::RAVAGER
-            && args.world.level_info.load().game_rules.mob_griefing
+        let entity = args.entity.get_entity();
+        if entity.entity_type == &EntityType::RAVAGER
+            && args.world.entity_may_break_block(
+                entity,
+                args.position,
+                !args.world.level_info.load().game_rules.mob_griefing,
+            )
         {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);

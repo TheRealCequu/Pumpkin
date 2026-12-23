@@ -313,6 +313,7 @@ impl Mob for RavagerEntity {
                 for pos in BlockPos::iterate(min, max) {
                     let block = world.get_block(&pos);
                     if block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+                        && world.entity_may_break_block(entity, &pos, false)
                         && world
                             .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
                             .is_some()

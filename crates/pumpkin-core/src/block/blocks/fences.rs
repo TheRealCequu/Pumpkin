@@ -10,6 +10,7 @@ use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, HorizontalFacingExt, tag};
 use pumpkin_macros::pumpkin_block_from_tag;
+use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 
@@ -48,7 +49,7 @@ impl BlockBehaviour for FenceBlock {
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        LeadItem::bind_player_mobs(args.player, args.world, *args.position)
+        LeadItem::bind_player_mobs(args.player, args.world, *args.position, Hand::Right)
     }
 }
 

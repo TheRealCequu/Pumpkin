@@ -92,9 +92,12 @@ impl BlockBehaviour for PowderSnowBlock {
         entity.slow_movement(args.state, Vector3::new(0.9, 1.5, 0.9));
 
         if args.entity.is_on_fire() {
-            let can_destroy = args.entity.get_player().is_some()
-                || args.world.level_info.load().game_rules.mob_griefing;
-            if can_destroy {
+            let refused = args.entity.get_player().is_none()
+                && !args.world.level_info.load().game_rules.mob_griefing;
+            if args
+                .world
+                .entity_may_break_block(entity, args.position, refused)
+            {
                 let _ = args.world.break_block(
                     args.position,
                     None,

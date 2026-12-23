@@ -6,7 +6,7 @@ use crate::{
         NormalUseArgs, PathComputationType, UseWithItemArgs,
         blocks::candle_cakes::cake_from_candle, registry::BlockActionResult,
     },
-    entity::player::Player,
+    entity::{EntityBase, player::Player},
     world::World,
 };
 use pumpkin_data::{
@@ -43,6 +43,18 @@ impl CakeBlock {
         if !player.can_eat(false) {
             return BlockActionResult::Pass;
         }
+        let mut properties = CakeLikeProperties::from_state_id(state_id);
+        let eaten_up = properties.bites >= 6;
+        let left = if eaten_up {
+            Block::AIR.default_state.id
+        } else {
+            properties.bites += 1;
+            properties.to_state_id(block)
+        };
+        if !world.entity_may_change_block(player.get_entity(), location, left) {
+            player.send_health();
+            return BlockActionResult::Pass;
+        }
         player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Custom,
             pumpkin_data::statistic::CustomStatistic::EatCakeSlice as i32,
@@ -51,20 +63,8 @@ impl CakeBlock {
         player.hunger_manager.eat(player, 2, 0.4);
         world.emit_game_event(GameEvent::Eat.name(), location.to_centered_f64());
 
-        let mut properties = CakeLikeProperties::from_state_id(state_id);
-        if properties.bites < 6 {
-            properties.bites += 1;
-            world.set_block_state(
-                location,
-                properties.to_state_id(block),
-                BlockFlags::NOTIFY_ALL,
-            );
-        } else {
-            world.set_block_state(
-                location,
-                Block::AIR.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+        world.set_block_state(location, left, BlockFlags::NOTIFY_ALL);
+        if eaten_up {
             world.emit_game_event(GameEvent::BlockDestroy.name(), location.to_centered_f64());
         }
         BlockActionResult::Success
@@ -83,6 +83,15 @@ impl BlockBehaviour for CakeBlock {
         if item.has_tag(&tag::Item::MINECRAFT_CANDLES) && properties.bites == 0 {
             let candle_cake = cake_from_candle(item);
             if candle_cake != &Block::CAKE {
+                let with_candle = candle_cake.default_state.id;
+                if !args.world.entity_may_change_block(
+                    args.player.get_entity(),
+                    args.position,
+                    with_candle,
+                ) {
+                    args.player.resync_container();
+                    return BlockActionResult::PassToDefaultBlockAction;
+                }
                 let item_id = i32::from(item.id);
                 args.item_stack
                     .decrement_unless_creative(args.player.gamemode.load(), 1);
@@ -91,11 +100,8 @@ impl BlockBehaviour for CakeBlock {
                     SoundCategory::Blocks,
                     &args.position.to_f64(),
                 );
-                args.world.set_block_state(
-                    args.position,
-                    candle_cake.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+                args.world
+                    .set_block_state(args.position, with_candle, BlockFlags::NOTIFY_ALL);
                 args.world.emit_game_event(
                     GameEvent::BlockChange.name(),
                     args.position.to_centered_f64(),

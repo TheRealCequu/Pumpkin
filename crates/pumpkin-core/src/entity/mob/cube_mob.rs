@@ -24,6 +24,7 @@ use crate::entity::{
     mob::{Mob, MobEntity, conversion, equipment::RegionalDifficulty, spawn::SpawnGroupData},
     push_entity,
 };
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::plugin::api::events::entity::slime_split::SlimeSplitEvent;
 use crate::world::World;
 
@@ -325,7 +326,7 @@ pub fn split_on_removal(cube: &dyn CubeMob) {
 
     // World::discard_entity handles passenger dismounts once, even if a plugin vetoes them.
     if entity.is_leashed() {
-        entity.drop_leash();
+        entity.drop_leash(UnleashReason::LeashedGone);
     }
     let team = cube.get_team_name();
     let half_size = size / 2;

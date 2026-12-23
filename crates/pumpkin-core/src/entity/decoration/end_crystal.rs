@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::world::entity_consent::Hit;
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
 use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
@@ -136,15 +137,26 @@ impl EntityBase for EndCrystalEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
+        amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause)
             || cause.is_some_and(|e| e.get_entity().entity_type == &EntityType::ENDER_DRAGON)
         {
+            return false;
+        }
+
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        if hit.on(&self.entity, false).is_none() {
             return false;
         }
 

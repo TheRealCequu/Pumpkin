@@ -37,7 +37,7 @@ impl ItemBehaviour for MinecartItem {
         item: &mut ItemStack,
         player: &Player,
         location: BlockPos,
-        _face: BlockDirection,
+        face: BlockDirection,
         _cursor_pos: Vector3<f32>,
         block: &Block,
         _server: &Server,
@@ -78,7 +78,14 @@ impl ItemBehaviour for MinecartItem {
         {
             return BlockActionResult::Fail;
         }
-        if !world.spawn_entity(minecart) {
+        if !world.may_place_entity(
+            minecart.clone(),
+            player,
+            location,
+            face,
+            player.hand_with(item),
+        ) || !world.spawn_entity(minecart)
+        {
             return BlockActionResult::Fail;
         }
         let support = world.get_block_state(&location.down());

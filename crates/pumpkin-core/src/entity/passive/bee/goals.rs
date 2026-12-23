@@ -1,7 +1,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering::Relaxed;
 
-use pumpkin_data::block_properties::{DoubleBlockHalf, TallSeagrassLikeProperties};
+use pumpkin_data::block_properties::{
+    CaveVinesLikeProperties, CaveVinesPlantLikeProperties, DoubleBlockHalf,
+    TallSeagrassLikeProperties,
+};
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId, Property};
@@ -13,7 +16,9 @@ use super::{
     BeeEntity, COOLDOWN_BEFORE_LOCATING_NEW_HIVE, MAX_CROPS_GROWABLE,
     MAX_FIND_FLOWER_RETRY_COOLDOWN, MIN_FIND_FLOWER_RETRY_COOLDOWN, TOO_FAR_DISTANCE,
 };
-use crate::block::{BonemealArgs, entities::beehive::BeehiveBlockEntity};
+use crate::block::{
+    blocks::plant::cave_vines::CaveVinesBlock, entities::beehive::BeehiveBlockEntity,
+};
 use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::path::Path;
@@ -711,38 +716,39 @@ impl Goal for BeeGrowCropGoal {
         let world = entity.world.load_full();
         for depth in 1..=2 {
             let pos = entity.block_pos.load().down_height(depth);
-            if let Some(grown) = grow_crop(&world, &pos) {
+            if let Some(grown) = grown_crop(&world, &pos)
+                && world.entity_may_change_block(entity, &pos, grown)
+            {
                 world.sync_world_event(
                     pumpkin_data::world::WorldEvent::ParticlesBeeGrowth,
                     pos,
                     15,
                 );
-                world.set_block_state(&pos, grown, BlockFlags::NOTIFY_ALL);
+                // Vanilla applies bone meal to cave vines, which doesn't update the neighbours.
+                let flags = if CaveVinesBlock::has_glow_berries(grown.to_block(), grown) {
+                    BlockFlags::NOTIFY_LISTENERS
+                } else {
+                    BlockFlags::NOTIFY_ALL
+                };
+                world.set_block_state(&pos, grown, flags);
                 bee.crops_grown_since_pollination.fetch_add(1, Relaxed);
             }
         }
     }
 }
 
-fn grow_crop(world: &std::sync::Arc<World>, pos: &BlockPos) -> Option<BlockStateId> {
+fn grown_crop(world: &World, pos: &BlockPos) -> Option<BlockStateId> {
     let (block, state) = world.get_block_and_state_id(pos);
     if !block.has_tag(&tag::Block::MINECRAFT_BEE_GROWABLES) || block == &Block::PITCHER_CROP {
         return None;
     }
-    if block == &Block::CAVE_VINES || block == &Block::CAVE_VINES_PLANT {
-        let behaviour = world.block_registry.get_pumpkin_block(block.id)?;
-        let args = || BonemealArgs {
-            world,
-            block,
-            position: pos,
-            state_id: state,
-            player: None,
-        };
-        if behaviour.is_valid_bonemeal_target(args()) {
-            behaviour.perform_bonemeal(args());
-            return Some(world.get_block_state_id(pos));
-        }
-        return None;
+    if block == &Block::CAVE_VINES {
+        let mut props = CaveVinesLikeProperties::from_state_id(state);
+        return (!std::mem::replace(&mut props.berries, true)).then(|| props.to_state_id(block));
+    }
+    if block == &Block::CAVE_VINES_PLANT {
+        let mut props = CaveVinesPlantLikeProperties::from_state_id(state);
+        return (!std::mem::replace(&mut props.berries, true)).then(|| props.to_state_id(block));
     }
     let mut props = block.properties(state)?.to_props();
     let age = props.iter_mut().find_map(|prop| {

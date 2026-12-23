@@ -52,6 +52,13 @@ impl JavaClient {
                     sneaking,
                 );
 
+                'cancelled: {
+                    if action != ActionType::Attack {
+                        undo_refused_interaction(player, event.target.as_ref(), interact);
+                    }
+                    return;
+                }
+
                 'after: {
                     if event.target.get_entity().is_removed() {
                         return;
@@ -98,6 +105,7 @@ impl JavaClient {
                                 );
                                 at_event = server.plugin_manager.fire_blocking(server, at_event);
                                 if at_event.cancelled {
+                                    undo_refused_interaction(player, event.target.as_ref(), interact);
                                     return;
                                 }
                             }
@@ -114,8 +122,11 @@ impl JavaClient {
                                 return;
                             }
                             let before = stack.clone();
+                            let location = interact
+                                .target_position
+                                .unwrap_or_default();
                             let native_interaction =
-                                event.target.interact_with_hand(player, &mut stack, hand);
+                                event.target.interact_at(player, &mut stack, hand, location);
                             let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
@@ -175,6 +186,12 @@ impl JavaClient {
                 }
             }}
         }
+    }
+}
+
+fn undo_refused_interaction(player: &Arc<Player>, target: &dyn EntityBase, packet: &SInteract) {
+    if let Ok(hand) = Hand::from_packet_id(packet.hand.map_or(0, |hand| hand.0)) {
+        player.undo_interaction(target, &player.inventory().get_stack_in_hand(hand));
     }
 }
 

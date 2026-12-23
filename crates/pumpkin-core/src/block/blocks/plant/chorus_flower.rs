@@ -62,6 +62,9 @@ impl BlockBehaviour for ChorusFlowerBlock {
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         if may_interact(args.projectile, args.world, args.position)
             && may_break(args.projectile, args.world)
+            && args
+                .world
+                .entity_may_break_block(args.projectile.get_entity(), args.position, false)
         {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);

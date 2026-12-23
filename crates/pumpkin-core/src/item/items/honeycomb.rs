@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::block::UseWithItemArgs;
 use crate::block::entities::BlockEntity;
 use crate::block::registry::BlockActionResult;
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
@@ -18,7 +19,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, tag};
-use pumpkin_data::{BlockDirection, BlockId};
+use pumpkin_data::{BlockDirection, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -43,17 +44,26 @@ impl ItemBehaviour for HoneyCombItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        if try_wax_block(&world, Some(player), location, block) {
-            item.decrement_unless_creative(player.gamemode.load(), 1);
-            BlockActionResult::Success
-        } else {
-            BlockActionResult::Pass
+        let Some(waxed) = waxed_state(&world, &location, block) else {
+            return BlockActionResult::Pass;
+        };
+        if !world.entity_may_change_block(player.get_entity(), &location, waxed)
+            || !try_wax_block(&world, Some(player), location, block)
+        {
+            return BlockActionResult::Fail;
         }
+        item.decrement_unless_creative(player.gamemode.load(), 1);
+        BlockActionResult::Success
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+fn waxed_state(world: &World, location: &BlockPos, block: &Block) -> Option<BlockStateId> {
+    let waxed = get_waxed(block.id)?.to_block();
+    Some(waxed.with_properties_of(block, world.get_block_state_id(location)))
 }
 
 /// Waxes the block at `location` if it has a waxed equivalent, emitting the wax

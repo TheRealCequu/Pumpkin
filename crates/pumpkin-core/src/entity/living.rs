@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::entity_damage::{DamageDefense, EntityDamageEvent};
+use crate::plugin::api::events::entity::entity_damage::DamageDefense;
 use crate::plugin::api::events::entity::entity_death::EntityDeathEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
@@ -41,6 +41,7 @@ use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::entity::seq_cell::SeqCell;
 use crate::server::Server;
 use crate::world::World;
+use crate::world::entity_consent::Hit;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
@@ -4932,89 +4933,18 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> Option<f32> {
-        // Like vanilla, negative damage is still a hit, just of zero.
-        let mut amount = amount.max(0.0);
-
-        let event_world = self.entity.world.load_full();
-        let mut damage_event = EntityDamageEvent::new(
-            event_world.clone(),
-            self.entity.entity_id,
+        let hit = Hit {
+            // Like vanilla, negative damage is still a hit, just of zero.
+            amount: amount.max(0.0),
             damage_type,
-            amount,
-        );
-        if let Some(server) = event_world.server.upgrade()
-            && server.plugin_manager.has_handlers::<EntityDamageEvent>()
-        {
-            damage_event = damage_event.with_source(source, cause, position);
-            damage_event.defense = Some(self.damage_defense(&damage_type, position, source));
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
-        }
-        if damage_event.cancelled {
-            return None;
-        }
-        amount = damage_event.damage;
-        self.damage_adjustment.store(damage_event.adjustment);
-
-        if let Some(damager) = source.or(cause) {
-            let shooter_uuid = cause
-                .filter(|c| {
-                    source.is_some_and(|s| s.get_entity().entity_id != c.get_entity().entity_id)
-                })
-                .map(|c| c.get_entity().entity_uuid);
-            let mut by_entity_event =
-                crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
-                    world: event_world.clone(),
-                    entity_id: self.entity.entity_id,
-                    damager_id: damager.get_entity().entity_id,
-                    shooter_uuid,
-                    damage: amount,
-                    cause: format!("{damage_type:?}"),
-                    cancelled: false,
-                };
-            if let Some(server) = event_world.server.upgrade() {
-                by_entity_event = server
-                    .plugin_manager
-                    .fire_blocking(&server, by_entity_event);
-            }
-            if by_entity_event.cancelled {
-                return None;
-            }
-            amount = by_entity_event.damage;
-        } else if position.is_some()
-            || matches!(
-                damage_type,
-                DamageType::CACTUS
-                    | DamageType::SWEET_BERRY_BUSH
-                    | DamageType::CAMPFIRE
-                    | DamageType::HOT_FLOOR
-                    | DamageType::STALAGMITE
-            )
-        {
-            let damager_pos = position.map(|p| {
-                BlockPos(Vector3::new(
-                    p.x.floor() as i32,
-                    p.y.floor() as i32,
-                    p.z.floor() as i32,
-                ))
-            });
-            let mut by_block_event =
-                crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
-                    world: event_world.clone(),
-                    entity_id: self.entity.entity_id,
-                    damager_pos,
-                    damage: amount,
-                    cause: format!("{damage_type:?}"),
-                    cancelled: false,
-                };
-            if let Some(server) = event_world.server.upgrade() {
-                by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
-            }
-            if by_block_event.cancelled {
-                return None;
-            }
-            amount = by_block_event.damage;
-        }
-
+            position,
+            source,
+            cause,
+        };
+        let (amount, adjustment) = hit.ask(&self.entity, false, || {
+            Some(self.damage_defense(&damage_type, position, source))
+        })?;
+        self.damage_adjustment.store(adjustment);
         Some(amount)
     }
 

@@ -26,9 +26,12 @@ use crate::plugin::api::events::{
     block::entity_block_form::EntityBlockFormEvent,
     entity::{
         EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, EntityUnleashEvent,
+        PigZombieAngerEvent, StriderTemperatureChangeEvent, entity_damage::EntityDamageEvent,
+        entity_damage_by_block::EntityDamageByBlockEvent,
+        entity_damage_by_entity::EntityDamageByEntityEvent,
     },
+    hanging::{HangingBreakByEntityEvent, HangingBreakEvent},
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
 };
@@ -135,7 +138,7 @@ impl Schedule {
 
 /// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
 /// so the tick runs in list order.
-// TODO: more events fire during entity ticks, e.g. the damage and explosion events.
+// TODO: more events fire during entity ticks, e.g. the explosion events.
 #[must_use]
 pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
     plugins.has_handlers::<EntityTargetEvent>()
@@ -149,6 +152,12 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntitySpawnEvent>()
         || plugins.has_handlers::<GenericGameEvent>()
         || plugins.has_handlers::<PacketSentEvent>()
+        || plugins.has_handlers::<EntityDamageEvent>()
+        || plugins.has_handlers::<EntityDamageByEntityEvent>()
+        || plugins.has_handlers::<EntityDamageByBlockEvent>()
+        || plugins.has_handlers::<HangingBreakEvent>()
+        || plugins.has_handlers::<HangingBreakByEntityEvent>()
+        || plugins.has_handlers::<EntityUnleashEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
