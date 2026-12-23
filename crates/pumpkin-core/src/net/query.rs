@@ -13,7 +13,7 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_world::CURRENT_MC_VERSION;
 use rand::RngExt;
 use tokio::{net::UdpSocket, sync::RwLock, time};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 use crate::containment::contain_future;
 use crate::server::Server;
@@ -62,8 +62,15 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
             () = server.stop_token.cancelled() => None,
         };
 
-        let Some(Ok((length, addr))) = recv_result else {
-            break;
+        let (length, addr) = match recv_result {
+            Some(Ok(received)) => received,
+            // On Windows, a client that closed its socket too early is an error here.
+            Some(Err(err)) => {
+                debug!("Failed to receive a query: {err}");
+                time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+            None => break,
         };
 
         buf.truncate(length);
@@ -214,4 +221,35 @@ async fn handle_packet(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forged_senders_cannot_fill_the_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
+        let address = socket.local_addr()?;
+        let challenges = Arc::new(RwLock::new(HashMap::new()));
+        for _ in 0..MAX_CHALLENGES + 100 {
+            // Magic, handshake, session.
+            let handshake = vec![0xFE, 0xFD, 9, 0, 0, 0, 1];
+            handle_packet(
+                handshake,
+                challenges.clone(),
+                server.clone(),
+                socket.clone(),
+                address,
+                address,
+            )
+            .await?;
+        }
+        assert_eq!(challenges.read().await.len(), MAX_CHALLENGES);
+        server.stop();
+        Ok(())
+    }
 }
