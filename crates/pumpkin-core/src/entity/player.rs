@@ -370,7 +370,7 @@ use pumpkin_world::world::BlockFlags;
 use crate::block;
 use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
-use crate::command::context::command_source::CommandSource;
+use crate::command::context::command_source::{CommandSource, Origin};
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
@@ -3609,16 +3609,22 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
+                    let mut sent_by = Origin::Typed;
                     let cancelled = if server_arc
                         .plugin_manager
                         .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-                    ) {
+                    ) && !crate::net::bedrock::has_secret(&packet)
+                    {
                         let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
                             player_arc.clone(),
                             packet.id,
                             packet.payload.clone(),
                         );
                         event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                        if event.packet_id != packet.id || event.payload != packet.payload {
+                            // A plugin has made something else of it.
+                            sent_by = Origin::Program;
+                        }
                         if !event.cancelled {
                             packet = RawPacket {
                                 id: event.packet_id,
@@ -3631,7 +3637,7 @@ impl Player {
                     };
                     if !cancelled
                         && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
+                            client.handle_play_packet(&player_arc, &server_arc, &packet, sent_by)
                     {
                         tracing::error!("Failed to handle Bedrock play packet: {err}");
                     }
