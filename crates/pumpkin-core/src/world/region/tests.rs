@@ -20,6 +20,7 @@ use crate::{
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
+            world::world_load::WorldUnloadEvent,
         },
     },
     server::{Server, ticker::Ticker},
@@ -226,6 +227,10 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     server.start_regions()?;
     let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
     let arena = create()?;
+    let unloads = Arc::new(Unloads::default());
+    server
+        .plugin_manager
+        .register_nonblocking::<WorldUnloadEvent, _>(unloads.clone(), EventPriority::Normal, None);
     let probe = Probe::add(&arena, 0, Duration::ZERO);
     let chunk = Vector2::new(0, 0);
     arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
@@ -241,7 +246,9 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     arena.regions.update_active(&chunks([0]), &[]);
     wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
 
-    server.unload_world("arena").await?;
+    // Two calls at once must not end the world twice.
+    let (first, second) = tokio::join!(server.unload_world("arena"), server.unload_world("arena"));
+    first.and(second)?;
     // The rest of the tick.
     arena.remove_entity(killed.as_ref());
     let born = spawn();
@@ -250,6 +257,8 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
         let worlds = server.worlds.load();
         !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
     })?;
+    sleep(Duration::from_millis(200));
+    assert_eq!(unloads.0.load(Ordering::SeqCst), 1);
 
     let arena = create()?;
     let cows = arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
@@ -258,6 +267,20 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     assert_eq!(cows, [uuid(born.as_ref())]);
     server.stop_regions();
     Ok(())
+}
+
+#[derive(Default)]
+struct Unloads(AtomicU64);
+
+impl EventRoHandler<WorldUnloadEvent> for Unloads {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a WorldUnloadEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
 }
 
 struct FailingTick;

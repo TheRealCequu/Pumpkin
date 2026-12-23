@@ -997,19 +997,19 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        if tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
+        let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
             .await
-            .is_ok()
-        {
+            .is_ok();
+        // Another call for the same world can have started the task below already.
+        if stopped && !world_to_unload.is_unloading() {
             self.finish_unload(&world_to_unload).await;
-            return Ok(());
+        } else if !world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            let server = self.clone();
+            self.spawn_task(async move {
+                world_to_unload.stop_regions().await;
+                server.finish_unload(&world_to_unload).await;
+            });
         }
-        world_to_unload.unloading.store(true, Ordering::Release);
-        let server = self.clone();
-        self.spawn_task(async move {
-            world_to_unload.stop_regions().await;
-            server.finish_unload(&world_to_unload).await;
-        });
         Ok(())
     }
 
