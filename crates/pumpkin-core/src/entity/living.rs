@@ -37,6 +37,7 @@ use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
+use crate::world::World;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
@@ -2708,7 +2709,14 @@ impl LivingEntity {
         let mut water_movement_efficiency =
             self.get_attribute_value(&Attributes::WATER_MOVEMENT_EFFICIENCY);
 
-        if water_movement_efficiency > 0.0 {
+        if water_movement_efficiency > 0.0
+            && !(self.is_auto_spin_attack()
+                && self
+                    .entity
+                    .world
+                    .load()
+                    .has_vanilla_fix(|fixes| fixes.mc136249))
+        {
             if !self.entity.on_ground.load(SeqCst) {
                 water_movement_efficiency *= 0.5;
             }
@@ -3212,9 +3220,10 @@ impl LivingEntity {
             (pos.y - 0.2).floor() as i32,
             pos.z.floor() as i32,
         );
-        let state = self.entity.world.load().get_block_state(&block_pos);
+        let world = self.entity.world.load();
+        let state = world.get_block_state(&block_pos);
         if !state.is_air() {
-            let sound_type = state.get_sound_type();
+            let sound_type = world.sound_type(state);
             if let Some(fall_sound) = sound_type.fall_sound {
                 caller.play_entity_sound(
                     fall_sound,
@@ -5145,27 +5154,33 @@ impl LivingEntity {
         }
 
         if dmg_to_health > 0.0 || absorbed_damage > 0.0 {
-            let current_tick = world.get_world_age();
-            let fall_location = FallLocation::get_current_fall_location(self, &world);
-            let fall_distance = self.entity.fall_distance.load();
-
-            {
-                let mut tracker = self
-                    .combat_tracker
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                tracker.record_damage(
-                    current_tick,
-                    self.health.load() > 0.0 && !self.dead.load(Relaxed),
-                    fall_distance,
-                    fall_location,
-                    damage_type,
-                    effective_amount,
-                    source,
-                    cause,
-                );
-            }
+            self.record_combat(&world, damage_type, effective_amount, source, cause);
         }
+    }
+
+    /// Remembers a hit for the death message.
+    pub(crate) fn record_combat(
+        &self,
+        world: &World,
+        damage_type: DamageType,
+        amount: f32,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
+        let fall_location = FallLocation::get_current_fall_location(self, world);
+        self.combat_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record_damage(
+                world.get_world_age(),
+                self.health.load() > 0.0 && !self.dead.load(Relaxed),
+                self.entity.fall_distance.load(),
+                fall_location,
+                damage_type,
+                amount,
+                source,
+                cause,
+            );
     }
 
     pub fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {

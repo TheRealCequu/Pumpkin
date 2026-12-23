@@ -187,7 +187,7 @@ impl LightningBoltEntity {
 }
 
 impl EntityBase for LightningBoltEntity {
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+    fn tick(&self, _caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
         let life = self.life.load(Ordering::Relaxed);
 
@@ -252,6 +252,12 @@ impl EntityBase for LightningBoltEntity {
             if let Ok(mut hit_guard) = self.hit_entities.lock() {
                 for hit_entity in entities {
                     if hit_entity.get_entity().entity_id == entity.entity_id {
+                        continue;
+                    }
+                    // Most likely dropped by a mob that this lightning just killed
+                    let is_fresh_item = hit_entity.get_item_entity().is_some()
+                        && hit_entity.get_entity().tick_count.load(Ordering::Relaxed) <= 8;
+                    if is_fresh_item && server.advanced_config.vanilla_fixes.mc206922 {
                         continue;
                     }
                     let hit_id = hit_entity.get_entity().entity_id;

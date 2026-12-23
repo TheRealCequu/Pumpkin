@@ -2180,7 +2180,20 @@ impl PathNavigationTrait for WallClimberNavigation {
         } else if let Some(target_pos) = self.path_to_position {
             let current_pos = entity.entity.pos.load();
             let bb = entity.entity.bounding_box.load();
-            let width_sq = (bb.max.x - bb.min.x).powi(2);
+            let width = bb.max.x - bb.min.x;
+            // A mob narrower than a block may never come that close to the center.
+            let reach = if width < 1.0
+                && entity
+                    .entity
+                    .world
+                    .load()
+                    .has_vanilla_fix(|fixes| fixes.mc94054)
+            {
+                1.0
+            } else {
+                width
+            };
+            let width_sq = reach.powi(2);
             let closer_to_center = |pos: BlockPos| {
                 pos.to_centered_f64().squared_distance_to_vec(&current_pos) < width_sq
             };

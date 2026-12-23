@@ -1038,7 +1038,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// The base `Entity.playStepSound`: the step sound of the block walked on.
     fn play_block_step_sound(&self, state: &BlockState) {
-        let sound_type = state.get_sound_type();
+        let sound_type = self.get_entity().world.load().sound_type(state);
         if let Some(step_sound) = sound_type.step_sound {
             self.play_entity_sound(step_sound, sound_type.volume * 0.15, sound_type.pitch);
         }

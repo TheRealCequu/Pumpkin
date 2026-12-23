@@ -400,6 +400,9 @@ impl EntityBase for ArmorStandEntity {
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             Self::on_break(entity);
+            if world.has_vanilla_fix(|fixes| fixes.mc132878) {
+                Self::spawn_break_particles(entity);
+            }
             super::kill_with_damage(self, &self.last_damage, cause);
             return false;
         }

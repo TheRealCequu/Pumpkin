@@ -242,6 +242,15 @@ impl EntityBase for FireworkRocketEntity {
         }
     }
 
+    fn tick_in_void(&self, _dyn_self: &dyn EntityBase) {
+        let entity = self.get_entity();
+        let still_boosts = self.attached_to_entity.is_some()
+            && entity.world.load().has_vanilla_fix(|fixes| fixes.mc261810);
+        if !still_boosts {
+            entity.remove();
+        }
+    }
+
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         self.entity.process_tick(caller, server);
 
@@ -251,9 +260,11 @@ impl EntityBase for FireworkRocketEntity {
 
         if let Some(shooter_id) = self.attached_to_entity {
             if let Some(shooter) = world.get_entity_by_id(shooter_id) {
+                let is_boost_over =
+                    shooter.is_spectator() && server.advanced_config.vanilla_fixes.mc119754;
                 let shooter = shooter.get_entity();
 
-                if shooter.is_fall_flying() {
+                if shooter.is_fall_flying() && !is_boost_over {
                     let mut boost_cancelled = false;
                     if let Some(player) = self.entity.owner.get_player(&world)
                         && let Some(server) = world.server.upgrade()

@@ -86,9 +86,10 @@ pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, Explosion, ExplosionDamageCalculator,
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
-use pumpkin_config::{BasicConfiguration, PerformanceConfig};
+use pumpkin_config::{BasicConfiguration, PerformanceConfig, VanillaFixesConfig};
 use pumpkin_data::block_properties::{blocks_movement, is_air};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
+use pumpkin_data::block_state::SoundType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
@@ -2712,6 +2713,24 @@ impl World {
             f64::from(position.0.z) + 0.5,
         );
         self.play_sound_expect(player, sound, category, &new_vec);
+    }
+
+    /// Whether the option of `[vanilla_fixes]` that `fix` reads is on.
+    pub(crate) fn has_vanilla_fix(&self, fix: impl FnOnce(&VanillaFixesConfig) -> bool) -> bool {
+        self.server
+            .upgrade()
+            .is_some_and(|server| fix(&server.advanced_config.vanilla_fixes))
+    }
+
+    /// The sounds of `state` as entities make them on it.
+    pub(crate) fn sound_type(&self, state: &BlockState) -> &'static SoundType {
+        if state.id.to_block() == &Block::RAW_COPPER_BLOCK
+            && self.has_vanilla_fix(|fixes| fixes.mc223153)
+        {
+            Block::COPPER_BLOCK.default_state.get_sound_type()
+        } else {
+            state.get_sound_type()
+        }
     }
 
     /// The throttle for this tick with the thresholds, maximum skip and curve from `settings`.
