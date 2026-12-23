@@ -1,9 +1,11 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Let's face it, the only reason we play this game is because of fun. 🙃
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct FunConfig {
     /// Whether April Fools features are enabled.
     #[toml(default = Self::default().april_fools)]

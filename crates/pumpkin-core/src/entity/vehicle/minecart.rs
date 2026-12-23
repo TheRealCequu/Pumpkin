@@ -36,6 +36,7 @@ use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use behavior::MinecartBehavior;
 use chest::ChestMinecart;
 use command_block::CommandBlockMinecart;
@@ -474,6 +475,7 @@ impl AbstractMinecart {
                 });
             }
             // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.spawn_item_at(entity.pos.load(), stack);
         }
         if self.container().is_some()

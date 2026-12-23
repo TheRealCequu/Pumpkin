@@ -28,6 +28,7 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct TridentEntity {
     pub entity: Entity,
@@ -295,6 +296,7 @@ impl TridentEntity {
         let owner_entity = owner.get_entity();
         if !owner_entity.is_alive() || owner.is_spectator() {
             if self.pickup.load() == ArrowPickup::Allowed {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.spawn_at_location(self.item());
             }
             entity.remove();
@@ -446,13 +448,7 @@ impl AbstractArrow for TridentEntity {
         if self.dealt_damage.load(Ordering::Relaxed) {
             return Vec::new();
         }
-        let world = self.entity.world.load();
-        let owner_is_player = self.owner.get_player(&world).is_some();
-        let pvp_enabled = world.level_info.load().game_rules.pvp;
         get_entity_hit_result(&self.entity, from, to, |other| {
-            if owner_is_player && other.get_player().is_some() && !pvp_enabled {
-                return false;
-            }
             abstract_arrow::can_hit_entity(self, other)
         })
         .into_iter()

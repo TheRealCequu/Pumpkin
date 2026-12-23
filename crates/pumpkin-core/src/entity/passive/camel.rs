@@ -496,7 +496,7 @@ impl Mob for CamelEntity {
         if pose_tick < 0 {
             self.get_entity()
                 .set_default_dimensions(self.dimensions_for(true));
-            self.get_entity().set_pose(EntityPose::Sitting);
+            self.get_entity().load_pose(EntityPose::Sitting);
         }
         self.reset_last_pose_change_tick(pose_tick);
     }

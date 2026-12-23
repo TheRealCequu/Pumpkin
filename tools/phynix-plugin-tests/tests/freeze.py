@@ -226,6 +226,8 @@ def freeze_login(t):
         thread.start()
     for thread in joins:
         thread.join()
+    # The logins can be over before the plugin has written much.
+    time.sleep(1)
     # A client gives up after 30 s.
     t.check("everybody joins within 30 s", "5 times", took,
             len(took) == 5 and all(isinstance(value, float) and value < 30 for value in took.values()))

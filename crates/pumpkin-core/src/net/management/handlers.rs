@@ -22,6 +22,7 @@ use crate::{
         SaveJSONConfiguration,
         banlist_serializer::{BannedIpEntry, BannedPlayerEntry},
     },
+    entity::player::Player,
     net::{DisconnectReason, GameProfile},
     server::Server,
 };
@@ -44,6 +45,17 @@ static OPENRPC_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
     ))
     .expect("assets/json-rpc-api-schema.json must be valid JSON")
 });
+
+/// Tells online players about their new level. The command tree they get depends on ops.json, so
+/// this must not run while that is locked.
+fn set_permission_levels(server: &Arc<Server>, levels: &[(Uuid, PermissionLvl)]) {
+    let dispatcher = server.command_dispatcher.load();
+    for (uuid, level) in levels {
+        if let Some(player) = server.get_player_by_uuid(*uuid) {
+            player.set_permission_lvl(server, *level, &dispatcher);
+        }
+    }
+}
 
 fn extract_param<'a>(params: Option<&'a Value>, param_name: &str) -> Result<&'a Value, RpcError> {
     match params {
@@ -267,6 +279,7 @@ async fn execute_method(
         }
         "minecraft:bans/add" => {
             let add_bans: Vec<UserBanDto> = parse_param(params, "add")?;
+            let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
                     .data
@@ -298,20 +311,22 @@ async fn execute_method(
                     ban_guard.banned_players.push(entry);
                     server.management_hub.broadcast_player_banned(ban);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.kick(
-                                DisconnectReason::Kicked,
-                                &pumpkin_macros::translate_cross!(
-                                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
-                                    translation::bedrock::DISCONNECT_KICKED
-                                ),
-                            );
-                        }
-                    }
+                    kicked.extend(
+                        server
+                            .get_all_players()
+                            .into_iter()
+                            .filter(|player| player.gameprofile.id == uuid),
+                    );
                 }
                 ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_bans(server)).unwrap_or(Value::Null))
         }
         "minecraft:bans/remove" => {
@@ -353,6 +368,7 @@ async fn execute_method(
         }
         "minecraft:bans/set" => {
             let new_bans: Vec<UserBanDto> = parse_param(params, "bans")?;
+            let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
                     .data
@@ -394,23 +410,25 @@ async fn execute_method(
                     ));
                     if !ban_guard.banned_players.iter().any(|b| b.uuid == uuid) {
                         server.management_hub.broadcast_player_banned(ban);
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == uuid {
-                                player.kick(
-                                    DisconnectReason::Kicked,
-                                    &pumpkin_macros::translate_cross!(
-                                        translation::java::MULTIPLAYER_DISCONNECT_BANNED,
-                                        translation::bedrock::DISCONNECT_KICKED
-                                    ),
-                                );
-                            }
-                        }
+                        kicked.extend(
+                            server
+                                .get_all_players()
+                                .into_iter()
+                                .filter(|player| player.gameprofile.id == uuid),
+                        );
                     }
                 }
 
                 ban_guard.banned_players = final_bans;
                 ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_bans(server)).unwrap_or(Value::Null))
         }
 
@@ -423,6 +441,7 @@ async fn execute_method(
         }
         "minecraft:ip_bans/add" => {
             let add_bans: Vec<IncomingIpBanDto> = parse_param(params, "add")?;
+            let mut kicked = Vec::new();
             {
                 let mut ip_ban_guard = server
                     .data
@@ -476,21 +495,23 @@ async fn execute_method(
                         };
                         server.management_hub.broadcast_ip_banned(&dto);
 
-                        for player in server.get_all_players() {
-                            if player.client.address().ip() == ip {
-                                player.kick(
-                                    DisconnectReason::Kicked,
-                                    &pumpkin_macros::translate_cross!(
-                                        translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
-                                        translation::bedrock::DISCONNECT_KICKED
-                                    ),
-                                );
-                            }
-                        }
+                        kicked.extend(
+                            server
+                                .get_all_players()
+                                .into_iter()
+                                .filter(|player| player.client.address().ip() == ip),
+                        );
                     }
                 }
                 ip_ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_ip_bans(server)).unwrap_or(Value::Null))
         }
         "minecraft:ip_bans/remove" => {
@@ -530,6 +551,7 @@ async fn execute_method(
         }
         "minecraft:ip_bans/set" => {
             let new_bans: Vec<IpBanDto> = parse_param(params, "banlist")?;
+            let mut kicked = Vec::new();
             {
                 let mut ip_ban_guard = server
                     .data
@@ -569,17 +591,12 @@ async fn execute_method(
                         ));
                         if !ip_ban_guard.banned_ips.iter().any(|b| b.ip == ip) {
                             server.management_hub.broadcast_ip_banned(ban);
-                            for player in server.get_all_players() {
-                                if player.client.address().ip() == ip {
-                                    player.kick(
-                                            DisconnectReason::Kicked,
-                                            &pumpkin_macros::translate_cross!(
-                                                translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
-                                                translation::bedrock::DISCONNECT_KICKED
-                                            ),
-                                        );
-                                }
-                            }
+                            kicked.extend(
+                                server
+                                    .get_all_players()
+                                    .into_iter()
+                                    .filter(|player| player.client.address().ip() == ip),
+                            );
                         }
                     }
                 }
@@ -587,6 +604,13 @@ async fn execute_method(
                 ip_ban_guard.banned_ips = final_bans;
                 ip_ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_ip_bans(server)).unwrap_or(Value::Null))
         }
 
@@ -640,6 +664,7 @@ async fn execute_method(
         }
         "minecraft:operators/add" => {
             let add_ops: Vec<OperatorDto> = parse_param(params, "add")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -657,18 +682,16 @@ async fn execute_method(
                     op_guard.ops.push(Op::new(uuid, name, level, bypass));
                     server.management_hub.broadcast_player_oped(op);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
+                    levels.push((uuid, level));
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/remove" => {
             let to_remove: Vec<PlayerDto> = parse_param(params, "remove")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -688,19 +711,17 @@ async fn execute_method(
                         };
                         server.management_hub.broadcast_player_deoped(&dto);
 
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == removed.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
+                        levels.push((removed.uuid, PermissionLvl::Zero));
                     }
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/clear" => {
             check_no_params(params)?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -715,18 +736,16 @@ async fn execute_method(
                     };
                     server.management_hub.broadcast_player_deoped(&dto);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == removed.uuid {
-                            player.permission_lvl.store(PermissionLvl::Zero);
-                        }
-                    }
+                    levels.push((removed.uuid, PermissionLvl::Zero));
                 }
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(json!([]))
         }
         "minecraft:operators/set" => {
             let new_ops: Vec<OperatorDto> = parse_param(params, "operators")?;
+            let mut levels = Vec::new();
             {
                 let mut op_guard = server
                     .data
@@ -745,11 +764,7 @@ async fn execute_method(
                             bypasses_player_limit: Some(old.bypasses_player_limit),
                         };
                         server.management_hub.broadcast_player_deoped(&dto);
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == old.uuid {
-                                player.permission_lvl.store(PermissionLvl::Zero);
-                            }
-                        }
+                        levels.push((old.uuid, PermissionLvl::Zero));
                     }
                 }
 
@@ -766,16 +781,13 @@ async fn execute_method(
                     if !op_guard.ops.iter().any(|o| o.uuid == uuid) {
                         server.management_hub.broadcast_player_oped(op);
                     }
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.permission_lvl.store(level);
-                        }
-                    }
+                    levels.push((uuid, level));
                 }
 
                 op_guard.ops = final_ops;
                 op_guard.save();
             };
+            set_permission_levels(server, &levels);
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
 
@@ -1279,6 +1291,12 @@ async fn execute_method(
         unknown => Err(RpcError::method_not_found(Some(format!(
             "Method not found: {unknown}"
         )))),
+    }
+}
+
+fn kick_banned(players: &[Arc<Player>], reason: &pumpkin_util::text::TextComponent) {
+    for player in players {
+        player.kick(DisconnectReason::Kicked, reason);
     }
 }
 

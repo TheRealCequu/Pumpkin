@@ -14,6 +14,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::permission::{PermissionDefault, PermissionLvl};
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 
@@ -25,6 +26,20 @@ pub const REQUIRES_ENTITY: CommandErrorType<0> = CommandErrorType::new(
     translation::java::PERMISSIONS_REQUIRES_ENTITY,
     translation::java::PERMISSIONS_REQUIRES_ENTITY,
 );
+
+/// Who came up with a command. The output of a [`CommandSource`] doesn't tell, because functions,
+/// signs, command blocks and plugins run commands in the name of players and of the console.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin {
+    /// Anything that is not a person, or not certainly.
+    Program,
+    /// The output typed it.
+    Typed,
+    /// The output clicked on it in the menu of `/phynix`.
+    Menu,
+    /// Somebody without any special permission. Only for asking what everybody may do.
+    Nobody,
+}
 
 /// Represents a source of a command, which
 /// contains its own state, which could keep track of its:
@@ -58,6 +73,7 @@ pub struct CommandSource {
     pub silent: bool,
     pub command_result_taker: ResultValueTaker,
     pub entity_anchor: EntityAnchor,
+    pub origin: Origin,
 }
 
 impl CommandSource {
@@ -85,6 +101,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker::new(),
             entity_anchor: EntityAnchor::Feet,
+            origin: Origin::Program,
         }
     }
 
@@ -112,6 +129,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker(Vec::new()),
             entity_anchor: EntityAnchor::Feet,
+            origin: Origin::Program,
         }
     }
 
@@ -131,7 +149,16 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: Origin::Program,
         }
+    }
+
+    /// Returns a new [`CommandSource`] with the specified origin and everything else from the
+    /// `source` provided.
+    #[must_use]
+    pub const fn with_origin(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
     /// Returns a new [`CommandSource`] with the specified world and
@@ -150,6 +177,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -171,6 +199,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -190,6 +219,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -209,6 +239,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -236,6 +267,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -255,6 +287,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker,
             entity_anchor: self.entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -274,6 +307,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor,
+            origin: self.origin,
         }
     }
 
@@ -434,6 +468,18 @@ impl CommandSource {
     /// server (i.e. this is a dummy [`CommandSource`].)
     #[must_use]
     pub fn has_permission(&self, permission: &str) -> bool {
+        if self.origin == Origin::Nobody {
+            let permission = self
+                .server
+                .as_ref()
+                .and_then(|server| server.permission_manager.get_permission(permission));
+            return permission.is_some_and(|permission| {
+                matches!(
+                    permission.default,
+                    PermissionDefault::Allow | PermissionDefault::Op(PermissionLvl::Zero)
+                )
+            });
+        }
         self.server.as_ref().map_or(
             matches!(
                 self.output,

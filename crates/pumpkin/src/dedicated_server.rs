@@ -14,7 +14,10 @@ use pumpkin_core::{
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
-use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
+use pumpkin_world::{
+    CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION,
+    world_info::directory_lock::DirectoryLock,
+};
 use tracing::{debug, info, warn};
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,19 +34,34 @@ pub async fn run(options: DedicatedServerOptions) {
     if options.init_settings {
         exit(0);
     }
+    let settings_file = PumpkinConfig::path_in(&exec_dir);
 
+    let mut start_options = Vec::new();
     if let Some(port) = options.port {
         let networking = &mut config.advanced.networking;
         // Panels publish one port, so a query service that shares it moves along.
         if networking.query.address.port() == networking.java.address.port() {
             networking.query.address.set_port(port);
+            start_options.push(("networking.query.address", "--port"));
         }
         networking.java.address.set_port(port);
+        start_options.push(("networking.java.address", "--port"));
+    }
+    if let Some(host) = options.host {
+        let networking = &mut config.advanced.networking;
+        networking.java.address.set_ip(host);
+        networking.query.address.set_ip(host);
+        networking.bedrock.nethernet.address.set_ip(host);
     }
 
     let vanilla_data = VanillaData::load();
 
     pumpkin_core::init_logger(&config.advanced);
+
+    // Converting and upgrading change the world before the server opens and locks it itself.
+    let world_dir = exec_dir.join(config.basic.get_world_path());
+    let world_lock =
+        DirectoryLock::create(&world_dir).unwrap_or_else(|error| fail(error.to_string()));
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {
@@ -59,7 +77,6 @@ pub async fn run(options: DedicatedServerOptions) {
         };
         let target_format =
             pumpkin_world::chunk::io::converter::RegionFormat::from_config(&target_config);
-        let world_dir = exec_dir.join(config.basic.get_world_path());
         say(text("Converting world at ")
             .add_child(value(world_dir.display()))
             .add_child(text(" to "))
@@ -112,7 +129,6 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     say(text("Report issues on ").add_child(value(ISSUES_URL)));
 
-    let world_dir = exec_dir.join(config.basic.get_world_path());
     if options.force_upgrade {
         let anvil_cfg = match &config.advanced.world.chunk {
             pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
@@ -160,6 +176,7 @@ pub async fn run(options: DedicatedServerOptions) {
 
     #[cfg(feature = "java-plugins")]
     let java_plugins = pumpkin_java::JavaPlugins::prepare(&exec_dir).await;
+    drop(world_lock);
 
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
@@ -177,6 +194,9 @@ pub async fn run(options: DedicatedServerOptions) {
     )
     .await
     .unwrap_or_else(|error| fail(error.to_string()));
+    pumpkin_server
+        .server
+        .use_settings_file(settings_file, start_options);
     let plugin_wait_time = pumpkin_server.init_plugins().await;
     #[cfg(feature = "java-plugins")]
     let java_plugins = match java_plugins {
@@ -207,7 +227,7 @@ pub async fn run(options: DedicatedServerOptions) {
         "Server is now running. Connect using port: {}",
         ports.join(" | ")
     );
-    // Eggs for vanilla and Paper wait for this line.
+    // Eggs made for `server.jar` wait for this line.
     info!(
         "Done ({:.3}s)! For help, type \"help\"",
         time_elapsed.as_secs_f64()

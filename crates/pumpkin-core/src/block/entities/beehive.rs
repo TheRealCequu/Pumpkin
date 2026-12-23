@@ -987,6 +987,7 @@ mod tests {
             &Block::BEEHIVE,
             &pos,
             Some(&silk_tool),
+            Some(hive.as_ref()),
             vec![plain_drop],
         );
         let silk_drop = drops.first().ok_or("missing hive drop")?;

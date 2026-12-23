@@ -457,7 +457,12 @@ impl Raid {
         }
     }
 
-    pub fn spawn_group(&mut self, world: &Arc<World>, pos: BlockPos) {
+    pub fn spawn_group(
+        &mut self,
+        world: &Arc<World>,
+        pos: BlockPos,
+        effects: &mut Vec<RaidEffect>,
+    ) {
         let mut leader_set = false;
         let group_number = self.groups_spawned + 1;
         self.total_health = 0.0;
@@ -499,11 +504,11 @@ impl Raid {
                     raider.apply_raid_buffs(self, group_number, false);
                 }
 
-                if !world.approves_spawn(&entity_base, CreatureSpawnReason::Raid) {
-                    continue;
-                }
                 self.join_raid(group_number, uuid, &entity_base);
-                world.spawn_entity_non_save(entity_base.clone());
+                effects.push(RaidEffect::Spawn {
+                    raider: entity_base.clone(),
+                    vehicle: None,
+                });
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
                     let mut riding_type: Option<&'static EntityType> = None;
@@ -526,14 +531,11 @@ impl Raid {
                         {
                             raider.apply_raid_buffs(self, group_number, false);
                         }
-                        if !world.approves_spawn(&rider_base, CreatureSpawnReason::Raid) {
-                            continue;
-                        }
                         self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base.clone());
-                        entity_base
-                            .get_entity()
-                            .add_passenger(entity_base.clone(), rider_base);
+                        effects.push(RaidEffect::Spawn {
+                            raider: rider_base,
+                            vehicle: Some(entity_base),
+                        });
                     }
                 }
             }
@@ -541,7 +543,8 @@ impl Raid {
 
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
-        self.update_bossbar(world);
+        // The raiders are not in the world yet, but all of them are healthy.
+        self.show_bossbar(world, self.total_health);
     }
 
     /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
@@ -670,6 +673,10 @@ impl Raid {
 
     pub fn update_bossbar(&mut self, world: &World) {
         let living_health = self.get_health_of_living_raiders(world);
+        self.show_bossbar(world, living_health);
+    }
+
+    fn show_bossbar(&mut self, world: &World, living_health: f32) {
         let progress = if self.total_health > 0.0 {
             (living_health / self.total_health).clamp(0.0, 1.0)
         } else {
@@ -745,7 +752,7 @@ impl Raid {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn tick(&mut self, world: &Arc<World>) {
+    pub fn tick(&mut self, world: &Arc<World>, effects: &mut Vec<RaidEffect>) {
         if self.is_stopped() {
             return;
         }
@@ -820,7 +827,7 @@ impl Raid {
                     .unwrap_or(self.center);
 
                 self.started = true;
-                self.spawn_group(world, spawn_pos);
+                self.spawn_group(world, spawn_pos, effects);
                 self.play_sound(world, spawn_pos);
             }
 
@@ -830,7 +837,7 @@ impl Raid {
                     self.post_raid_ticks += 1;
                 } else {
                     self.status = RaidStatus::Victory;
-                    let effect = Effect {
+                    let effect = Box::new(Effect {
                         effect_type: &StatusEffect::HERO_OF_THE_VILLAGE,
                         duration: 48000,
                         amplifier: (self.raid_omen_level - 1).max(0) as u8,
@@ -838,21 +845,13 @@ impl Raid {
                         show_particles: false,
                         show_icon: true,
                         blend: true,
-                    };
+                    });
                     let players = world.players.load();
-                    for player in players.iter() {
-                        if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone(), EffectCause::Unknown);
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Custom,
-                                pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
-                                1,
-                            );
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::HeroOfTheVillage,
-                            );
-                        }
-                    }
+                    let mut heroes = players.to_vec();
+                    heroes.retain(|player| {
+                        self.heroes_of_the_village.contains(&player.gameprofile.id)
+                    });
+                    effects.push(RaidEffect::Reward { heroes, effect });
                 }
             }
         } else if self.is_over() {
@@ -873,6 +872,56 @@ impl Raid {
                         TextComponent::translate("event.minecraft.raid.defeat.full", []);
                 }
                 self.update_bossbar(world);
+            }
+        }
+    }
+}
+
+/// What a raid's tick does to other entities. It fires events, so it has to wait until the
+/// raids are unlocked and back in the world.
+#[must_use]
+pub enum RaidEffect {
+    Spawn {
+        raider: Arc<dyn EntityBase>,
+        vehicle: Option<Arc<dyn EntityBase>>,
+    },
+    Reward {
+        heroes: Vec<Arc<Player>>,
+        effect: Box<Effect>,
+    },
+}
+
+impl RaidEffect {
+    pub fn apply(self) {
+        match self {
+            Self::Spawn { raider, vehicle } => {
+                let world = raider.get_entity().world.load_full();
+                if !world.approves_spawn(&raider, CreatureSpawnReason::Raid) {
+                    return;
+                }
+                world.spawn_entity_non_save(raider.clone());
+                let vehicle = vehicle.filter(|vehicle| {
+                    world
+                        .entities
+                        .by_uuid(vehicle.get_entity().entity_uuid)
+                        .is_some()
+                });
+                if let Some(vehicle) = vehicle {
+                    vehicle.get_entity().add_passenger(vehicle.clone(), raider);
+                }
+            }
+            Self::Reward { heroes, effect } => {
+                for player in heroes {
+                    player.add_effect((*effect).clone(), EffectCause::Unknown);
+                    player.increment_stat(
+                        pumpkin_data::statistic::StatisticCategory::Custom,
+                        pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
+                        1,
+                    );
+                    player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::HeroOfTheVillage,
+                    );
+                }
             }
         }
     }
@@ -1010,8 +1059,9 @@ impl Raids {
         }
     }
 
-    pub fn tick(&mut self, world: &Arc<World>) {
+    pub fn tick(&mut self, world: &Arc<World>) -> Vec<RaidEffect> {
         let raids_enabled = world.level_info.load().game_rules.raids;
+        let mut effects = Vec::new();
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
             if !raids_enabled {
@@ -1021,7 +1071,7 @@ impl Raids {
             if raid.is_stopped() {
                 stopped_ids.push(id);
             } else {
-                raid.tick(world);
+                raid.tick(world, &mut effects);
             }
         }
 
@@ -1030,5 +1080,6 @@ impl Raids {
                 raid.remove_all_players(world);
             }
         }
+        effects
     }
 }

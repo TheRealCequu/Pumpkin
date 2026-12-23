@@ -1,5 +1,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 
+use pumpkin_macros::Settings;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
@@ -9,9 +10,10 @@ const SECRET_CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv
 ///
 /// Controls whether the management server is enabled, its network address,
 /// authentication secret, allowed origins, and heartbeat interval.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart, console)]
 pub struct ManagementServerConfig {
     /// Whether the management server is enabled.
     #[toml(default = Self::default().enabled)]
@@ -22,12 +24,14 @@ pub struct ManagementServerConfig {
     /// The 40-character alphanumeric secret required for authentication.
     /// If empty on startup, a random 40-character secret will be generated.
     #[toml(default = Self::default().secret)]
+    #[setting(secret)]
     pub secret: String,
     /// Allowed origins for Web browser connections via the `Origin` header.
     #[toml(default = Self::default().allowed_origins)]
     pub allowed_origins: Vec<String>,
     /// Interval in seconds between server status heartbeats (0 disables heartbeats).
     #[toml(default = Self::default().status_heartbeat_interval)]
+    #[setting(live)]
     pub status_heartbeat_interval: u32,
 }
 

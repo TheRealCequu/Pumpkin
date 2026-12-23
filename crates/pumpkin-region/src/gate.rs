@@ -1,0 +1,816 @@
+//! Lets one thread reach into every region while no tick runs.
+//!
+//! Every region tick and the server tick pass through the gate ([`Gate::begin_tick`]). It can be
+//! held in two ways:
+//!
+//! - [`Gate::stop_others`] waits until every other tick has ended or stands still in
+//!   [`Gate::parked`]. It is for a thread that ticks wait for: those ticks can't end before it is
+//!   done.
+//! - [`Gate::pause`] waits until every other tick has really ended.
+//!
+//! A tick that waits in `parked` may only go on when nobody has stopped it. A pause does not hold
+//! it back, because the pause waits for its end.
+//!
+//! Whoever opens the gate lets the ticks through that waited at that moment. The next one to close
+//! it waits for them, so ticks go on even when the gate is closed over and over.
+//!
+//! The gate only knows ticks. Other threads that change a world are not held back.
+
+use std::{
+    cell::Cell,
+    fmt,
+    marker::PhantomData,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread::ThreadId,
+    time::{Duration, Instant},
+};
+
+/// Stands for the server tick where others have the id of their [`crate::TickHandle`].
+pub const SERVER_TICK: u64 = 0;
+
+/// How long [`Gate::stop_others`] waits. A tick that holds up the others for longer is probably
+/// waiting for the thread that wants to stop it.
+pub const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// Not a number of any tick.
+const NO_TICK: u64 = 0;
+
+thread_local! {
+    /// The number of the tick that runs on this thread.
+    static CURRENT_TICK: Cell<u64> = const { Cell::new(NO_TICK) };
+    static SERVES_TICKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks this thread as one that ticks wait for in [`Gate::parked`]. From now on
+/// [`Gate::pause`] stops the others here instead of waiting for their end.
+pub fn serve_ticks() {
+    SERVES_TICKS.set(true);
+}
+
+/// The tick of a thread. See [`current_tick`].
+#[derive(Clone, Copy)]
+pub struct CurrentTick(u64);
+
+/// The tick that runs on this thread, to go on with it on another one.
+#[must_use]
+pub fn current_tick() -> CurrentTick {
+    CurrentTick(CURRENT_TICK.get())
+}
+
+impl CurrentTick {
+    #[must_use]
+    pub const fn is_some(self) -> bool {
+        self.0 != NO_TICK
+    }
+
+    /// Runs a part of the tick on this thread. The thread it came from must wait meanwhile.
+    pub fn run<R>(self, work: impl FnOnce() -> R) -> R {
+        let _outer = Outer(CURRENT_TICK.replace(self.0));
+        work()
+    }
+}
+
+/// Gives the thread its former tick back.
+struct Outer(u64);
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        CURRENT_TICK.set(self.0);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// Waits for its beginning.
+    Waiting,
+    Running,
+    /// Stands still, and can be stopped there.
+    Parked,
+    /// Done with waiting, but somebody has stopped it.
+    Resuming,
+}
+
+struct Entry {
+    number: u64,
+    /// [`SERVER_TICK`] or the id of a tick handle.
+    owner: u64,
+    phase: Phase,
+}
+
+#[derive(Default)]
+struct State {
+    ticks: Vec<Entry>,
+    /// Pauses, also those that still wait for the end of a tick.
+    pauses: usize,
+    /// Who has stopped the others, and how many times.
+    holder: Option<(ThreadId, usize)>,
+    /// Threads that sleep until something changes.
+    sleepers: usize,
+    closed_since: Option<Instant>,
+    closed_before: Duration,
+}
+
+impl State {
+    fn phase(&mut self, number: u64) -> Option<&mut Phase> {
+        let entry = self.ticks.iter_mut().find(|tick| tick.number == number);
+        entry.map(|tick| &mut tick.phase)
+    }
+
+    /// Whether another thread than this one has stopped the ticks.
+    fn is_stopped(&self) -> bool {
+        self.holder
+            .is_some_and(|(thread, _)| thread != std::thread::current().id())
+    }
+
+    /// Measures how long the gate is closed. Call it after each change of `pauses` and `holder`.
+    fn note_closed(&mut self) {
+        let closed = self.pauses > 0 || self.holder.is_some();
+        if closed {
+            self.closed_since.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.closed_since.take() {
+            self.closed_before += since.elapsed();
+        }
+    }
+
+    /// Lets those through that may go on now.
+    fn let_through(&mut self) {
+        if self.holder.is_some() {
+            return;
+        }
+        for tick in &mut self.ticks {
+            if tick.phase == Phase::Resuming || (tick.phase == Phase::Waiting && self.pauses == 0) {
+                tick.phase = Phase::Running;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Gate {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn sleep<'a>(&self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        state.sleepers += 1;
+        state = self
+            .changed
+            .wait(state)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.sleepers -= 1;
+        state
+    }
+
+    /// `false` when the time is over.
+    fn sleep_until<'a>(
+        &self,
+        mut state: MutexGuard<'a, State>,
+        end: Instant,
+    ) -> (MutexGuard<'a, State>, bool) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (state, false);
+        }
+        state.sleepers += 1;
+        state = self
+            .changed
+            .wait_timeout(state, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+        state.sleepers -= 1;
+        (state, true)
+    }
+
+    fn notify(&self, state: &State) {
+        if state.sleepers > 0 {
+            self.changed.notify_all();
+        }
+    }
+
+    fn register(&self, state: &mut State, owner: u64, phase: Phase) -> Tick<'_> {
+        // Unique among all gates, so a thread never finds its tick in the wrong one.
+        static NUMBER: AtomicU64 = AtomicU64::new(NO_TICK + 1);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        state.ticks.push(Entry {
+            number,
+            owner,
+            phase,
+        });
+        Tick {
+            gate: self,
+            number,
+            _outer: Outer(CURRENT_TICK.replace(number)),
+            not_send: PhantomData,
+        }
+    }
+
+    /// Begins a tick on this thread unless the gate is closed.
+    #[must_use]
+    pub fn try_begin_tick(&self, owner: u64) -> Option<Tick<'_>> {
+        let mut state = self.lock();
+        let open = state.pauses == 0 && state.holder.is_none();
+        open.then(|| self.register(&mut state, owner, Phase::Running))
+    }
+
+    /// Begins a tick on this thread as soon as the gate is open. `None` when `give_up` became
+    /// true meanwhile. It is asked again after each [`Self::wake`], with the gate locked.
+    #[must_use]
+    pub fn begin_tick(&self, owner: u64, give_up: impl Fn() -> bool) -> Option<Tick<'_>> {
+        let mut state = self.lock();
+        let tick = self.register(&mut state, owner, Phase::Waiting);
+        state.let_through();
+        while state.phase(tick.number) == Some(&mut Phase::Waiting) {
+            if give_up() {
+                // The end of `tick` needs the lock.
+                drop(state);
+                return None;
+            }
+            state = self.sleep(state);
+        }
+        drop(state);
+        Some(tick)
+    }
+
+    /// Whether the tick of `owner` stands still or waits until it may go on.
+    pub(crate) fn is_waiting(&self, owner: u64) -> bool {
+        let state = self.lock();
+        let mut ticks = state.ticks.iter();
+        ticks.any(|tick| tick.owner == owner && tick.phase != Phase::Running)
+    }
+
+    /// How long the gate has been closed in total, so that no tick could begin.
+    #[must_use]
+    pub fn closed_time(&self) -> Duration {
+        let state = self.lock();
+        let now = state.closed_since.map(|since| since.elapsed());
+        state.closed_before + now.unwrap_or_default()
+    }
+
+    /// Lets the waiting ticks ask again whether to give up.
+    pub fn wake(&self) {
+        drop(self.lock());
+        self.changed.notify_all();
+    }
+
+    /// Runs `wait` while the tick of this thread counts as standing still. Others can change its
+    /// region meanwhile. Without a tick, or inside another call, this only runs `wait`.
+    ///
+    /// A lock that `wait` returns stays taken while others have stopped this tick, so they must
+    /// not need it.
+    pub fn parked<R>(&self, wait: impl FnOnce() -> R) -> R {
+        let number = CURRENT_TICK.get();
+        let parks = number != NO_TICK && self.park(&mut self.lock(), number);
+        let _parked = parks.then(|| Parked { gate: self, number });
+        wait()
+    }
+
+    fn park(&self, state: &mut State, number: u64) -> bool {
+        let Some(phase) = state.phase(number) else {
+            return false;
+        };
+        if *phase != Phase::Running {
+            return false;
+        }
+        *phase = Phase::Parked;
+        self.notify(state);
+        true
+    }
+
+    /// Waits until every other tick has ended or stands still, and holds them back until the
+    /// guard is dropped. Fails when that takes longer than [`STOP_LIMIT`]. A thread with a tick of
+    /// its own then still waits until it may go on.
+    ///
+    /// The caller must not hold a lock that a tick can wait for.
+    pub fn stop_others(self: &Arc<Self>) -> Result<Stopped, StopError> {
+        self.stop_others_within(STOP_LIMIT)
+    }
+
+    fn stop_others_within(self: &Arc<Self>, limit: Duration) -> Result<Stopped, StopError> {
+        let me = std::thread::current().id();
+        let end = Instant::now() + limit;
+        let mut state = self.lock();
+        if let Some((_, depth)) = state.holder.as_mut().filter(|(thread, _)| *thread == me) {
+            *depth += 1;
+            return Ok(Stopped::new(self));
+        }
+        // Somebody else may stop the tick of this thread while it waits.
+        let number = CURRENT_TICK.get();
+        let parks = self.park(&mut state, number);
+        let parked = parks.then(|| Parked { gate: self, number });
+        while state.holder.is_some() {
+            let in_time;
+            (state, in_time) = self.sleep_until(state, end);
+            if !in_time {
+                drop(state);
+                return Err(StopError::Taken);
+            }
+        }
+        state.holder = Some((me, 1));
+        state.note_closed();
+        drop(state);
+        let stopped = Stopped::new(self);
+        // It goes on, because this thread holds the gate now.
+        drop(parked);
+        let mut state = self.lock();
+        loop {
+            let running: Vec<_> = state
+                .ticks
+                .iter()
+                .filter(|tick| tick.phase == Phase::Running && tick.number != number)
+                .map(|tick| tick.owner)
+                .collect();
+            if running.is_empty() {
+                return Ok(stopped);
+            }
+            let in_time;
+            (state, in_time) = self.sleep_until(state, end);
+            if !in_time {
+                drop(state);
+                return Err(StopError::StillRunning(running));
+            }
+        }
+    }
+
+    /// Waits until every other tick has ended and holds back new ones until the guard is dropped.
+    /// `None` in the tick of a region, which could wait for another one that does the same.
+    ///
+    /// Where ticks wait for this thread ([`serve_ticks`]), it stops them instead, and `None`
+    /// means that this failed.
+    #[must_use]
+    pub fn pause(self: &Arc<Self>) -> Option<Pause> {
+        let mut state = self.lock();
+        let number = CURRENT_TICK.get();
+        let me = std::thread::current().id();
+        if SERVES_TICKS.get() || state.holder.is_some_and(|(thread, _)| thread == me) {
+            drop(state);
+            let stopped = self.stop_others();
+            let stopped = stopped.inspect_err(|err| tracing::error!("Can't pause: {err}"));
+            return stopped.ok().map(|stopped| Pause(Held::Stopped(stopped)));
+        }
+        let is_region = |tick: &Entry| tick.number == number && tick.owner != SERVER_TICK;
+        if state.ticks.iter().any(is_region) {
+            return None;
+        }
+        state.pauses += 1;
+        state.note_closed();
+        // The ticks that this waits for can wait for somebody who stops the others.
+        self.park(&mut state, number);
+        while state.holder.is_some()
+            || state
+                .ticks
+                .iter()
+                .any(|tick| tick.number != number && tick.phase != Phase::Waiting)
+        {
+            state = self.sleep(state);
+        }
+        if let Some(phase) = state.phase(number) {
+            *phase = Phase::Running;
+        }
+        drop(state);
+        Some(Pause(Held::Paused(self.clone())))
+    }
+}
+
+/// A tick in progress, or one that waits for the gate.
+#[must_use]
+pub struct Tick<'a> {
+    gate: &'a Gate,
+    number: u64,
+    _outer: Outer,
+    /// The thread knows its tick.
+    not_send: PhantomData<*const ()>,
+}
+
+impl Tick<'_> {
+    /// Corrects whose tick it is.
+    pub fn set_owner(&self, owner: u64) {
+        let mut state = self.gate.lock();
+        if let Some(tick) = state.ticks.iter_mut().find(|it| it.number == self.number) {
+            tick.owner = owner;
+        }
+    }
+}
+
+impl Drop for Tick<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.lock();
+        if let Some(at) = state.ticks.iter().position(|it| it.number == self.number) {
+            state.ticks.swap_remove(at);
+        }
+        self.gate.notify(&state);
+    }
+}
+
+/// Lets the tick of this thread go on when it is dropped.
+struct Parked<'a> {
+    gate: &'a Gate,
+    number: u64,
+}
+
+impl Drop for Parked<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.lock();
+        let stopped = state.is_stopped();
+        if let Some(phase) = state.phase(self.number) {
+            *phase = if stopped {
+                Phase::Resuming
+            } else {
+                Phase::Running
+            };
+        }
+        while state.phase(self.number) == Some(&mut Phase::Resuming) {
+            state = self.gate.sleep(state);
+        }
+    }
+}
+
+/// No other tick runs as long as this exists.
+#[must_use]
+pub struct Stopped {
+    gate: Arc<Gate>,
+    /// The gate knows the thread that closed it.
+    not_send: PhantomData<*const ()>,
+}
+
+impl Stopped {
+    fn new(gate: &Arc<Gate>) -> Self {
+        Self {
+            gate: gate.clone(),
+            not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let mut state = self.gate.lock();
+        if let Some((_, depth)) = &mut state.holder {
+            *depth -= 1;
+            if *depth > 0 {
+                return;
+            }
+        }
+        state.holder = None;
+        state.note_closed();
+        state.let_through();
+        self.gate.notify(&state);
+    }
+}
+
+enum Held {
+    Paused(Arc<Gate>),
+    Stopped(#[expect(dead_code, reason = "opens the gate when it is dropped")] Stopped),
+}
+
+/// Holds back new ticks until dropped.
+#[must_use]
+pub struct Pause(Held);
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        if let Held::Paused(gate) = &self.0 {
+            let mut state = gate.lock();
+            state.pauses -= 1;
+            state.note_closed();
+            state.let_through();
+            gate.notify(&state);
+        }
+    }
+}
+
+/// Why the others could not be stopped in time.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StopError {
+    /// Another thread has stopped them and goes on with its work.
+    Taken,
+    /// These ticks neither ended nor stood still. See [`SERVER_TICK`].
+    StillRunning(Vec<u64>),
+}
+
+impl fmt::Display for StopError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Taken => f.write_str("another thread keeps the ticks stopped"),
+            Self::StillRunning(ticks) => write!(f, "{} ticks don't end", ticks.len()),
+        }
+    }
+}
+
+impl std::error::Error for StopError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RegionScheduler, TickOutcome, Tickable};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+    use std::{
+        sync::{
+            atomic::{AtomicBool, AtomicUsize},
+            mpsc::{Sender, channel},
+        },
+        thread::{scope, sleep},
+    };
+
+    const SHORT: Duration = Duration::from_millis(30);
+
+    fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "waited for {what}"
+            );
+            sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn begin(gate: &Gate, owner: u64) -> Tick<'_> {
+        gate.begin_tick(owner, || false).unwrap()
+    }
+
+    fn phases(gate: &Gate) -> Vec<Phase> {
+        gate.lock().ticks.iter().map(|tick| tick.phase).collect()
+    }
+
+    type Job = (Box<dyn FnOnce() + Send>, Sender<()>);
+
+    /// A thread that ticks wait for, like the main thread of the Java plugins.
+    struct Main(Sender<Job>);
+
+    impl Main {
+        fn new() -> Self {
+            let (sender, jobs) = channel::<Job>();
+            std::thread::spawn(move || {
+                serve_ticks();
+                for (job, done) in jobs {
+                    job();
+                    let _ = done.send(());
+                }
+            });
+            Self(sender)
+        }
+
+        fn run(&self, gate: &Gate, job: impl FnOnce() + Send + 'static) {
+            let (done, wait) = channel();
+            self.0.send((Box::new(job), done)).unwrap();
+            gate.parked(|| wait.recv().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_tick_that_never_parks_is_named_and_the_gate_opens_again() {
+        let gate = Arc::new(Gate::default());
+        let (end, wait) = channel::<()>();
+        scope(|scope| {
+            let of_tick = &gate;
+            let stuck = scope.spawn(move || {
+                let _tick = begin(of_tick, 7);
+                let _ = wait.recv();
+            });
+            wait_until("the tick", || !phases(&gate).is_empty());
+            let start = Instant::now();
+            let error = gate.stop_others_within(SHORT).err();
+            assert_eq!(error, Some(StopError::StillRunning(vec![7])));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(gate.try_begin_tick(8).is_some(), "the gate stays closed");
+            drop(end);
+            stuck.join().unwrap();
+            assert!(gate.stop_others_within(SHORT).is_ok());
+        });
+    }
+
+    /// A parked tick stays where it is until the last of several nested stops is over.
+    #[test]
+    fn nested_stops_end_with_the_outer_one() {
+        let gate = Arc::new(Gate::default());
+        let went_on = AtomicBool::new(false);
+        let (end, wait) = channel::<()>();
+        scope(|scope| {
+            let (gate_of_tick, went_on) = (&gate, &went_on);
+            scope.spawn(move || {
+                let _tick = begin(gate_of_tick, 1);
+                gate_of_tick.parked(|| wait.recv().unwrap());
+                went_on.store(true, Ordering::SeqCst);
+            });
+            wait_until("a parked tick", || phases(&gate) == [Phase::Parked]);
+            let outer = gate.stop_others().unwrap();
+            let inner = gate.stop_others().unwrap();
+            // What the server does in its tick, called by a plugin.
+            drop(gate.pause().unwrap());
+            drop(inner);
+            end.send(()).unwrap();
+            wait_until("the end of its wait", || phases(&gate) == [Phase::Resuming]);
+            assert!(gate.try_begin_tick(2).is_none());
+            sleep(SHORT);
+            assert!(!went_on.load(Ordering::SeqCst));
+            drop(outer);
+            wait_until("the tick", || went_on.load(Ordering::SeqCst));
+        });
+        assert!(gate.try_begin_tick(2).is_some());
+    }
+
+    /// The server tick pauses while a region tick waits for a plugin that stops the others. Each
+    /// of the three needs one of the others to go on.
+    #[test]
+    fn a_pause_lets_a_stop_through() {
+        let gate = Arc::new(Gate::default());
+        let main = Main::new();
+        scope(|scope| {
+            scope.spawn(|| {
+                let _tick = begin(&gate, 1);
+                let of_job = gate.clone();
+                main.run(&gate, move || {
+                    wait_until("the pause", || of_job.lock().pauses > 0);
+                    drop(of_job.stop_others().unwrap());
+                });
+                let _ = main.0.send((Box::new(|| {}), channel().0));
+            });
+            wait_until("the region", || !phases(&gate).is_empty());
+            let _tick = begin(&gate, SERVER_TICK);
+            let pause = gate.pause().unwrap();
+            assert_eq!(phases(&gate), [Phase::Running], "a tick has not ended");
+            // A function of a datapack can fire an event too.
+            let of_job = gate.clone();
+            let paused = Arc::new(AtomicBool::new(false));
+            let seen = paused.clone();
+            main.run(&gate, move || {
+                seen.store(of_job.pause().is_some(), Ordering::SeqCst);
+            });
+            assert!(paused.load(Ordering::SeqCst));
+            drop(pause);
+        });
+    }
+
+    /// The server tick can run on a thread of the simulation pool.
+    #[test]
+    fn a_tick_pauses_from_another_thread() {
+        let gate = Arc::new(Gate::default());
+        let _tick = begin(&gate, SERVER_TICK);
+        let tick = current_tick();
+        let (sender, paused) = channel();
+        let of_pool = gate.clone();
+        std::thread::spawn(move || {
+            tick.run(|| sender.send(of_pool.pause().is_some()).unwrap());
+        });
+        assert_eq!(paused.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
+
+    /// Whoever closes the gate again at once must not keep the others out for ever.
+    #[test]
+    fn waiting_ticks_pass_between_two_stops() {
+        let gate = Arc::new(Gate::default());
+        let ticks = AtomicUsize::new(0);
+        let stop = gate.stop_others().unwrap();
+        scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..20 {
+                    let _tick = begin(&gate, 1);
+                    gate.parked(|| {});
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            wait_until("a waiting tick", || phases(&gate) == [Phase::Waiting]);
+            let mut stop = Some(stop);
+            let mut stops = 0;
+            while ticks.load(Ordering::SeqCst) < 20 {
+                drop(stop.take());
+                stop = Some(gate.stop_others().unwrap());
+                stops += 1;
+                assert!(stops < 10_000, "only {ticks:?} ticks");
+                // Long enough for the tick to come back to the closed gate.
+                sleep(Duration::from_micros(200));
+            }
+        });
+        assert!(phases(&gate).is_empty());
+    }
+
+    /// Ticks, plugins and pauses at random. While someone has stopped the others, nobody else may
+    /// run, and all of them have to finish.
+    #[test]
+    fn many_threads_stop_each_other() {
+        /// Whoever works on the world right now, one bit each.
+        static BUSY: AtomicU64 = AtomicU64::new(0);
+        static ALONE: AtomicBool = AtomicBool::new(false);
+        fn work(bit: u64) {
+            BUSY.fetch_or(bit, Ordering::SeqCst);
+            assert!(!ALONE.load(Ordering::SeqCst), "{bit} runs beside a stop");
+            std::thread::yield_now();
+            BUSY.fetch_and(!bit, Ordering::SeqCst);
+        }
+        fn alone(gate: &Arc<Gate>, nested: bool) {
+            let _stop = gate.stop_others().unwrap();
+            assert!(!ALONE.swap(true, Ordering::SeqCst), "two stops at once");
+            let _inner = nested.then(|| gate.stop_others().unwrap());
+            for _ in 0..3 {
+                assert_eq!(BUSY.load(Ordering::SeqCst), 0);
+                std::thread::yield_now();
+            }
+            ALONE.store(false, Ordering::SeqCst);
+        }
+        let gate = Arc::new(Gate::default());
+        let main = Main::new();
+        let stops = AtomicUsize::new(0);
+        scope(|scope| {
+            for thread in 0..8 {
+                let (gate, main, stops) = (&gate, &main, &stops);
+                scope.spawn(move || {
+                    let mut random = StdRng::seed_from_u64(thread);
+                    // One thread is the server tick, one has no tick, like a login.
+                    for _ in 0..1500 {
+                        let _tick = (thread != 7).then(|| begin(gate, thread));
+                        for _ in 0..random.random_range(0..4) {
+                            if thread != 7 {
+                                work(1 << thread);
+                            }
+                            let nested = random.random();
+                            match random.random_range(0..8) {
+                                0 => alone(gate, nested),
+                                1 | 2 => {
+                                    let of_job = gate.clone();
+                                    main.run(gate, move || alone(&of_job, nested));
+                                }
+                                3 => main.run(gate, || {}),
+                                4 if thread == SERVER_TICK => {
+                                    let _pause = gate.pause().unwrap();
+                                    assert_eq!(BUSY.load(Ordering::SeqCst), 0);
+                                }
+                                _ => continue,
+                            }
+                            stops.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+            }
+        });
+        assert!(stops.load(Ordering::SeqCst) > 1000);
+        let state = gate.lock();
+        assert!(state.ticks.is_empty() && state.pauses == 0 && state.holder.is_none());
+    }
+
+    struct Counter(AtomicUsize);
+
+    impl Tickable for Counter {
+        fn tick(&self) -> TickOutcome {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            TickOutcome::Ticked
+        }
+
+        fn period(&self) -> Duration {
+            Duration::from_millis(1)
+        }
+
+        fn panicked(&self, message: &str) {
+            panic!("{message}");
+        }
+    }
+
+    /// Regions are born and die while a plugin has stopped the ticks, and the server can stop
+    /// without waiting for that plugin.
+    #[test]
+    fn a_stopped_scheduler_takes_new_handles_and_ends() {
+        let gate = Arc::new(Gate::default());
+        let scheduler = RegionScheduler::new(2, 256 * 1024, gate.clone()).unwrap();
+        let jobs: Vec<_> = (0..4)
+            .map(|_| Arc::new(Counter(AtomicUsize::new(0))))
+            .collect();
+        let count = |job: usize| jobs[job].0.load(Ordering::SeqCst);
+        let old = scheduler.schedule(jobs[0].clone());
+        scheduler
+            .schedule_alone(jobs[1].clone(), "Lone".into())
+            .unwrap();
+        wait_until("ticks", || count(0) > 2 && count(1) > 2);
+        let stop = gate.stop_others().unwrap();
+        let before = [count(0), count(1)];
+        scheduler.schedule(jobs[2].clone());
+        scheduler
+            .schedule_alone(jobs[3].clone(), "Late".into())
+            .unwrap();
+        sleep(SHORT);
+        assert_eq!(
+            [count(0), count(1), count(2), count(3)],
+            [before[0], before[1], 0, 0]
+        );
+        // Whoever unloads a world waits for this.
+        scheduler.cancel(&old);
+        assert!(!old.is_running());
+        drop(stop);
+        wait_until("the new ones", || count(2) > 2 && count(3) > 2);
+        assert_eq!(count(0), before[0]);
+
+        let _stop = gate.stop_others().unwrap();
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            scheduler.stop();
+            ended.send(()).unwrap();
+        });
+        assert_eq!(end.recv_timeout(Duration::from_secs(5)), Ok(()));
+    }
+}

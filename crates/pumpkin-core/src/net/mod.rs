@@ -30,6 +30,10 @@ use tokio::task::JoinHandle;
 
 use thiserror::Error;
 use uuid::Uuid;
+
+mod logged;
+pub(crate) use logged::set_hidden_in_log;
+pub use logged::{hide_addresses, logged};
 pub mod authentication;
 pub mod bedrock;
 pub mod chat;

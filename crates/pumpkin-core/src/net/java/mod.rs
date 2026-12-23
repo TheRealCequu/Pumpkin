@@ -988,7 +988,11 @@ impl JavaClient {
             }
         }
         let reason_text = reason.clone().get_text();
-        warn!("Closing connection for {}: {reason_text}", self.id);
+        warn!(
+            "Closing connection for {}: {}",
+            self.id,
+            crate::net::hide_addresses(&reason_text)
+        );
         self.close();
     }
 
@@ -1010,7 +1014,11 @@ impl JavaClient {
             .await;
         }
         let reason_text = reason.clone().get_text();
-        warn!("Closing connection for {}: {reason_text}", self.id);
+        warn!(
+            "Closing connection for {}: {}",
+            self.id,
+            crate::net::hide_addresses(&reason_text)
+        );
         self.close();
     }
 
@@ -1224,8 +1232,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
-                server.spawn_task(async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1247,8 +1254,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write; run them in the tick
-                server.spawn_task(async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1269,7 +1275,8 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.spawn_task(async move {
+                let is_command = msg.starts_with('/');
+                let handle = async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatMessage {
                             message: &msg,
@@ -1284,7 +1291,12 @@ impl JavaClient {
                             .handle_chat_message(&server_c, &player_c, packet)
                             .await;
                     }
-                });
+                };
+                if is_command {
+                    server.run_player_command(player, handle);
+                } else {
+                    server.spawn_task(handle);
+                }
             }
             id if id == SClientInformationPlay::to_id(version) => {
                 self.handle_client_information(
@@ -1602,6 +1614,11 @@ impl JavaClient {
                     &mut payload,
                     &version,
                 )?;
+                // Plugins don't get these. The form of a menu can contain a password.
+                if packet.action_id == crate::command::commands::phynix::menu::ACTION {
+                    crate::command::commands::phynix::menu::clicked(server, player, packet.payload);
+                    return Ok(());
+                }
                 let event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
                     player.clone(),
                     packet.action_id.to_string(),

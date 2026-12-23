@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tracing::error;
 use uuid::Uuid;
 
-use super::{JobError, lock, server_thread, with_env};
+use super::{JobError, lock, server_thread, wait_for_java, with_env};
 
 const NAME: &str = "Phynix Async Events";
 /// What Java threads usually get. Plugins recurse deeply.
@@ -117,7 +117,7 @@ impl AsyncPool {
                 let _ = answer.send(work());
             }),
         )?;
-        result.await.unwrap_or(Err(JobError::Closed))
+        wait_for_java(result).await.unwrap_or(Err(JobError::Closed))
     }
 
     fn push(&self, key: Option<Uuid>, job: Box<dyn FnOnce() + Send>) -> Result<(), JobError> {

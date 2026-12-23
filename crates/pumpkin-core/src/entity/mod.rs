@@ -11,6 +11,7 @@ use crate::plugin::api::events::{
     },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent},
 };
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -22,7 +23,7 @@ use crate::{
     server::Server,
     world::{
         Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo, end::EndPortal},
     },
 };
 use arc_swap::ArcSwap;
@@ -727,14 +728,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
         self.set_on_fire_for(8.0);
-        let cause = lightning.get_cause();
+        // Nobody is to blame for the damage, not even who threw a trident with Channeling.
         self.damage_with_context(
             caller,
             5.0,
             DamageType::LIGHTNING_BOLT,
             None,
             Some(lightning),
-            cause.as_deref().map(|p| p as &dyn EntityBase),
+            None,
         );
     }
 
@@ -4409,9 +4410,9 @@ impl Entity {
         }
     }
 
-    fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
+    pub(crate) fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
         // A plugin can protect part of the platform without blocking the landing.
-        crate::world::portal::end::EndPortal::create_platform(world)
+        EndPortal::create_platform(world)
             || world.no_block_collision(
                 self.current_bounding_box(position, &self.entity_dimension.load()),
             )
@@ -4425,13 +4426,14 @@ impl Entity {
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: crate::world::portal::TeleportTransition,
+        on_platform: bool,
     ) {
         if !entity_arc.can_use_portal()
             || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
         {
             return;
         }
-        let dest_world = transition.new_world;
+        let dest_world = transition.new_world.clone();
         if source_world.dimension == Dimension::THE_END
             && dest_world.dimension == Dimension::OVERWORLD
         {
@@ -4460,9 +4462,17 @@ impl Entity {
         if cause == TeleportCause::EndPortal
             && source_world.dimension != Dimension::THE_END
             && !entity_arc.is_spectator()
-            && !entity.prepare_end_platform(&dest_world, transition.position)
+            && !on_platform
         {
-            return;
+            if dest_world.regions.is_threaded() {
+                // The chunks must not unload before the region there gets to the platform.
+                dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
+                dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
+                return;
+            }
+            if !entity.prepare_end_platform(&dest_world, transition.position) {
+                return;
+            }
         }
 
         // after the lookup, so passengers don't get the movement during it
@@ -5463,7 +5473,20 @@ impl Entity {
                 return;
             }
         }
+        self.apply_pose(pose);
+    }
 
+    /// Gives an entity the pose it was saved with. A plugin hears of it only when the entity is in
+    /// the world already, because its chunk is locked while it is loaded.
+    pub(crate) fn load_pose(&self, pose: EntityPose) {
+        if self.world.load().entities.by_id(self.entity_id).is_some() {
+            self.set_pose(pose);
+        } else if self.pose.load() != pose {
+            self.apply_pose(pose);
+        }
+    }
+
+    fn apply_pose(&self, pose: EntityPose) {
         self.pose.store(pose);
         let mut bedrock_meta = SyncedActorDataList::new();
         if self.entity_type == &EntityType::WARDEN {
@@ -5834,6 +5857,7 @@ impl Entity {
         as_passenger: bool,
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
+            || dest_world.is_unloading()
             || self.entity_type == &EntityType::PLAYER
             || self.entity_type == &EntityType::ENDER_DRAGON
             || self.entity_type == &EntityType::FISHING_BOBBER
@@ -6028,7 +6052,8 @@ impl Entity {
     /// entity that just teleported into another region skips a tick instead of ticking twice at
     /// once.
     pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
-        (!self.ticking.swap(true, Ordering::Acquire)).then_some(TickClaim(&self.ticking))
+        // Not `then_some`: a claim made for nothing would end the one of the other thread.
+        (!self.ticking.swap(true, Ordering::Acquire)).then(|| TickClaim(&self.ticking))
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
@@ -6386,6 +6411,7 @@ impl Entity {
             |holder| self.take_leash(Some(holder.get_entity().entity_id)),
         );
         if released && drop_lead {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
     }
@@ -6457,6 +6483,7 @@ impl Entity {
             return false;
         }
         if drop_lead {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
         true
@@ -6510,6 +6537,7 @@ impl Entity {
             return false;
         };
         if drop_lead {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
         true
@@ -6674,6 +6702,7 @@ impl Entity {
         if let Some(holder) = holder {
             self.attach_leash(&holder);
         } else if self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
             *self
                 .delayed_leash
@@ -7222,37 +7251,7 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
 
-        if let Some(player) = passenger.get_player() {
-            let other_passenger_type = passengers
-                .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
-                    passenger_type: other_passenger_type,
-                },
-            );
-        } else {
-            for p in passengers.iter() {
-                if let Some(player) = p.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle_entity.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
-                        },
-                    );
-                }
-            }
-        }
+        let already_riding = passengers.clone();
 
         let passenger_entity_id = passenger_entity.entity_id;
         passenger_entity
@@ -7283,6 +7282,38 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+
+        if let Some(player) = passenger.get_player() {
+            let other_passenger_type = already_riding
+                .first()
+                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                    vehicle_type: Some(format!(
+                        "minecraft:{}",
+                        vehicle_entity.entity_type.resource_name
+                    )),
+                    passenger_type: other_passenger_type,
+                },
+            );
+        } else {
+            for p in &already_riding {
+                if let Some(player) = p.get_player() {
+                    player.trigger_advancement(
+                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                            vehicle_type: Some(format!(
+                                "minecraft:{}",
+                                vehicle_entity.entity_type.resource_name
+                            )),
+                            passenger_type: Some(format!(
+                                "minecraft:{}",
+                                passenger_entity.entity_type.resource_name
+                            )),
+                        },
+                    );
+                }
+            }
+        }
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
@@ -8194,6 +8225,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_claim_leaves_the_entity_to_the_other_thread()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let cow = Entity::new(world, Vector3::new(0.5, 64.0, 0.5), &EntityType::COW);
+        let claim = cow.claim_tick();
+        assert!(claim.is_some());
+        assert!(cow.claim_tick().is_none());
+        assert!(cow.claim_tick().is_none());
+        drop(claim);
+        assert!(cow.claim_tick().is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn concurrent_leash_shearing_drops_one_lead_per_connection()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{ai::test_support::world, passive::snow_golem::SnowGolemEntity};
@@ -8885,6 +8931,7 @@ mod cross_dimension_teleport_tests {
                 relative_rotation: true,
                 missing_respawn_block: false,
             },
+            false,
         );
 
         assert_eq!(vehicle.get_entity().pos.load(), dest);

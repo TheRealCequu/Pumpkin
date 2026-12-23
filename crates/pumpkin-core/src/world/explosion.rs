@@ -1093,15 +1093,25 @@ impl<'a> Explosion<'a> {
                     if matches!(removal, ExplosionRemoval::Skip) {
                         continue;
                     }
-                    if infested
-                        && world
+                    let mut claimed = None;
+                    if infested {
+                        if world
                             .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
                             .is_none()
-                    {
-                        continue;
+                        {
+                            continue;
+                        }
+                    } else if matches!(removal, ExplosionRemoval::Default) {
+                        claimed = world.claim_block(pos, state.id, BlockStateId::AIR);
+                        if claimed.is_none() {
+                            continue;
+                        }
                     }
                     if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, None, items) {
+                        let entity = claimed
+                            .as_ref()
+                            .and_then(|change| change.outgoing_entity.as_deref());
+                        for stack in finish_loot(world, block, pos, None, entity, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }
@@ -1109,8 +1119,13 @@ impl<'a> Explosion<'a> {
                         if drop_items {
                             InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
                         }
-                    } else if matches!(removal, ExplosionRemoval::Default) {
-                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    } else if let Some(change) = claimed {
+                        world.on_block_state_set(
+                            pos,
+                            change,
+                            BlockStateId::AIR,
+                            BlockFlags::NOTIFY_ALL,
+                        );
                     }
                     world.close_container_screens_at(pos);
 

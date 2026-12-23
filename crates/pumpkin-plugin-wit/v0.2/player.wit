@@ -1175,7 +1175,7 @@ interface player {
         /// `PlayerItemDamageEvent` / `PlayerItemBreakEvent`). Returns `true` if the item broke.
         damage-item-stack: async func (item: item-stack, amount: s32) -> bool;
 
-        /// Breaks the block at `pos` in the player's world as this player (matching Bukkit's `Player#breakBlock`),
+        /// Breaks the block at `pos` in the player's world as this player,
         /// checking game mode and tool restrictions, firing `BlockBreakEvent`, dropping loot with the held tool's
         /// enchantments (Fortune / Silk Touch), damaging the held tool, adding exhaustion, and updating statistics.
         break-block: async func (pos: block-pos) -> bool;

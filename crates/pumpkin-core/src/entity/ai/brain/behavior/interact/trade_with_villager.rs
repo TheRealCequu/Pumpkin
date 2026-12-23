@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -10,6 +12,7 @@ use super::super::timed::Behavior;
 use super::super::utils;
 use crate::entity::EntityBase;
 use crate::entity::passive::villager::VillagerEntity;
+use crate::world::World;
 
 const CLOSE_ENOUGH_DISTANCE: i32 = 2;
 const SPEED_MODIFIER: f32 = 0.5;
@@ -78,12 +81,6 @@ impl Behavior for TradeWithVillager {
         let Some(target) = tick.state.get(types::INTERACTION_TARGET).cloned() else {
             return;
         };
-        let Some(body) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() else {
-            return;
-        };
-        let Some(target_villager) = target.cast_any().downcast_ref::<VillagerEntity>() else {
-            return;
-        };
         if tick
             .mob
             .get_entity()
@@ -100,26 +97,16 @@ impl Behavior for TradeWithVillager {
             SPEED_MODIFIER,
             CLOSE_ENOUGH_DISTANCE,
         );
-        body.gossip(tick.state, tick.world, target_villager, tick.time);
-        let is_farmer = profession(body) == VillagerProfession::Farmer;
-        if body.has_excess_food() && (is_farmer || target_villager.wants_more_food()) {
-            throw_half_stack(tick, body, target.as_ref(), |stack| {
-                stack.has_data_component(DataComponent::VillagerFood)
-            });
-        }
-        if is_farmer {
-            let max_stack_size = i32::from(ItemStack::new(1, &Item::WHEAT).get_max_stack_size());
-            if body.inventory_count(&Item::WHEAT) > max_stack_size / 2 {
-                throw_half_stack(tick, body, target.as_ref(), |stack| {
-                    stack.item.id == Item::WHEAT.id
-                });
+        let trades = self.trades.clone();
+        let world = tick.world.clone();
+        let time = tick.time;
+        tick.defer(move |mob| {
+            if let Some(body) = mob.cast_any().downcast_ref::<VillagerEntity>()
+                && let Some(target) = target.cast_any().downcast_ref::<VillagerEntity>()
+            {
+                trade(&world, body, target, &trades, time);
             }
-        }
-        if !self.trades.is_empty() && has_any_of(body, &self.trades) {
-            throw_half_stack(tick, body, target.as_ref(), |stack| {
-                self.trades.iter().any(|trade| trade.id == stack.item.id)
-            });
-        }
+        });
     }
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
@@ -152,6 +139,33 @@ fn figure_out_what_i_am_willing_to_trade(
         .collect()
 }
 
+fn trade(
+    world: &Arc<World>,
+    body: &VillagerEntity,
+    target: &VillagerEntity,
+    trades: &[&'static Item],
+    time: i64,
+) {
+    body.gossip(world, target, time);
+    let is_farmer = profession(body) == VillagerProfession::Farmer;
+    if body.has_excess_food() && (is_farmer || target.wants_more_food()) {
+        throw_half_stack(body, target, |stack| {
+            stack.has_data_component(DataComponent::VillagerFood)
+        });
+    }
+    if is_farmer {
+        let max_stack_size = i32::from(ItemStack::new(1, &Item::WHEAT).get_max_stack_size());
+        if body.inventory_count(&Item::WHEAT) > max_stack_size / 2 {
+            throw_half_stack(body, target, |stack| stack.item.id == Item::WHEAT.id);
+        }
+    }
+    if !trades.is_empty() && has_any_of(body, trades) {
+        throw_half_stack(body, target, |stack| {
+            trades.iter().any(|trade| trade.id == stack.item.id)
+        });
+    }
+}
+
 fn has_any_of(villager: &VillagerEntity, items: &[&'static Item]) -> bool {
     villager
         .inventory
@@ -162,7 +176,6 @@ fn has_any_of(villager: &VillagerEntity, items: &[&'static Item]) -> bool {
 }
 
 fn throw_half_stack(
-    tick: &BrainTick<'_>,
     villager: &VillagerEntity,
     target: &dyn EntityBase,
     predicate: impl Fn(&ItemStack) -> bool,
@@ -186,7 +199,7 @@ fn throw_half_stack(
         }
     }
     if !to_throw.is_empty() {
-        utils::throw_item(tick.mob, to_throw, target.get_entity().pos.load());
+        utils::throw_item(villager, to_throw, target.get_entity().pos.load());
     }
 }
 

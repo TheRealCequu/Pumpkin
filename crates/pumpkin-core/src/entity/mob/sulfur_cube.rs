@@ -56,6 +56,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::world::ExplosionInteraction;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::loot::{LootContextParameters, test_loot_condition};
 
 const PASSENGER_SINK_PER_SIZE: f64 = 0.015_625;
@@ -339,6 +340,7 @@ impl SulfurCubeEntity {
             Entity::new(world.clone(), entity.pos.load() + offset, &EntityType::ITEM),
             stack,
         );
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         world.spawn_entity(Arc::new(item_entity));
     }
 

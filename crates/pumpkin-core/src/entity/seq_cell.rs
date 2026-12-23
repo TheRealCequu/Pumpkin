@@ -213,7 +213,10 @@ mod tests {
                     })
                 })
                 .collect();
-            while !writers.iter().all(|writer| writer.is_finished()) {
+            while !writers
+                .iter()
+                .all(std::thread::ScopedJoinHandle::is_finished)
+            {
                 number(cell.load());
             }
             writers

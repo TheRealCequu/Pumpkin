@@ -151,7 +151,7 @@ server.properties
 usercache.json
 whitelist.json
 
-# Paper minecraft server
+# Files of other servers
 .console_history
 bukkit.yml
 commands.yml

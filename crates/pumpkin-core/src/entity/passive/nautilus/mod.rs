@@ -860,7 +860,7 @@ mod tests {
         let elsewhere = tempfile::tempdir()?;
         player.get_entity().world.store(world(&elsewhere));
         assert!(!menu.can_use(player.as_ref()));
-        player.get_entity().world.store(overworld.clone());
+        player.get_entity().world.store(overworld);
         assert!(menu.can_use(player.as_ref()));
 
         let armor = menu.get_behaviour().slots[MountScreenHandler::SLOT_BODY_ARMOR].clone();

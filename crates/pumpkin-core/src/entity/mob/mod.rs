@@ -1553,6 +1553,7 @@ impl MobEntity {
                 return Some(false);
             };
             if drop_lead {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.spawn_at_location(ItemStack::new(1, &Item::LEAD));
             }
             emit_entity_interact(entity, player);
@@ -2448,6 +2449,7 @@ pub trait Mob: EntityBase + Send + Sync {
         );
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
         if dropped {
             player.trigger_advancement(

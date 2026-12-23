@@ -30,6 +30,7 @@ use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::item::ItemEntity;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{PatrolData, PatrollingMonster};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::raid::Raid;
 
 #[must_use]
@@ -373,6 +374,7 @@ pub fn try_pick_up_raid_banner(raider: &dyn Raider, item: &ItemEntity) -> bool {
         .get(&EquipmentSlot::HEAD);
     let drop_chance = mob_entity.drop_chance(&EquipmentSlot::HEAD);
     if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         living.entity.spawn_at_location(current);
     }
 

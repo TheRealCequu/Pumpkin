@@ -169,7 +169,9 @@ impl Painter<'_> {
                     component.style.color = Some(Color::Rgb(self.color()));
                 }
                 if let TextContent::Translate { with, .. } = content {
-                    with.iter_mut().for_each(|arg| self.paint(arg, keep));
+                    for arg in with.iter_mut() {
+                        self.paint(arg, keep);
+                    }
                 }
             }
         }
@@ -253,7 +255,7 @@ mod tests {
         assert_eq!(found[12].1, Color::Rgb(FLAME[0]));
         assert_eq!(found[13].1, Color::Rgb(FLAME[2]));
         // Painting twice changes nothing
-        assert_eq!(colors(&painted.clone().embers().0, None), found);
+        assert_eq!(colors(&painted.embers().0, None), found);
     }
 
     #[test]

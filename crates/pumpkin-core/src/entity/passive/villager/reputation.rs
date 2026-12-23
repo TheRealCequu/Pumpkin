@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{GossipType, VillagerEntity};
 use crate::entity::EntityBase;
+use crate::entity::ai::brain::VisibilityContext;
 use crate::entity::ai::brain::memory::types;
-use crate::entity::ai::brain::{BrainState, VisibilityContext};
 use crate::entity::mob::Mob;
 use crate::world::World;
 
@@ -50,13 +50,7 @@ impl VillagerEntity {
         self.refresh_trading_player_prices(Some(source));
     }
 
-    pub fn gossip(
-        &self,
-        state: &mut BrainState,
-        world: &Arc<World>,
-        target: &Self,
-        timestamp: i64,
-    ) {
+    pub fn gossip(&self, world: &Arc<World>, target: &Self, timestamp: i64) {
         let last_gossip_time = self.last_gossip_share_time.load(Relaxed);
         let target_last_gossip_time = target.last_gossip_share_time.load(Relaxed);
         if (timestamp < last_gossip_time || timestamp >= last_gossip_time + GOSSIP_COOLDOWN)
@@ -75,7 +69,7 @@ impl VillagerEntity {
                 .transfer_from(&source, &mut self.get_random(), MAX_GOSSIP_TOPICS);
             self.last_gossip_share_time.store(timestamp, Relaxed);
             target.last_gossip_share_time.store(timestamp, Relaxed);
-            self.spawn_golem_if_needed(state, world, timestamp, 5);
+            self.spawn_golem_if_needed(world, timestamp, 5);
             if new_gossip > 0 {
                 self.refresh_trading_player_prices(None);
             }

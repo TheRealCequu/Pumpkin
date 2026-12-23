@@ -382,9 +382,9 @@ fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
 }
 
 impl WorldInfoReader for AnvilLevelInfo {
-    /// Loads level metadata and overlays separate settings files, including Paper overworld data.
+    /// Loads level metadata and overlays separate settings files, including those in the overworld folder.
     ///
-    /// Existing root gamerule and weather files take precedence over their Paper copies.
+    /// Existing root gamerule and weather files take precedence over the copies there.
     ///
     /// # Errors
     /// Returns an error for unreadable or malformed level metadata, unsupported versions,
@@ -729,17 +729,17 @@ mod test {
         read_gzip_compound_tag(file).unwrap()
     }
 
-    /// Builds a disposable world with non-default Paper settings and no competing root copies.
+    /// Builds a disposable world with non-default settings in the overworld folder and none in the root.
     ///
     /// Constructs the imported NBT independently of the settings writers under test.
     /// Propagates temporary-directory, world-writing, and fixture I/O errors.
-    fn paper_settings_fixture() -> Result<TempDir, Box<dyn std::error::Error>> {
+    fn overworld_settings_fixture() -> Result<TempDir, Box<dyn std::error::Error>> {
         let directory = TempDir::new()?;
         AnvilLevelInfo.write_world_info(&LevelData::default(Seed(3367)), directory.path())?;
-        let paper_data = directory
+        let overworld_data = directory
             .path()
             .join("dimensions/minecraft/overworld/data/minecraft");
-        fs::create_dir_all(&paper_data)?;
+        fs::create_dir_all(&overworld_data)?;
 
         let mut rules = NbtCompound::new();
         rules.put_bool("minecraft:keep_inventory", true);
@@ -762,22 +762,22 @@ mod test {
             let mut root = NbtCompound::new();
             root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
             root.put_compound("data", data);
-            write_gzip_compound_tag(root, File::create(paper_data.join(name))?)?;
+            write_gzip_compound_tag(root, File::create(overworld_data.join(name))?)?;
             fs::remove_file(minecraft_data_dir(directory.path()).join(name))?;
         }
         Ok(directory)
     }
 
-    /// Checks that imported settings survive a save and reload without altering Paper's files.
+    /// Checks that imported settings survive a save and reload without altering the original files.
     #[test]
-    fn paper_overworld_settings_survive_load_and_save() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = paper_settings_fixture()?;
-        let paper_data = directory
+    fn overworld_settings_survive_load_and_save() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = overworld_settings_fixture()?;
+        let overworld_data = directory
             .path()
             .join("dimensions/minecraft/overworld/data/minecraft");
         let mut originals = Vec::new();
         for name in ["game_rules.dat", "weather.dat", "wandering_trader.dat"] {
-            let path = paper_data.join(name);
+            let path = overworld_data.join(name);
             originals.push((path.clone(), fs::read(path)?));
         }
 
@@ -805,8 +805,9 @@ mod test {
 
     /// Checks that conflicting root settings remain authoritative across repeated saves.
     #[test]
-    fn root_settings_take_precedence_over_paper() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = paper_settings_fixture()?;
+    fn root_settings_take_precedence_over_the_overworld() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = overworld_settings_fixture()?;
         let rules = GameRuleRegistry {
             keep_inventory: false,
             random_tick_speed: 7,
@@ -851,8 +852,9 @@ mod test {
 
     /// Checks that saving preserves imported scheduled events without creating a root stub.
     #[test]
-    fn paper_scheduled_events_are_not_shadowed_on_save() -> Result<(), Box<dyn std::error::Error>> {
-        let directory = paper_settings_fixture()?;
+    fn overworld_scheduled_events_are_not_shadowed_on_save()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = overworld_settings_fixture()?;
         let path = directory
             .path()
             .join("dimensions/minecraft/overworld/data/minecraft/scheduled_events.dat");

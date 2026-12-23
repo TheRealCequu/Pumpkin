@@ -8,8 +8,8 @@ use rustc_hash::FxHashSet;
 use super::super::OneShot;
 use crate::block::blocks::doors::DoorBlock;
 use crate::entity::EntityBase;
-use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::brain::memory::{GlobalPos, MemoryStatus, types};
+use crate::entity::ai::brain::{BrainState, BrainTick};
 use crate::entity::mob::Mob;
 use crate::world::World;
 
@@ -64,7 +64,7 @@ pub fn create() -> OneShot {
             let from_block = tick.world.get_block_and_state_id(&from_pos).0;
             if is_mob_interactable_door(from_block) {
                 if !DoorBlock::is_open(tick.world, &from_pos) {
-                    DoorBlock::set_open(tick.world, &from_pos, true);
+                    defer_set_open(tick, from_pos, true);
                 }
                 doors = Some(remember_door_to_close(
                     tick.state, doors, dimension, from_pos,
@@ -74,7 +74,7 @@ pub fn create() -> OneShot {
             let to_pos = next_pos;
             let to_block = tick.world.get_block_and_state_id(&to_pos).0;
             if is_mob_interactable_door(to_block) && !DoorBlock::is_open(tick.world, &to_pos) {
-                DoorBlock::set_open(tick.world, &to_pos, true);
+                defer_set_open(tick, to_pos, true);
                 doors = Some(remember_door_to_close(tick.state, doors, dimension, to_pos));
             }
 
@@ -83,7 +83,7 @@ pub fn create() -> OneShot {
                     .state
                     .get(types::NEAREST_LIVING_ENTITIES)
                     .map(Vec::as_slice);
-                close_doors_that_i_have_opened_or_passed_through(
+                let doors_to_close = close_doors_that_i_have_opened_or_passed_through(
                     tick.world,
                     tick.mob,
                     Some(from_pos),
@@ -91,6 +91,9 @@ pub fn create() -> OneShot {
                     door_set,
                     nearest_entities,
                 );
+                for pos in doors_to_close {
+                    defer_set_open(tick, pos, false);
+                }
             }
             tick.state.set_optional(types::DOORS_TO_CLOSE, doors);
             true
@@ -116,6 +119,14 @@ fn closer_to_center_than(pos: BlockPos, entity_pos: Vector3<f64>, distance: f64)
     pos.dist_to_center_sqr(entity_pos.x, entity_pos.y, entity_pos.z) < distance * distance
 }
 
+/// `DoorBlock::set_open` fires events, so it waits until the brain is unlocked.
+pub fn defer_set_open(tick: &mut BrainTick<'_>, pos: BlockPos, open: bool) {
+    let world = tick.world.clone();
+    tick.defer(move |_| DoorBlock::set_open(&world, &pos, open));
+}
+
+/// Forgets the doors this mob is done with and returns those the caller has to close.
+#[must_use]
 #[expect(
     clippy::implicit_hasher,
     reason = "the doors memory is an FxHashSet, so the concrete hasher keeps them in sync"
@@ -127,8 +138,9 @@ pub fn close_doors_that_i_have_opened_or_passed_through(
     moving_to: Option<BlockPos>,
     doors: &mut FxHashSet<GlobalPos>,
     nearest_entities: Option<&[Arc<dyn EntityBase>]>,
-) {
+) -> Vec<BlockPos> {
     let body_pos = body.get_entity().pos.load();
+    let mut doors_to_close = Vec::new();
 
     doors.retain(|door_global_pos| {
         let door_pos = door_global_pos.pos;
@@ -150,9 +162,10 @@ pub fn close_doors_that_i_have_opened_or_passed_through(
         if are_other_mobs_coming_through_door(body, door_pos, nearest_entities) {
             return false;
         }
-        DoorBlock::set_open(world, &door_pos, false);
+        doors_to_close.push(door_pos);
         false
     });
+    doors_to_close
 }
 
 fn are_other_mobs_coming_through_door(
@@ -178,25 +191,20 @@ fn are_other_mobs_coming_through_door(
 }
 
 fn is_mob_coming_through_door(other_mob: &dyn Mob, door_pos: BlockPos) -> bool {
-    let mob_entity = other_mob.get_mob_entity();
-    if !mob_entity.brain_has_memory_value(types::PATH.id()) {
+    // Never waits for the other brain: this mob's own brain is locked here.
+    let Some(path) = other_mob.get_mob_entity().brain_memory(types::PATH) else {
+        return false;
+    };
+    if path.is_done() {
         return false;
     }
-    mob_entity.with_brain(other_mob, |brain| {
-        let Some(path) = brain.get(types::PATH) else {
-            return false;
-        };
-        if path.is_done() {
-            return false;
-        }
-        let Some(moving_from_node) = path.get_previous_node() else {
-            return false;
-        };
-        door_pos == moving_from_node.pos
-            || path
-                .get_next_node()
-                .is_some_and(|node| door_pos == node.pos)
-    })
+    let Some(moving_from_node) = path.get_previous_node() else {
+        return false;
+    };
+    door_pos == moving_from_node.pos
+        || path
+            .get_next_node()
+            .is_some_and(|node| door_pos == node.pos)
 }
 
 fn is_door_too_far_away(
