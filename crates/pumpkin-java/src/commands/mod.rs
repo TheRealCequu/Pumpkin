@@ -20,10 +20,10 @@ use prost::Message;
 use pumpkin_core::{
     command::{
         CommandSender, CommandSource,
-        context::command_source::Origin,
         argument_builder::{self, ArgumentBuilder, argument},
         argument_types::core::string::StringArgumentType,
         context::command_context::CommandContext,
+        context::command_source::Origin,
         context::string_range::StringRange,
         errors::command_syntax_error::CommandSyntaxError,
         node::{
