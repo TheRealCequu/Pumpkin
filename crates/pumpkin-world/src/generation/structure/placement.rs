@@ -10,9 +10,9 @@ use pumpkin_util::{
         get_region_seed, legacy_rand::LegacyRand,
     },
 };
-use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use std::f64::consts::PI;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, Weak};
 
 use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
@@ -120,6 +120,24 @@ impl StructureStartLookup<'_> {
     }
 }
 
+/// The threads of all ring searches together, so that a server with many worlds does not start
+/// that many pools. They end with the last search.
+fn ring_pool() -> Option<Arc<ThreadPool>> {
+    static SHARED: Mutex<Weak<ThreadPool>> = Mutex::new(Weak::new());
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pool) = shared.upgrade() {
+        return Some(pool);
+    }
+    let pool = ThreadPoolBuilder::new()
+        .thread_name(|i| format!("Stronghold-Rings-{i}"))
+        .build()
+        .ok()
+        .map(Arc::new)?;
+    *shared = Arc::downgrade(&pool);
+    drop(shared);
+    Some(pool)
+}
+
 struct StrongholdJob {
     seed: i64,
     placement: &'static ConcentricRingsStructurePlacement,
@@ -189,19 +207,16 @@ impl GlobalStructureCache {
                     let is_needed = || target.strong_count() > 0;
                     let compute = || Self::search_rings(seed, placement, &router, &is_needed);
                     // Global Rayon workers may block on this result, so the search must never
-                    // run on that pool: use a private pool, or this thread alone if none can be built.
+                    // run on that pool: it has its own, or this thread alone if none can be built.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        rayon::ThreadPoolBuilder::new()
-                            .thread_name(|i| format!("Stronghold-Rings-{i}"))
-                            .build()
-                            .map_or_else(
-                                |_| {
-                                    Some(Self::calculate_strongholds_sequential(
-                                        seed, placement, &router,
-                                    ))
-                                },
-                                |pool| pool.install(compute),
-                            )
+                        ring_pool().map_or_else(
+                            || {
+                                Some(Self::calculate_strongholds_sequential(
+                                    seed, placement, &router,
+                                ))
+                            },
+                            |pool| pool.install(compute),
+                        )
                     }));
                     let result = match result {
                         Ok(Some(chunks)) => Some(chunks),
@@ -777,8 +792,14 @@ mod tests {
 
     use crate::generation::structure::placement::{
         GlobalStructureCache, apply_frequency_reduction, get_start_chunk_random_spread,
-        is_start_chunk, should_generate_structure,
+        is_start_chunk, ring_pool, should_generate_structure,
     };
+
+    #[test]
+    fn all_worlds_share_the_threads_of_the_ring_search() {
+        let first = ring_pool().unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &ring_pool().unwrap()));
+    }
 
     #[test]
     fn concurrent_structure_requests_share_computation() {
