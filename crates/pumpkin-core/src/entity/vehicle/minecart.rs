@@ -839,8 +839,10 @@ impl EntityBase for AbstractMinecart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::world;
-    use pumpkin_util::text::TextComponent;
+    use crate::entity::ai::test_support::{self, world};
+    use pumpkin_data::{dimension::Dimension, screen::WindowType};
+    use pumpkin_util::{math::vector2::Vector2, text::TextComponent};
+    use pumpkin_world::chunk::ChunkData;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -898,6 +900,42 @@ mod tests {
         assert!(saved_no_track.get("LastOutput").is_none());
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chest_cart_serves_only_players_in_reach() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Cart")?;
+        let near = Vector3::new(8.5, 64.0, 8.5);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let cart = Arc::new(AbstractMinecart::new(
+            world.clone(),
+            near,
+            MinecartType::Chest,
+        ));
+        world.spawn_entity(cart.clone());
+        player.get_entity().set_pos(near);
+
+        assert!(cart.interact(&player, &mut ItemStack::EMPTY.clone()));
+        let menu = player.current_screen_handler.lock().unwrap().clone();
+        let can_use = || menu.lock().unwrap().can_use(player.as_ref());
+        assert_eq!(
+            menu.lock().unwrap().window_type(),
+            Some(WindowType::Generic9x3)
+        );
+        assert!(can_use());
+        cart.get_entity().set_pos(near.add_raw(100.0, 0.0, 0.0));
+        assert!(!can_use());
+        cart.get_entity().set_pos(near);
+        assert!(can_use());
+        world.remove_entity(cart.as_ref());
+        assert!(!can_use());
         Ok(())
     }
 

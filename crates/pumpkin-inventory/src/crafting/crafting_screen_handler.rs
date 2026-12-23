@@ -1177,6 +1177,15 @@ impl Slot for ResultSlot {
     fn set_stack_prev(&self, _stack: ItemStack, _previous_stack: ItemStack) {
         self.refill_output();
     }
+    /// The output is not in the inventory.
+    fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        let mut stack = self.get_stack();
+        let changed = update(&mut stack);
+        if changed {
+            self.set_stack(stack);
+        }
+        changed
+    }
     fn mark_dirty(&self) {
         self.inventory.mark_dirty();
     }
@@ -1337,7 +1346,7 @@ impl ScreenHandler for CraftingTableScreenHandler {
 impl CraftingScreenHandler<CraftingInventory> for CraftingTableScreenHandler {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pumpkin_data::data_component_impl::EquipmentSlot;
     use pumpkin_data::item::Item;
@@ -1351,13 +1360,13 @@ mod tests {
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
 
-    struct TestPlayer {
+    pub(crate) struct TestPlayer {
         inventory: Arc<PlayerInventory>,
-        drops: Mutex<Vec<ItemStack>>,
+        pub(crate) drops: Mutex<Vec<ItemStack>>,
     }
 
     impl TestPlayer {
-        fn new(inventory: Arc<PlayerInventory>) -> Self {
+        pub(crate) fn new(inventory: Arc<PlayerInventory>) -> Self {
             Self {
                 inventory,
                 drops: Mutex::new(Vec::new()),

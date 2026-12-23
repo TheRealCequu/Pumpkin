@@ -114,70 +114,39 @@ impl ScreenHandler for BrewingScreenHandler {
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut clicked = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
+        let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
+            return ItemStack::EMPTY.clone();
+        };
 
-        if let Some(slot) = slot {
-            if !slot.has_stack() {
-                return clicked;
-            }
-
-            let mut stack = slot.get_stack();
-            clicked = stack.clone();
-
-            if slot_index >= 5 {
-                if is_fuel(&clicked) {
-                    if self.insert_item(&mut stack, 4, 5, false)
-                        || (is_ingredient(clicked.item)
-                            && !self.insert_item(&mut stack, 3, 4, false))
-                    {
-                        // Unlike the arms below this one returns after a successful
-                        // move, so the source slot has to be written back here.
-                        if stack.is_empty() {
-                            slot.set_stack(ItemStack::EMPTY.clone());
-                        } else {
-                            slot.set_stack(stack.clone());
-                        }
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_ingredient(clicked.item) {
-                    if !self.insert_item(&mut stack, 3, 4, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_potion_item(clicked.item) {
-                    if !self.insert_item(&mut stack, 0, 3, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (5..32).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 32, 41, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (32..41).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 5, 32, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(&mut stack, 5, 41, false) {
-                    return ItemStack::EMPTY.clone();
-                }
+        let mut fueled = false;
+        let moved = self.move_from_slot(&slot, |handler, stack| {
+            let item = stack.item;
+            if slot_index < 5 {
+                handler.insert_item(stack, 5, 41, true)
+            } else if is_fuel(stack) {
+                fueled = handler.insert_item(stack, 4, 5, false);
+                fueled || (is_ingredient(item) && handler.insert_item(stack, 3, 4, false))
+            } else if is_ingredient(item) {
+                handler.insert_item(stack, 3, 4, false)
+            } else if is_potion_item(item) {
+                handler.insert_item(stack, 0, 3, false)
+            } else if slot_index < 32 {
+                handler.insert_item(stack, 32, 41, false)
             } else {
-                if !self.insert_item(&mut stack, 5, 41, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+                handler.insert_item(stack, 5, 32, false)
             }
+        });
+        let Some((clicked, stack)) = moved else {
+            return ItemStack::EMPTY.clone();
+        };
 
-            if stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(stack.clone());
-            }
-
-            if stack.item_count == clicked.item_count {
-                return ItemStack::EMPTY.clone();
-            }
+        if slot_index < 5 {
+            slot.on_quick_move_crafted(stack, clicked.clone());
         }
-
+        if fueled {
+            // Unlike the other arms this one ends the click
+            return ItemStack::EMPTY.clone();
+        }
         clicked
     }
 }
