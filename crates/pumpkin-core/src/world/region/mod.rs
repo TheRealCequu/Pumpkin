@@ -515,12 +515,13 @@ impl World {
         })
     }
 
-    /// The region that owns the chunk right now.
-    pub(crate) fn region_at(&self, chunk: Vector2<i32>) -> Arc<RegionState> {
-        let Some(regionizer) = self.regions.regionizer() else {
-            return self.regions.root.clone();
-        };
-        let local = CURRENT.with_borrow(|current| {
+    /// Reads the region this thread works for, if it owns the chunk.
+    fn local_owner<T>(
+        &self,
+        chunk: Vector2<i32>,
+        read: impl FnOnce(&Arc<RegionState>) -> T,
+    ) -> Option<T> {
+        CURRENT.with_borrow(|current| {
             current
                 .as_ref()
                 .filter(|current| {
@@ -529,9 +530,16 @@ impl World {
                             sections.contains(&section_of(chunk.x, chunk.y))
                         })
                 })
-                .map(|current| current.state.clone())
-        });
-        local.unwrap_or_else(|| {
+                .map(|current| read(&current.state))
+        })
+    }
+
+    /// The region that owns the chunk right now.
+    pub(crate) fn region_at(&self, chunk: Vector2<i32>) -> Arc<RegionState> {
+        let Some(regionizer) = self.regions.regionizer() else {
+            return self.regions.root.clone();
+        };
+        self.local_owner(chunk, Arc::clone).unwrap_or_else(|| {
             regionizer
                 .region_at(chunk.x, chunk.y)
                 .map_or_else(|| self.regions.root.clone(), |region| region.data.0.clone())
@@ -569,7 +577,13 @@ impl World {
 
     /// Whether `region` owns the chunk right now.
     pub(crate) fn owns(&self, region: &RegionState, chunk: Vector2<i32>) -> bool {
-        self.regions.regionizer().is_none() || self.region_at(chunk).id == region.id
+        let Some(regionizer) = self.regions.regionizer() else {
+            return true;
+        };
+        let owner = self
+            .local_owner(chunk, |state| state.id)
+            .or_else(|| regionizer.owner_id(chunk.x, chunk.y));
+        owner.unwrap_or(ROOT_REGION) == region.id
     }
 
     /// Whether the world age passed a multiple of `interval` since the last tick of this region.

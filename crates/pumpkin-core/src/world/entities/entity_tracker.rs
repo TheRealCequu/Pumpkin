@@ -49,7 +49,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::JavaClient;
 use crate::world::World;
-use crate::world::chunker::get_view_distance;
+use crate::world::chunker::{ViewDistanceLimits, get_view_distance};
 use crate::world::region::{RegionJobs, RegionState};
 
 /// Vanilla `ServerEntity.sendChanges`: framed maps are synced every 10 tracker ticks.
@@ -2189,6 +2189,7 @@ impl EntityTracker {
         players: &[Arc<Player>],
     ) {
         let region = jobs.region;
+        let limits = ViewDistanceLimits::of(world);
         let all_players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = all_players
             .iter()
@@ -2199,7 +2200,7 @@ impl EntityTracker {
                     entity_id: entity.entity_id,
                     pos: entity.pos.load(),
                     watched: player.watched_section.load(),
-                    view_distance: get_view_distance(player).get() as i32,
+                    view_distance: i32::from(limits.view_distance(player).get()),
                 }
             })
             .collect();
