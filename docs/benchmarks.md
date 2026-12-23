@@ -21,11 +21,82 @@ python3 tools/pumpkin-load-test/bench/report.py single-tick regions
 Compare with the same load: the entity limits refuse a part of the villagers, so turn them off with
 `--set performance.entities.limits.enabled=false`. Keep the machine idle otherwise.
 
+## Many players
+
+With `--players`, the bots stand in groups instead, which are 1024 blocks apart and so have a
+region each. A group starts on 48x48 blocks and walks around there. Several numbers after
+`--players` and `--groups` run one after the other:
+
+```bash
+B="python3 tools/pumpkin-load-test/bench/bench.py --bot-cores 1 --runs 3 --duration 60"
+$B --label phynix --players 1000 --groups 1 5 20 50 100 250
+$B --label phynix --players 100 250 500 --groups 20
+$B --label paper --paper ~/paper --players 1000 --groups 1 5 20 50 100 250
+$B --label paper --paper ~/paper --players 100 250 500 --groups 20
+python3 tools/pumpkin-load-test/bench/report.py --groups phynix paper
+```
+
+- `--paper` takes the directory of a Paper server that has been started there once and whose
+  `eula.txt` you have accepted. The runs only read from it.
+- `--bot-cores 1` keeps one core for the bots, the server gets the rest. Without it both compete
+  for all cores.
+- Every run is a JSON file in `target/bench/results`. `report.py` prints the tables, with
+  `--groups` also one line for every group.
+- The first run generates the world, a minute or more for every 25 groups. It is kept as a small
+  archive for the next ones. While a run lasts, the world takes 10 MB of disk per group on Paper
+  and half an MB on Phynix.
+- A run stops by itself when less than 1 GB of memory is free (`--min-free-memory`).
+
+The columns that need an explanation:
+
+- **TPS of the players**: 250 of them send a harmless block action every 23 ms. Both servers confirm
+  the actions of a player once per tick, so every confirmation is a tick. Players who lost the
+  connection have 0 from then on. Ticks that catch up right after each other can count as one here,
+  but not in **TPS the server counts**, which is Paper's world clock or what `/tps` says about the
+  regions at the end.
+- **Tick to tick** is a share of the time: during 5 % of it, the players were waiting for a tick
+  that took longer than P95. A second without ticks is as much of it as 20 normal ones.
+- **Work per tick** is the time from the start to the end of a tick, with the waiting for a core.
+- **Ticks** are the region threads with their helpers and the server tick, or Paper's main thread.
+- **Updates of every neighbour**: steps of each other player in the group that a player gets per
+  second. A server that sends fewer has less to do.
+
+"Limited by" says what kept a run below 20 TPS, or its numbers from being about the server:
+
+| Word | Meaning |
+| --- | --- |
+| `server` | the region threads or Paper's main thread, there were cores to spare |
+| `cores` | the server used all cores it had, more of them would help |
+| `bots` | the bot process did not get enough CPU, so the lag is partly its own |
+| `others` | other programs used more than a tenth of the machine |
+| `lost` | players lost the connection, so the server had less to do |
+| `chunks` | some players did not have all chunks around them yet |
+| `places` | some players were not where their group is |
+| `regions` | groups shared a region, or were split into several |
+
+Both servers get the same flat world without mobs and structures, the same seed, view and
+simulation distance, creative mode and compression threshold, and the players only walk. What is
+not equal:
+
+- Paper runs on a JVM that is warmed up for 30 seconds (`--warm-up`) and has 4 GB of heap
+  (`--java-args`), so its memory says little. The heap in use is in brackets.
+- Java's own flags are the default ones. Others go into `--java-args` too.
+- Phynix compresses at level 4, Paper at the default of its library.
+- Paper's connection throttle is off, because all bots have the same address, and so is the
+  profiler it always has running.
+- The locator bar is off, because Phynix doesn't have it. It is on by default on Paper, which then
+  goes through all other players for every step of each.
+- Phynix also answers every block action of the 250 players with the state of that block.
+- At the same simulation distance Paper keeps more chunks ticking around players who walk, see
+  "Ticking chunks".
+- Paper does more for every player that Phynix doesn't do yet, and the other way around.
+
 ## Results
 
 TPS that the players see, mean of three runs of 35 seconds. 4 cores of a Xeon at 2.1 GHz for the
 server and the bots, view distance 8, simulation distance 6, a generated world, entity limits off,
-`region_threading.threads = 4`. "Before" is the commit this work started from.
+`region_threading.threads = 4`. "Before" is the commit this work started from. The bots counted
+the ticks with one ping at a time back then, which misses some when a busy server answers late.
 
 | Scenario | Before | Regions off | Regions on |
 | --- | --- | --- | --- |
