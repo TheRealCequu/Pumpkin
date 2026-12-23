@@ -22,6 +22,7 @@ use crate::{
         SaveJSONConfiguration,
         banlist_serializer::{BannedIpEntry, BannedPlayerEntry},
     },
+    entity::player::Player,
     net::{DisconnectReason, GameProfile},
     server::Server,
 };
@@ -267,6 +268,7 @@ async fn execute_method(
         }
         "minecraft:bans/add" => {
             let add_bans: Vec<UserBanDto> = parse_param(params, "add")?;
+            let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
                     .data
@@ -298,20 +300,22 @@ async fn execute_method(
                     ban_guard.banned_players.push(entry);
                     server.management_hub.broadcast_player_banned(ban);
 
-                    for player in server.get_all_players() {
-                        if player.gameprofile.id == uuid {
-                            player.kick(
-                                DisconnectReason::Kicked,
-                                &pumpkin_macros::translate_cross!(
-                                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
-                                    translation::bedrock::DISCONNECT_KICKED
-                                ),
-                            );
-                        }
-                    }
+                    kicked.extend(
+                        server
+                            .get_all_players()
+                            .into_iter()
+                            .filter(|player| player.gameprofile.id == uuid),
+                    );
                 }
                 ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_bans(server)).unwrap_or(Value::Null))
         }
         "minecraft:bans/remove" => {
@@ -353,6 +357,7 @@ async fn execute_method(
         }
         "minecraft:bans/set" => {
             let new_bans: Vec<UserBanDto> = parse_param(params, "bans")?;
+            let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
                     .data
@@ -394,23 +399,25 @@ async fn execute_method(
                     ));
                     if !ban_guard.banned_players.iter().any(|b| b.uuid == uuid) {
                         server.management_hub.broadcast_player_banned(ban);
-                        for player in server.get_all_players() {
-                            if player.gameprofile.id == uuid {
-                                player.kick(
-                                    DisconnectReason::Kicked,
-                                    &pumpkin_macros::translate_cross!(
-                                        translation::java::MULTIPLAYER_DISCONNECT_BANNED,
-                                        translation::bedrock::DISCONNECT_KICKED
-                                    ),
-                                );
-                            }
-                        }
+                        kicked.extend(
+                            server
+                                .get_all_players()
+                                .into_iter()
+                                .filter(|player| player.gameprofile.id == uuid),
+                        );
                     }
                 }
 
                 ban_guard.banned_players = final_bans;
                 ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_bans(server)).unwrap_or(Value::Null))
         }
 
@@ -423,6 +430,7 @@ async fn execute_method(
         }
         "minecraft:ip_bans/add" => {
             let add_bans: Vec<IncomingIpBanDto> = parse_param(params, "add")?;
+            let mut kicked = Vec::new();
             {
                 let mut ip_ban_guard = server
                     .data
@@ -476,21 +484,23 @@ async fn execute_method(
                         };
                         server.management_hub.broadcast_ip_banned(&dto);
 
-                        for player in server.get_all_players() {
-                            if player.client.address().ip() == ip {
-                                player.kick(
-                                    DisconnectReason::Kicked,
-                                    &pumpkin_macros::translate_cross!(
-                                        translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
-                                        translation::bedrock::DISCONNECT_KICKED
-                                    ),
-                                );
-                            }
-                        }
+                        kicked.extend(
+                            server
+                                .get_all_players()
+                                .into_iter()
+                                .filter(|player| player.client.address().ip() == ip),
+                        );
                     }
                 }
                 ip_ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_ip_bans(server)).unwrap_or(Value::Null))
         }
         "minecraft:ip_bans/remove" => {
@@ -530,6 +540,7 @@ async fn execute_method(
         }
         "minecraft:ip_bans/set" => {
             let new_bans: Vec<IpBanDto> = parse_param(params, "banlist")?;
+            let mut kicked = Vec::new();
             {
                 let mut ip_ban_guard = server
                     .data
@@ -569,17 +580,12 @@ async fn execute_method(
                         ));
                         if !ip_ban_guard.banned_ips.iter().any(|b| b.ip == ip) {
                             server.management_hub.broadcast_ip_banned(ban);
-                            for player in server.get_all_players() {
-                                if player.client.address().ip() == ip {
-                                    player.kick(
-                                            DisconnectReason::Kicked,
-                                            &pumpkin_macros::translate_cross!(
-                                                translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
-                                                translation::bedrock::DISCONNECT_KICKED
-                                            ),
-                                        );
-                                }
-                            }
+                            kicked.extend(
+                                server
+                                    .get_all_players()
+                                    .into_iter()
+                                    .filter(|player| player.client.address().ip() == ip),
+                            );
                         }
                     }
                 }
@@ -587,6 +593,13 @@ async fn execute_method(
                 ip_ban_guard.banned_ips = final_bans;
                 ip_ban_guard.save();
             };
+            kick_banned(
+                &kicked,
+                &pumpkin_macros::translate_cross!(
+                    translation::java::MULTIPLAYER_DISCONNECT_BANNED_IP_REASON,
+                    translation::bedrock::DISCONNECT_KICKED
+                ),
+            );
             Ok(serde_json::to_value(get_ip_bans(server)).unwrap_or(Value::Null))
         }
 
@@ -1279,6 +1292,12 @@ async fn execute_method(
         unknown => Err(RpcError::method_not_found(Some(format!(
             "Method not found: {unknown}"
         )))),
+    }
+}
+
+fn kick_banned(players: &[Arc<Player>], reason: &pumpkin_util::text::TextComponent) {
+    for player in players {
+        player.kick(DisconnectReason::Kicked, reason);
     }
 }
 

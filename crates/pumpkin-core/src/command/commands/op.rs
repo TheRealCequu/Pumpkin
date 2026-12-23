@@ -30,7 +30,7 @@ impl CommandExecutor for OpCommandExecutor {
         let profiles = GameProfileArgumentType::get(context, ARG_TARGETS)?;
 
         let mut config = server.data.operator_config.write().unwrap();
-        let mut successes: i32 = 0;
+        let mut opped = Vec::new();
         let new_level = server.basic_config.op_permission_level;
 
         for profile in profiles {
@@ -47,7 +47,17 @@ impl CommandExecutor for OpCommandExecutor {
                 let op_entry = Op::new(profile.id, profile.name.clone(), new_level, false);
                 config.ops.push(op_entry);
             }
+            opped.push(profile);
+        }
 
+        if opped.is_empty() {
+            return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
+        }
+        config.save();
+        // The new level fires events, and a listener may ask for the operators.
+        drop(config);
+
+        for profile in &opped {
             if let Some(player) = server.get_player_by_uuid(profile.id) {
                 let command_dispatcher = server.command_dispatcher.load();
                 player.set_permission_lvl(server, new_level, &command_dispatcher);
@@ -61,19 +71,9 @@ impl CommandExecutor for OpCommandExecutor {
                 ),
                 true,
             );
-
-            successes += 1;
         }
 
-        if successes > 0 {
-            config.save();
-        }
-
-        if successes == 0 {
-            Err(ALREADY_OP_ERROR_TYPE.create_without_context())
-        } else {
-            Ok(successes)
-        }
+        Ok(opped.len() as i32)
     }
 }
 
