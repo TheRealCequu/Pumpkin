@@ -1421,14 +1421,22 @@ impl Player {
     }
 
     pub fn start_cooldown(&self, group: String, duration: i32) {
+        const MAX_COOLDOWNS: usize = 1024;
+
         let mut cooldowns = self
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let start_tick = self.tick_counter.load(Ordering::Relaxed);
+        cooldowns.retain(|_, cooldown| start_tick - cooldown.start_tick < cooldown.duration);
+        // The components of an item can name any group.
+        if cooldowns.len() >= MAX_COOLDOWNS && !cooldowns.contains_key(&group) {
+            return;
+        }
         cooldowns.insert(
             group.clone(),
             ItemCooldown {
-                start_tick: self.tick_counter.load(Ordering::Relaxed),
+                start_tick,
                 duration,
             },
         );

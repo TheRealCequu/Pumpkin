@@ -283,7 +283,8 @@ impl SpearItem {
         let Some(living) = user.get_living_entity() else {
             return;
         };
-        let ticks_used = Self::USE_DURATION - remaining_use_ticks - weapon.delay_ticks;
+        let ticks_used =
+            (Self::USE_DURATION - remaining_use_ticks).saturating_sub(weapon.delay_ticks);
         if ticks_used < 0 {
             return;
         }
