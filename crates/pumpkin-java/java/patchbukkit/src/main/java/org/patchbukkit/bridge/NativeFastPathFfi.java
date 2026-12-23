@@ -121,12 +121,14 @@ public final class NativeFastPathFfi {
     public static boolean setBlockStateId(UUID world, int x, int y, int z, int state, int flags) {
         // The block can be a chest.
         Mirrors.flushSlots();
-        Mirrors.expire();
         try {
             return check("setBlockStateId", (int) setBlockStateId.invokeExact(
                 world.getMostSignificantBits(), world.getLeastSignificantBits(), x, y, z, state, flags)) != 0;
         } catch (Throwable t) {
             throw broken("setBlockStateId", t);
+        } finally {
+            NativeCall.changed();
+            Mirrors.expire();
         }
     }
 
@@ -138,6 +140,8 @@ public final class NativeFastPathFfi {
                 x, y, z, yaw, pitch)) != 0;
         } catch (Throwable t) {
             throw broken("teleportEntity", t);
+        } finally {
+            NativeCall.changed();
         }
     }
 
@@ -147,6 +151,8 @@ public final class NativeFastPathFfi {
                 entity.getMostSignificantBits(), entity.getLeastSignificantBits(), x, y, z)) != 0;
         } catch (Throwable t) {
             throw broken("setEntityVelocity", t);
+        } finally {
+            NativeCall.changed();
         }
     }
 

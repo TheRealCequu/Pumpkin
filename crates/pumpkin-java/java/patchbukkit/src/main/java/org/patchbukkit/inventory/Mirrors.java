@@ -26,6 +26,7 @@ import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.bukkit.Bukkit;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.bridge.NativeCall;
 import patchbukkit.inventory.BlockPlace;
 import patchbukkit.inventory.ForgetRequest;
 import patchbukkit.inventory.InventoryCalls;
@@ -98,6 +99,7 @@ public final class Mirrors {
     public static void begin() {
         flush();
         expire();
+        NativeCall.changed();
         if (Bukkit.isPrimaryThread()) jobs++;
     }
 

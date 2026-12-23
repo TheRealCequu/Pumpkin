@@ -7,7 +7,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.event.Cancellable;
-import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.events.Event;
@@ -29,7 +28,6 @@ public final class Dispatch {
     public static byte[] fire(byte[] message) throws InvalidProtocolBufferException {
         // An event can come up while another plugin is at work.
         Mirrors.begin();
-        NativeCall.changed();
         try {
             return callPlugins(message);
         } finally {

@@ -37,6 +37,7 @@ import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.CommandResult;
 import patchbukkit.command.CommandTree;
@@ -140,7 +141,7 @@ public final class CommandTreeBridge {
         line.skip();
         Mirrors.begin();
         try {
-            CommandBridge.commands().suggestionBox()
+            ShadowBlockEntities.job(() -> CommandBridge.commands().suggestionBox()
                 .parse(line, CommandSourceStackSuggestionContext.from(source.getSender(), source))
                 .computeSuggestions()
                 .whenComplete((suggestions, error) -> {
@@ -149,7 +150,7 @@ public final class CommandTreeBridge {
                             + CommandBridge.commandLabel(request.getCommand().getLine()), CommandBridge.redacted(error));
                     }
                     CommandCalls.finishSuggestions(answer(request.getId(), suggestions));
-                });
+                }));
         } finally {
             Mirrors.end();
         }
