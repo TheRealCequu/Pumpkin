@@ -80,13 +80,16 @@ pub struct RegionJobs<'a> {
     world: &'a World,
     pub region: &'a Arc<RegionState>,
     helpers: Helpers<'a>,
+    /// Whether [`Self::each`] and [`Self::batches`] do everything on this thread.
+    in_order: bool,
 }
 
 impl<'a> RegionJobs<'a> {
     pub fn new(world: &'a World, server: &'a Server, region: &'a Arc<RegionState>) -> Self {
+        let in_order = server.ticks_in_order();
         let helpers = if world.regions.is_whole() {
             Helpers::None
-        } else if world.regions.regionizer().is_some() {
+        } else if in_order || world.regions.regionizer().is_some() {
             Helpers::Idle(&server.simulation_pool)
         } else {
             Helpers::All
@@ -95,6 +98,7 @@ impl<'a> RegionJobs<'a> {
             world,
             region,
             helpers,
+            in_order,
         }
     }
 
@@ -104,6 +108,7 @@ impl<'a> RegionJobs<'a> {
             world,
             region: &world.regions.root,
             helpers: Helpers::All,
+            in_order: false,
         }
     }
 
@@ -111,6 +116,7 @@ impl<'a> RegionJobs<'a> {
     /// spare only takes it from the others.
     pub fn pays_to_plan(&self) -> bool {
         match self.helpers {
+            _ if self.in_order => false,
             Helpers::All => true,
             Helpers::Idle(_) => self.region.average_tick() > BUSY_TICK,
             Helpers::None => false,
@@ -119,6 +125,14 @@ impl<'a> RegionJobs<'a> {
 
     /// Calls `work` with every number below `count`, the low ones first.
     pub fn each(&self, count: usize, work: impl Fn(usize) + Sync) {
+        if self.in_order {
+            (0..count).for_each(work);
+        } else {
+            self.spread(count, work);
+        }
+    }
+
+    fn spread(&self, count: usize, work: impl Fn(usize) + Sync) {
         let pool = match self.helpers {
             Helpers::All => {
                 (0..count).into_par_iter().with_max_len(1).for_each(&work);
@@ -177,7 +191,7 @@ impl<'a> RegionJobs<'a> {
         });
     }
 
-    /// The results of `work` for all `items`, in their order.
+    /// The results of `work` for all `items`, in their order. `work` must not fire events.
     pub fn map<T: Sync, R: Send>(
         &self,
         items: &[T],
@@ -188,7 +202,7 @@ impl<'a> RegionJobs<'a> {
             return items.iter().map(work).collect();
         }
         let batches = Mutex::new(Vec::with_capacity(items.len().div_ceil(batch)));
-        self.each(items.len().div_ceil(batch), |index| {
+        self.spread(items.len().div_ceil(batch), |index| {
             let start = index * batch;
             let results: Vec<_> = items[start..items.len().min(start + batch)]
                 .iter()
@@ -232,6 +246,7 @@ mod tests {
             world: &world,
             region: &regions[region],
             helpers: Helpers::Idle(&pool),
+            in_order: false,
         };
         let squares = |region: usize| {
             jobs(region).map(&[1, 2, 3, 4, 5], 2, |number| {

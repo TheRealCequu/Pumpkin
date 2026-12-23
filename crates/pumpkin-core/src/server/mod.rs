@@ -210,6 +210,8 @@ pub struct Server {
     pub simulation_pool: Arc<SimulationPool>,
     /// Every tick passes through it, see [`Self::stop_others`].
     pub gate: Arc<Gate>,
+    /// See [`Self::tick_in_order`].
+    ticks_in_order: AtomicBool,
     /// Set once [`Self::start_regions`] ran.
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
@@ -441,6 +443,7 @@ impl Server {
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
             gate: Arc::default(),
+            ticks_in_order: AtomicBool::new(false),
             region_threads: std::sync::OnceLock::new(),
             status_bars: status::StatusBars::default(),
             autosaving: AtomicBool::new(false),
@@ -942,6 +945,16 @@ impl Server {
                 format!("still running: {}", names.collect::<Vec<_>>().join("; "))
             }
         })
+    }
+
+    /// From now on, everything in a tick that can fire an event happens on the thread of the tick
+    /// and in order. For plugins that know only one thread. Call it before the first tick.
+    pub fn tick_in_order(&self) {
+        self.ticks_in_order.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn ticks_in_order(&self) -> bool {
+        self.ticks_in_order.load(Ordering::Acquire)
     }
 
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
@@ -2074,7 +2087,7 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        if self.splits_worlds() {
+        if self.splits_worlds() || self.ticks_in_order() {
             self.run_tick();
         } else {
             let tick = gate::current_tick();
@@ -2158,7 +2171,7 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds_to_tick();
-        if self.splits_worlds() {
+        if self.splits_worlds() || self.ticks_in_order() {
             worlds.iter().for_each(|world| world.tick(self));
         } else {
             worlds.par_iter().for_each(|world| world.tick(self));
