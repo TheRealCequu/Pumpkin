@@ -58,8 +58,10 @@ use rustc_hash::FxHashSet;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
+use std::task::{Context, Poll};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
@@ -89,9 +91,38 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
-/// How long [`Server::unload_world`] waits for the region ticks of the world. One of them can wait
-/// for the plugin call that unloads it.
+/// How long [`Server::unload_world`] waits for the ticks of the world. One of them can wait for
+/// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
+/// How long [`Server::wait_for_unload`] waits at most.
+const UNLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// Work that goes on as a task of the server if its caller stops waiting for it.
+struct Unstoppable<F: Future<Output = ()> + Send + 'static> {
+    server: Arc<Server>,
+    work: Option<Pin<Box<F>>>,
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Future for Unstoppable<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if let Some(work) = &mut self.work {
+            std::task::ready!(work.as_mut().poll(context));
+            self.work = None;
+        }
+        Poll::Ready(())
+    }
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Drop for Unstoppable<F> {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.take() {
+            self.server.spawn_task(work);
+        }
+    }
+}
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -997,7 +1028,7 @@ impl Server {
 
     /// Saves a world and takes it off the server.
     ///
-    /// Returns before that is done if a region of the world does not end its tick, as that tick
+    /// Returns before that is done if the world does not end its tick, as that tick
     /// can wait for the plugin call this runs in, or if another call is at it already. The world
     /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
@@ -1039,22 +1070,52 @@ impl Server {
             world_to_unload.unloading.store(false, Ordering::Release);
             return Err(err);
         }
-        let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
-            .await
-            .is_ok();
-        if stopped {
-            self.finish_unload(&world_to_unload).await;
-        } else {
-            let server = self.clone();
-            self.spawn_task(async move {
-                world_to_unload.stop_regions().await;
-                server.finish_unload(&world_to_unload).await;
-            });
+        let stopped = Arc::new(AtomicBool::new(false));
+        // Runs here as long as it can, so that the unload handlers of a plugin that waits for this
+        // call count as part of the call.
+        let unload = Unstoppable {
+            server: self.clone(),
+            work: Some(Box::pin({
+                let (server, stopped) = (self.clone(), stopped.clone());
+                async move {
+                    world_to_unload.end_ticks().await;
+                    stopped.store(true, Ordering::Release);
+                    server.finish_unload(&world_to_unload).await;
+                }
+            })),
+        };
+        let hangs = async {
+            tokio::time::sleep(UNLOAD_GRACE).await;
+            if stopped.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = unload => {}
+            () = hangs => {}
         }
         Ok(())
     }
 
-    /// Saves and closes a world whose regions have stopped.
+    /// Waits until a world that is being unloaded is gone, so that it can be created again. Gives
+    /// up after a while, as the caller can be what the world waits for.
+    pub async fn wait_for_unload(&self, name: &str, dimension: &Dimension) {
+        let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+        else {
+            return;
+        };
+        let gone = async {
+            while self
+                .find_world(&path, dimension)
+                .is_some_and(|world| world.is_unloading())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = tokio::time::timeout(UNLOAD_WAIT, gone).await;
+    }
+
+    /// Saves and closes a world that does not tick any more.
     async fn finish_unload(&self, world: &Arc<World>) {
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.

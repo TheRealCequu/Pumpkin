@@ -230,10 +230,13 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     assert!(Arc::ptr_eq(&instead, &overworld), "a portal leads there");
 
     drop(gate);
-    wait_until("the end of the world", || {
-        let worlds = server.worlds.load();
-        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
-    })?;
+    server.wait_for_unload("arena", &nether).await;
+    let arena = create()?;
+
+    // Nobody waits for the end of this one.
+    let unload = server.unload_world("arena");
+    assert!(tokio::time::timeout(Duration::ZERO, unload).await.is_err());
+    server.wait_for_unload("arena", &nether).await;
     assert!(!Arc::ptr_eq(&create()?, &arena));
     server.stop_regions();
     Ok(())
@@ -293,6 +296,7 @@ struct LateVisitor {
     cow: Arc<dyn EntityBase>,
     found: AtomicBool,
     entered: AtomicBool,
+    ticked: AtomicBool,
 }
 
 impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
@@ -315,6 +319,10 @@ impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
         let joined = test_support::java_sound_recipient(server, &event.world, "Late");
         let entered = entered.is_some() || joined.is_ok();
         self.entered.store(entered, Ordering::SeqCst);
+        let before = event.world.get_world_age();
+        event.world.tick(server);
+        let ticked = event.world.get_world_age() != before;
+        self.ticked.store(ticked, Ordering::SeqCst);
         Box::pin(async {})
     }
 }
@@ -331,6 +339,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
         cow,
         found: AtomicBool::new(false),
         entered: AtomicBool::new(false),
+        ticked: AtomicBool::new(false),
     });
     server
         .plugin_manager
@@ -339,6 +348,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
     server.unload_world("arena").await?;
     assert!(!visitor.found.load(Ordering::SeqCst));
     assert!(!visitor.entered.load(Ordering::SeqCst));
+    assert!(!visitor.ticked.load(Ordering::SeqCst), "nothing saves it");
     assert_eq!(overworld.entities.load().len(), 1);
     server.create_world("arena".into(), Dimension::OVERWORLD)?;
     Ok(())
