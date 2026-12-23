@@ -194,8 +194,8 @@ pub struct ChunkEntityData {
     /// Chunk Z
     pub z: i32,
     pub data: std::sync::Mutex<Vec<NbtCompound>>,
-    /// Whether the live entity list is authoritative. Activation consumes `data`, and
-    /// unloading restores the saved records and clears this flag.
+    /// Whether the live entity list is authoritative. Until the next save `data` then keeps the
+    /// records of the last one. Unloading rewrites them and clears this flag.
     pub live: AtomicBool,
 
     pub dirty: AtomicBool,

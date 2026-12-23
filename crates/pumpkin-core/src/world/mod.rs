@@ -183,7 +183,7 @@ use pumpkin_world::{
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
-    level::{ChunkSaveHook, Level},
+    level::{ChunkSaveHook, Level, UnloadHoldArea},
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
@@ -416,7 +416,7 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
-    pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
+    pub portal_poi: Arc<std::sync::Mutex<portal::PortalPoiStorage>>,
     portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
@@ -641,7 +641,7 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
-            portal_poi: std::sync::Mutex::new(portal_poi),
+            portal_poi: Arc::new(std::sync::Mutex::new(portal_poi)),
             portal_tickets: std::sync::Mutex::default(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
@@ -1343,17 +1343,18 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        // Save block POIs to disk.
-        let save_result = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .save_all();
-        if let Err(e) = save_result {
-            error!("Failed to save POI: {e}");
-        }
-
+        self.save_poi().await;
         self.level.shutdown().await;
+    }
+
+    async fn save_poi(&self) {
+        let portal_poi = self.portal_poi.clone();
+        let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
+        match tokio::task::spawn_blocking(save).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => error!("Failed to save POI: {e}"),
+            Err(e) => error!("Failed to save POI: {e}"),
+        }
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
@@ -2948,6 +2949,17 @@ impl World {
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
+        if self.regions.regionizer().is_some() {
+            // The chunk scheduler saves the ones of a chunk that unloaded just before this tick.
+            let mut last = None;
+            block_entities.retain(|entity| {
+                let chunk = entity.get_position().chunk_position();
+                if last.is_none_or(|(pos, _)| pos != chunk) {
+                    last = Some((chunk, self.level.is_chunk_loaded(&chunk)));
+                }
+                last.is_some_and(|(_, loaded)| loaded)
+            });
+        }
         if let Some(throttle) = self.throttle(|config| {
             let config = &config.block_entities.tick_throttling;
             config.enabled.then_some((
@@ -2994,6 +3006,13 @@ impl World {
         let start = std::time::Instant::now();
         state.start_world_age(self.shared_world_age());
         self.regions.refresh(region);
+        let view = state.view();
+        let _unloads = view.sections.clone().map(|sections| {
+            self.level.hold_unloads(UnloadHoldArea::Region {
+                sections,
+                active_chunks: view.active_chunks.clone(),
+            })
+        });
         let _scope = RegionScope::enter(self, state);
         // Do not flush mid-tick, as in `Server::tick`.
         let suspended = self.players_of(state);
@@ -3645,7 +3664,7 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let time_of_day = {
+        let (time_of_day, clean_up) = {
             let mut level_time = self
                 .level_time
                 .lock()
@@ -3655,26 +3674,27 @@ impl World {
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.
             level_time.tick(advance_time);
-
-            if level_time.world_age % 100 == 0 {
-                self.level.should_unload.store(true, Relaxed);
-                let mut cleaned_chunks = self.entity_chunks_to_clean();
-                if !cleaned_chunks.is_empty() {
-                    let world_clone = self.clone();
-                    if let Some(server) = self.server.upgrade() {
-                        server.spawn_task(async move {
-                            world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-                            if !cleaned_chunks.is_empty() {
-                                world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                                world_clone.level.clean_entity_chunks(&cleaned_chunks);
-                            }
-                        });
-                    }
-                }
-                self.level.level_channel.notify();
-            }
-            level_time.time_of_day
+            (level_time.time_of_day, level_time.world_age % 100 == 0)
         };
+
+        // Every region locks the time when its tick starts, so this runs without that lock.
+        if clean_up {
+            self.level.should_unload.store(true, Relaxed);
+            let mut cleaned_chunks = self.entity_chunks_to_clean();
+            if !cleaned_chunks.is_empty() {
+                let world_clone = self.clone();
+                if let Some(server) = self.server.upgrade() {
+                    server.spawn_task(async move {
+                        world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
+                        if !cleaned_chunks.is_empty() {
+                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
+                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                        }
+                    });
+                }
+            }
+            self.level.level_channel.notify();
+        }
 
         let should_reset_weather = {
             let mut weather = self
@@ -3747,8 +3767,11 @@ impl World {
                 block_tick_budget.next(self.utilisation(), config)
             }),
         };
-        // Collected ticks leave their chunk, so it must stay loaded until they ran.
-        let unloads = self.level.hold_unloads(view.sections.clone());
+        // Collected ticks leave their chunk, so it must stay loaded until they ran. The tick of
+        // a threaded region has its own hold.
+        let unloads = region
+            .is_root()
+            .then(|| self.level.hold_unloads(UnloadHoldArea::Everything));
         self.level
             .get_tick_data(tick_data, &area, random_tick_speed);
         block_tick_budget.record(tick_data.block_ticks.len());
@@ -6477,7 +6500,9 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
-        let mut data = chunk
+        // The records stay in the chunk, which can be written before the next snapshot replaces
+        // them.
+        let entity_nbts = chunk
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6485,9 +6510,8 @@ impl World {
             return None;
         }
 
-        let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
-        for entity_nbt in &entity_nbts {
+        for entity_nbt in entity_nbts.iter() {
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -6519,16 +6543,8 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
-        if !entity_nbts.is_empty() {
-            // The saved records are outdated from now on, also when the mobs leave.
-            chunk.mark_dirty(true);
-        }
         self.level
             .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
-        // An in-flight save may still need the dormant records or be flushing them.
-        if self.dimension_data_save_lock.try_lock().is_err() {
-            *data = entity_nbts;
-        }
         Some(entities)
     }
 
@@ -7543,9 +7559,33 @@ impl World {
         true
     }
 
+    /// Locks the active chunks. Until the guard drops, no other chunk starts to tick.
+    fn lock_active_chunks(
+        &self,
+    ) -> (
+        std::sync::MutexGuard<'_, ActiveChunkTracker>,
+        Arc<FxHashSet<Vector2<i32>>>,
+    ) {
+        let tracker = self
+            .active_chunk_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = self
+            .active_chunks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (tracker, active)
+    }
+
+    /// Whether something ticks in the chunk: with the `active` chunks of the world, or in a tick
+    /// that its region started before they changed.
     fn retain_ticking_entities(&self, pos: Vector2<i32>, active: &FxHashSet<Vector2<i32>>) -> bool {
-        active.contains(&pos)
-            || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
+        let ticks = |active: &FxHashSet<Vector2<i32>>| {
+            active.contains(&pos)
+                || (Level::in_block_ticking_range(pos, active) && self.level.is_chunk_loaded(&pos))
+        };
+        ticks(active) || ticks(&self.region_at(pos).settled_view().active_chunks)
     }
 
     pub(crate) fn entity_chunks_to_clean(&self) -> Vec<Vector2<i32>> {
@@ -7558,8 +7598,10 @@ impl World {
         chunks.retain(|pos| !self.retain_ticking_entities(*pos, &active));
         // Worldgen can spawn mobs before their entity chunk has ever been loaded.
         let mut missing = FxHashSet::default();
-        for entity in self.entities.load().iter() {
-            let pos = saved_chunk_pos(entity.as_ref());
+        for pos in self
+            .entities
+            .occupied_chunks(|section| self.regions.is_fully_active(section))
+        {
             if !active.contains(&pos)
                 && !self.level.is_chunk_loaded(&pos)
                 && self.level.get_entity_chunk_sync(&pos).is_none()
@@ -7578,24 +7620,22 @@ impl World {
     ) {
         // A snapshot must see the entities either in the registry or in the chunk records.
         let save_guard = self.dimension_data_save_lock.lock().await;
-        let active = self
-            .active_chunks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let chunks_set: FxHashSet<_> = chunks
-            .into_iter()
-            .map(|c| *c.borrow())
-            .filter(|pos| {
-                !self.retain_ticking_entities(*pos, &active) && !self.level.is_chunk_retained(pos)
-            })
-            .collect();
+        let (chunks_set, entities_to_remove) = {
+            let (_tracker, active) = self.lock_active_chunks();
+            let chunks_set: FxHashSet<_> = chunks
+                .into_iter()
+                .map(|c| *c.borrow())
+                .filter(|pos| {
+                    !self.retain_ticking_entities(*pos, &active)
+                        && !self.level.is_chunk_retained(pos)
+                })
+                .collect();
+            let entities = self.take_entities_saved_in(&chunks_set);
+            (chunks_set, entities)
+        };
         if chunks_set.is_empty() {
             return;
         }
-        let entities_to_remove = self
-            .entities
-            .remove_where(|entity| chunks_set.contains(&saved_chunk_pos(entity)));
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
@@ -7630,10 +7670,34 @@ impl World {
                 }
                 continue;
             }
+            // Something may have activated it since.
+            let (_tracker, active) = self.lock_active_chunks();
+            if self.retain_ticking_entities(*chunk_pos, &active) {
+                continue;
+            }
             self.level.read_chunk_sync(chunk_pos, |chunk| {
                 self.sync_block_entities_to_chunk(chunk, true);
             });
         }
+    }
+
+    /// Takes the entities that are saved in these chunks out of the world.
+    fn take_entities_saved_in(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
+        let saved_there =
+            |entity: &Arc<dyn EntityBase>| chunks.contains(&saved_chunk_pos(entity.as_ref()));
+        let sections: Vec<_> = chunks
+            .iter()
+            .map(|pos| pumpkin_region::section_of(pos.x, pos.y))
+            .collect();
+        // A passenger is saved with its vehicle, but can sit across the border of the sections.
+        self.entities
+            .in_sections(&sections)
+            .iter()
+            .filter(|entity| saved_there(entity))
+            .flat_map(self_and_passengers)
+            .filter(saved_there)
+            .filter_map(|entity| self.entities.remove(entity.get_entity().entity_id))
+            .collect()
     }
 
     pub(crate) fn set_block_breaking(
@@ -10667,9 +10731,8 @@ impl World {
     }
 
     pub async fn save(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        let result = self.save_dimension_data().await;
-
+        // The containers, then the entities, before this waits for a file: the less time between
+        // them, the fewer items a crash can double or delete.
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -10678,10 +10741,14 @@ impl World {
         for chunk_pos in chunks {
             self.save_block_entities(chunk_pos);
         }
+        self.level
+            .should_save
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.level.level_channel.notify();
+        let result = self.save_dimension_data().await;
 
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
-            let _ = portal_poi.save_all();
-        }
+        self.save_forced_chunks().await;
+        self.save_poi().await;
 
         {
             let custom_data = self
@@ -10698,11 +10765,6 @@ impl World {
                 let _ = std::fs::write(custom_data_path, nbt.write());
             }
         }
-
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
 
         result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(

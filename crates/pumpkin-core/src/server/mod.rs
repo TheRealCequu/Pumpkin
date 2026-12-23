@@ -1134,7 +1134,18 @@ impl Server {
             }
         }
 
-        match self.player_data_storage.save_in_background(self).await {
+        // Both take their snapshots before they wait for a file, so they fit together.
+        let players = self.player_data_storage.save_in_background(self);
+        let worlds = self.worlds.load_full();
+        let saves = worlds.iter().map(|world| world.save());
+        for saved in futures::future::join_all(saves).await {
+            if let Err(err) = saved {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
+        }
+
+        match players.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1152,13 +1163,6 @@ impl Server {
         {
             error!("Failed to save player advancements: {err}");
             result = result.and(Err(format!("Failed to save player advancements: {err}")));
-        }
-
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
-                error!("{err}");
-                result = result.and(Err(err));
-            }
         }
 
         if result.is_ok() {
@@ -2064,7 +2068,8 @@ impl Server {
     }
 
     /// Vanilla `MinecraftServer.autoSave`: saves everything at once, so a crash finds players and
-    /// worlds in about the same state.
+    /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
+    /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
         if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {

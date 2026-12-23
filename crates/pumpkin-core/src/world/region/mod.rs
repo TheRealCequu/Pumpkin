@@ -103,6 +103,8 @@ pub struct TickState {
 pub struct RegionState {
     pub id: u64,
     view: ArcSwap<RegionView>,
+    /// Held while a new view is made.
+    refreshing: Mutex<()>,
     /// `Region::revision` of the last view.
     view_revision: AtomicI64,
     /// An active chunk in one of the sections changed.
@@ -143,6 +145,7 @@ impl RegionState {
         Self {
             id,
             view: ArcSwap::default(),
+            refreshing: Mutex::default(),
             view_revision: AtomicI64::new(-1),
             active_changed: AtomicBool::new(true),
             mailbox: Mutex::new(Some(Mailbox::default())),
@@ -172,6 +175,14 @@ impl RegionState {
     #[must_use]
     pub fn view(&self) -> Arc<RegionView> {
         self.view.load_full()
+    }
+
+    /// The view without a race against a tick that starts: chunks that stopped being active
+    /// before this call are only in it if the region may still tick them.
+    #[must_use]
+    pub fn settled_view(&self) -> Arc<RegionView> {
+        let _refreshing = lock(&self.refreshing);
+        self.view()
     }
 
     /// Takes the tick buffers. Hand them back with [`Self::put_tick_state`], so their capacity is
@@ -359,6 +370,14 @@ impl WorldRegions {
         regionizer.update_tickets([], active);
     }
 
+    /// Whether every chunk of the section is active. Only known with region threading.
+    #[must_use]
+    pub fn is_fully_active(&self, section: Section) -> bool {
+        self.active
+            .get(&section)
+            .is_some_and(|chunks| *chunks == u64::MAX)
+    }
+
     /// Applies changes of the world's active chunks.
     pub fn update_active(&self, added: &[Vector2<i32>], removed: &[Vector2<i32>]) {
         let Some(regionizer) = self.regionizer() else {
@@ -409,6 +428,7 @@ impl WorldRegions {
     /// Brings the region's view up to date and mails it the chunks that became active.
     pub fn refresh(&self, region: &WorldRegion) {
         let state = &region.data.0;
+        let _refreshing = lock(&state.refreshing);
         let old = state.view();
         let revision = region.revision() as i64;
         let new_sections = state.view_revision.swap(revision, Ordering::Relaxed) != revision;
