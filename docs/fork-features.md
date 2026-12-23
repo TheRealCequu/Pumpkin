@@ -80,7 +80,7 @@ resting. Here an item rests while it lies on the ground without changing its pos
 | `pvp.precise_pearl_catches` | on | ported | `entity/projectile/mod.rs` |
 | `pvp.track_moving_projectiles_every_tick` | on | ported | `world/entities/entity_tracker.rs` |
 | `prevent_sprint_reset_on_damage` | on | not needed: damage sends the health only, never an attribute | |
-| `flush_location_while_knockback` | on (an upstream option) | missing | |
+| `pvp.flush_location_while_knockback` | on (an upstream option) | ported. Players are tracked as they move here, so only the flush was missing | `entity/player.rs` (`attack`) |
 
 Thrown items and arrows from bows didn't get the shooter's movement here. They do
 now, as in vanilla.

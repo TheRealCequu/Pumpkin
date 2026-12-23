@@ -36,6 +36,9 @@ pub struct PVPConfig {
     /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks.
     #[toml(default = Self::default().track_moving_projectiles_every_tick)]
     pub track_moving_projectiles_every_tick: bool,
+    /// Sends a hit between players at once instead of at the end of the tick.
+    #[toml(default = Self::default().flush_location_while_knockback)]
+    pub flush_location_while_knockback: bool,
 }
 
 impl Default for PVPConfig {
@@ -50,6 +53,7 @@ impl Default for PVPConfig {
             keep_ender_pearl_momentum: true,
             precise_pearl_catches: true,
             track_moving_projectiles_every_tick: true,
+            flush_location_while_knockback: true,
         }
     }
 }

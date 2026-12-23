@@ -2186,6 +2186,15 @@ impl Player {
         self.add_exhaustion(0.1);
 
         crate::enchantment::EnchantmentHelper::on_post_piercing_attack(self, &self.living_entity);
+        if config.flush_location_while_knockback
+            && let Some(hit_player) = victim.get_player()
+        {
+            for player in [self, hit_player] {
+                if let Some(client) = player.client.java() {
+                    client.flush_channel();
+                }
+            }
+        }
         if config.swing {}
     }
 
