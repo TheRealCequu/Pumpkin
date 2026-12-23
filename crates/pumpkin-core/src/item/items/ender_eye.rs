@@ -118,7 +118,9 @@ impl ItemBehaviour for EnderEyeItem {
         );
         eye.signal_to(target_vec);
 
-        world.spawn_entity(eye);
+        if !world.spawn_entity(eye) {
+            return;
+        }
 
         let sound_pitch = 0.33f32 + rand::random::<f32>() * (0.5 - 0.33);
         world.play_sound_fine(
