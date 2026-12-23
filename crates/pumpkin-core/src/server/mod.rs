@@ -884,14 +884,15 @@ impl Server {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
+        // Before the server tick sees the world, which must not tick a whole one.
+        if let Some(threads) = self.region_threads.get() {
+            threads.attach(&world);
+        }
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
             new_worlds
         });
-        if let Some(threads) = self.region_threads.get() {
-            threads.attach(&world);
-        }
         world
     }
 
@@ -899,14 +900,21 @@ impl Server {
     /// the first server tick.
     pub(crate) fn start_regions(&self) -> std::io::Result<()> {
         let config = &self.advanced_config.region_threading;
-        if !config.enabled || self.region_threads.get().is_some() {
+        let needs_threads = config.enabled || !config.whole_worlds.is_empty();
+        if !needs_threads || self.region_threads.get().is_some() {
             return Ok(());
         }
-        let threads = Arc::new(RegionThreads::new(config.threads)?);
-        info!("Ticking regions on {} threads", threads.thread_count());
-        for world in self.worlds.load().iter() {
+        let threads = Arc::new(RegionThreads::new(config)?);
+        if threads.splits_worlds() {
+            info!("Ticking regions on {} threads", threads.thread_count());
+        }
+        // A world that is created meanwhile must not be missed.
+        let _creating = self.lock_world_creation();
+        let worlds = self.worlds.load();
+        for world in worlds.iter() {
             threads.attach(world);
         }
+        threads.warn_about_unknown_worlds(&worlds);
         threads.watch()?;
         let _ = self.region_threads.set(threads);
         Ok(())
@@ -930,6 +938,13 @@ impl Server {
 
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
         self.region_threads.get()
+    }
+
+    /// Whether the worlds are split into regions. Whole worlds can have their threads without
+    /// that.
+    pub(crate) fn splits_worlds(&self) -> bool {
+        self.region_threads()
+            .is_some_and(|threads| threads.splits_worlds())
     }
 
     fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
@@ -2015,14 +2030,19 @@ impl Server {
         }
     }
 
+    /// The worlds whose root region the server tick ticks. A whole world does it itself.
+    fn worlds_to_tick(&self) -> Vec<Arc<World>> {
+        let worlds = self.worlds.load();
+        let shared = worlds.iter().filter(|world| !world.regions.is_whole());
+        shared.cloned().collect()
+    }
+
     /// The players the server tick handles, the ones no other region owns.
     fn root_players(&self) -> Vec<Arc<Player>> {
-        let mut players = Vec::new();
-        for world in self.worlds.load().iter() {
-            players.extend_from_slice(&world.players_of(&world.regions.root));
-            players.extend_from_slice(&world.players_in_credits.load());
-        }
-        players
+        self.worlds_to_tick()
+            .iter()
+            .flat_map(|world| world.players_handled_by(&world.regions.root))
+            .collect()
     }
 
     /// Vanilla `resumeFlushing` / `Connection.flushChannel` at tick end (~50ms).
@@ -2039,7 +2059,7 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        if self.region_threads().is_some() {
+        if self.splits_worlds() {
             self.run_tick();
         } else {
             self.simulation_pool.install(|| self.run_tick());
@@ -2086,7 +2106,7 @@ impl Server {
     }
 
     fn flush_pending_block_updates(&self) {
-        for world in self.worlds.load().iter() {
+        for world in self.worlds_to_tick() {
             world.flush_block_updates();
         }
     }
@@ -2094,9 +2114,7 @@ impl Server {
     /// Ticks essential server functions that must run even when the game is frozen.
     /// This includes player ticking (network, keep-alives) and flushing world updates to clients.
     pub fn tick_players_and_network(self: &Arc<Self>) {
-        let worlds = self.worlds.load();
-
-        for world in worlds.iter() {
+        for world in self.worlds_to_tick() {
             world.tick_players_only(self, &world.regions.root);
         }
     }
@@ -2122,8 +2140,8 @@ impl Server {
 
         self.sync_game_time();
 
-        let worlds = self.worlds.load();
-        if self.region_threads().is_some() {
+        let worlds = self.worlds_to_tick();
+        if self.splits_worlds() {
             worlds.iter().for_each(|world| world.tick(self));
         } else {
             worlds.par_iter().for_each(|world| world.tick(self));
