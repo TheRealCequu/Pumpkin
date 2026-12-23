@@ -23,6 +23,10 @@ impl JavaClient {
         self.update_sequence(use_item.sequence.0);
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        // Also one that is used up, which still has its components.
+        if item_in_hand.is_empty() {
+            return;
+        }
 
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(

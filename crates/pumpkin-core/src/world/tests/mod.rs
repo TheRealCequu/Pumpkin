@@ -4,6 +4,7 @@ mod inventory_race_tests;
 mod late_peaceful_tests;
 mod listener_lock_tests;
 mod tnt_bench;
+mod used_up_item_tests;
 
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>
