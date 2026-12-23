@@ -222,6 +222,21 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
 
+        let textures = &server
+            .advanced_config
+            .networking
+            .java
+            .authentication
+            .textures;
+        if !textures.enabled {
+            // The profile of a proxy has them too. The player gets the one that is kept here.
+            for profile in std::iter::once(profile).chain(&self.gameprofile) {
+                let mut properties = (**profile.properties.load()).clone();
+                properties.retain(|property| property.name.as_ref() != "textures");
+                profile.properties.store(Arc::new(properties));
+            }
+        }
+
         let version = self.version.load();
         let mut options = 0;
         if let Some(compression) = self.requested_compression.take()

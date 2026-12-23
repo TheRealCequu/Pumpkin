@@ -12,7 +12,7 @@ use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
 use super::*;
-use crate::{data::VanillaData, net::PacketRateLimiter};
+use crate::{data::VanillaData, entity::ai::test_support::server_with, net::PacketRateLimiter};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -211,5 +211,36 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+/// The skin of a player behind a proxy, whose profile comes with the handshake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_textures_players_join_without_a_skin() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |config| {
+        config.networking.proxy.enabled = true;
+        config.networking.proxy.bungeecord.enabled = true;
+        config.networking.java.authentication.textures.enabled = false;
+    })
+    .await?;
+    let (mut connection, _client) = login_connection(&server, CURRENT_MC_VERSION);
+    let properties = r#"[{"name":"textures","value":"e30="},{"name":"rank","value":"1"}]"#;
+    connection.server_address = format!("host\0203.0.113.7\0{}\0{properties}", Uuid::from_u128(1));
+
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    assert!(connection.handle_packet(&server, &start).await?.is_none());
+
+    let profile = connection.gameprofile.as_ref().ok_or("no profile")?;
+    let properties = profile.properties.load();
+    let names: Vec<_> = properties
+        .iter()
+        .map(|property| property.name.as_ref())
+        .collect();
+    assert_eq!(names, ["rank"]);
     Ok(())
 }

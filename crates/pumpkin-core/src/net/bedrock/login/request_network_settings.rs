@@ -94,13 +94,12 @@ impl BedrockClient {
         self.set_prefixed_compression(protocol >= PREFIXED_COMPRESSION_MIN_PROTOCOL)
             .await;
 
-        let compression = server
-            .advanced_config
-            .networking
-            .bedrock
-            .compression
-            .info
-            .clone();
+        let config = &server.advanced_config.networking.bedrock.compression;
+        let mut compression = config.info.clone();
+        if !config.enabled {
+            // Every client understands this one, and it costs next to nothing.
+            compression.level = 0;
+        }
 
         self.send_packet(&CNetworkSettings {
             compression_threshold: compression.threshold as u16,
