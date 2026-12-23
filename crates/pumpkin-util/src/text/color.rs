@@ -2,6 +2,7 @@ use colored::{ColoredString, Colorize};
 use serde::de::{Error, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::Formatter;
+use std::{env, sync::LazyLock};
 
 /// Text color for chat components.
 ///
@@ -111,8 +112,7 @@ impl Color {
                 NamedColor::Yellow => text.bright_yellow(),
                 NamedColor::White => text.white(),
             },
-            // TODO: Check if terminal supports true color
-            Self::Rgb(color) => text.truecolor(color.red, color.green, color.blue),
+            Self::Rgb(color) => color.on_console(text),
         }
     }
 
@@ -199,6 +199,34 @@ impl RGBColor {
     #[must_use]
     pub const fn new(red: u8, green: u8, blue: u8) -> Self {
         Self { red, green, blue }
+    }
+
+    /// Colors `text` for the terminal, with the closest of 256 colors when it can't show all of them.
+    #[must_use]
+    pub fn on_console(&self, text: &str) -> ColoredString {
+        // `truecolor` only falls back to the 16 basic colors.
+        static ONLY_256: LazyLock<bool> = LazyLock::new(|| {
+            let is = |name, values: &[&str]| env::var(name).is_ok_and(|v| values.contains(&&*v));
+            !is("COLORTERM", &["truecolor", "24bit"])
+                && (cfg!(windows)
+                    || env::var_os("TERM").is_some() && !is("TERM", &["", "dumb", "linux"]))
+        });
+        if *ONLY_256 {
+            text.ansi_color(self.to_ansi_256())
+        } else {
+            text.truecolor(self.red, self.green, self.blue)
+        }
+    }
+
+    /// The closest color of the 6x6x6 cube that terminals have from code 16 on.
+    fn to_ansi_256(self) -> u8 {
+        // The levels of the cube are 0, 95, 135, 175, 215 and 255.
+        let level = |value: u8| match value {
+            0..48 => 0,
+            48..115 => 1,
+            _ => (value - 35) / 40,
+        };
+        16 + 36 * level(self.red) + 6 * level(self.green) + level(self.blue)
     }
 
     /// The color at `position` (0 to 1) of the gradient through `colors`.
@@ -539,13 +567,25 @@ impl TryFrom<&str> for NamedColor {
 
 #[cfg(test)]
 mod tests {
-    use super::ARGBColor;
+    use super::{ARGBColor, RGBColor};
     use crate::text::TextComponent;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_nbt::tag::NbtTag;
 
     fn parse(json: &str) -> Result<ARGBColor, serde_json::Error> {
         serde_json::from_str(json)
+    }
+
+    #[test]
+    fn terminals_with_256_colors_still_show_fire() {
+        let codes = [
+            (255, 179, 26),
+            (255, 106, 0),
+            (240, 33, 15),
+            (255, 255, 255),
+        ]
+        .map(|(red, green, blue)| RGBColor::new(red, green, blue).to_ansi_256());
+        assert_eq!(codes, [214, 202, 196, 231]);
     }
 
     #[test]
