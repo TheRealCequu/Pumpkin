@@ -8,6 +8,9 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -33,6 +36,8 @@ public final class NativeFastPathFfi {
         ThreadLocal.withInitial(() -> Arena.ofAuto().allocate(PACKET_SCRATCH_SIZE, 8));
 
     private static volatile boolean initialized;
+    private static MethodHandle errorText;
+    private static MethodHandle errorLength;
     private static MethodHandle getBlockStateId;
     private static MethodHandle setBlockStateId;
     private static MethodHandle teleportEntity;
@@ -45,22 +50,33 @@ public final class NativeFastPathFfi {
 
     private NativeFastPathFfi() {}
 
-    /** Gets the addresses in the order of fast_path::addresses. */
-    public static void init(long[] addresses) {
-        getBlockStateId = bind(addresses[0], LONG, LONG, INT, INT, INT);
-        setBlockStateId = bind(addresses[1], LONG, LONG, INT, INT, INT, INT, INT);
-        teleportEntity = bind(addresses[2], LONG, LONG, LONG, LONG, DOUBLE, DOUBLE, DOUBLE, FLOAT, FLOAT);
-        setEntityVelocity = bind(addresses[3], LONG, LONG, DOUBLE, DOUBLE, DOUBLE);
-        setPacketInterception = bind(addresses[4], INT);
-        syncEntityState = bind(addresses[5], LONG, LONG, POINTER);
-        sendRawPacket = bind(addresses[6], LONG, LONG, POINTER, INT);
-        loadChunk = bind(addresses[7], LONG, LONG, INT, INT, INT);
-        isChunkGenerated = bind(addresses[8], LONG, LONG, INT, INT);
+    /** Gets fast_path::functions, the names separated by commas. */
+    public static void init(String names, long[] addresses) {
+        Map<String, Long> functions = new HashMap<>();
+        for (String name : names.split(",")) functions.put(name, addresses[functions.size()]);
+        errorText = bind(functions, "errorText", POINTER);
+        errorLength = bind(functions, "errorLength", LONG);
+        getBlockStateId = bind(functions, "getBlockStateId", INT, LONG, LONG, INT, INT, INT);
+        setBlockStateId = bind(functions, "setBlockStateId", INT, LONG, LONG, INT, INT, INT, INT, INT);
+        teleportEntity = bind(functions, "teleportEntity", INT, LONG, LONG, LONG, LONG, DOUBLE, DOUBLE, DOUBLE, FLOAT, FLOAT);
+        setEntityVelocity = bind(functions, "setEntityVelocity", INT, LONG, LONG, DOUBLE, DOUBLE, DOUBLE);
+        setPacketInterception = bind(functions, "setPacketInterception", INT, INT);
+        syncEntityState = bind(functions, "syncEntityState", INT, LONG, LONG, POINTER);
+        sendRawPacket = bind(functions, "sendRawPacket", INT, LONG, LONG, POINTER, INT);
+        loadChunk = bind(functions, "loadChunk", INT, LONG, LONG, INT, INT, INT);
+        isChunkGenerated = bind(functions, "isChunkGenerated", INT, LONG, LONG, INT, INT);
+        if (!functions.isEmpty()) throw different(functions.keySet().toString());
         initialized = true;
     }
 
-    private static MethodHandle bind(long address, MemoryLayout... arguments) {
-        return LINKER.downcallHandle(MemorySegment.ofAddress(address), FunctionDescriptor.of(ValueLayout.JAVA_INT, arguments));
+    private static MethodHandle bind(Map<String, Long> functions, String name, MemoryLayout answer, MemoryLayout... arguments) {
+        Long address = functions.remove(name);
+        if (address == null) throw different(name);
+        return LINKER.downcallHandle(MemorySegment.ofAddress(address), FunctionDescriptor.of(answer, arguments));
+    }
+
+    private static IllegalArgumentException different(String name) {
+        return new IllegalArgumentException("The jar of the bridge and the server have different calls in NativeFastPathFfi: " + name);
     }
 
     /** Whether there is a server. Only tests run without one. */
@@ -68,9 +84,10 @@ public final class NativeFastPathFfi {
         return initialized;
     }
 
-    private static int check(String name, int answer) {
-        if (answer < 0) throw new NativeCallException(name, "failed, the log says why");
-        return answer;
+    private static int check(String name, int answer) throws Throwable {
+        if (answer >= 0) return answer;
+        MemorySegment text = ((MemorySegment) errorText.invokeExact()).reinterpret((long) errorLength.invokeExact());
+        throw new NativeCallException(name, new String(text.toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_8));
     }
 
     /** A handle only throws if its signature is wrong. */
@@ -137,11 +154,11 @@ public final class NativeFastPathFfi {
         UUID id = entity.getUUID();
         MemorySegment state = ENTITY_STATE.get();
         try {
-            int found = check("syncNmsEntityState", (int) syncEntityState.invokeExact(
+            int found = check("syncEntityState", (int) syncEntityState.invokeExact(
                 id.getMostSignificantBits(), id.getLeastSignificantBits(), state));
             if (found == 0) return false;
         } catch (Throwable t) {
-            throw broken("syncNmsEntityState", t);
+            throw broken("syncEntityState", t);
         }
         entity.setPosRaw(at(state, 0), at(state, 1), at(state, 2));
         entity.setDeltaMovement(at(state, 3), at(state, 4), at(state, 5));

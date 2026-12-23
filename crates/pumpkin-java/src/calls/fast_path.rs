@@ -1,7 +1,7 @@
 //! Calls that plugins make thousands of times in a tick. They take and return numbers instead of
 //! messages. `NativeFastPathFfi.java` is the other half.
 //!
-//! A negative answer stands for an error, whose text is in the log.
+//! A negative answer stands for an error. Java asks for its text then.
 
 use std::ffi::c_int;
 
@@ -12,26 +12,27 @@ use uuid::Uuid;
 
 use crate::host::{
     access::{Access, claim_block},
-    ffi::{CallError, CallResult, guarded},
+    ffi::{CallError, CallResult, error_length, error_text, serve_number},
 };
 
-/// In the order in which `NativeFastPathFfi.init` reads them.
-pub fn addresses() -> [i64; 9] {
+/// The calls by the name under which `NativeFastPathFfi.init` binds them.
+pub fn functions() -> [(&'static str, *const ()); 11] {
     [
-        get_block_state_id as *const () as i64,
-        set_block_state_id as *const () as i64,
-        teleport_entity as *const () as i64,
-        set_entity_velocity as *const () as i64,
-        set_packet_interception as *const () as i64,
-        sync_entity_state as *const () as i64,
-        send_raw_packet as *const () as i64,
-        load_chunk as *const () as i64,
-        is_chunk_generated as *const () as i64,
+        ("errorText", error_text as *const ()),
+        ("errorLength", error_length as *const ()),
+        ("getBlockStateId", get_block_state_id as *const ()),
+        ("setBlockStateId", set_block_state_id as *const ()),
+        ("teleportEntity", teleport_entity as *const ()),
+        ("setEntityVelocity", set_entity_velocity as *const ()),
+        (
+            "setPacketInterception",
+            set_packet_interception as *const (),
+        ),
+        ("syncEntityState", sync_entity_state as *const ()),
+        ("sendRawPacket", send_raw_packet as *const ()),
+        ("loadChunk", load_chunk as *const ()),
+        ("isChunkGenerated", is_chunk_generated as *const ()),
     ]
-}
-
-fn answer(name: &'static str, call: impl FnOnce() -> CallResult<c_int>) -> c_int {
-    guarded(name, call).unwrap_or(-1)
 }
 
 const fn uuid(high: i64, low: i64) -> Uuid {
@@ -40,7 +41,7 @@ const fn uuid(high: i64, low: i64) -> Uuid {
 
 /// Block states have the same numbers as in Minecraft, so Java can use them as they are.
 extern "C" fn get_block_state_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.getBlockStateId", || {
+    serve_number("NativeFastPathFfi.getBlockStateId", || {
         let position = BlockPos::new(x, y, z);
         let world = claim_block(uuid(high, low), &position, Access::Read)?;
         if !world.is_in_build_limit(position) {
@@ -63,7 +64,7 @@ extern "C" fn set_block_state_id(
     state: c_int,
     flags: c_int,
 ) -> c_int {
-    answer("NativeFastPathFfi.setBlockStateId", || {
+    serve_number("NativeFastPathFfi.setBlockStateId", || {
         let position = BlockPos::new(x, y, z);
         let state = u16::try_from(state)
             .ok()
@@ -106,32 +107,32 @@ extern "C" fn teleport_entity(
     _yaw: f32,
     _pitch: f32,
 ) -> c_int {
-    answer("NativeFastPathFfi.teleportEntity", not_connected)
+    serve_number("NativeFastPathFfi.teleportEntity", not_connected)
 }
 
 extern "C" fn set_entity_velocity(_high: i64, _low: i64, _x: f64, _y: f64, _z: f64) -> c_int {
-    answer("NativeFastPathFfi.setEntityVelocity", not_connected)
+    serve_number("NativeFastPathFfi.setEntityVelocity", not_connected)
 }
 
 extern "C" fn set_packet_interception(_enabled: c_int) -> c_int {
-    answer("NativeFastPathFfi.setPacketInterception", not_connected)
+    serve_number("NativeFastPathFfi.setPacketInterception", not_connected)
 }
 
 /// `state` has room for x, y, z, the velocity, yaw and pitch.
 extern "C" fn sync_entity_state(_high: i64, _low: i64, _state: *mut f64) -> c_int {
-    answer("NativeFastPathFfi.syncNmsEntityState", not_connected)
+    serve_number("NativeFastPathFfi.syncEntityState", not_connected)
 }
 
 extern "C" fn send_raw_packet(_high: i64, _low: i64, _packet: *const u8, _length: c_int) -> c_int {
-    answer("NativeFastPathFfi.sendRawPacket", not_connected)
+    serve_number("NativeFastPathFfi.sendRawPacket", not_connected)
 }
 
 extern "C" fn load_chunk(_high: i64, _low: i64, _x: c_int, _z: c_int, _generate: c_int) -> c_int {
-    answer("NativeFastPathFfi.loadChunk", not_connected)
+    serve_number("NativeFastPathFfi.loadChunk", not_connected)
 }
 
 extern "C" fn is_chunk_generated(_high: i64, _low: i64, _x: c_int, _z: c_int) -> c_int {
-    answer("NativeFastPathFfi.isChunkGenerated", not_connected)
+    serve_number("NativeFastPathFfi.isChunkGenerated", not_connected)
 }
 
 fn not_connected() -> CallResult<c_int> {

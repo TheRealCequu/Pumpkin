@@ -152,12 +152,17 @@ fn connect(env: &mut Env<'_>) -> jni::errors::Result<()> {
             &[(&names).into(), (&addresses).into()],
         )?;
     }
-    let addresses = long_array(env, &fast_path::addresses())?;
+    let (names, addresses): (Vec<_>, Vec<_>) = fast_path::functions()
+        .map(|(name, function)| (name, (function as usize).cast_signed() as i64))
+        .into_iter()
+        .unzip();
+    let names = env.new_string(names.join(","))?;
+    let addresses = long_array(env, &addresses)?;
     env.call_static_method(
         jni_str!("org/patchbukkit/bridge/NativeFastPathFfi"),
         jni_str!("init"),
-        jni_sig!("([J)V"),
-        &[(&addresses).into()],
+        jni_sig!("(Ljava/lang/String;[J)V"),
+        &[(&names).into(), (&addresses).into()],
     )?;
 
     let class = env.find_class(jni_str!("org/patchbukkit/bridge/NativeLoop"))?;
