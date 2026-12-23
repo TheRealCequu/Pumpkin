@@ -178,7 +178,7 @@ fn a_new_version_adds_its_settings_without_touching_the_rest() {
     let path = folder.path().join("phynix.toml");
     fs::write(&path, FILE).unwrap();
 
-    let config = PumpkinConfig::load(folder.path());
+    let config = PumpkinConfig::load(folder.path()).unwrap();
     let filled = fs::read_to_string(&path).unwrap();
     assert!(!config.basic.accepts_transfers);
 
@@ -198,7 +198,7 @@ fn a_new_version_adds_its_settings_without_touching_the_rest() {
         assert!(!missing, "{} is missing in\n{filled}", node.path());
     }
     // The second start has nothing to add.
-    let _ = PumpkinConfig::load(folder.path());
+    let _ = PumpkinConfig::load(folder.path()).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), filled);
 }
 
