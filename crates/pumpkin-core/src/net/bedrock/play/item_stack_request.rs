@@ -1051,7 +1051,7 @@ pub(crate) fn map_bedrock_container_slot(
         }
     }
 
-    match container_name {
+    let screen_slot = match container_name {
         ContainerName::HotBar => {
             if is_player_screen {
                 Some(36 + slot_id as usize)
@@ -1298,7 +1298,8 @@ pub(crate) fn map_bedrock_container_slot(
         )
         .then_some(2),
         _ => ((slot_id as usize) < container_slots).then_some(slot_id as usize),
-    }
+    };
+    screen_slot.filter(|slot| *slot < screen_handler.get_behaviour().slots.len())
 }
 
 pub(crate) struct SlotUpdate {
@@ -2110,6 +2111,20 @@ mod tests {
         assert!(get_slot_stack(&table, &cursor[0], None).is_empty());
         assert_eq!(inventory.count_item(&Item::IRON_INGOT), 8);
         Ok(())
+    }
+
+    #[test]
+    fn slots_outside_the_screen_are_not_mapped() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let menu = CraftingTableScreenHandler::new(1, &inventory, None);
+        let last = menu.get_behaviour().slots.len() - 1;
+        let map = |id| map_bedrock_container_slot(&menu, ContainerName::HotBar, id);
+        assert_eq!(map(8), Some(last));
+        assert_eq!(map(9), None);
+        assert_eq!(map(u8::MAX), None);
     }
 
     #[tokio::test]
