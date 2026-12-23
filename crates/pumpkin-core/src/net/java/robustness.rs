@@ -438,3 +438,35 @@ async fn packets_that_wait_for_a_tick_cannot_fill_the_memory() -> TestResult {
     server.stop();
     Ok(())
 }
+
+/// Whoever joins again and again must not leave a player behind each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_player_who_left_is_forgotten() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let mut left = Vec::new();
+    for name in ["First", "Second", "Third"] {
+        let (client, player) = Client::join(&server, name).await?;
+        left.push(Arc::downgrade(&player));
+        drop(player);
+        tokio::task::block_in_place(|| server.tick());
+        let Client {
+            read,
+            write,
+            connection,
+        } = client;
+        drop((read, write));
+        tokio::time::timeout(LIMIT, connection).await??;
+    }
+    for _ in 0..100 {
+        tokio::task::block_in_place(|| server.tick());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let kept: Vec<_> = left.iter().map(std::sync::Weak::strong_count).collect();
+    assert_eq!(kept, [0, 0, 0]);
+    server.stop();
+    Ok(())
+}
