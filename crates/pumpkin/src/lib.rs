@@ -215,7 +215,7 @@ mod tests {
     fn benchmark_starts_with_the_start_command_of_a_server() {
         let parse = |args: &str| {
             parse_startup_command(args.split(' ').map(str::to_owned), |arg| {
-                assert_eq!(arg, "")
+                assert_eq!(arg, "");
             })
             .ok()
         };
