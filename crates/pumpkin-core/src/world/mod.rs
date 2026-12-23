@@ -3627,13 +3627,19 @@ impl World {
         let jobs = RegionJobs::new(self, server, region);
         self.flush_block_updates_of(region);
         self.process_packets(&jobs);
-        jobs.batches(&self.players_of(region), 1, 4, |players| {
+        let players = self.players_of(region);
+        jobs.batches(&players, 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
                 }
             }
         });
+        for player in players.iter() {
+            player.send_velocity_changes();
+        }
+        self.entity_tracker
+            .update_region(self, &jobs, &self.entities_of(region), &players);
     }
 
     /// Handles the packets that waited for this tick.
@@ -3748,7 +3754,6 @@ impl World {
                 }
             }
         });
-        region.encoded_chunks.clear();
         // A player can teleport into another region at any time.
         let still_here = |player: &Player| {
             let entity = player.get_entity();

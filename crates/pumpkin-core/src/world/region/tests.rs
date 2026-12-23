@@ -817,7 +817,7 @@ async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
 
 /// The ticks of the probe that its chunk has on record.
 fn saved_ticks(chunk: &ChunkData, probe: &Probe) -> Option<u64> {
-    let saved = lock(&chunk.pending_block_entities);
+    let saved = chunk.pending_block_entities.lock().unwrap();
     let ticks = saved.get(&probe.position)?.get_int("ticks")?;
     u64::try_from(ticks).ok()
 }

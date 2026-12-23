@@ -10,6 +10,7 @@ use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::chunk_cache::ChunkCache;
 use crate::net::{
     ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
 };
@@ -236,6 +237,8 @@ pub struct Server {
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
     /// Runs the plugins that have commands and permissions of their own, if there are any.
     pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -533,6 +536,7 @@ impl Server {
             dimensions,
             command_dispatcher,
             plugin_runtime: std::sync::OnceLock::new(),
+            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
