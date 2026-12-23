@@ -1365,6 +1365,18 @@ impl World {
         dx <= radius && dz <= radius
     }
 
+    /// The name that `Server::create_world` takes, if this is not a dimension of the main world.
+    pub(crate) fn extra_world_name(&self) -> Option<String> {
+        let main = self.server.upgrade()?.basic_config.get_world_path();
+        let name = self
+            .level
+            .level_folder
+            .root_folder
+            .strip_prefix(main)
+            .ok()?;
+        (!name.as_os_str().is_empty()).then(|| name.to_string_lossy().into_owned())
+    }
+
     /// Vanilla `ServerLevel.isPvpAllowed`, and the setting of the server.
     #[must_use]
     pub fn is_pvp_allowed(&self) -> bool {
