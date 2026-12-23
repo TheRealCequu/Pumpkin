@@ -139,6 +139,8 @@ pub struct Server {
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    /// Runs the plugins that have commands and permissions of their own, if there are any.
+    pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -405,6 +407,7 @@ impl Server {
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
+            plugin_runtime: std::sync::OnceLock::new(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
@@ -660,6 +663,7 @@ impl Server {
                 }
                 return Ok(world);
             }
+            let mut is_new = false;
             let info = if let Some(info) = self.level_info_for_root(&path)? {
                 let saved = info.load().world_gen_settings.seed;
                 if let Some(custom_seed) = seed
@@ -674,8 +678,11 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+                let has_files =
+                    std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some());
+                is_new = !has_files;
                 if let Some(custom_seed) = seed {
-                    if std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some()) {
+                    if has_files {
                         warn!(
                             "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
                             path.display(),
@@ -707,6 +714,19 @@ impl Server {
             let level =
                 Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
                     .map_err(|err| format!("failed to open world storage: {err}"))?;
+            if is_new {
+                let spawn = level.world_gen.load().find_spawn_position();
+                info.rcu(|info| {
+                    let mut info = (**info).clone();
+                    dimension
+                        .minecraft_name
+                        .clone_into(&mut info.spawn_dimension);
+                    info.spawn_x = spawn.0.x;
+                    info.spawn_y = spawn.0.y;
+                    info.spawn_z = spawn.0.z;
+                    info
+                });
+            }
             self.publish_world(level, dimension, info)
         };
         self.fire_world_init(&world);
@@ -967,9 +987,15 @@ impl Server {
     /// can wait for the plugin call this runs in. The world cannot be found or entered any more
     /// then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
-        let world_to_unload = self
+        let world = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
+        self.unload(world).await
+    }
+
+    /// Like [`Self::unload_world`], for worlds that share their name with another one.
+    pub async fn unload(self: &Arc<Self>, world_to_unload: Arc<World>) -> Result<(), String> {
+        let name = world_to_unload.get_world_name();
         let worlds = self.worlds.load();
 
         if let Some(first_world) = worlds.first()
@@ -1941,10 +1967,63 @@ impl Server {
         count + self.players_in_credits().count() >= n
     }
 
-    /// Returns the maximum number of players allowed on the server.
+    /// Returns the maximum number of players allowed on the server. 0 means that there is none.
     #[must_use]
-    pub const fn max_players(&self) -> u32 {
-        self.advanced_config.networking.java.max_players
+    pub fn max_players(&self) -> u32 {
+        let settings = &self.management_hub.settings;
+        settings.max_players.load(Ordering::Relaxed)
+    }
+
+    /// How many players may join, if there is a limit. 0 is none in the configuration, but
+    /// somebody who sets it later wants to let nobody in.
+    #[must_use]
+    pub fn player_limit(&self) -> Option<u32> {
+        let configured = self.advanced_config.networking.java.max_players;
+        let max_players = self.max_players();
+        (configured > 0 || max_players > 0).then_some(max_players)
+    }
+
+    /// Changes the maximum number of players until the next start.
+    pub fn set_max_players(&self, max_players: u32) {
+        let settings = &self.management_hub.settings;
+        settings.max_players.store(max_players, Ordering::Relaxed);
+        self.get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_max_players(max_players);
+    }
+
+    /// Whether players who are not on the whitelist have to leave.
+    #[must_use]
+    pub fn enforces_whitelist(&self) -> bool {
+        let settings = &self.management_hub.settings;
+        settings.enforce_allowlist.load(Ordering::Relaxed)
+    }
+
+    /// The text in the server list, without the colors that [`CachedStatus::describe`] adds.
+    #[must_use]
+    pub fn motd(&self) -> TextComponent {
+        let motd = self.management_hub.settings.motd.load();
+        let status = self
+            .get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *status.description() == CachedStatus::describe(&motd) {
+            TextComponent::from_legacy_string(&motd)
+        } else {
+            status.description().clone()
+        }
+    }
+
+    /// Changes the text in the server list until the next start. `description` is the same text
+    /// as `motd`, if that is not all of it.
+    pub fn set_motd(&self, motd: String, description: Option<TextComponent>) {
+        let description = description.unwrap_or_else(|| CachedStatus::describe(&motd));
+        self.management_hub.settings.motd.store(Arc::new(motd));
+        self.get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_description(description);
     }
 
     /// Starts the background telemetry task if enabled in configuration.

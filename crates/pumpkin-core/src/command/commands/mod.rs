@@ -52,7 +52,7 @@ mod pardon;
 mod pardonip;
 mod particle;
 mod perf;
-mod phynix;
+pub mod phynix;
 mod place;
 mod playsound;
 mod plugin;
@@ -209,6 +209,12 @@ pub fn default_dispatcher(
     whitelist::register(&mut dispatcher, registry);
 
     apply_command_overrides(&mut dispatcher, registry, commands_config);
+    if let Some(command) = dispatcher.tree.get(phynix::NAME) {
+        for name in std::iter::once(&phynix::NAME).chain(phynix::ALIASES) {
+            dispatcher.alias(format!("phynix:{name}"), command);
+        }
+    }
+    dispatcher.protect(phynix::NAME);
 
     dispatcher
 }

@@ -4,6 +4,7 @@ use crate::{
         bedrock::BedrockClient,
         java::{Enqueued, JavaClient},
     },
+    plugin::player::player_server_full_check::PlayerServerFullCheckEvent,
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -485,7 +486,43 @@ impl ClientPlatform {
     }
 }
 
+/// Why somebody may not join, if so.
 pub async fn can_not_join(
+    profile: &GameProfile,
+    address: &SocketAddr,
+    server: &Arc<Server>,
+    limit: Option<u32>,
+) -> Option<(DisconnectReason, TextComponent)> {
+    if let Some(reason) = is_kept_out(profile, address, server) {
+        return Some((DisconnectReason::NotAllowed, reason));
+    }
+
+    let is_full = limit.is_some_and(|limit| server.get_player_count() >= limit as usize)
+        && !server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_entry(&profile.id)
+            .is_some_and(|op| op.bypasses_player_limit);
+    let event = PlayerServerFullCheckEvent {
+        player_uuid: profile.id,
+        player_name: profile.name.clone(),
+        kick_message: TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
+            translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
+            [],
+        ),
+        cancelled: is_full,
+    };
+    let event = server.plugin_manager.fire(server, event).await;
+    event
+        .cancelled
+        .then_some((DisconnectReason::ServerFull, event.kick_message))
+}
+
+/// Looks at the bans and the whitelist.
+fn is_kept_out(
     profile: &GameProfile,
     address: &SocketAddr,
     server: &Server,

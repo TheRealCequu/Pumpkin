@@ -166,7 +166,11 @@ impl ServerTickRateManager {
     }
 
     pub fn is_stepping_forward(&self) -> bool {
-        self.frozen_ticks_to_run.load(Ordering::Relaxed) > 0
+        self.frozen_ticks_to_run() > 0
+    }
+
+    pub fn frozen_ticks_to_run(&self) -> i32 {
+        self.frozen_ticks_to_run.load(Ordering::Relaxed)
     }
 
     pub fn set_tick_rate(&self, server: &Server, rate: f32) {

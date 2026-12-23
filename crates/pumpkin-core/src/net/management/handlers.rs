@@ -959,11 +959,7 @@ async fn execute_method(
         }
         "minecraft:serversettings/max_players/set" => {
             let max: u32 = parse_param(params, "max")?;
-            server
-                .management_hub
-                .settings
-                .max_players
-                .store(max, Ordering::Relaxed);
+            server.set_max_players(max);
             Ok(json!(max))
         }
 
@@ -1023,11 +1019,7 @@ async fn execute_method(
         }
         "minecraft:serversettings/motd/set" => {
             let motd: String = parse_param(params, "message")?;
-            server
-                .management_hub
-                .settings
-                .motd
-                .store(Arc::new(motd.clone()));
+            server.set_motd(motd.clone(), None);
             Ok(json!(motd))
         }
 

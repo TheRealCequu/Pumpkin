@@ -352,7 +352,7 @@ use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, experience, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
-use pumpkin_util::permission::PermissionLvl;
+use pumpkin_util::permission::{PermissionDefault, PermissionLvl};
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::click::ClickEvent;
@@ -367,6 +367,7 @@ use pumpkin_world::world::BlockFlags;
 use crate::block;
 use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
+use crate::command::commands::phynix;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
@@ -5046,11 +5047,7 @@ impl Player {
         self.permission_lvl.store(lvl);
         self.send_permission_lvl_update();
 
-        if let ClientPlatform::Bedrock(_) = self.client.as_ref() {
-            client_suggestions::send_bedrock_commands_packet(self, server, command_dispatcher);
-        } else {
-            client_suggestions::send_c_commands_packet(self, server, command_dispatcher);
-        }
+        client_suggestions::send_commands(self, server, command_dispatcher);
     }
 
     pub fn can_use_game_master_blocks(&self) -> bool {
@@ -9048,6 +9045,16 @@ impl Player {
         node: &str,
         level: PermissionLvl,
     ) -> bool {
+        // Only the level opens /phynix. No plugin gives or takes it.
+        if node == phynix::PERMISSION {
+            let permission = server.permission_manager.get_permission(node);
+            return level >= PermissionLvl::One
+                && permission.is_some_and(|permission| match permission.default {
+                    PermissionDefault::Deny => false,
+                    PermissionDefault::Allow => true,
+                    PermissionDefault::Op(required) => level >= required,
+                });
+        }
         let result = server
             .permission_manager
             .has_permission(&self.gameprofile.id, node, level);

@@ -42,7 +42,7 @@ const ERROR_REMOVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
 );
 
 pub fn kick_non_whitelisted_players(server: &Server) {
-    if server.basic_config.enforce_whitelist && server.white_list.load(Ordering::Relaxed) {
+    if server.enforces_whitelist() && server.white_list.load(Ordering::Relaxed) {
         let mut players = server.get_all_players();
         {
             let whitelist = server.data.whitelist_config.read().unwrap();
@@ -155,7 +155,9 @@ struct ReloadExecutor;
 impl CommandExecutor for ReloadExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
-        *server.data.whitelist_config.write().unwrap() = WhitelistConfig::load();
+        let mut whitelist = server.data.whitelist_config.write().unwrap();
+        *whitelist = WhitelistConfig::load();
+        drop(whitelist);
         context.source.send_feedback(
             pumpkin_macros::translate_cross!(
                 translation::java::COMMANDS_WHITELIST_RELOADED,

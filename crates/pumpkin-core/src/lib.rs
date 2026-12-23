@@ -802,12 +802,12 @@ fn setup_stdin_console(server: &Arc<Server>) {
             let Some(command) = command else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command.clone());
+            let mut event = ServerCommandEvent::new(command);
             event = server_clone.plugin_manager.fire(&server_clone, event).await;
             if !event.cancelled {
                 server_clone.command_dispatcher.load().handle_command(
                     &command::CommandSender::Console.into_source(&server_clone),
-                    command.as_str(),
+                    &event.command,
                 );
             }
         }
@@ -874,12 +874,12 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             };
 
             if let Some(line) = result {
-                let mut event = ServerCommandEvent::new(line.clone());
+                let mut event = ServerCommandEvent::new(line);
                 event = server.plugin_manager.fire(&server, event).await;
                 if !event.cancelled {
                     server.command_dispatcher.load().handle_command(
                         &command::CommandSender::Console.into_source(&server),
-                        &line,
+                        &event.command,
                     );
                 }
                 let _ = tx_reply.send(1).await;

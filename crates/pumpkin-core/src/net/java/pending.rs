@@ -65,6 +65,9 @@ pub struct PendingConnection {
     pub id: u64,
     pub address: SocketAddr,
     pub server_address: String,
+    pub server_port: u16,
+    /// As the client sent it, even if we don't know this version.
+    pub client_protocol: i32,
     pub version: AtomicCell<JavaMinecraftVersion>,
     pub connection_state: AtomicCell<ConnectionState>,
     pub close_token: CancellationToken,
@@ -132,6 +135,8 @@ impl PendingConnection {
             id,
             address,
             server_address: String::new(),
+            server_port: 0,
+            client_protocol: 0,
             version: AtomicCell::new(CURRENT_MC_VERSION),
             connection_state: AtomicCell::new(ConnectionState::HandShake),
             close_token: CancellationToken::new(),
@@ -663,7 +668,9 @@ impl PendingConnection {
                 };
                 let config = self.config.clone().unwrap_or_default();
                 self.connection_state.store(ConnectionState::Play);
-                if let Some(reason) = can_not_join(&profile, &self.address, server).await {
+                if let Some((_, reason)) =
+                    can_not_join(&profile, &self.address, server, server.player_limit()).await
+                {
                     self.kick(reason).await;
                     Ok(Some(PacketHandlerResult::Stop))
                 } else {
@@ -753,7 +760,7 @@ impl PendingConnection {
 
     pub async fn handle_resource_pack_response(
         &mut self,
-        server: &Server,
+        server: &Arc<Server>,
         packet: SConfigResourcePack,
     ) {
         let resource_config = &server.advanced_config.resource_pack.java;

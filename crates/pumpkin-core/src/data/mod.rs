@@ -1,9 +1,25 @@
-use std::{env, fs, path::Path, sync::RwLock};
+use std::{
+    env, fs,
+    path::Path,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, warn};
 
 const DATA_FOLDER: &str = "data/";
+
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// How often the lists of this module were loaded or saved. Read it before a list to notice
+/// later that the list may have changed.
+#[must_use]
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
+}
 
 pub mod op;
 
@@ -44,6 +60,7 @@ pub trait LoadJSONConfiguration {
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
+        CHANGES.fetch_add(1, Ordering::AcqRel);
         let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let data_dir = exe_dir.join(DATA_FOLDER);
         if !data_dir.exists() {
@@ -98,6 +115,7 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
+        CHANGES.fetch_add(1, Ordering::AcqRel);
         let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let data_dir = exe_dir.join(DATA_FOLDER);
         if !data_dir.exists() {

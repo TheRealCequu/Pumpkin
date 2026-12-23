@@ -5257,7 +5257,7 @@ impl World {
 
         {
             let command_dispatcher = server.command_dispatcher.load();
-            client_suggestions::send_bedrock_commands_packet(&player, server, &command_dispatcher);
+            client_suggestions::send_commands(&player, server, &command_dispatcher);
         };
 
         client
@@ -5423,13 +5423,7 @@ impl World {
                 entity_id,
                 base_config.hardcore,
                 &dimensions,
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .max_players
-                    .try_into()
-                    .unwrap_or(u16::MAX.into()),
+                server.max_players().try_into().unwrap_or(u16::MAX.into()),
                 server
                     .advanced_config
                     .networking
@@ -5493,7 +5487,7 @@ impl World {
         {
             let command_dispatcher = server.command_dispatcher.load();
 
-            client_suggestions::send_c_commands_packet(player, server, &command_dispatcher);
+            client_suggestions::send_commands(player, server, &command_dispatcher);
         };
         if client.version.load() < JavaMinecraftVersion::V_1_20_2
             && client.version.load() >= JavaMinecraftVersion::V_1_13

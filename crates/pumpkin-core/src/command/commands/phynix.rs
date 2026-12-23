@@ -10,9 +10,10 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 
+pub const NAME: &str = "phynix";
 const DESCRIPTION: &str = "Displays the version of the server.";
-const PERMISSION: &str = "pumpkin:command.phynix";
-const ALIASES: &[&str] = &["version", "ver", "about", "pumpkin"];
+pub const PERMISSION: &str = "pumpkin:command.phynix";
+pub const ALIASES: &[&str] = &["version", "ver", "about", "pumpkin"];
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_HASH: &str = env!("GIT_HASH");
@@ -71,11 +72,11 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     registry.register_permission_or_panic(Permission::new(
         PERMISSION,
         DESCRIPTION,
-        PermissionDefault::Op(PermissionLvl::Zero),
+        PermissionDefault::Op(PermissionLvl::One),
     ));
 
     dispatcher.register_with_aliases(
-        command("phynix", DESCRIPTION)
+        command(NAME, DESCRIPTION)
             .requires(PERMISSION)
             .executes(Executor),
         ALIASES,
