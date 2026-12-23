@@ -1850,6 +1850,71 @@ pub enum LeashTick {
     CloseRange(Arc<dyn EntityBase>),
 }
 
+/// The entity as an event can keep it. The world has the owner of a borrowed one.
+pub(crate) fn event_entity(entity: Option<&dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
+    let entity = entity?.get_entity();
+    let found = entity.world.load().get_entity_or_part(entity.entity_id);
+    if found.is_none() {
+        tracing::warn!(
+            "Plugins can't see what a {} did, because it was removed before",
+            entity.entity_type.resource_name
+        );
+    }
+    found
+}
+
+/// An item that a dying entity leaves behind.
+pub(crate) struct DeathDrop {
+    pub stack: ItemStack,
+    place: DropPlace,
+}
+
+impl DeathDrop {
+    pub fn at_entity(stack: ItemStack) -> Self {
+        Self {
+            stack,
+            place: DropPlace::Entity {
+                offset: Vector3::default(),
+                extended: false,
+            },
+        }
+    }
+}
+
+enum DropPlace {
+    Entity {
+        offset: Vector3<f64>,
+        /// With the longer lifetime of a nether star.
+        extended: bool,
+    },
+    Block,
+}
+
+/// A text as vanilla saves it.
+pub(crate) fn text_to_nbt(text: &TextComponent) -> NbtTag {
+    let tag = text.to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
+    match tag {
+        // It would read back as JSON.
+        NbtTag::String(text) if text.starts_with('{') => {
+            let mut literal = NbtCompound::new();
+            literal.put_string("text", text.to_string());
+            NbtTag::Compound(literal)
+        }
+        tag => tag,
+    }
+}
+
+/// Vanilla stores a text component tag; a string is literal text. Older Pumpkin saves hold a JSON
+/// string (same data version, so it can't be told apart by version); the writer never emits a
+/// literal starting with '{'.
+pub(crate) fn text_from_nbt(tag: &NbtTag) -> TextComponent {
+    match tag {
+        NbtTag::String(json) if json.starts_with('{') => pumpkin_util::serde_json::from_str(json)
+            .unwrap_or_else(|_| TextComponent::from_nbt(tag)),
+        _ => TextComponent::from_nbt(tag),
+    }
+}
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -1979,6 +2044,8 @@ pub struct Entity {
     pub portal_manager: std::sync::Mutex<Option<PortalProcessor>>,
     /// Custom name for the entity
     pub custom_name: ArcSwap<Option<TextComponent>>,
+    /// What a dying entity drops, while the plugins may still change it.
+    collected_drops: std::sync::Mutex<Option<Vec<DeathDrop>>>,
     /// Indicates whether the entity's custom name is visible
     pub custom_name_visible: AtomicBool,
     pub blocks_building: bool,
@@ -2028,6 +2095,8 @@ pub struct Entity {
     pub last_sent_velocity: SeqCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    /// The keys that Bukkit servers add to an entity, saved the way they were loaded.
+    pub bukkit_data: std::sync::Mutex<NbtCompound>,
 }
 
 /// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
@@ -2377,6 +2446,7 @@ impl Entity {
             portal_cooldown: AtomicU32::new(0),
             portal_manager: std::sync::Mutex::new(None),
             custom_name: ArcSwap::new(Arc::new(None)),
+            collected_drops: std::sync::Mutex::new(None),
             custom_name_visible: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
@@ -2399,6 +2469,7 @@ impl Entity {
             last_sent_pos: SeqCell::new(position),
             last_sent_velocity: SeqCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
+            bukkit_data: std::sync::Mutex::new(NbtCompound::new()),
         }
     }
 
@@ -6838,6 +6909,9 @@ impl Entity {
         if stack.is_empty() || stack.is_broken() {
             return false;
         }
+        let Some(stack) = self.collect_drop(stack, DropPlace::Entity { offset, extended }) else {
+            return true;
+        };
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
@@ -6849,6 +6923,53 @@ impl Entity {
             item_entity.set_extended_lifetime();
         }
         world.spawn_entity(Arc::new(item_entity))
+    }
+
+    /// Drops `stack` like a broken block at the entity would.
+    pub(crate) fn drop_at_block(&self, stack: ItemStack) {
+        if let Some(stack) = self.collect_drop(stack, DropPlace::Block) {
+            self.world.load().drop_stack(&self.block_pos.load(), stack);
+        }
+    }
+
+    /// From now on [`Self::take_collected_drops`] gets what the entity drops, and not the world.
+    pub(crate) fn start_collecting_drops(&self) {
+        *self
+            .collected_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Vec::new());
+    }
+
+    pub(crate) fn take_collected_drops(&self) -> Vec<DeathDrop> {
+        self.collected_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default()
+    }
+
+    /// Gives `stack` back if nobody collects.
+    fn collect_drop(&self, stack: ItemStack, place: DropPlace) -> Option<ItemStack> {
+        let mut collected = self
+            .collected_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(collected) = &mut *collected else {
+            return Some(stack);
+        };
+        if !stack.is_empty() {
+            collected.push(DeathDrop { stack, place });
+        }
+        None
+    }
+
+    pub(crate) fn spawn_death_drop(&self, drop: DeathDrop) {
+        match drop.place {
+            DropPlace::Entity { offset, extended } => {
+                self.spawn_at_location_with_lifetime(drop.stack, offset, extended);
+            }
+            DropPlace::Block => self.drop_at_block(drop.stack),
+        }
     }
 
     pub fn has_passengers(&self) -> bool {
@@ -7630,17 +7751,7 @@ impl Entity {
         nbt.put_bool("Invulnerable", self.invulnerable.load(Relaxed));
         nbt.put_int("PortalCooldown", self.portal_cooldown.load(Relaxed) as i32);
         if let Some(custom_name) = &**self.custom_name.load() {
-            let mut tag = custom_name
-                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
-            // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
-            if let NbtTag::String(text) = &tag
-                && text.starts_with('{')
-            {
-                let mut literal = NbtCompound::new();
-                literal.put_string("text", text.to_string());
-                tag = NbtTag::Compound(literal);
-            }
-            nbt.put("CustomName", tag);
+            nbt.put("CustomName", text_to_nbt(custom_name));
         }
         if self.custom_name_visible.load(Relaxed) {
             nbt.put_bool("CustomNameVisible", true);
@@ -7684,6 +7795,24 @@ impl Entity {
         if !custom_data.is_empty() {
             nbt.put_compound("data", custom_data.clone());
         }
+        drop(custom_data);
+
+        let bukkit_data = self
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, value) in &bukkit_data.child_tags {
+            nbt.put(key, value.clone());
+        }
+    }
+
+    /// Whether the entity NBT key `key` is one that only Bukkit servers have.
+    #[must_use]
+    pub fn is_bukkit_key(key: &str) -> bool {
+        key == "BukkitValues"
+            || ["Bukkit.", "Paper.", "Spigot."]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
     }
 
     fn read_placement_nbt(&self, nbt: &NbtCompound) {
@@ -7763,18 +7892,8 @@ impl Entity {
         self.portal_cooldown
             .store(nbt.get_int("PortalCooldown").unwrap_or(0) as u32, Relaxed);
         if let Some(name) = nbt.get("CustomName") {
-            // Vanilla stores a text component tag; a string is literal text. Older
-            // Pumpkin saves hold a JSON string (same data version, so it can't be told
-            // apart by version); the writer never emits a literal starting with '{'.
-            let component = match name {
-                NbtTag::String(json) if json.starts_with('{') => {
-                    pumpkin_util::serde_json::from_str(json)
-                        .unwrap_or_else(|_| TextComponent::from_nbt(name))
-                }
-                _ => TextComponent::from_nbt(name),
-            };
             // set_custom_name also updates the synced tracked data
-            self.set_custom_name(component);
+            self.set_custom_name(text_from_nbt(name));
         } else {
             self.clear_custom_name();
         }
@@ -7792,13 +7911,21 @@ impl Entity {
 
         let custom_data = nbt
             .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"))
-            .or_else(|| nbt.get_compound("BukkitValues"));
+            .or_else(|| nbt.get_compound("PumpkinCustomData"));
         *self
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             custom_data.cloned().unwrap_or_default();
+        self.bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags = nbt
+            .child_tags
+            .iter()
+            .filter(|(key, _)| Self::is_bukkit_key(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
 
         {
             let mut tags = self

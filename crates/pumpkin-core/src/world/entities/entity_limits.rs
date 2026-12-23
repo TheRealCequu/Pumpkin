@@ -861,7 +861,7 @@ mod tests {
             .downcast_ref::<EndermanEntity>()
             .ok_or("no enderman")?
             .set_carried_block(Some(Block::DIRT.default_state.id));
-        enderman.get_mob().ok_or("no mob")?.on_die(None);
+        enderman.get_mob().ok_or("no mob")?.drop_inventory();
         note("enderman");
         let zombie = from_type(&EntityType::ZOMBIE, center, &world, Uuid::new_v4());
         let zombie = zombie.get_mob().ok_or("no mob")?.get_mob_entity();

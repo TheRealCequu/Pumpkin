@@ -813,8 +813,8 @@ impl EntityBase for ItemEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
@@ -845,6 +845,7 @@ impl EntityBase for ItemEntity {
                 damage_type,
                 amount,
             )
+            .with_source(source, cause, position)
         }) {
             Some(event) if event.cancelled => return false,
             Some(event) => event.damage,
