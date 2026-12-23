@@ -523,7 +523,7 @@ impl ZombieEntityBase {
             {
                 continue;
             }
-            reinforcement_mob.set_mob_target(Some(target), TargetReason::Unknown);
+            reinforcement_mob.set_mob_target(Some(target), TargetReason::Reinforcement);
             finalize_spawn(
                 &reinforcement,
                 &world,

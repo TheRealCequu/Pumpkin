@@ -34,6 +34,7 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -207,17 +208,20 @@ impl ZombieVillagerEntity {
         self.conversion_starter.store(starter);
         self.conversion_time.store(ticks, Ordering::Relaxed);
         self.set_converting(true);
-        living.remove_effect(&StatusEffect::WEAKNESS);
-        living.add_effect(Effect {
-            effect_type: &StatusEffect::STRENGTH,
-            duration: ticks,
-            // min(difficulty - 1, 0) is 0 everywhere but Peaceful.
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        living.remove_effect(&StatusEffect::WEAKNESS, EffectCause::Conversion);
+        living.add_effect(
+            Effect {
+                effect_type: &StatusEffect::STRENGTH,
+                duration: ticks,
+                // min(difficulty - 1, 0) is 0 everywhere but Peaceful.
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Conversion,
+        );
         entity.world.load().send_entity_status(
             entity,
             EntityStatus::ZombieConverting,
@@ -333,15 +337,18 @@ impl ZombieVillagerEntity {
                     );
                 }
 
-                villager.mob_entity.living_entity.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: Self::NAUSEA_DURATION,
-                    amplifier: 0,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                villager.mob_entity.living_entity.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::NAUSEA,
+                        duration: Self::NAUSEA_DURATION,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Conversion,
+                );
                 if !entity.is_silent() {
                     world.sync_world_event(
                         WorldEvent::SoundZombieConverted,

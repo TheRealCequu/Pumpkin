@@ -25,6 +25,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 
 /// Duration in ticks of the poison a parrot gets from eating a cookie, matching
 /// vanilla `Parrot.mobInteract`.
@@ -169,9 +170,8 @@ impl ParrotEntity {
     fn eat_cookie(&self, player: &Arc<Player>, item_stack: &mut ItemStack) {
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
 
-        self.mob_entity
-            .living_entity
-            .add_effect(pumpkin_data::potion::Effect {
+        self.mob_entity.living_entity.add_effect(
+            pumpkin_data::potion::Effect {
                 effect_type: &StatusEffect::POISON,
                 duration: COOKIE_POISON_DURATION,
                 amplifier: 0,
@@ -179,7 +179,9 @@ impl ParrotEntity {
                 show_particles: true,
                 show_icon: true,
                 blend: true,
-            });
+            },
+            EffectCause::Food,
+        );
 
         // Damage handling re-checks invulnerability, including vanilla's
         // creative-player bypass. An invulnerable parrot fed by a survival

@@ -26,6 +26,7 @@ use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::projectile_deflection::{ProjectileDeflection, default_deflection};
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::server::Server;
 use crate::world::World;
@@ -212,6 +213,27 @@ const EXPERIENCE_EQUIPMENT_SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::BODY,
 ];
 
+/// `CraftEventFactory.getForgotTargetReason`
+fn reason_to_forget<M: Mob + ?Sized>(
+    caller: &M,
+    previous: Option<Arc<dyn EntityBase>>,
+    was_invalid: bool,
+) -> TargetReason {
+    if previous
+        .as_ref()
+        .and_then(|previous| previous.get_living_entity())
+        .is_some_and(|previous| !previous.is_alive())
+    {
+        TargetReason::TargetDied
+    } else if was_invalid
+        || previous.is_some_and(|previous| caller.as_valid_target(Some(previous)).is_none())
+    {
+        TargetReason::TargetInvalid
+    } else {
+        TargetReason::ForgotTarget
+    }
+}
+
 pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     caller: &M,
     previous_id: Option<i32>,
@@ -219,7 +241,9 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     reason: TargetReason,
 ) -> Result<Option<Arc<dyn EntityBase>>, ()> {
     let mob = caller.get_mob_entity();
+    let had_target = target.is_some();
     let mut target = caller.as_valid_target(target);
+    let was_invalid = had_target && target.is_none();
     let target_id = target.as_ref().map(|t| t.get_entity().entity_id);
     // Unchanged: refresh the handle, no event.
     if previous_id == target_id {
@@ -227,6 +251,14 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     }
     let world = mob.living_entity.entity.world.load_full();
     if let Some(server) = world.server.upgrade() {
+        let reason = if target.is_none()
+            && (was_invalid || matches!(reason, TargetReason::ForgotTarget | TargetReason::Unknown))
+        {
+            let previous = previous_id.and_then(|id| world.get_entity_by_id(id));
+            reason_to_forget(caller, previous, was_invalid)
+        } else {
+            reason
+        };
         let event = EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
         let event = server.plugin_manager.fire_blocking(&server, event);
         if event.cancelled {
@@ -1516,10 +1548,11 @@ impl MobEntity {
             .as_ref()
             .is_some_and(|holder| holder.get_entity().entity_id == player.entity_id())
         {
-            if !entity.unleash() {
+            let keeps_lead = player.gamemode.load() == pumpkin_util::GameMode::Creative;
+            let Some(drop_lead) = entity.unleash(UnleashReason::PlayerUnleash, !keeps_lead) else {
                 return Some(false);
-            }
-            if player.gamemode.load() != pumpkin_util::GameMode::Creative {
+            };
+            if drop_lead {
                 entity.spawn_at_location(ItemStack::new(1, &Item::LEAD));
             }
             emit_entity_interact(entity, player);
@@ -3394,7 +3427,9 @@ pub trait Mob: EntityBase + Send + Sync {
         if mob.brain_attack_target_filter.is_some() {
             return mob.change_brain_target(self, target, reason) == BrainCallbackResult::Complete;
         }
-        let previous_id = mob.get_target().map(|target| target.get_entity().entity_id);
+        let previous_id = mob
+            .stored_target()
+            .map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };

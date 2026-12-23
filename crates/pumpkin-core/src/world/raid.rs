@@ -19,6 +19,7 @@ use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 
@@ -841,7 +842,7 @@ impl Raid {
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone());
+                            player.add_effect(effect.clone(), EffectCause::Unknown);
                             player.increment_stat(
                                 pumpkin_data::statistic::StatisticCategory::Custom,
                                 pumpkin_data::statistic::CustomStatistic::RaidWin as i32,

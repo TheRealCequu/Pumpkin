@@ -270,6 +270,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         let mut event = crate::plugin::api::events::entity::spawner_spawn::SpawnerSpawnEvent::new(
             entity.get_entity().entity_id,
             position,
+            Some(Arc::clone(&entity)),
         );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);

@@ -35,6 +35,7 @@ use crate::entity::{
     passive::armadillo::ArmadilloEntity,
     r#type::from_type,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 const VEHICLE_SEAT_HEIGHT: f64 = 0.3125;
@@ -194,15 +195,18 @@ fn finalize_spider_spawn(
     });
 
     if let SpawnGroupData::SpiderEffects(Some(effect_type)) = &group_data {
-        mob.living_entity.add_effect(Effect {
-            effect_type,
-            duration: -1,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        mob.living_entity.add_effect(
+            Effect {
+                effect_type,
+                duration: -1,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::SpiderSpawn,
+        );
     }
     group_data
 }

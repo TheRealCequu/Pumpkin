@@ -38,6 +38,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
 };
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use rand::RngExt;
 
@@ -1358,15 +1359,18 @@ impl VillagerEntity {
             .swap(false, Ordering::Relaxed)
         {
             self.increase_merchant_career();
-            self.mob_entity.living_entity.add_effect(Effect {
-                effect_type: &StatusEffect::REGENERATION,
-                duration: 200,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            self.mob_entity.living_entity.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::REGENERATION,
+                    duration: 200,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::VillagerTrade,
+            );
         }
 
         let last_traded_player = self

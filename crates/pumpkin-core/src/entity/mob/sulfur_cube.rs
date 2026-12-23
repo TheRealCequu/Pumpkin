@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -489,7 +490,7 @@ impl SulfurCubeEntity {
         }
 
         let entity = self.get_entity();
-        entity.drop_leash();
+        entity.drop_leash_for(UnleashReason::LeashedGone);
         self.mob_entity
             .living_entity
             .dead

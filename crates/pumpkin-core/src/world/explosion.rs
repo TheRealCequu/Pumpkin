@@ -946,21 +946,25 @@ impl<'a> Explosion<'a> {
         self.explode_inner(world).unwrap_or(0)
     }
 
+    /// The part of the destroyed blocks that drops.
+    fn drop_rate(&self) -> f32 {
+        if self.block_interaction == BlockInteraction::DestroyWithDecay && self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
+        }
+    }
+
     fn fire_entity_explode_event(
         &self,
         world: &Arc<World>,
         blocks: Vec<BlockPos>,
-    ) -> Option<Vec<BlockPos>> {
+    ) -> Option<(Vec<BlockPos>, f32)> {
         let Some(source) = self.source else {
-            return Some(blocks);
+            return Some((blocks, self.drop_rate()));
         };
         let Some(server) = world.server.upgrade() else {
-            return Some(blocks);
-        };
-        let yield_rate = if self.power > 0.0 {
-            1.0 / self.power
-        } else {
-            1.0
+            return Some((blocks, self.drop_rate()));
         };
         let event = server.plugin_manager.fire_blocking(
             &server,
@@ -968,37 +972,33 @@ impl<'a> Explosion<'a> {
                 world.clone(),
                 source.get_entity().entity_id,
                 self.pos,
-                yield_rate,
+                self.drop_rate(),
                 blocks,
+                self.block_interaction,
             ),
         );
-        (!event.cancelled).then_some(event.affected_blocks)
+        (!event.cancelled).then_some((event.affected_blocks, event.yield_rate))
     }
 
     fn fire_block_explode_event(
         &self,
         world: &Arc<World>,
         blocks: Vec<BlockPos>,
-    ) -> Option<Vec<BlockPos>> {
+    ) -> Option<(Vec<BlockPos>, f32)> {
         let Some(server) = world.server.upgrade() else {
-            return Some(blocks);
+            return Some((blocks, self.drop_rate()));
         };
         let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
-        let yield_rate = if self.power > 0.0 {
-            1.0 / self.power
-        } else {
-            1.0
-        };
         let event = server.plugin_manager.fire_blocking(
             &server,
             crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
                 world.clone(),
                 center_pos,
-                yield_rate,
+                self.drop_rate(),
                 blocks,
             ),
         );
-        (!event.cancelled).then_some(event.affected_blocks)
+        (!event.cancelled).then_some((event.affected_blocks, event.yield_rate))
     }
 
     fn trigger_blocks(&self, world: &Arc<World>, blocks: &[BlockPos]) {
@@ -1023,7 +1023,7 @@ impl<'a> Explosion<'a> {
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
         let candidate_blocks = self.get_blocks_to_destroy(world, &chunks);
-        let blocks = if self.source.is_some() {
+        let (blocks, drop_rate) = if self.source.is_some() {
             self.fire_entity_explode_event(world, candidate_blocks)?
         } else {
             self.fire_block_explode_event(world, candidate_blocks)?
@@ -1044,9 +1044,8 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
-                    explosion_radius: decay_drops.then_some(self.power),
+                    explosion_radius: (drop_rate < 1.0).then(|| 1.0 / drop_rate),
                     world_time: world.level_info.load().day_time as u64,
                     is_raining: Some(world.is_raining()),
                     is_thundering: Some(world.is_thundering()),

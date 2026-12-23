@@ -154,7 +154,10 @@ mod tests {
                     .brain_has_memory_value(types::ATTACK_TARGET.id());
                 assert!(matches!(
                     event.reason,
-                    TargetReason::ClosestEntity | TargetReason::ForgotTarget
+                    TargetReason::ClosestEntity
+                        | TargetReason::ForgotTarget
+                        | TargetReason::TargetDied
+                        | TargetReason::TargetInvalid
                 ));
                 match event.reason {
                     TargetReason::ClosestEntity => {
@@ -174,7 +177,7 @@ mod tests {
                                 .set_target(Some(self.replacement.clone())),
                         }
                     }
-                    TargetReason::ForgotTarget => {
+                    _ => {
                         assert!(has_target);
                         match self.clears.fetch_add(1, Relaxed) {
                             0 => event.cancelled = true,
@@ -182,7 +185,6 @@ mod tests {
                             _ => (),
                         }
                     }
-                    _ => (),
                 }
             })
         }

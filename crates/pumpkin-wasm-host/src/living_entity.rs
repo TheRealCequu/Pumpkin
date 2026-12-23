@@ -1,6 +1,8 @@
 use super::{AccessorExt, run_blocking};
 use crate::pumpkin::plugin::world::HostLivingEntityWithStore;
 use crate::{LockIgnorePoison, RwLockIgnorePoison};
+use pumpkin_core::plugin::entity::entity_potion_effect::EffectCause;
+use pumpkin_core::plugin::entity::entity_regain_health::HealReason;
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -389,7 +391,7 @@ impl HostLivingEntity for PluginHostState {
     fn reset_all_attributes(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            living.remove_all_effects(EffectCause::Plugin);
         }
         Ok(())
     }
@@ -474,7 +476,7 @@ impl HostLivingEntity for PluginHostState {
         };
         Ok(entity
             .get_living_entity()
-            .is_some_and(|living| living.remove_effect(status_effect)))
+            .is_some_and(|living| living.remove_effect(status_effect, EffectCause::Plugin)))
     }
 
     fn has_effect(
@@ -605,9 +607,9 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let entity = accessor.get_res(&this)?;
         run_blocking(accessor, move || {
             if let Some(player) = entity.get_player() {
-                player.heal(amount);
+                player.heal(amount, HealReason::Unknown);
             } else if let Some(living) = entity.get_living_entity() {
-                living.heal(amount);
+                living.heal(amount, HealReason::Unknown);
             }
         })
         .await
@@ -649,7 +651,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
             blend: false,
         };
         if let Some(living) = entity.get_living_entity() {
-            living.add_effect(effect);
+            living.add_effect(effect, EffectCause::Plugin);
         }
         Ok(())
     }
@@ -660,7 +662,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let entity = accessor.get_res(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living.reset_effects_and_attributes();
+            living.remove_all_effects(EffectCause::Plugin);
         }
         Ok(())
     }

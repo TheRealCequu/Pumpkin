@@ -11,6 +11,7 @@ use crate::entity::mob::Mob;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 #[derive(Clone, Copy)]
@@ -174,7 +175,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
         .cloned()
         .collect();
     for effect in effects {
-        to_living.add_effect(effect);
+        to_living.add_effect(effect, EffectCause::Conversion);
     }
 
     if from_living.is_baby() {

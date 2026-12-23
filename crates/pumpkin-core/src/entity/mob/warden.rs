@@ -1,4 +1,5 @@
 use crate::entity::ai::pathfinder::node::PathType;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicI32, Ordering},
@@ -511,6 +512,7 @@ impl WardenEntity {
             radius,
             &darkness,
             DARKNESS_DISPLAY_LIMIT,
+            EffectCause::Warden,
         );
     }
 }

@@ -1,6 +1,7 @@
 //! What vanilla `ElderGuardian` adds on top of `Guardian`. The mob itself is a
 //! [`GuardianEntity`](super::guardian::GuardianEntity).
 
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::effect::StatusEffect;
@@ -42,6 +43,7 @@ pub fn custom_server_ai_step(guardian: &dyn Mob) {
             EFFECT_RADIUS,
             &mining_fatigue,
             EFFECT_DISPLAY_LIMIT,
+            EffectCause::Attack,
         );
         let packet = CGameEvent::new(
             GameEvent::PlayElderGuardianMobAppearance,

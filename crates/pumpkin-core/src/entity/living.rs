@@ -1,5 +1,11 @@
 use crate::plugin::api::events::entity::entity_damage::{DamageDefense, EntityDamageEvent};
 use crate::plugin::api::events::entity::entity_death::EntityDeathEvent;
+use crate::plugin::api::events::entity::entity_potion_effect::{
+    EffectCause, EntityEffectRemoveEvent, EntityPotionEffectEvent,
+};
+use crate::plugin::api::events::entity::entity_regain_health::{
+    EntityRegainHealthEvent, HealReason,
+};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::game_event::GameEvent;
@@ -56,6 +62,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{DamageResult, ItemStack};
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::{Block, Enchantment};
@@ -677,7 +684,7 @@ impl LivingEntity {
         }
     }
 
-    pub fn remove_all_effects(&self) -> bool {
+    pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
         let effects: Vec<_> = self
             .active_effects
             .lock()
@@ -688,7 +695,7 @@ impl LivingEntity {
 
         let mut succeeded = false;
         for effect in effects {
-            if self.remove_effect(effect) {
+            if self.take_effect(effect, cause, true) {
                 succeeded = true;
             }
         }
@@ -1476,15 +1483,12 @@ impl LivingEntity {
     ///
     /// Kept for parity, the tick and respawn paths already treat 0 health like vanilla.
     // TODO: config option to prevent this (clamp the amount or run the real death flow).
-    pub fn heal(&self, additional_health: f32) {
+    pub fn heal(&self, additional_health: f32, reason: HealReason) {
         if self.health.load() <= 0.0 || additional_health == 0.0 {
             return;
         }
         let mut event =
-            crate::plugin::api::events::entity::entity_regain_health::EntityRegainHealthEvent::new(
-                self.entity.entity_id,
-                additional_health,
-            );
+            EntityRegainHealthEvent::new(self.entity.entity_id, additional_health, reason);
         if let Some(server) = self.entity.world.load().server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -1494,13 +1498,13 @@ impl LivingEntity {
         // A handler may have changed health, or killed the entity.
         let health = self.health.load();
         if health > 0.0 {
-            self.set_health(health + additional_health);
+            self.set_health(health + event.amount);
         }
     }
 
-    pub fn heal_naturally(&self, additional_health: f32) {
+    pub fn heal_naturally(&self, additional_health: f32, reason: HealReason) {
         if additional_health > 0.0 && self.can_heal_naturally() {
-            self.heal(additional_health);
+            self.heal(additional_health, reason);
         }
     }
 
@@ -1760,11 +1764,12 @@ impl LivingEntity {
         };
         if is_harm == self.is_inverted_heal_and_harm() {
             let amount = scaled(4);
-            self.heal(if scale.is_none() {
+            let amount = if scale.is_none() {
                 amount.max(0.0)
             } else {
                 amount
-            });
+            };
+            self.heal(amount, HealReason::Magic);
         } else if let Some(dyn_self) = self
             .entity
             .world
@@ -1794,21 +1799,6 @@ impl LivingEntity {
             let ai = AttributeInstance::new(new_base);
             ai.mark_dirty();
             map.insert(attribute.id, ai);
-        }
-    }
-
-    pub fn reset_effects_and_attributes(&self) {
-        // Clear active effects and reset modified attributes
-        let effects_to_remove: Vec<_> = {
-            let lock = self
-                .active_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.keys().copied().collect()
-        };
-
-        for effect_type in effects_to_remove {
-            self.remove_effect(effect_type);
         }
     }
 
@@ -1854,11 +1844,16 @@ impl LivingEntity {
             .any(|(status, tag)| effect == *status && entity_type.has_tag(tag))
     }
 
-    pub fn add_effect(&self, effect: Effect) -> bool {
-        self.add_effect_with_source(effect, None)
+    pub fn add_effect(&self, effect: Effect, cause: EffectCause) -> bool {
+        self.add_effect_with_source(effect, None, cause)
     }
 
-    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
+    pub fn add_effect_with_source(
+        &self,
+        effect: Effect,
+        source: Option<&dyn EntityBase>,
+        cause: EffectCause,
+    ) -> bool {
         if self
             .entity
             .behavior
@@ -1869,17 +1864,7 @@ impl LivingEntity {
             return false;
         }
 
-        let mut effect_event =
-            crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent::new(
-                self.entity.entity_id,
-                effect.effect_type.translation_key.to_string(),
-                effect.duration,
-                effect.amplifier,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
-        }
-        if effect_event.cancelled {
+        if !self.effect_event_allows(&effect, source, cause) {
             return false;
         }
 
@@ -1935,6 +1920,41 @@ impl LivingEntity {
         self.sync_effect_particles();
 
         true
+    }
+
+    /// Fires `EntityPotionEffectEvent`, `false` when a plugin does not want the effect.
+    fn effect_event_allows(
+        &self,
+        effect: &Effect,
+        source: Option<&dyn EntityBase>,
+        cause: EffectCause,
+    ) -> bool {
+        let Some(server) = self.entity.world.load().server.upgrade() else {
+            return true;
+        };
+        if !server
+            .plugin_manager
+            .has_handlers::<EntityPotionEffectEvent>()
+        {
+            return true;
+        }
+        let old_effect = self.get_effect(effect.effect_type);
+        let overrides = old_effect
+            .as_ref()
+            .is_some_and(|old| update_effect(&mut vec![old.clone()], 0, effect));
+        let mut event = EntityPotionEffectEvent::new(
+            self.entity.entity_id,
+            effect.effect_type.translation_key.to_string(),
+            effect.duration,
+            effect.amplifier,
+        );
+        event.effect = Some(effect.clone());
+        event.old_effect = old_effect;
+        event.overrides = overrides;
+        event.source_id = source.map(|source| source.get_entity().entity_id);
+        event.cause = cause;
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        !event.cancelled && (event.overrides || !overrides)
     }
 
     pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
@@ -2136,7 +2156,39 @@ impl LivingEntity {
         }
     }
 
-    pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
+    pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
+        self.take_effect(effect_type, cause, false)
+    }
+
+    /// `all` marks one of several that are removed together.
+    fn take_effect(
+        &self,
+        effect_type: &'static StatusEffect,
+        cause: EffectCause,
+        all: bool,
+    ) -> bool {
+        if let Some(server) = self.entity.world.load().server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<EntityEffectRemoveEvent>()
+            && let Some(effect) = self.get_effect(effect_type)
+        {
+            let event = EntityEffectRemoveEvent {
+                entity_id: self.entity.entity_id,
+                effect,
+                cause,
+                all,
+                cancelled: false,
+            };
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+        }
+
         // Remove the effect
         let succeeded = {
             let mut active = self
@@ -3385,7 +3437,7 @@ impl LivingEntity {
                 .get_mob()
                 .is_none_or(|mob| mob.as_cube_mob().is_none())
             {
-                self.reset_effects_and_attributes();
+                self.remove_all_effects(EffectCause::Death);
             }
         }
     }
@@ -3816,14 +3868,14 @@ impl LivingEntity {
             };
 
             if expired_before_tick {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
                 continue;
             }
 
             if let Some(mob_effect) = mob_effect
                 && !mob_effect.apply_effect_tick(self, amplifier)
             {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
                 continue;
             }
 
@@ -3871,7 +3923,7 @@ impl LivingEntity {
                 effects_changed = true;
             }
             if expired {
-                self.remove_effect(effect_type);
+                self.remove_effect(effect_type, EffectCause::Expiration);
             }
         }
 
@@ -3954,7 +4006,11 @@ impl LivingEntity {
                 self.set_health(1.0);
             }
 
-            self.apply_consume_effects_slice(caller, &death_protection.death_effects);
+            self.apply_consume_effects_slice(
+                caller,
+                &death_protection.death_effects,
+                EffectCause::Totem,
+            );
             self.entity.world.load().send_entity_status(
                 &self.entity,
                 EntityStatus::ProtectedFromDeath,
@@ -4435,7 +4491,7 @@ impl LivingEntity {
         self.entity
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
-        self.reset_effects_and_attributes();
+        self.remove_all_effects(EffectCause::Death);
         crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
         self.last_block_pos.store(None);
 
@@ -5816,7 +5872,15 @@ impl LivingEntity {
         if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
             self.play_consume_sound(caller, item);
         }
-        self.apply_consumable_effects(caller, item);
+        // Vanilla `Consumable.onConsume`
+        let cause = if item.item == &Item::MILK_BUCKET {
+            EffectCause::Milk
+        } else if item.item == &Item::POTION {
+            EffectCause::PotionDrink
+        } else {
+            EffectCause::Food
+        };
+        self.apply_consumable_effects(caller, item, cause);
 
         if item
             .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
@@ -5827,7 +5891,7 @@ impl LivingEntity {
                 self,
                 effects,
                 1.0,
-                crate::item::potion::PotionApplicationSource::Normal,
+                crate::item::potion::PotionApplicationSource::Drink,
                 None,
                 None,
             );
@@ -5836,15 +5900,18 @@ impl LivingEntity {
         if let Some(ominous) = item
             .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
         {
-            self.add_effect(Effect {
-                effect_type: &StatusEffect::BAD_OMEN,
-                duration: 120_000,
-                amplifier: ominous.amplifier.clamp(0, 4) as u8,
-                ambient: false,
-                show_particles: false,
-                show_icon: true,
-                blend: false,
-            });
+            self.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::BAD_OMEN,
+                    duration: 120_000,
+                    amplifier: ominous.amplifier.clamp(0, 4) as u8,
+                    ambient: false,
+                    show_particles: false,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::Unknown,
+            );
         }
 
         if let Some(stew) = item
@@ -5852,15 +5919,18 @@ impl LivingEntity {
         {
             for entry in stew.effects.iter() {
                 if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
-                    self.add_effect(Effect {
-                        effect_type,
-                        duration: entry.duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    });
+                    self.add_effect(
+                        Effect {
+                            effect_type,
+                            duration: entry.duration,
+                            amplifier: 0,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: false,
+                        },
+                        EffectCause::Food,
+                    );
                 }
             }
         }
@@ -5952,15 +6022,25 @@ impl LivingEntity {
 
     /// Applies data-driven `apply_effects` consume effects after an item completes use.
     /// Vanilla: `Consumable.onConsume` invokes every configured effect server-side.
-    fn apply_consumable_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+    fn apply_consumable_effects(
+        &self,
+        caller: &dyn EntityBase,
+        item: &ItemStack,
+        cause: EffectCause,
+    ) {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects);
+        self.apply_consume_effects_slice(caller, &consumable.effects, cause);
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
-    fn apply_consume_effects_slice(&self, caller: &dyn EntityBase, effects: &[ConsumeEffect]) {
+    fn apply_consume_effects_slice(
+        &self,
+        caller: &dyn EntityBase,
+        effects: &[ConsumeEffect],
+        cause: EffectCause,
+    ) {
         for consume_effect in effects {
             match consume_effect {
                 ConsumeEffect::ApplyEffects((effects, probability)) => {
@@ -5978,24 +6058,27 @@ impl LivingEntity {
                             continue;
                         };
 
-                        self.add_effect(Effect {
-                            effect_type,
-                            duration: effect.duration,
-                            amplifier,
-                            ambient: effect.ambient,
-                            show_particles: effect.show_particles,
-                            show_icon: effect.show_icon,
-                            blend: false,
-                        });
+                        self.add_effect(
+                            Effect {
+                                effect_type,
+                                duration: effect.duration,
+                                amplifier,
+                                ambient: effect.ambient,
+                                show_particles: effect.show_particles,
+                                show_icon: effect.show_icon,
+                                blend: false,
+                            },
+                            cause,
+                        );
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes();
+                    self.remove_all_effects(cause);
                 }
                 ConsumeEffect::RemoveEffects(idset) => {
                     if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {
                         for effect_type in ids.iter() {
-                            self.remove_effect(effect_type);
+                            self.remove_effect(effect_type, cause);
                         }
                     }
                 }
@@ -7475,6 +7558,7 @@ mod fall_damage_tests {
 
 #[cfg(test)]
 mod player_wall_tests {
+    use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::position::BlockPos;
@@ -7620,9 +7704,9 @@ mod player_wall_tests {
             &EntityType::PIG,
         ));
 
-        assert!(living.add_effect(regeneration(200, 1)));
+        assert!(living.add_effect(regeneration(200, 1), EffectCause::Unknown));
         // The weaker effect only queues behind the active one, so nothing visibly changes.
-        assert!(!living.add_effect(regeneration(300, 0)));
+        assert!(!living.add_effect(regeneration(300, 0), EffectCause::Unknown));
         let active = living.get_effect(&StatusEffect::REGENERATION);
         assert_eq!(
             active.map(|effect| (effect.amplifier, effect.duration)),
@@ -7681,12 +7765,12 @@ mod player_wall_tests {
             &EntityType::PIG,
         ));
 
-        living.add_effect(absorption(0));
+        living.add_effect(absorption(0), EffectCause::Unknown);
         let first = living.get_absorption();
-        living.add_effect(absorption(3));
+        living.add_effect(absorption(3), EffectCause::Unknown);
         let upgraded = living.get_absorption();
         living.absorption.store(2.0);
-        living.add_effect(absorption(0));
+        living.add_effect(absorption(0), EffectCause::Unknown);
         let topped_up = living.get_absorption();
         world.level.shutdown().await;
 
@@ -7716,7 +7800,10 @@ mod player_wall_tests {
         ));
         living.health.store(5.0);
 
-        living.add_effect(effect(&StatusEffect::INSTANT_HEALTH, 1));
+        living.add_effect(
+            effect(&StatusEffect::INSTANT_HEALTH, 1),
+            EffectCause::Unknown,
+        );
         let before_tick = (
             living.health.load(),
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
@@ -7727,7 +7814,10 @@ mod player_wall_tests {
             living.has_effect(&StatusEffect::INSTANT_HEALTH),
         );
 
-        living.add_effect(effect(&StatusEffect::ABSORPTION, 2400));
+        living.add_effect(
+            effect(&StatusEffect::ABSORPTION, 2400),
+            EffectCause::Unknown,
+        );
         living.set_absorption(0.0);
         living.tick_effects();
         let absorption_left = living.has_effect(&StatusEffect::ABSORPTION);
@@ -7756,15 +7846,18 @@ mod player_wall_tests {
         // Each level is stronger than the last, so every `add_effect` replaces the previous one.
         let mut after_resistance = Vec::new();
         for amplifier in [0, 1, 3, 4, 5, 50, 255] {
-            living.add_effect(Effect {
-                effect_type: &StatusEffect::RESISTANCE,
-                duration: 600,
-                amplifier,
-                ambient: false,
-                show_particles: false,
-                show_icon: false,
-                blend: false,
-            });
+            living.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::RESISTANCE,
+                    duration: 600,
+                    amplifier,
+                    ambient: false,
+                    show_particles: false,
+                    show_icon: false,
+                    blend: false,
+                },
+                EffectCause::Unknown,
+            );
             after_resistance.push(living.get_damage_after_magic_absorb(
                 10.0,
                 &DamageType::MOB_ATTACK,

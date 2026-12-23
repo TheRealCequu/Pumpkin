@@ -12,6 +12,7 @@ use crate::entity::{
     Entity, EntityBase,
     mob::{Mob, MobEntity, MobMetadata},
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 
 const VEHICLE_SEAT_HEIGHT: f64 = 0.218_75;
 
@@ -104,6 +105,7 @@ impl Mob for CaveSpiderEntity {
                         blend: false,
                     },
                     Some(self),
+                    EffectCause::Attack,
                 );
             }
         }
