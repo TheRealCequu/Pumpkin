@@ -3090,16 +3090,19 @@ impl World {
     /// Handles the packets that waited for this tick.
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
+        let is_here = |player: &Player| std::ptr::eq(Arc::as_ptr(&player.world()), self);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
-                    player.process_inbound_packets(|chunk| self.owns(region, chunk));
+                    player.process_inbound_packets(|chunk| {
+                        is_here(player) && self.owns(region, chunk)
+                    });
                 }
             }
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| true);
+                player.process_inbound_packets(|_| is_here(player));
             }
         }
     }
