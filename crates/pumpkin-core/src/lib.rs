@@ -826,21 +826,21 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
     }
 
     std::thread::spawn(move || {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
+        'console: while !SHOULD_STOP.load(Ordering::Relaxed) {
             let readline = rl.readline("$ ");
             match readline {
-                Ok(line) => {
-                    // Vanilla ignores an empty console line instead of answering with an unknown-command error.
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let _ = rl.add_history_entry(line.clone());
-                    if tx.blocking_send(line).is_err() {
-                        break;
-                    }
+                Ok(text) => {
+                    // A terminal gives pasted lines as one text. Vanilla ignores empty lines
+                    // instead of answering with an unknown-command error.
+                    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                        let _ = rl.add_history_entry(line);
+                        if tx.blocking_send(line.to_owned()).is_err() {
+                            break 'console;
+                        }
 
-                    // Wait for the command to be fully processed before continuing
-                    let _ = rx_reply.blocking_recv();
+                        // Wait for the command to be fully processed before continuing
+                        let _ = rx_reply.blocking_recv();
+                    }
                 }
                 Err(ReadlineError::Interrupted) => {
                     info!("CTRL-C");
