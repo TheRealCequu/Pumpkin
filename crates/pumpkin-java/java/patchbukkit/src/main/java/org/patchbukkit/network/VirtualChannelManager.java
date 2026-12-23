@@ -1,5 +1,8 @@
 package org.patchbukkit.network;
 
+import patchbukkit.bridge.LocationCalls;
+import patchbukkit.player.PlayerCalls;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.util.Map;
@@ -211,7 +214,6 @@ public final class VirtualChannelManager {
             simulateChannelInjectionAndLogin(channel, uuid, rawName, dedicatedServer, serverPlayer, level, outboundProtocol, connection);
 
             LOGGER.info("[VirtualChannelManager] Created authentic ServerPlayer for " + rawName + " (" + uuid + ")");
-            org.patchbukkit.bootstrap.CommandBridge.checkAndSyncIfNeeded();
             return serverPlayer;
         } catch (Throwable t) {
             LOGGER.log(Level.WARNING, "[VirtualChannelManager] Failed to construct ServerPlayer for " + uuid, t);
@@ -225,7 +227,7 @@ public final class VirtualChannelManager {
     ) {
         if (org.patchbukkit.bridge.NativeFastPathFfi.isInitialized()) {
             try {
-                patchbukkit.common.Location loc = patchbukkit.bridge.NativeBridgeFfi.getLocation(
+                patchbukkit.common.Location loc = LocationCalls.getLocation(
                     org.patchbukkit.bridge.BridgeUtils.convertUuid(uuid)
                 );
                 if (loc != null && loc.hasWorld() && loc.getWorld().hasUuid()) {
@@ -245,8 +247,8 @@ public final class VirtualChannelManager {
     private static java.net.InetSocketAddress resolvePlayerRemoteAddress(UUID uuid) {
         if (org.patchbukkit.bridge.NativeFastPathFfi.isInitialized()) {
             try {
-                patchbukkit.entity.PlayerConnectionInfoResponse info =
-                    patchbukkit.bridge.NativeBridgeFfi.getPlayerConnectionInfo(
+                patchbukkit.player.PlayerConnectionInfoResponse info =
+                    PlayerCalls.getPlayerConnectionInfo(
                         org.patchbukkit.bridge.BridgeUtils.convertUuid(uuid)
                     );
                 if (info != null && !info.getAddress().isEmpty()) {
@@ -534,11 +536,10 @@ public final class VirtualChannelManager {
                 }
             }
         }
-        if (needed != lastInterceptionState) {
-            lastInterceptionState = needed;
-            LOGGER.info("[VirtualChannelManager] refreshPacketInterceptionState changed: needed=" + needed);
-        }
+        // The server starts without it.
+        if (needed == lastInterceptionState) return;
         org.patchbukkit.bridge.NativeFastPathFfi.setPacketInterception(needed);
+        lastInterceptionState = needed;
     }
 
     /**

@@ -9,24 +9,32 @@ import "patchbukkit/itemstack.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.world";
 
-message GetBlockDataRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-}
-
-message GetBlockDataResponse {
-  string block_state = 1;
-}
-
-message SetBlockDataRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-  string block_state = 5;
-  bool apply_physics = 6;
+service WorldCalls {
+  rpc SpawnParticle(SpawnParticleRequest) returns (google.protobuf.Empty);
+  rpc GetWorlds(patchbukkit.common.EmptyRequest) returns (GetWorldsResponse);
+  rpc GetWorldBorder(GetWorldBorderRequest) returns (WorldBorderData);
+  rpc SetWorldBorder(SetWorldBorderRequest) returns (google.protobuf.Empty);
+  rpc GetWorldInfo(GetWorldInfoRequest) returns (GetWorldInfoResponse);
+  rpc SetWorldTime(SetWorldTimeRequest) returns (google.protobuf.Empty);
+  rpc SetWorldWeather(SetWorldWeatherRequest) returns (google.protobuf.Empty);
+  rpc SetWorldSpawn(SetWorldSpawnRequest) returns (google.protobuf.Empty);
+  rpc SetWorldDifficulty(SetWorldDifficultyRequest) returns (google.protobuf.Empty);
+  rpc SetWorldPvp(SetWorldPvpRequest) returns (google.protobuf.Empty);
+  rpc SetWorldGamerule(SetWorldGameruleRequest) returns (google.protobuf.Empty);
+  rpc GetWorldGamerules(GetWorldGamerulesRequest) returns (GetWorldGamerulesResponse);
+  rpc GetWorldEntities(GetWorldEntitiesRequest) returns (GetWorldEntitiesResponse);
+  rpc SpawnWorldEntity(SpawnWorldEntityRequest) returns (SpawnWorldEntityResponse);
+  rpc CreateWorldExplosion(CreateWorldExplosionRequest) returns (google.protobuf.Empty);
+  rpc PlayWorldSound(PlayWorldSoundRequest) returns (google.protobuf.Empty);
+  rpc SetChunkForceLoaded(SetChunkForceLoadedRequest) returns (google.protobuf.Empty);
+  rpc GetForceLoadedChunks(GetForceLoadedChunksRequest) returns (GetForceLoadedChunksResponse);
+  rpc SaveWorld(SaveWorldRequest) returns (google.protobuf.Empty);
+  rpc GetBiome(GetBiomeRequest) returns (GetBiomeResponse);
+  rpc GetHighestBlockY(GetHighestBlockYRequest) returns (GetHighestBlockYResponse);
+  rpc GetLightLevel(GetLightLevelRequest) returns (GetLightLevelResponse);
+  rpc StrikeLightning(StrikeLightningRequest) returns (google.protobuf.Empty);
+  rpc GetBlockEntityNbt(GetBlockEntityNbtRequest) returns (GetBlockEntityNbtResponse);
+  rpc SetBlockEntityNbt(SetBlockEntityNbtRequest) returns (google.protobuf.Empty);
 }
 
 message SpawnParticleRequest {

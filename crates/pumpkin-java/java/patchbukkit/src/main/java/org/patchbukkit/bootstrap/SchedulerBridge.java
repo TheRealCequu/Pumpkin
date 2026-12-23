@@ -1,155 +1,82 @@
 package org.patchbukkit.bootstrap;
 
+import com.destroystokyo.paper.event.server.ServerTickStartEvent;
+import io.papermc.paper.adventure.providers.ClickCallbackProviderImpl;
+import io.papermc.paper.threadedregions.EntityScheduler;
+import io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.invoke.VarHandle;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import org.bukkit.craftbukkit.CraftServer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.util.thread.BlockableEventLoop;
+import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.network.VirtualChannelManager;
 
-/**
- * Bridges CraftScheduler's heartbeat to Pumpkin's tick loop.
- *
- * <p>When Pumpkin executes a server tick, it fires {@code ServerTickStartEvent}, which
- * triggers {@link #heartbeat()}. That advances the scheduler tick and executes all pending
- * synchronous tasks on the main thread (worker thread).
- */
+/** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
 public final class SchedulerBridge {
 
     private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
-    private static java.util.concurrent.ScheduledExecutorService fallbackTicker;
-    private static volatile boolean inPluginBootstrap = false;
-    private static final java.util.concurrent.atomic.AtomicLong HEARTBEAT_COUNT = new java.util.concurrent.atomic.AtomicLong(0);
-    private static final java.lang.reflect.Field TICK_COUNT_FIELD = resolveTickCountField();
-    private static final java.lang.reflect.Method RUN_ALL_TASKS_METHOD = resolveRunAllTasksMethod();
+    private static final VarHandle TICK_COUNT;
+    private static final MethodHandle RUN_ALL_TASKS;
+
+    static {
+        try {
+            TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
+                .findVarHandle(MinecraftServer.class, "tickCount", int.class);
+            RUN_ALL_TASKS = MethodHandles.privateLookupIn(BlockableEventLoop.class, MethodHandles.lookup())
+                .findVirtual(BlockableEventLoop.class, "runAllTasks", MethodType.methodType(void.class));
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     private SchedulerBridge() {}
 
-    private static java.lang.reflect.Field resolveTickCountField() {
-        try {
-            java.lang.reflect.Field f = net.minecraft.server.MinecraftServer.class.getDeclaredField("tickCount");
-            f.setAccessible(true);
-            return f;
-        } catch (Throwable ignored) {
-            return null;
+    /** The order is that of MinecraftServer.tickServer and tickChildren. */
+    public static void tick() {
+        DedicatedServer server = HeadlessPaperServer.get();
+        int tick = ++MinecraftServer.currentTick;
+        TICK_COUNT.set(server, tick);
+
+        run("The queued tasks", () -> runAllTasks(server));
+        run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
+        run("The Bukkit scheduler", () -> ((CraftScheduler) Bukkit.getScheduler()).mainThreadHeartbeat());
+        run("The global region scheduler", () -> ((FoliaGlobalRegionScheduler) Bukkit.getGlobalRegionScheduler()).tick());
+        for (EntityScheduler scheduler : server.entitySchedulerTickList.getAllSchedulers()) {
+            if (!scheduler.isRetired()) run("An entity scheduler", scheduler::executeTick);
         }
-    }
-
-    private static java.lang.reflect.Method resolveRunAllTasksMethod() {
-        try {
-            java.lang.reflect.Method m = net.minecraft.util.thread.BlockableEventLoop.class.getDeclaredMethod("runAllTasks");
-            m.setAccessible(true);
-            return m;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    public static void setInPluginBootstrap(boolean value) {
-        inPluginBootstrap = value;
-    }
-
-    public static synchronized void startFallbackTicker() {
-        if (fallbackTicker != null && !fallbackTicker.isShutdown()) return;
-        fallbackTicker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "PatchBukkit-SchedulerFallbackTicker");
-            t.setDaemon(true);
-            return t;
+        run("The click callbacks", () -> {
+            ClickCallbackProviderImpl.ADVENTURE_CLICK_MANAGER.handleQueue(tick);
+            ClickCallbackProviderImpl.DIALOG_CLICK_MANAGER.handleQueue(tick);
         });
-        fallbackTicker.scheduleAtFixedRate(SchedulerBridge::heartbeat, 50, 50, java.util.concurrent.TimeUnit.MILLISECONDS);
-    }
-
-    public static synchronized void stopFallbackTicker() {
-        if (fallbackTicker != null) {
-            fallbackTicker.shutdownNow();
-            fallbackTicker = null;
+        for (Runnable queued; (queued = server.processQueue.poll()) != null; ) {
+            run("A queued task", queued);
         }
+        run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
+        run("The commands", CommandBridge::sync);
     }
 
-    /**
-     * Called when Pumpkin's native {@code ServerTickStartEvent} fires on the JVM worker thread.
-     * Shuts down the fallback ticker (used only in standalone JUnit tests) so all scheduler
-     * heartbeats run exclusively and deterministically on the worker thread.
-     */
-    public static void onServerTick() {
-        if (fallbackTicker != null) {
-            synchronized (SchedulerBridge.class) {
-                if (fallbackTicker != null) {
-                    fallbackTicker.shutdownNow();
-                    fallbackTicker = null;
-                }
-            }
-        }
-        heartbeat();
-    }
-
-    /**
-     * The rest of what Paper's MinecraftServer.tickChildren runs after the Bukkit scheduler: the Folia-style global and
-     * entity schedulers (Simple Voice Chat starts its voice server from the global one) and chat click callbacks.
-     */
-    private static void tickPaperSchedulers(net.minecraft.server.dedicated.DedicatedServer server) {
+    private static void runAllTasks(DedicatedServer server) {
         try {
-            ((io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler) org.bukkit.Bukkit.getGlobalRegionScheduler()).tick();
-        } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "Global region scheduler tick failed", t);
-        }
-        for (io.papermc.paper.threadedregions.EntityScheduler entityScheduler : server.entitySchedulerTickList.getAllSchedulers()) {
-            try {
-                if (!entityScheduler.isRetired()) entityScheduler.executeTick();
-            } catch (Throwable t) {
-                LOGGER.log(Level.WARNING, "Entity scheduler tick failed", t);
-            }
-        }
-        try {
-            int tick = net.minecraft.server.MinecraftServer.currentTick;
-            io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.ADVENTURE_CLICK_MANAGER.handleQueue(tick);
-            io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.DIALOG_CLICK_MANAGER.handleQueue(tick);
-        } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "Click callback queue failed", t);
+            RUN_ALL_TASKS.invoke(server);
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Throwable e) {
+            throw new IllegalStateException(e);
         }
     }
 
-    /**
-     * Executes one tick of the Paper scheduler on the calling (main) thread.
-     */
-    public static synchronized void heartbeat() {
-        if (inPluginBootstrap || !HeadlessPaperServer.isBooted()) return;
-        HEARTBEAT_COUNT.incrementAndGet();
-        Boolean prevThreadState = HeadlessPaperServer.enterPrimaryThread();
+    /** A plugin that fails must not take the tick away from the others. */
+    private static void run(String what, Runnable work) {
         try {
-            net.minecraft.server.dedicated.DedicatedServer server = HeadlessPaperServer.get();
-            if (server != null && server.server != null) {
-                net.minecraft.server.MinecraftServer.currentTick++;
-                if (TICK_COUNT_FIELD != null) {
-                    try {
-                        TICK_COUNT_FIELD.setInt(server, TICK_COUNT_FIELD.getInt(server) + 1);
-                    } catch (Throwable ignored) {}
-                }
-                Runnable queued;
-                while ((queued = server.processQueue.poll()) != null) {
-                    try {
-                        queued.run();
-                    } catch (Throwable t) {
-                        LOGGER.log(Level.WARNING, "Server processQueue task failed", t);
-                    }
-                }
-                if (RUN_ALL_TASKS_METHOD != null) {
-                    try {
-                        RUN_ALL_TASKS_METHOD.invoke(server);
-                    } catch (Throwable t) {
-                        LOGGER.log(Level.FINE, "Server runAllTasks failed", t);
-                    }
-                }
-                CraftServer craftServer = server.server;
-                if (craftServer.getScheduler() instanceof CraftScheduler scheduler) {
-                    scheduler.mainThreadHeartbeat();
-                }
-                tickPaperSchedulers(server);
-                org.patchbukkit.network.VirtualChannelManager.getInstance().tickChannels();
-                org.patchbukkit.bootstrap.CommandBridge.checkAndSyncIfNeeded();
-            }
+            work.run();
         } catch (Throwable t) {
-            LOGGER.log(Level.SEVERE, "Error in CraftScheduler heartbeat", t);
-        } finally {
-            HeadlessPaperServer.restoreThreadState(prevThreadState);
+            LOGGER.log(Level.SEVERE, what + " failed", t);
         }
     }
 }

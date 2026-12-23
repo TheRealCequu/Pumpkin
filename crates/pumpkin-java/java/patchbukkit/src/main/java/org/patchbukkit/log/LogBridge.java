@@ -10,7 +10,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import patchbukkit.bridge.NativeBridgeFfi;
+import patchbukkit.config.ConfigCalls;
+import patchbukkit.log.LogCalls;
 import patchbukkit.log.LogLevel;
 import patchbukkit.log.SendLogRequest;
 
@@ -63,9 +64,6 @@ public final class LogBridge {
             config.addAppender(appender);
 
             org.apache.logging.log4j.core.config.LoggerConfig rootConfig = config.getRootLogger();
-            rootConfig.removeAppender("TerminalConsole");
-            rootConfig.removeAppender("ServerGuiConsole");
-            rootConfig.removeAppender("Async");
 
             org.apache.logging.log4j.Level targetLevel = getEffectiveLog4jLevel();
             rootConfig.addAppender(appender, targetLevel, null);
@@ -78,7 +76,7 @@ public final class LogBridge {
 
     public static org.apache.logging.log4j.Level getEffectiveLog4jLevel() {
         try {
-            var cfg = NativeBridgeFfi.getPatchBukkitConfig(patchbukkit.common.EmptyRequest.newBuilder().build());
+            var cfg = ConfigCalls.getPatchBukkitConfig(patchbukkit.common.EmptyRequest.newBuilder().build());
             if (cfg != null) {
                 if (cfg.getDebugBridge()) {
                     return org.apache.logging.log4j.Level.ALL;
@@ -102,7 +100,7 @@ public final class LogBridge {
 
     public static Level getEffectiveJulLevel() {
         try {
-            var cfg = NativeBridgeFfi.getPatchBukkitConfig(patchbukkit.common.EmptyRequest.newBuilder().build());
+            var cfg = ConfigCalls.getPatchBukkitConfig(patchbukkit.common.EmptyRequest.newBuilder().build());
             if (cfg != null) {
                 if (cfg.getDebugBridge()) {
                     return Level.ALL;
@@ -145,7 +143,7 @@ public final class LogBridge {
                         LogLevel logLevel = LEVEL_MAP.getOrDefault(record.getLevel(), LogLevel.INFO);
                         String message = formatLogRecord(record);
                         String loggerName = record.getLoggerName() != null ? record.getLoggerName() : "";
-                        NativeBridgeFfi.sendLog(
+                        LogCalls.sendLog(
                             SendLogRequest.newBuilder()
                                 .setLevel(logLevel)
                                 .setMessage(message)
@@ -254,7 +252,7 @@ public final class LogBridge {
             } catch (Throwable t) {
                 try {
                     LogLevel logLevel = LEVEL_MAP.getOrDefault(level, LogLevel.INFO);
-                    NativeBridgeFfi.sendLog(
+                    LogCalls.sendLog(
                         SendLogRequest.newBuilder()
                             .setLevel(logLevel)
                             .setMessage(line)

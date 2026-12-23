@@ -60,6 +60,7 @@ impl Ticker {
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
         server.game_test_driver.set_ticker_running(true);
+        crate::world::region::mark_server_tick_thread();
 
         let park_thread = std::thread::current();
         let stop = server.stop_token.clone();

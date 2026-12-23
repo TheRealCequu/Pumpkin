@@ -37,43 +37,48 @@ import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
 import patchbukkit.abilities.SetAbilitiesRequest;
-import patchbukkit.bridge.NativeBridgeFfi;
-import patchbukkit.entity.GetCooldownRequest;
-import patchbukkit.entity.GetCooldownResponse;
-import patchbukkit.entity.GetExperienceResponse;
-import patchbukkit.entity.GetFoodLevelResponse;
-import patchbukkit.entity.GetGamemodeResponse;
-import patchbukkit.entity.GetPlayerLocaleResponse;
-import patchbukkit.entity.GetPlayerPoseStateResponse;
-import patchbukkit.entity.GetPlayerTimeWeatherResponse;
-import patchbukkit.entity.IsOpResponse;
-import patchbukkit.entity.KickPlayerRequest;
-import patchbukkit.entity.PlayerConnectionInfoResponse;
-import patchbukkit.entity.PlayerSleepRequest;
-import patchbukkit.entity.SendActionBarRequest;
-import patchbukkit.entity.SendBlockChangeRequest;
-import patchbukkit.entity.SendPluginMessageRequest;
-import patchbukkit.entity.SendResourcePackRequest;
-import patchbukkit.entity.SendTitleRequest;
-import patchbukkit.entity.SetCompassTargetRequest;
-import patchbukkit.entity.SetCooldownRequest;
-import patchbukkit.entity.SetDisplayNameRequest;
-import patchbukkit.entity.SetExhaustionRequest;
-import patchbukkit.entity.SetExperienceRequest;
-import patchbukkit.entity.SetFoodLevelRequest;
-import patchbukkit.entity.SetGamemodeRequest;
-import patchbukkit.entity.SetOpRequest;
-import patchbukkit.entity.SetPlayerListHeaderFooterRequest;
-import patchbukkit.entity.SetPlayerListNameRequest;
-import patchbukkit.entity.SetPlayerTimeRequest;
-import patchbukkit.entity.SetPlayerWeatherRequest;
-import patchbukkit.entity.SetRespawnPointRequest;
-import patchbukkit.entity.SetSaturationRequest;
-import patchbukkit.entity.SetSneakingRequest;
-import patchbukkit.entity.SetSpectatorTargetRequest;
-import patchbukkit.entity.SetSprintingRequest;
-import patchbukkit.entity.StopSoundRequest;
-import patchbukkit.entity.UpdateBossBarRequest;
+import patchbukkit.abilities.AbilitiesCalls;
+import patchbukkit.inventory.InventoryCalls;
+import patchbukkit.message.MessageCalls;
+import patchbukkit.player.PlayerCalls;
+import patchbukkit.sound.SoundCalls;
+import patchbukkit.world.WorldCalls;
+import patchbukkit.player.GetCooldownRequest;
+import patchbukkit.player.GetCooldownResponse;
+import patchbukkit.player.GetExperienceResponse;
+import patchbukkit.player.GetFoodLevelResponse;
+import patchbukkit.player.GetGamemodeResponse;
+import patchbukkit.player.GetPlayerLocaleResponse;
+import patchbukkit.player.GetPlayerPoseStateResponse;
+import patchbukkit.player.GetPlayerTimeWeatherResponse;
+import patchbukkit.player.IsOpResponse;
+import patchbukkit.player.KickPlayerRequest;
+import patchbukkit.player.PlayerConnectionInfoResponse;
+import patchbukkit.player.PlayerSleepRequest;
+import patchbukkit.player.SendActionBarRequest;
+import patchbukkit.player.SendBlockChangeRequest;
+import patchbukkit.player.SendPluginMessageRequest;
+import patchbukkit.player.SendResourcePackRequest;
+import patchbukkit.player.SendTitleRequest;
+import patchbukkit.player.SetCompassTargetRequest;
+import patchbukkit.player.SetCooldownRequest;
+import patchbukkit.player.SetDisplayNameRequest;
+import patchbukkit.player.SetExhaustionRequest;
+import patchbukkit.player.SetExperienceRequest;
+import patchbukkit.player.SetFoodLevelRequest;
+import patchbukkit.player.SetGamemodeRequest;
+import patchbukkit.player.SetOpRequest;
+import patchbukkit.player.SetPlayerListHeaderFooterRequest;
+import patchbukkit.player.SetPlayerListNameRequest;
+import patchbukkit.player.SetPlayerTimeRequest;
+import patchbukkit.player.SetPlayerWeatherRequest;
+import patchbukkit.player.SetRespawnPointRequest;
+import patchbukkit.player.SetSaturationRequest;
+import patchbukkit.player.SetSneakingRequest;
+import patchbukkit.player.SetSpectatorTargetRequest;
+import patchbukkit.player.SetSprintingRequest;
+import patchbukkit.sound.StopSoundRequest;
+import patchbukkit.player.UpdateBossBarRequest;
 import patchbukkit.message.SendMessageRequest;
 import patchbukkit.sound.PlayerEntityPlaySoundRequest;
 import patchbukkit.sound.PlayerPlaySoundRequest;
@@ -92,296 +97,290 @@ public final class PlayerBridge {
     private PlayerBridge() {}
 
     public static void patch() {
-        try {
-            // 1. Hook CraftHumanEntity (composed with InventoryBridge via BridgePatcher)
-            BridgePatcher.register(CraftHumanEntity.class, "PlayerBridge", builder -> builder
-                .visit(Advice.to(OnSyncFoodAdvice.class).on(
-                    ElementMatchers.named("getFoodLevel")
-                        .or(ElementMatchers.named("getSaturation"))
-                        .or(ElementMatchers.named("getExhaustion"))
-                ))
-                .visit(Advice.to(OnSetFoodLevelAdvice.class).on(
-                    ElementMatchers.named("setFoodLevel").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnSetSaturationAdvice.class).on(
-                    ElementMatchers.named("setSaturation").and(ElementMatchers.takesArguments(float.class))
-                ))
-                .visit(Advice.to(OnSetExhaustionAdvice.class).on(
-                    ElementMatchers.named("setExhaustion").and(ElementMatchers.takesArguments(float.class))
-                ))
-                .visit(Advice.to(OnGetGameModeAdvice.class).on(
-                    ElementMatchers.named("getGameMode").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnIsOpAdvice.class).on(
-                    ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetOpAdvice.class).on(
-                    ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnGetCooldownKeyAdvice.class).on(
-                    ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(Key.class))
-                ))
-                .visit(Advice.to(OnSetCooldownKeyAdvice.class).on(
-                    ElementMatchers.named("setCooldown").and(ElementMatchers.takesArguments(Key.class, int.class))
-                ))
-                .visit(Advice.to(OnGetCooldownMaterialAdvice.class).on(
-                    ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(Material.class))
-                ))
-                .visit(Advice.to(OnHasCooldownMaterialAdvice.class).on(
-                    ElementMatchers.named("hasCooldown").and(ElementMatchers.takesArguments(Material.class))
-                ))
-                .visit(Advice.to(OnGetCooldownItemAdvice.class).on(
-                    ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(ItemStack.class))
-                ))
-                .visit(Advice.to(OnHasCooldownItemAdvice.class).on(
-                    ElementMatchers.named("hasCooldown").and(ElementMatchers.takesArguments(ItemStack.class))
-                ))
-                .visit(Advice.to(OnSetCooldownItemAdvice.class).on(
-                    ElementMatchers.named("setCooldown").and(ElementMatchers.takesArguments(ItemStack.class, int.class))
-                ))
-                .visit(Advice.to(OnGetPotentialRespawnLocationAdvice.class).on(
-                    ElementMatchers.named("getPotentialRespawnLocation").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSleepAdvice.class).on(
-                    ElementMatchers.named("sleep").and(ElementMatchers.takesArguments(Location.class, boolean.class))
-                ))
-                .visit(Advice.to(OnWakeupAdvice.class).on(
-                    ElementMatchers.named("wakeup").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-            );
+        // 1. Hook CraftHumanEntity (composed with InventoryBridge via BridgePatcher)
+        BridgePatcher.register(CraftHumanEntity.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(OnSyncFoodAdvice.class).on(
+                ElementMatchers.named("getFoodLevel")
+                    .or(ElementMatchers.named("getSaturation"))
+                    .or(ElementMatchers.named("getExhaustion"))
+            ))
+            .visit(Advice.to(OnSetFoodLevelAdvice.class).on(
+                ElementMatchers.named("setFoodLevel").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnSetSaturationAdvice.class).on(
+                ElementMatchers.named("setSaturation").and(ElementMatchers.takesArguments(float.class))
+            ))
+            .visit(Advice.to(OnSetExhaustionAdvice.class).on(
+                ElementMatchers.named("setExhaustion").and(ElementMatchers.takesArguments(float.class))
+            ))
+            .visit(Advice.to(OnGetGameModeAdvice.class).on(
+                ElementMatchers.named("getGameMode").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnIsOpAdvice.class).on(
+                ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetOpAdvice.class).on(
+                ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnGetCooldownKeyAdvice.class).on(
+                ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(Key.class))
+            ))
+            .visit(Advice.to(OnSetCooldownKeyAdvice.class).on(
+                ElementMatchers.named("setCooldown").and(ElementMatchers.takesArguments(Key.class, int.class))
+            ))
+            .visit(Advice.to(OnGetCooldownMaterialAdvice.class).on(
+                ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(Material.class))
+            ))
+            .visit(Advice.to(OnHasCooldownMaterialAdvice.class).on(
+                ElementMatchers.named("hasCooldown").and(ElementMatchers.takesArguments(Material.class))
+            ))
+            .visit(Advice.to(OnGetCooldownItemAdvice.class).on(
+                ElementMatchers.named("getCooldown").and(ElementMatchers.takesArguments(ItemStack.class))
+            ))
+            .visit(Advice.to(OnHasCooldownItemAdvice.class).on(
+                ElementMatchers.named("hasCooldown").and(ElementMatchers.takesArguments(ItemStack.class))
+            ))
+            .visit(Advice.to(OnSetCooldownItemAdvice.class).on(
+                ElementMatchers.named("setCooldown").and(ElementMatchers.takesArguments(ItemStack.class, int.class))
+            ))
+            .visit(Advice.to(OnGetPotentialRespawnLocationAdvice.class).on(
+                ElementMatchers.named("getPotentialRespawnLocation").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSleepAdvice.class).on(
+                ElementMatchers.named("sleep").and(ElementMatchers.takesArguments(Location.class, boolean.class))
+            ))
+            .visit(Advice.to(OnWakeupAdvice.class).on(
+                ElementMatchers.named("wakeup").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+        );
 
-            // 2. Hook CraftPlayer
-            BridgePatcher.register(CraftPlayer.class, "PlayerBridge", builder -> builder
-                .visit(Advice.to(OnPlayerGetHealthAdvice.class).on(
-                    ElementMatchers.named("getHealth").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetRealHealthAdvice.class).on(
-                    ElementMatchers.named("setRealHealth").and(ElementMatchers.takesArguments(double.class))
-                ))
-                .visit(Advice.to(OnPlayerSetMaxHealthAdvice.class).on(
-                    ElementMatchers.named("setMaxHealth").and(ElementMatchers.takesArguments(double.class))
-                        .or(ElementMatchers.named("resetMaxHealth").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnPlayerSetRotationAdvice.class).on(
-                    ElementMatchers.named("setRotation").and(ElementMatchers.takesArguments(float.class, float.class))
-                ))
-                .visit(Advice.to(OnGetGameModeAdvice.class).on(
-                    ElementMatchers.named("getGameMode").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetGameModeAdvice.class).on(
-                    ElementMatchers.named("setGameMode").and(ElementMatchers.takesArguments(GameMode.class))
-                ))
-                .visit(Advice.to(OnSyncExpAdvice.class).on(
-                    ElementMatchers.named("getExp")
-                        .or(ElementMatchers.named("getLevel"))
-                        .or(ElementMatchers.named("getTotalExperience"))
-                ))
-                .visit(Advice.to(OnPushExpAdvice.class).on(
-                    ElementMatchers.named("setExp")
-                        .or(ElementMatchers.named("setLevel"))
-                        .or(ElementMatchers.named("setTotalExperience"))
-                        .or(ElementMatchers.named("giveExp"))
-                        .or(ElementMatchers.named("giveExpLevels"))
-                ))
-                .visit(Advice.to(OnSyncAbilitiesAdvice.class).on(
-                    ElementMatchers.named("getAllowFlight")
-                        .or(ElementMatchers.named("isFlying"))
-                        .or(ElementMatchers.named("getFlySpeed"))
-                        .or(ElementMatchers.named("getWalkSpeed"))
-                ))
-                .visit(Advice.to(OnPushAbilitiesAdvice.class).on(
-                    ElementMatchers.named("setAllowFlight")
-                        .or(ElementMatchers.named("setFlying"))
-                        .or(ElementMatchers.named("setFlySpeed"))
-                        .or(ElementMatchers.named("setWalkSpeed"))
-                ))
-                .visit(Advice.to(OnSyncPoseAdvice.class).on(
-                    ElementMatchers.named("isSneaking")
-                        .or(ElementMatchers.named("isSprinting"))
-                ))
-                .visit(Advice.to(OnSetSneakingAdvice.class).on(
-                    ElementMatchers.named("setSneaking").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetSprintingAdvice.class).on(
-                    ElementMatchers.named("setSprinting").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnIsOpAdvice.class).on(
-                    ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetOpAdvice.class).on(
-                    ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnGetPingAdvice.class).on(
-                    ElementMatchers.named("getPing").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetAddressAdvice.class).on(
-                    ElementMatchers.named("getAddress").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetClientBrandAdvice.class).on(
-                    ElementMatchers.named("getClientBrandName").and(ElementMatchers.takesNoArguments())
-                ))
-                // Hook ONLY canonical kick(Component, PlayerKickEvent.Cause) on exit so cancelled PlayerKickEvent is respected
-                .visit(Advice.to(OnKickComponentAdvice.class).on(
-                    ElementMatchers.named("kick").and(ElementMatchers.takesArguments(Component.class, PlayerKickEvent.Cause.class))
-                ))
-                .visit(Advice.to(OnSendRawMessageAdvice.class).on(
-                    ElementMatchers.named("sendRawMessage").and(ElementMatchers.takesArguments(UUID.class, String.class))
-                ))
-                .visit(Advice.to(OnGetCompassTargetAdvice.class).on(
-                    ElementMatchers.named("getCompassTarget").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetCompassTargetAdvice.class).on(
-                    ElementMatchers.named("setCompassTarget").and(ElementMatchers.takesArguments(Location.class))
-                ))
-                .visit(Advice.to(OnSyncPlayerTimeWeatherAdvice.class).on(
-                    ElementMatchers.named("getPlayerTime").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("getPlayerTimeOffset").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isPlayerTimeRelative").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getPlayerWeather").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnSetPlayerTimeAdvice.class).on(
-                    ElementMatchers.named("setPlayerTime").and(ElementMatchers.takesArguments(long.class, boolean.class))
-                ))
-                .visit(Advice.to(OnResetPlayerTimeAdvice.class).on(
-                    ElementMatchers.named("resetPlayerTime").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetPlayerWeatherAdvice.class).on(
-                    ElementMatchers.named("setPlayerWeather").and(ElementMatchers.takesArguments(WeatherType.class))
-                ))
-                .visit(Advice.to(OnResetPlayerWeatherAdvice.class).on(
-                    ElementMatchers.named("resetPlayerWeather").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSendTitleAdvice.class).on(
-                    ElementMatchers.named("sendTitle").and(ElementMatchers.takesArguments(String.class, String.class, int.class, int.class, int.class))
-                ))
-                .visit(Advice.to(OnResetTitleAdvice.class).on(
-                    ElementMatchers.named("resetTitle").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("clearTitle").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("hideTitle").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnSendActionBarStringAdvice.class).on(
-                    ElementMatchers.named("sendActionBar").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnSendActionBarComponentAdvice.class).on(
-                    ElementMatchers.named("sendActionBar").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSetDisplayNameAdvice.class).on(
-                    ElementMatchers.named("setDisplayName").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnSetDisplayNameComponentAdvice.class).on(
-                    ElementMatchers.named("displayName").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSetPlayerListNameAdvice.class).on(
-                    ElementMatchers.named("setPlayerListName").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnSetPlayerListNameComponentAdvice.class).on(
-                    ElementMatchers.named("playerListName").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSetPlayerListHeaderFooterAdvice.class).on(
-                    ElementMatchers.named("setPlayerListHeaderFooter").and(ElementMatchers.takesArguments(String.class, String.class))
-                ))
-                .visit(Advice.to(OnSendPlayerListHeaderAdvice.class).on(
-                    ElementMatchers.named("sendPlayerListHeader").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSendPlayerListFooterAdvice.class).on(
-                    ElementMatchers.named("sendPlayerListFooter").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSendPlayerListHeaderAndFooterAdvice.class).on(
-                    ElementMatchers.named("sendPlayerListHeaderAndFooter").and(ElementMatchers.takesArguments(Component.class, Component.class))
-                ))
-                // Hook canonical playSound0 overloads so String, Sound enum, and Adventure Sound all bridge cleanly
-                .visit(Advice.to(OnPlaySound0LocationAdvice.class).on(
-                    ElementMatchers.named("playSound0").and(
-                        ElementMatchers.takesArguments(Location.class, Holder.class, SoundSource.class, float.class, float.class, long.class)
-                    )
-                ))
-                .visit(Advice.to(OnPlaySound0EntityAdvice.class).on(
-                    ElementMatchers.named("playSound0").and(
-                        ElementMatchers.takesArguments(Entity.class, Holder.class, SoundSource.class, float.class, float.class, long.class)
-                    )
-                ))
-                .visit(Advice.to(OnStopSoundAdvice.class).on(
-                    ElementMatchers.named("stopSound").and(ElementMatchers.takesArguments(String.class, SoundCategory.class))
-                ))
-                .visit(Advice.to(OnStopAllSoundsAdvice.class).on(
-                    ElementMatchers.named("stopAllSounds").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSpawnParticleAdvice.class).on(
-                    ElementMatchers.named("spawnParticle").and(ElementMatchers.takesArgument(0, Particle.class)).and(ElementMatchers.takesArgument(1, double.class))
-                ))
-                .visit(Advice.to(OnSendBlockChangeAdvice.class).on(
-                    ElementMatchers.named("sendBlockChange").and(ElementMatchers.takesArguments(Location.class, BlockData.class))
-                ))
-                .visit(Advice.to(OnSetResourcePackComponentAdvice.class).on(
-                    ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(UUID.class, String.class, byte[].class, Component.class, boolean.class))
-                ))
-                .visit(Advice.to(OnSetResourcePackStringUuidAdvice.class).on(
-                    ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(UUID.class, String.class, byte[].class, String.class, boolean.class))
-                ))
-                .visit(Advice.to(OnSetResourcePackLegacyAdvice.class).on(
-                    ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(String.class, byte[].class, String.class, boolean.class))
-                ))
-                .visit(Advice.to(OnGetRespawnLocationAdvice.class).on(
-                    ElementMatchers.named("getRespawnLocation").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetRespawnLocationAdvice.class).on(
-                    ElementMatchers.named("setRespawnLocation").and(ElementMatchers.takesArguments(Location.class, boolean.class))
-                ))
-                .visit(Advice.to(OnGetLocaleAdvice.class).on(
-                    ElementMatchers.named("getLocale").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetAdventureLocaleAdvice.class).on(
-                    ElementMatchers.named("locale").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnUpdateInventoryAdvice.class).on(
-                    ElementMatchers.named("updateInventory").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSendHealthUpdateAdvice.class).on(
-                    ElementMatchers.named("sendHealthUpdate").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetSpectatorTargetAdvice.class).on(
-                    ElementMatchers.named("setSpectatorTarget").and(ElementMatchers.takesArguments(Entity.class))
-                ))
-                .visit(Advice.to(OnSendPluginMessageAdvice.class).on(
-                    ElementMatchers.named("sendPluginMessage").and(ElementMatchers.takesArguments(Plugin.class, String.class, byte[].class))
-                ))
-            );
+        // 2. Hook CraftPlayer
+        BridgePatcher.register(CraftPlayer.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(OnPlayerGetHealthAdvice.class).on(
+                ElementMatchers.named("getHealth").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetRealHealthAdvice.class).on(
+                ElementMatchers.named("setRealHealth").and(ElementMatchers.takesArguments(double.class))
+            ))
+            .visit(Advice.to(OnPlayerSetMaxHealthAdvice.class).on(
+                ElementMatchers.named("setMaxHealth").and(ElementMatchers.takesArguments(double.class))
+                    .or(ElementMatchers.named("resetMaxHealth").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnPlayerSetRotationAdvice.class).on(
+                ElementMatchers.named("setRotation").and(ElementMatchers.takesArguments(float.class, float.class))
+            ))
+            .visit(Advice.to(OnGetGameModeAdvice.class).on(
+                ElementMatchers.named("getGameMode").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetGameModeAdvice.class).on(
+                ElementMatchers.named("setGameMode").and(ElementMatchers.takesArguments(GameMode.class))
+            ))
+            .visit(Advice.to(OnSyncExpAdvice.class).on(
+                ElementMatchers.named("getExp")
+                    .or(ElementMatchers.named("getLevel"))
+                    .or(ElementMatchers.named("getTotalExperience"))
+            ))
+            .visit(Advice.to(OnPushExpAdvice.class).on(
+                ElementMatchers.named("setExp")
+                    .or(ElementMatchers.named("setLevel"))
+                    .or(ElementMatchers.named("setTotalExperience"))
+                    .or(ElementMatchers.named("giveExp"))
+                    .or(ElementMatchers.named("giveExpLevels"))
+            ))
+            .visit(Advice.to(OnSyncAbilitiesAdvice.class).on(
+                ElementMatchers.named("getAllowFlight")
+                    .or(ElementMatchers.named("isFlying"))
+                    .or(ElementMatchers.named("getFlySpeed"))
+                    .or(ElementMatchers.named("getWalkSpeed"))
+            ))
+            .visit(Advice.to(OnPushAbilitiesAdvice.class).on(
+                ElementMatchers.named("setAllowFlight")
+                    .or(ElementMatchers.named("setFlying"))
+                    .or(ElementMatchers.named("setFlySpeed"))
+                    .or(ElementMatchers.named("setWalkSpeed"))
+            ))
+            .visit(Advice.to(OnSyncPoseAdvice.class).on(
+                ElementMatchers.named("isSneaking")
+                    .or(ElementMatchers.named("isSprinting"))
+            ))
+            .visit(Advice.to(OnSetSneakingAdvice.class).on(
+                ElementMatchers.named("setSneaking").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetSprintingAdvice.class).on(
+                ElementMatchers.named("setSprinting").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnIsOpAdvice.class).on(
+                ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetOpAdvice.class).on(
+                ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnGetPingAdvice.class).on(
+                ElementMatchers.named("getPing").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetAddressAdvice.class).on(
+                ElementMatchers.named("getAddress").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetClientBrandAdvice.class).on(
+                ElementMatchers.named("getClientBrandName").and(ElementMatchers.takesNoArguments())
+            ))
+            // Hook ONLY canonical kick(Component, PlayerKickEvent.Cause) on exit so cancelled PlayerKickEvent is respected
+            .visit(Advice.to(OnKickComponentAdvice.class).on(
+                ElementMatchers.named("kick").and(ElementMatchers.takesArguments(Component.class, PlayerKickEvent.Cause.class))
+            ))
+            .visit(Advice.to(OnSendRawMessageAdvice.class).on(
+                ElementMatchers.named("sendRawMessage").and(ElementMatchers.takesArguments(UUID.class, String.class))
+            ))
+            .visit(Advice.to(OnGetCompassTargetAdvice.class).on(
+                ElementMatchers.named("getCompassTarget").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetCompassTargetAdvice.class).on(
+                ElementMatchers.named("setCompassTarget").and(ElementMatchers.takesArguments(Location.class))
+            ))
+            .visit(Advice.to(OnSyncPlayerTimeWeatherAdvice.class).on(
+                ElementMatchers.named("getPlayerTime").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("getPlayerTimeOffset").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isPlayerTimeRelative").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getPlayerWeather").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnSetPlayerTimeAdvice.class).on(
+                ElementMatchers.named("setPlayerTime").and(ElementMatchers.takesArguments(long.class, boolean.class))
+            ))
+            .visit(Advice.to(OnResetPlayerTimeAdvice.class).on(
+                ElementMatchers.named("resetPlayerTime").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetPlayerWeatherAdvice.class).on(
+                ElementMatchers.named("setPlayerWeather").and(ElementMatchers.takesArguments(WeatherType.class))
+            ))
+            .visit(Advice.to(OnResetPlayerWeatherAdvice.class).on(
+                ElementMatchers.named("resetPlayerWeather").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSendTitleAdvice.class).on(
+                ElementMatchers.named("sendTitle").and(ElementMatchers.takesArguments(String.class, String.class, int.class, int.class, int.class))
+            ))
+            .visit(Advice.to(OnResetTitleAdvice.class).on(
+                ElementMatchers.named("resetTitle").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("clearTitle").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("hideTitle").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnSendActionBarStringAdvice.class).on(
+                ElementMatchers.named("sendActionBar").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnSendActionBarComponentAdvice.class).on(
+                ElementMatchers.named("sendActionBar").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSetDisplayNameAdvice.class).on(
+                ElementMatchers.named("setDisplayName").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnSetDisplayNameComponentAdvice.class).on(
+                ElementMatchers.named("displayName").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSetPlayerListNameAdvice.class).on(
+                ElementMatchers.named("setPlayerListName").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnSetPlayerListNameComponentAdvice.class).on(
+                ElementMatchers.named("playerListName").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSetPlayerListHeaderFooterAdvice.class).on(
+                ElementMatchers.named("setPlayerListHeaderFooter").and(ElementMatchers.takesArguments(String.class, String.class))
+            ))
+            .visit(Advice.to(OnSendPlayerListHeaderAdvice.class).on(
+                ElementMatchers.named("sendPlayerListHeader").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSendPlayerListFooterAdvice.class).on(
+                ElementMatchers.named("sendPlayerListFooter").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSendPlayerListHeaderAndFooterAdvice.class).on(
+                ElementMatchers.named("sendPlayerListHeaderAndFooter").and(ElementMatchers.takesArguments(Component.class, Component.class))
+            ))
+            // Hook canonical playSound0 overloads so String, Sound enum, and Adventure Sound all bridge cleanly
+            .visit(Advice.to(OnPlaySound0LocationAdvice.class).on(
+                ElementMatchers.named("playSound0").and(
+                    ElementMatchers.takesArguments(Location.class, Holder.class, SoundSource.class, float.class, float.class, long.class)
+                )
+            ))
+            .visit(Advice.to(OnPlaySound0EntityAdvice.class).on(
+                ElementMatchers.named("playSound0").and(
+                    ElementMatchers.takesArguments(Entity.class, Holder.class, SoundSource.class, float.class, float.class, long.class)
+                )
+            ))
+            .visit(Advice.to(OnStopSoundAdvice.class).on(
+                ElementMatchers.named("stopSound").and(ElementMatchers.takesArguments(String.class, SoundCategory.class))
+            ))
+            .visit(Advice.to(OnStopAllSoundsAdvice.class).on(
+                ElementMatchers.named("stopAllSounds").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSpawnParticleAdvice.class).on(
+                ElementMatchers.named("spawnParticle").and(ElementMatchers.takesArgument(0, Particle.class)).and(ElementMatchers.takesArgument(1, double.class))
+            ))
+            .visit(Advice.to(OnSendBlockChangeAdvice.class).on(
+                ElementMatchers.named("sendBlockChange").and(ElementMatchers.takesArguments(Location.class, BlockData.class))
+            ))
+            .visit(Advice.to(OnSetResourcePackComponentAdvice.class).on(
+                ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(UUID.class, String.class, byte[].class, Component.class, boolean.class))
+            ))
+            .visit(Advice.to(OnSetResourcePackStringUuidAdvice.class).on(
+                ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(UUID.class, String.class, byte[].class, String.class, boolean.class))
+            ))
+            .visit(Advice.to(OnSetResourcePackLegacyAdvice.class).on(
+                ElementMatchers.named("setResourcePack").and(ElementMatchers.takesArguments(String.class, byte[].class, String.class, boolean.class))
+            ))
+            .visit(Advice.to(OnGetRespawnLocationAdvice.class).on(
+                ElementMatchers.named("getRespawnLocation").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetRespawnLocationAdvice.class).on(
+                ElementMatchers.named("setRespawnLocation").and(ElementMatchers.takesArguments(Location.class, boolean.class))
+            ))
+            .visit(Advice.to(OnGetLocaleAdvice.class).on(
+                ElementMatchers.named("getLocale").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetAdventureLocaleAdvice.class).on(
+                ElementMatchers.named("locale").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnUpdateInventoryAdvice.class).on(
+                ElementMatchers.named("updateInventory").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSendHealthUpdateAdvice.class).on(
+                ElementMatchers.named("sendHealthUpdate").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetSpectatorTargetAdvice.class).on(
+                ElementMatchers.named("setSpectatorTarget").and(ElementMatchers.takesArguments(Entity.class))
+            ))
+            .visit(Advice.to(OnSendPluginMessageAdvice.class).on(
+                ElementMatchers.named("sendPluginMessage").and(ElementMatchers.takesArguments(Plugin.class, String.class, byte[].class))
+            ))
+        );
 
-            // 3. Hook ServerBossEvent (backs CraftBossBar and NMS bossbars)
-            BridgePatcher.register(ServerBossEvent.class, "PlayerBridge", builder -> builder
-                .visit(Advice.to(OnBossBarAddPlayerAdvice.class).on(
-                    ElementMatchers.named("addPlayer").and(ElementMatchers.takesArguments(ServerPlayer.class))
-                ))
-                .visit(Advice.to(OnBossBarRemovePlayerAdvice.class).on(
-                    ElementMatchers.named("removePlayer").and(ElementMatchers.takesArguments(ServerPlayer.class))
-                ))
-                .visit(Advice.to(OnBossBarRemoveAllAdvice.class).on(
-                    ElementMatchers.named("removeAllPlayers").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnBossBarSetVisibleAdvice.class).on(
-                    ElementMatchers.named("setVisible").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnBossBarSetProgressAdvice.class).on(
-                    ElementMatchers.named("setProgress").and(ElementMatchers.takesArguments(float.class))
-                ))
-                .visit(Advice.to(OnBossBarSetNameAdvice.class).on(
-                    ElementMatchers.named("setName").and(ElementMatchers.takesArguments(net.minecraft.network.chat.Component.class))
-                ))
-                .visit(Advice.to(OnBossBarSetStyleAdvice.class).on(
-                    ElementMatchers.named("setColor").and(ElementMatchers.takesArguments(BossEvent.BossBarColor.class))
-                        .or(ElementMatchers.named("setOverlay").and(ElementMatchers.takesArguments(BossEvent.BossBarOverlay.class)))
-                ))
-                .visit(Advice.to(OnBossBarSetFlagsAdvice.class).on(
-                    ElementMatchers.named("setDarkenScreen").and(ElementMatchers.takesArguments(boolean.class))
-                        .or(ElementMatchers.named("setPlayBossMusic").and(ElementMatchers.takesArguments(boolean.class)))
-                        .or(ElementMatchers.named("setCreateWorldFog").and(ElementMatchers.takesArguments(boolean.class)))
-                ))
-            );
-
-            LOGGER.info("[PatchBukkit] Registered PlayerBridge hooks with BridgePatcher");
-        } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "[PatchBukkit] Failed to register PlayerBridge hooks", t);
-        }
+        // 3. Hook ServerBossEvent (backs CraftBossBar and NMS bossbars)
+        BridgePatcher.register(ServerBossEvent.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(OnBossBarAddPlayerAdvice.class).on(
+                ElementMatchers.named("addPlayer").and(ElementMatchers.takesArguments(ServerPlayer.class))
+            ))
+            .visit(Advice.to(OnBossBarRemovePlayerAdvice.class).on(
+                ElementMatchers.named("removePlayer").and(ElementMatchers.takesArguments(ServerPlayer.class))
+            ))
+            .visit(Advice.to(OnBossBarRemoveAllAdvice.class).on(
+                ElementMatchers.named("removeAllPlayers").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnBossBarSetVisibleAdvice.class).on(
+                ElementMatchers.named("setVisible").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnBossBarSetProgressAdvice.class).on(
+                ElementMatchers.named("setProgress").and(ElementMatchers.takesArguments(float.class))
+            ))
+            .visit(Advice.to(OnBossBarSetNameAdvice.class).on(
+                ElementMatchers.named("setName").and(ElementMatchers.takesArguments(net.minecraft.network.chat.Component.class))
+            ))
+            .visit(Advice.to(OnBossBarSetStyleAdvice.class).on(
+                ElementMatchers.named("setColor").and(ElementMatchers.takesArguments(BossEvent.BossBarColor.class))
+                    .or(ElementMatchers.named("setOverlay").and(ElementMatchers.takesArguments(BossEvent.BossBarOverlay.class)))
+            ))
+            .visit(Advice.to(OnBossBarSetFlagsAdvice.class).on(
+                ElementMatchers.named("setDarkenScreen").and(ElementMatchers.takesArguments(boolean.class))
+                    .or(ElementMatchers.named("setPlayBossMusic").and(ElementMatchers.takesArguments(boolean.class)))
+                    .or(ElementMatchers.named("setCreateWorldFog").and(ElementMatchers.takesArguments(boolean.class)))
+            ))
+        );
     }
 
     // ---- Food / Saturation / Exhaustion ----
@@ -392,7 +391,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            GetFoodLevelResponse res = NativeBridgeFfi.getFoodLevel(BridgeUtils.convertUuid(handle.getUUID()));
+            GetFoodLevelResponse res = PlayerCalls.getFoodLevel(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null) {
                 FoodData foodData = handle.getFoodData();
                 foodData.setFoodLevel(res.getFoodLevel());
@@ -411,7 +410,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setFoodLevel(
+            PlayerCalls.setFoodLevel(
                 SetFoodLevelRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setFoodLevel(foodLevel)
@@ -429,7 +428,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setSaturation(
+            PlayerCalls.setSaturation(
                 SetSaturationRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setSaturation(saturation)
@@ -447,7 +446,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setExhaustion(
+            PlayerCalls.setExhaustion(
                 SetExhaustionRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setExhaustion(exhaustion)
@@ -466,7 +465,7 @@ public final class PlayerBridge {
         if (!(human.getHandle() instanceof ServerPlayer sp)) return;
         SYNCING.set(true);
         try {
-            GetGamemodeResponse res = NativeBridgeFfi.getGamemode(BridgeUtils.convertUuid(sp.getUUID()));
+            GetGamemodeResponse res = PlayerCalls.getGamemode(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null) {
                 GameType gt = GameType.byId(res.getGamemode());
                 sp.gameMode.changeGameModeForPlayer(gt);
@@ -483,7 +482,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setGamemode(
+            PlayerCalls.setGamemode(
                 SetGamemodeRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setGamemode(mode.getValue())
@@ -501,7 +500,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            GetExperienceResponse res = NativeBridgeFfi.getExperience(BridgeUtils.convertUuid(sp.getUUID()));
+            GetExperienceResponse res = PlayerCalls.getExperience(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null) {
                 sp.experienceLevel = res.getLevel();
                 sp.experienceProgress = res.getProgress();
@@ -519,7 +518,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setExperience(
+            PlayerCalls.setExperience(
                 SetExperienceRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setLevel(sp.experienceLevel)
@@ -539,7 +538,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            patchbukkit.abilities.Abilities res = NativeBridgeFfi.getAbilities(BridgeUtils.convertUuid(sp.getUUID()));
+            patchbukkit.abilities.Abilities res = AbilitiesCalls.getAbilities(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null) {
                 Abilities ab = sp.getAbilities();
                 ab.invulnerable = res.getInvulnerable();
@@ -567,7 +566,7 @@ public final class PlayerBridge {
         SYNCING.set(true);
         try {
             Abilities ab = sp.getAbilities();
-            NativeBridgeFfi.setAbilities(
+            AbilitiesCalls.setAbilities(
                 SetAbilitiesRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setAbilities(
@@ -595,7 +594,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            GetPlayerPoseStateResponse res = NativeBridgeFfi.getPlayerPoseState(BridgeUtils.convertUuid(sp.getUUID()));
+            GetPlayerPoseStateResponse res = PlayerCalls.getPlayerPoseState(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null) {
                 sp.setShiftKeyDown(res.getIsSneaking());
                 sp.setSprinting(res.getIsSprinting());
@@ -614,7 +613,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setSneaking(
+            PlayerCalls.setSneaking(
                 SetSneakingRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setSneaking(sneaking)
@@ -632,7 +631,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setSprinting(
+            PlayerCalls.setSprinting(
                 SetSprintingRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setSprinting(sprinting)
@@ -664,7 +663,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            IsOpResponse res = NativeBridgeFfi.isOp(BridgeUtils.convertUuid(handle.getUUID()));
+            IsOpResponse res = PlayerCalls.isOp(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null && human.isOp() != res.getIsOp()) {
                 human.setOp(res.getIsOp());
             }
@@ -680,7 +679,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setOp(
+            PlayerCalls.setOp(
                 SetOpRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setIsOp(isOp)
@@ -700,7 +699,7 @@ public final class PlayerBridge {
         if (sp == null) return currentPing;
         SYNCING.set(true);
         try {
-            PlayerConnectionInfoResponse res = NativeBridgeFfi.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerConnectionInfoResponse res = PlayerCalls.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null) {
                 return res.getPing();
             }
@@ -717,7 +716,7 @@ public final class PlayerBridge {
         if (sp == null) return fallback;
         SYNCING.set(true);
         try {
-            PlayerConnectionInfoResponse res = NativeBridgeFfi.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerConnectionInfoResponse res = PlayerCalls.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null && !res.getAddress().isEmpty()) {
                 int port = res.getPort() > 0 && res.getPort() <= 65535 ? res.getPort() : 0;
                 return InetSocketAddress.createUnresolved(res.getAddress(), port);
@@ -735,7 +734,7 @@ public final class PlayerBridge {
         if (sp == null) return fallback;
         SYNCING.set(true);
         try {
-            PlayerConnectionInfoResponse res = NativeBridgeFfi.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerConnectionInfoResponse res = PlayerCalls.getPlayerConnectionInfo(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null && !res.getClientBrand().isEmpty()) {
                 return res.getClientBrand();
             }
@@ -761,7 +760,7 @@ public final class PlayerBridge {
             : "Kicked from server";
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.kickPlayer(
+            PlayerCalls.kickPlayer(
                 KickPlayerRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setMessage(legacy)
@@ -782,7 +781,7 @@ public final class PlayerBridge {
         }
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.sendMessage(
+            MessageCalls.sendMessage(
                 SendMessageRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setMessage(message)
@@ -802,7 +801,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setCompassTarget(
+            PlayerCalls.setCompassTarget(
                 SetCompassTargetRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setPosition(
@@ -826,7 +825,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            GetPlayerTimeWeatherResponse res = NativeBridgeFfi.getPlayerTimeWeather(BridgeUtils.convertUuid(sp.getUUID()));
+            GetPlayerTimeWeatherResponse res = PlayerCalls.getPlayerTimeWeather(BridgeUtils.convertUuid(sp.getUUID()));
             if (res == null) return;
             if (res.getHasPlayerTime()) {
                 player.setPlayerTime(res.getPlayerTime(), res.getTimeRelative());
@@ -852,7 +851,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setPlayerTime(
+            PlayerCalls.setPlayerTime(
                 SetPlayerTimeRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setTime(time)
@@ -871,7 +870,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.resetPlayerTime(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerCalls.resetPlayerTime(BridgeUtils.convertUuid(sp.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -884,7 +883,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setPlayerWeather(
+            PlayerCalls.setPlayerWeather(
                 SetPlayerWeatherRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setWeather(weather == WeatherType.DOWNFALL ? 1 : 0)
@@ -902,7 +901,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.resetPlayerWeather(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerCalls.resetPlayerWeather(BridgeUtils.convertUuid(sp.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -921,7 +920,7 @@ public final class PlayerBridge {
             if (!wakeUp && loc != null) {
                 req.setX(loc.getBlockX()).setY(loc.getBlockY()).setZ(loc.getBlockZ());
             }
-            NativeBridgeFfi.playerSleep(req.build());
+            PlayerCalls.playerSleep(req.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -939,7 +938,7 @@ public final class PlayerBridge {
             if (target != null) {
                 req.setTargetUuid(BridgeUtils.convertUuid(target.getUniqueId()));
             }
-            NativeBridgeFfi.setSpectatorTarget(req.build());
+            PlayerCalls.setSpectatorTarget(req.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -955,7 +954,7 @@ public final class PlayerBridge {
         }
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.sendPluginMessage(
+            PlayerCalls.sendPluginMessage(
                 SendPluginMessageRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setChannel(channel)
@@ -978,7 +977,7 @@ public final class PlayerBridge {
         if (handle == null) return fallback;
         SYNCING.set(true);
         try {
-            GetCooldownResponse res = NativeBridgeFfi.getCooldown(
+            GetCooldownResponse res = PlayerCalls.getCooldown(
                 GetCooldownRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setItemGroup(itemGroup)
@@ -1005,7 +1004,7 @@ public final class PlayerBridge {
         if (handle == null) return fallback;
         SYNCING.set(true);
         try {
-            GetCooldownResponse res = NativeBridgeFfi.getCooldown(
+            GetCooldownResponse res = PlayerCalls.getCooldown(
                 GetCooldownRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setItemGroup(itemGroup)
@@ -1027,7 +1026,7 @@ public final class PlayerBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setCooldown(
+            PlayerCalls.setCooldown(
                 SetCooldownRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setItemGroup(itemGroup)
@@ -1048,7 +1047,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.sendTitle(
+            PlayerCalls.sendTitle(
                 SendTitleRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setTitle(title != null ? title : "")
@@ -1070,7 +1069,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.resetTitle(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerCalls.resetTitle(BridgeUtils.convertUuid(sp.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1083,7 +1082,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.sendActionBar(
+            PlayerCalls.sendActionBar(
                 SendActionBarRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setMessage(message)
@@ -1106,7 +1105,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setDisplayName(
+            PlayerCalls.setDisplayName(
                 SetDisplayNameRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setDisplayName(name != null ? name : player.getName())
@@ -1130,7 +1129,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setPlayerListName(
+            PlayerCalls.setPlayerListName(
                 SetPlayerListNameRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setListName(name != null ? name : player.getName())
@@ -1154,7 +1153,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setPlayerListHeaderFooter(
+            PlayerCalls.setPlayerListHeaderFooter(
                 SetPlayerListHeaderFooterRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setHeader(header != null ? header : "")
@@ -1207,7 +1206,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.playerPlaySound(
+            SoundCalls.playerPlaySound(
                 PlayerPlaySoundRequest.newBuilder()
                     .setPlayerUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setSound(
@@ -1244,7 +1243,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.playerEntityPlaySound(
+            SoundCalls.playerEntityPlaySound(
                 PlayerEntityPlaySoundRequest.newBuilder()
                     .setPlayerUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setEntityUuid(BridgeUtils.convertUuid(entity.getUniqueId()))
@@ -1271,7 +1270,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.stopSound(
+            SoundCalls.stopSound(
                 StopSoundRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setSound(sound != null ? sound : "")
@@ -1302,7 +1301,7 @@ public final class PlayerBridge {
         try {
             byte[] encodedData = WorldBridge.encodeParticleData(particle, data);
             // Pass player UUID so Pumpkin delivers the particle ONLY to this player
-            NativeBridgeFfi.spawnParticle(
+            WorldCalls.spawnParticle(
                 SpawnParticleRequest.newBuilder()
                     .setWorldUuid(BridgeUtils.convertUuid(player.getUniqueId()))
                     .setParticle(particle.getKey().asString())
@@ -1331,9 +1330,9 @@ public final class PlayerBridge {
         SYNCING.set(true);
         try {
             String stateStr = (data instanceof CraftBlockData cbd)
-                ? WorldBridge.serializeBlockState(cbd.getState())
+                ? net.minecraft.commands.arguments.blocks.BlockStateParser.serialize(cbd.getState())
                 : data.getAsString();
-            NativeBridgeFfi.sendBlockChange(
+            PlayerCalls.sendBlockChange(
                 SendBlockChangeRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(sp.getUUID()))
                     .setX(loc.getBlockX())
@@ -1380,7 +1379,7 @@ public final class PlayerBridge {
             if (packId != null) {
                 req.setPackId(BridgeUtils.convertUuid(packId));
             }
-            NativeBridgeFfi.sendResourcePack(req.build());
+            PlayerCalls.sendResourcePack(req.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1413,7 +1412,7 @@ public final class PlayerBridge {
                     req.setWorldUuid(BridgeUtils.convertUuid(loc.getWorld().getUID()));
                 }
             }
-            NativeBridgeFfi.setRespawnPoint(req.build());
+            PlayerCalls.setRespawnPoint(req.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1426,7 +1425,7 @@ public final class PlayerBridge {
         if (sp == null) return fallback;
         SYNCING.set(true);
         try {
-            GetPlayerLocaleResponse res = NativeBridgeFfi.getPlayerLocale(BridgeUtils.convertUuid(sp.getUUID()));
+            GetPlayerLocaleResponse res = PlayerCalls.getPlayerLocale(BridgeUtils.convertUuid(sp.getUUID()));
             if (res != null && !res.getLocale().isEmpty()) {
                 return res.getLocale();
             }
@@ -1455,7 +1454,7 @@ public final class PlayerBridge {
         if (sp == null) return fallback;
         SYNCING.set(true);
         try {
-            patchbukkit.common.Vec3 vec = NativeBridgeFfi.getCompassTarget(BridgeUtils.convertUuid(sp.getUUID()));
+            patchbukkit.common.Vec3 vec = PlayerCalls.getCompassTarget(BridgeUtils.convertUuid(sp.getUUID()));
             if (vec != null && (vec.getX() != 0.0 || vec.getY() != 0.0 || vec.getZ() != 0.0)) {
                 return new Location(player.getWorld(), vec.getX(), vec.getY(), vec.getZ());
             }
@@ -1472,7 +1471,7 @@ public final class PlayerBridge {
         if (handle == null) return fallback;
         SYNCING.set(true);
         try {
-            patchbukkit.common.Location protoLoc = NativeBridgeFfi.getRespawnPoint(BridgeUtils.convertUuid(handle.getUUID()));
+            patchbukkit.common.Location protoLoc = PlayerCalls.getRespawnPoint(BridgeUtils.convertUuid(handle.getUUID()));
             if (protoLoc != null && protoLoc.hasPosition()) {
                 return BridgeUtils.convertLocation(protoLoc);
             }
@@ -1489,7 +1488,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.updateInventory(BridgeUtils.convertUuid(sp.getUUID()));
+            InventoryCalls.updateInventory(BridgeUtils.convertUuid(sp.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1502,7 +1501,7 @@ public final class PlayerBridge {
         if (sp == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.sendHealthUpdate(BridgeUtils.convertUuid(sp.getUUID()));
+            PlayerCalls.sendHealthUpdate(BridgeUtils.convertUuid(sp.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1558,7 +1557,7 @@ public final class PlayerBridge {
         if (bar == null || player == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.updateBossBar(
+            PlayerCalls.updateBossBar(
                 UpdateBossBarRequest.newBuilder()
                     .setPlayerUuid(BridgeUtils.convertUuid(player.getUUID()))
                     .setBossbarUuid(BridgeUtils.convertUuid(bar.getId()))

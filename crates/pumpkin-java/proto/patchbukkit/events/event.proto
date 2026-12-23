@@ -1,6 +1,7 @@
 syntax = "proto3";
 package patchbukkit.events;
 
+import "google/protobuf/empty.proto";
 import "patchbukkit/common/types.proto";
 import "patchbukkit/events/block_events.proto";
 import "patchbukkit/events/dialog_events.proto";
@@ -17,7 +18,13 @@ import "patchbukkit/events/world_events.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
+service EventsCalls {
+  rpc RegisterEvent(RegisterEventRequest) returns (google.protobuf.Empty);
+}
+
 message Event {
+  // Before the plugins saw it, and afterwards in their answer.
+  bool cancelled = 1000;
   oneof data {
     AsyncStructureGenerateEvent async_structure_generate = 1;
     AsyncStructureSpawnEvent async_structure_spawn = 2;
@@ -302,22 +309,8 @@ message Event {
   }
 }
 
-message FireEventResponse {
-  bool cancelled = 1;
-  Event data = 2;
-}
-
-message CallEventRequest {
-  Event event = 1;
-}
-
-message CallEventResponse {
-  FireEventResponse response = 1;
-}
-
 message RegisterEventRequest {
+  // The Bukkit class the plugin listens to.
   string event_type = 1;
   string plugin_name = 2;
-  int32 priority = 3;
-  bool blocking = 4;
 }

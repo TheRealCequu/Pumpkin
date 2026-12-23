@@ -8,6 +8,29 @@ import "patchbukkit/common/types.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.server";
 
+service ServerCalls {
+  rpc GetServerInfo(patchbukkit.common.EmptyRequest) returns (ServerInfoResponse);
+  rpc SetServerMotd(SetServerMotdRequest) returns (google.protobuf.Empty);
+  rpc SetServerMaxPlayers(SetServerMaxPlayersRequest) returns (google.protobuf.Empty);
+  rpc SetServerWhitelist(SetServerWhitelistRequest) returns (google.protobuf.Empty);
+  rpc SetServerWhitelistEnforced(SetServerWhitelistEnforcedRequest) returns (google.protobuf.Empty);
+  rpc SetServerIdleTimeout(SetServerIdleTimeoutRequest) returns (google.protobuf.Empty);
+  rpc SetServerDefaultGamemode(SetServerDefaultGamemodeRequest) returns (google.protobuf.Empty);
+  rpc GetServerTickInfo(patchbukkit.common.EmptyRequest) returns (ServerTickInfoResponse);
+  rpc SetServerTickRate(SetServerTickRateRequest) returns (google.protobuf.Empty);
+  rpc ShutdownServer(ShutdownServerRequest) returns (google.protobuf.Empty);
+  rpc BroadcastMessage(BroadcastMessageRequest) returns (google.protobuf.Empty);
+  rpc GetWhitelist(patchbukkit.common.EmptyRequest) returns (GetWhitelistResponse);
+  rpc SetWhitelistPlayer(SetWhitelistPlayerRequest) returns (google.protobuf.Empty);
+  rpc GetOperators(patchbukkit.common.EmptyRequest) returns (GetOperatorsResponse);
+  rpc SetOperator(SetOperatorRequest) returns (google.protobuf.Empty);
+  rpc GetBanList(GetBanListRequest) returns (GetBanListResponse);
+  rpc SetBanEntry(SetBanEntryRequest) returns (google.protobuf.Empty);
+  rpc CreateWorld(CreateWorldRequest) returns (CreateWorldResponse);
+  rpc UnloadWorld(UnloadWorldRequest) returns (UnloadWorldResponse);
+  rpc SaveAllWorlds(patchbukkit.common.EmptyRequest) returns (google.protobuf.Empty);
+}
+
 message ServerInfoResponse {
   string server_name = 1;
   string version = 2;

@@ -72,8 +72,6 @@ dependencies {
     // protobuf-java must be >= the protoc version; patchbukkit.jar is placed before
     // Paper's libraries on the classpath so this copy wins.
     implementation("com.google.protobuf:protobuf-java:$protobufVersion")
-    implementation("commons-logging:commons-logging:1.4.0")
-    implementation("commons-collections:commons-collections:3.2.2")
     implementation("net.bytebuddy:byte-buddy:1.18.15")
     implementation("net.bytebuddy:byte-buddy-agent:1.18.15")
 
@@ -88,11 +86,8 @@ tasks.named<Test>("test") {
         "-XX:+StartAttachListener",
         "-Djdk.attach.allowAttachSelf=true",
         "-Dnet.bytebuddy.experimental=true",
-        // Same as the Rust JVM launcher (rust/src/java/jvm/worker.rs)
+        // Same as the Rust JVM launcher (src/boot/jvm.rs)
         "--add-opens=java.base/java.lang=ALL-UNNAMED",
-        "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
-        "--add-opens=java.base/jdk.internal.vm=ALL-UNNAMED",
-        "--add-opens=java.management/sun.management=ALL-UNNAMED",
     )
     // Global Minecraft/Bukkit state (registries, Bukkit.server) can only be set once per JVM,
     // and HeadlessPaperServerTest needs a clean JVM to boot the real server.
@@ -128,7 +123,7 @@ tasks.named<Jar>("jar") {
     // Only bundle our own runtime dependencies. The Paper dev bundle (paper-api,
     // CraftBukkit, Mojang server classes) lives on compileClasspath only: Mojang code
     // must not be redistributed, so the real Paper server is downloaded and patched
-    // at runtime instead (see rust/src/java/paper.rs).
+    // at runtime instead (see src/boot/paper.rs).
     dependsOn(configurations.runtimeClasspath)
 
     from({

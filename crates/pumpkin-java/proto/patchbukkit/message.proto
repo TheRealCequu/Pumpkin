@@ -2,10 +2,15 @@ syntax = "proto3";
 
 package patchbukkit.message;
 
+import "google/protobuf/empty.proto";
 import "patchbukkit/common/types.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.message";
+
+service MessageCalls {
+  rpc SendMessage(SendMessageRequest) returns (google.protobuf.Empty);
+}
 
 message SendMessageRequest {
   patchbukkit.common.UUID uuid = 1;

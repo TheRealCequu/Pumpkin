@@ -2,10 +2,17 @@ syntax = "proto3";
 
 package patchbukkit.sound;
 
+import "google/protobuf/empty.proto";
 import "patchbukkit/common/types.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.sound";
+
+service SoundCalls {
+  rpc StopSound(StopSoundRequest) returns (google.protobuf.Empty);
+  rpc PlayerEntityPlaySound(PlayerEntityPlaySoundRequest) returns (google.protobuf.Empty);
+  rpc PlayerPlaySound(PlayerPlaySoundRequest) returns (google.protobuf.Empty);
+}
 
 message Sound {
   string name = 1;
@@ -28,4 +35,10 @@ message PlayerPlaySoundRequest {
   float volume = 4;
   float pitch = 5;
   optional int64 seed = 6;
+}
+
+message StopSoundRequest {
+  patchbukkit.common.UUID uuid = 1;
+  string sound = 2;
+  string category = 3;
 }

@@ -461,6 +461,11 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
+/// Exchanges the predicates this thread evaluates with `predicates`.
+pub(crate) fn swap_active_predicates(predicates: &mut std::collections::HashSet<String>) {
+    ACTIVE_PREDICATES.with_borrow_mut(|active| std::mem::swap(active, predicates));
+}
+
 struct PredicateGuard(String);
 
 impl Drop for PredicateGuard {

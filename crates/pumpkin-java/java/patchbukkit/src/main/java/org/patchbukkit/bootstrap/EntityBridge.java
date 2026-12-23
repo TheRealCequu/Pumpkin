@@ -58,7 +58,9 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
-import patchbukkit.bridge.NativeBridgeFfi;
+import patchbukkit.entity.EntityCalls;
+import patchbukkit.bridge.LocationCalls;
+import patchbukkit.world.WorldCalls;
 import patchbukkit.entity.AddPotionEffectRequest;
 import patchbukkit.entity.AttributeModifierProto;
 import patchbukkit.entity.DamageEntityRequest;
@@ -132,220 +134,214 @@ public final class EntityBridge {
     private EntityBridge() {}
 
     public static void patch() {
-        try {
-            // 1. Intercept EntityLookup.getEntityStatus
-            BridgePatcher.register(EntityLookup.class, "EntityBridge", builder -> builder
-                .method(ElementMatchers.named("getEntityStatus").and(ElementMatchers.takesArguments(Entity.class)))
-                .intercept(MethodDelegation.to(EntityLookupInterceptor.class))
-            );
+        // 1. Intercept EntityLookup.getEntityStatus
+        BridgePatcher.register(EntityLookup.class, "EntityBridge", builder -> builder
+            .method(ElementMatchers.named("getEntityStatus").and(ElementMatchers.takesArguments(Entity.class)))
+            .intercept(MethodDelegation.to(EntityLookupInterceptor.class))
+        );
 
-            // 2. Intercept ServerLevel$EntityCallbacks for tracking start/end
-            BridgePatcher.registerByName(
-                "net.minecraft.server.level.ServerLevel$EntityCallbacks",
-                "EntityBridge",
-                builder -> builder
-                    .visit(Advice.to(OnTrackingStartAdvice.class).on(
-                        ElementMatchers.named("onTrackingStart").and(ElementMatchers.takesArguments(Entity.class))
-                    ))
-                    .visit(Advice.to(OnTrackingEndAdvice.class).on(
-                        ElementMatchers.named("onTrackingEnd").and(ElementMatchers.takesArguments(Entity.class))
-                    ))
-            );
+        // 2. Intercept ServerLevel$EntityCallbacks for tracking start/end
+        BridgePatcher.registerByName(
+            "net.minecraft.server.level.ServerLevel$EntityCallbacks",
+            "EntityBridge",
+            builder -> builder
+                .visit(Advice.to(OnTrackingStartAdvice.class).on(
+                    ElementMatchers.named("onTrackingStart").and(ElementMatchers.takesArguments(Entity.class))
+                ))
+                .visit(Advice.to(OnTrackingEndAdvice.class).on(
+                    ElementMatchers.named("onTrackingEnd").and(ElementMatchers.takesArguments(Entity.class))
+                ))
+        );
 
-            // 3. Intercept CraftEntity state, metadata, scoreboard tags, rotation, and passengers
-            BridgePatcher.register(CraftEntity.class, "EntityBridge", builder -> builder
-                .visit(Advice.to(OnTeleportAdvice.class).on(ElementMatchers.named("teleport0")))
-                .visit(Advice.to(OnSetVelocityAdvice.class).on(
-                    ElementMatchers.named("setVelocity").and(ElementMatchers.takesArguments(Vector.class))
-                ))
-                .visit(Advice.to(OnSyncStateAdvice.class).on(
-                    ElementMatchers.named("getLocation")
-                        .or(ElementMatchers.named("getVelocity").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnIsOnGroundAdvice.class).on(
-                    ElementMatchers.named("isOnGround").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetPoseAdvice.class).on(
-                    ElementMatchers.named("setPose").and(ElementMatchers.takesArguments(Pose.class, boolean.class))
-                ))
-                .visit(Advice.to(OnGetEntityIdAdvice.class).on(
-                    ElementMatchers.named("getEntityId").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSetRotationAdvice.class).on(
-                    ElementMatchers.named("setRotation").and(ElementMatchers.takesArguments(float.class, float.class))
-                ))
-                .visit(Advice.to(OnSyncMetadataAdvice.class).on(
-                    ElementMatchers.named("customName").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("getCustomName").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isCustomNameVisible").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getFireTicks").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isVisualFire").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getVisualFire").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getFreezeTicks").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isGlowing").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isInvisible").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isSilent").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("hasGravity").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("isMarkedInvulnerable").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getFallDistance").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getScoreboardTags").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnSetCustomNameComponentAdvice.class).on(
-                    ElementMatchers.named("customName").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSetCustomNameStringAdvice.class).on(
-                    ElementMatchers.named("setCustomName").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnSetCustomNameVisibleAdvice.class).on(
-                    ElementMatchers.named("setCustomNameVisible").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetFireTicksAdvice.class).on(
-                    ElementMatchers.named("setFireTicks").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnSetVisualFireAdvice.class).on(
-                    ElementMatchers.named("setVisualFire").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetFreezeTicksAdvice.class).on(
-                    ElementMatchers.named("setFreezeTicks").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnSetGlowingAdvice.class).on(
-                    ElementMatchers.named("setGlowing").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetInvisibleAdvice.class).on(
-                    ElementMatchers.named("setInvisible").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetSilentAdvice.class).on(
-                    ElementMatchers.named("setSilent").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetGravityAdvice.class).on(
-                    ElementMatchers.named("setGravity").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetInvulnerableAdvice.class).on(
-                    ElementMatchers.named("setInvulnerable").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetFallDistanceAdvice.class).on(
-                    ElementMatchers.named("setFallDistance").and(ElementMatchers.takesArguments(float.class))
-                ))
-                .visit(Advice.to(OnAddScoreboardTagAdvice.class).on(
-                    ElementMatchers.named("addScoreboardTag").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnRemoveScoreboardTagAdvice.class).on(
-                    ElementMatchers.named("removeScoreboardTag").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnGetPassengersAdvice.class).on(
-                    ElementMatchers.named("getPassengers").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetVehicleAdvice.class).on(
-                    ElementMatchers.named("getVehicle").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnAddPassengerAdvice.class).on(
-                    ElementMatchers.named("addPassenger").and(ElementMatchers.takesArguments(org.bukkit.entity.Entity.class))
-                ))
-                .visit(Advice.to(OnRemovePassengerAdvice.class).on(
-                    ElementMatchers.named("removePassenger").and(ElementMatchers.takesArguments(org.bukkit.entity.Entity.class))
-                ))
-                .visit(Advice.to(OnEjectAdvice.class).on(
-                    ElementMatchers.named("eject").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnLeaveVehicleAdvice.class).on(
-                    ElementMatchers.named("leaveVehicle").and(ElementMatchers.takesNoArguments())
-                ))
-            );
+        // 3. Intercept CraftEntity state, metadata, scoreboard tags, rotation, and passengers
+        BridgePatcher.register(CraftEntity.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(OnTeleportAdvice.class).on(ElementMatchers.named("teleport0")))
+            .visit(Advice.to(OnSetVelocityAdvice.class).on(
+                ElementMatchers.named("setVelocity").and(ElementMatchers.takesArguments(Vector.class))
+            ))
+            .visit(Advice.to(OnSyncStateAdvice.class).on(
+                ElementMatchers.named("getLocation")
+                    .or(ElementMatchers.named("getVelocity").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnIsOnGroundAdvice.class).on(
+                ElementMatchers.named("isOnGround").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetPoseAdvice.class).on(
+                ElementMatchers.named("setPose").and(ElementMatchers.takesArguments(Pose.class, boolean.class))
+            ))
+            .visit(Advice.to(OnGetEntityIdAdvice.class).on(
+                ElementMatchers.named("getEntityId").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSetRotationAdvice.class).on(
+                ElementMatchers.named("setRotation").and(ElementMatchers.takesArguments(float.class, float.class))
+            ))
+            .visit(Advice.to(OnSyncMetadataAdvice.class).on(
+                ElementMatchers.named("customName").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("getCustomName").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isCustomNameVisible").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getFireTicks").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isVisualFire").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getVisualFire").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getFreezeTicks").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isGlowing").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isInvisible").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isSilent").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("hasGravity").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("isMarkedInvulnerable").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getFallDistance").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getScoreboardTags").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnSetCustomNameComponentAdvice.class).on(
+                ElementMatchers.named("customName").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSetCustomNameStringAdvice.class).on(
+                ElementMatchers.named("setCustomName").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnSetCustomNameVisibleAdvice.class).on(
+                ElementMatchers.named("setCustomNameVisible").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetFireTicksAdvice.class).on(
+                ElementMatchers.named("setFireTicks").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnSetVisualFireAdvice.class).on(
+                ElementMatchers.named("setVisualFire").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetFreezeTicksAdvice.class).on(
+                ElementMatchers.named("setFreezeTicks").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnSetGlowingAdvice.class).on(
+                ElementMatchers.named("setGlowing").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetInvisibleAdvice.class).on(
+                ElementMatchers.named("setInvisible").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetSilentAdvice.class).on(
+                ElementMatchers.named("setSilent").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetGravityAdvice.class).on(
+                ElementMatchers.named("setGravity").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetInvulnerableAdvice.class).on(
+                ElementMatchers.named("setInvulnerable").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetFallDistanceAdvice.class).on(
+                ElementMatchers.named("setFallDistance").and(ElementMatchers.takesArguments(float.class))
+            ))
+            .visit(Advice.to(OnAddScoreboardTagAdvice.class).on(
+                ElementMatchers.named("addScoreboardTag").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnRemoveScoreboardTagAdvice.class).on(
+                ElementMatchers.named("removeScoreboardTag").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnGetPassengersAdvice.class).on(
+                ElementMatchers.named("getPassengers").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetVehicleAdvice.class).on(
+                ElementMatchers.named("getVehicle").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnAddPassengerAdvice.class).on(
+                ElementMatchers.named("addPassenger").and(ElementMatchers.takesArguments(org.bukkit.entity.Entity.class))
+            ))
+            .visit(Advice.to(OnRemovePassengerAdvice.class).on(
+                ElementMatchers.named("removePassenger").and(ElementMatchers.takesArguments(org.bukkit.entity.Entity.class))
+            ))
+            .visit(Advice.to(OnEjectAdvice.class).on(
+                ElementMatchers.named("eject").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnLeaveVehicleAdvice.class).on(
+                ElementMatchers.named("leaveVehicle").and(ElementMatchers.takesNoArguments())
+            ))
+        );
 
-            // 4. Intercept CraftLivingEntity (sole owner for BOTH players and non-player living entities)
-            BridgePatcher.register(CraftLivingEntity.class, "EntityBridge", builder -> builder
-                .visit(Advice.to(OnLivingGetHealthAdvice.class).on(
-                    ElementMatchers.named("getHealth").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("getMaxHealth").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getAbsorptionAmount").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnLivingSetHealthAdvice.class).on(
-                    ElementMatchers.named("setHealth").and(ElementMatchers.takesArguments(double.class))
-                ))
-                .visit(Advice.to(OnLivingSetMaxHealthAdvice.class).on(
-                    ElementMatchers.named("setMaxHealth").and(ElementMatchers.takesArguments(double.class))
-                        .or(ElementMatchers.named("resetMaxHealth").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnLivingSetAbsorptionAdvice.class).on(
-                    ElementMatchers.named("setAbsorptionAmount").and(ElementMatchers.takesArguments(double.class))
-                ))
-                // Hook ONLY canonical private damage(double, net.minecraft.world.damagesource.DamageSource) to avoid double damage
-                .visit(Advice.to(OnLivingDamageAdvice.class).on(
-                    ElementMatchers.named("damage").and(ElementMatchers.takesArguments(double.class, DamageSource.class))
-                ))
-                .visit(Advice.to(OnLivingGetAirAdvice.class).on(
-                    ElementMatchers.named("getRemainingAir").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnLivingSetAirAdvice.class).on(
-                    ElementMatchers.named("setRemainingAir").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnLivingSyncPoseAdvice.class).on(
-                    ElementMatchers.named("isSwimming").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("isGliding").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnLivingSetSwimmingAdvice.class).on(
-                    ElementMatchers.named("setSwimming").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnLivingSetGlidingAdvice.class).on(
-                    ElementMatchers.named("setGliding").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSwingMainHandAdvice.class).on(
-                    ElementMatchers.named("swingMainHand").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSwingOffHandAdvice.class).on(
-                    ElementMatchers.named("swingOffHand").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnLivingSyncPotionEffectsAdvice.class).on(
-                    ElementMatchers.named("getActivePotionEffects").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("hasPotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class)))
-                        .or(ElementMatchers.named("getPotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class)))
-                ))
-                .visit(Advice.to(OnLivingAddPotionEffectAdvice.class).on(
-                    ElementMatchers.named("addPotionEffect").and(ElementMatchers.takesArguments(PotionEffect.class))
-                ))
-                .visit(Advice.to(OnLivingRemovePotionEffectAdvice.class).on(
-                    ElementMatchers.named("removePotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class))
-                ))
-                .visit(Advice.to(OnLivingClearPotionEffectsAdvice.class).on(
-                    ElementMatchers.named("clearActivePotionEffects").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnLivingGetAttributeAdvice.class).on(
-                    ElementMatchers.named("getAttribute").and(ElementMatchers.takesArguments(Attribute.class))
-                ))
-                .visit(Advice.to(OnLivingDamageItemStackAdvice.class).on(
-                    ElementMatchers.named("damageItemStack")
-                ))
-            );
+        // 4. Intercept CraftLivingEntity (sole owner for BOTH players and non-player living entities)
+        BridgePatcher.register(CraftLivingEntity.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(OnLivingGetHealthAdvice.class).on(
+                ElementMatchers.named("getHealth").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("getMaxHealth").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getAbsorptionAmount").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnLivingSetHealthAdvice.class).on(
+                ElementMatchers.named("setHealth").and(ElementMatchers.takesArguments(double.class))
+            ))
+            .visit(Advice.to(OnLivingSetMaxHealthAdvice.class).on(
+                ElementMatchers.named("setMaxHealth").and(ElementMatchers.takesArguments(double.class))
+                    .or(ElementMatchers.named("resetMaxHealth").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnLivingSetAbsorptionAdvice.class).on(
+                ElementMatchers.named("setAbsorptionAmount").and(ElementMatchers.takesArguments(double.class))
+            ))
+            // Hook ONLY canonical private damage(double, net.minecraft.world.damagesource.DamageSource) to avoid double damage
+            .visit(Advice.to(OnLivingDamageAdvice.class).on(
+                ElementMatchers.named("damage").and(ElementMatchers.takesArguments(double.class, DamageSource.class))
+            ))
+            .visit(Advice.to(OnLivingGetAirAdvice.class).on(
+                ElementMatchers.named("getRemainingAir").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnLivingSetAirAdvice.class).on(
+                ElementMatchers.named("setRemainingAir").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnLivingSyncPoseAdvice.class).on(
+                ElementMatchers.named("isSwimming").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("isGliding").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnLivingSetSwimmingAdvice.class).on(
+                ElementMatchers.named("setSwimming").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnLivingSetGlidingAdvice.class).on(
+                ElementMatchers.named("setGliding").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSwingMainHandAdvice.class).on(
+                ElementMatchers.named("swingMainHand").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSwingOffHandAdvice.class).on(
+                ElementMatchers.named("swingOffHand").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnLivingSyncPotionEffectsAdvice.class).on(
+                ElementMatchers.named("getActivePotionEffects").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("hasPotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class)))
+                    .or(ElementMatchers.named("getPotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class)))
+            ))
+            .visit(Advice.to(OnLivingAddPotionEffectAdvice.class).on(
+                ElementMatchers.named("addPotionEffect").and(ElementMatchers.takesArguments(PotionEffect.class))
+            ))
+            .visit(Advice.to(OnLivingRemovePotionEffectAdvice.class).on(
+                ElementMatchers.named("removePotionEffect").and(ElementMatchers.takesArguments(PotionEffectType.class))
+            ))
+            .visit(Advice.to(OnLivingClearPotionEffectsAdvice.class).on(
+                ElementMatchers.named("clearActivePotionEffects").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnLivingGetAttributeAdvice.class).on(
+                ElementMatchers.named("getAttribute").and(ElementMatchers.takesArguments(Attribute.class))
+            ))
+            .visit(Advice.to(OnLivingDamageItemStackAdvice.class).on(
+                ElementMatchers.named("damageItemStack")
+            ))
+        );
 
-            // 5. Intercept CraftAttributeInstance reads & writes
-            BridgePatcher.register(CraftAttributeInstance.class, "EntityBridge", builder -> builder
-                .visit(Advice.to(OnSyncAttributeAdvice.class).on(
-                    ElementMatchers.named("getBaseValue").and(ElementMatchers.takesNoArguments())
-                        .or(ElementMatchers.named("getValue").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getModifiers").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnSetAttributeBaseAdvice.class).on(
-                    ElementMatchers.named("setBaseValue").and(ElementMatchers.takesArguments(double.class))
-                ))
-                .visit(Advice.to(OnAddAttributeModifierAdvice.class).on(
-                    ElementMatchers.named("addModifier").and(ElementMatchers.takesArguments(AttributeModifier.class))
-                        .or(ElementMatchers.named("addTransientModifier").and(ElementMatchers.takesArguments(AttributeModifier.class)))
-                ))
-                .visit(Advice.to(OnRemoveAttributeModifierAdvice.class).on(
-                    ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(AttributeModifier.class))
-                ))
-                .visit(Advice.to(OnRemoveAttributeModifierKeyAdvice.class).on(
-                    ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(Key.class))
-                ))
-                .visit(Advice.to(OnRemoveAttributeModifierUuidAdvice.class).on(
-                    ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(UUID.class))
-                ))
-            );
-
-            LOGGER.info("[PatchBukkit] Registered EntityBridge hooks with BridgePatcher");
-        } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "[PatchBukkit] Failed to register EntityBridge hooks", t);
-        }
+        // 5. Intercept CraftAttributeInstance reads & writes
+        BridgePatcher.register(CraftAttributeInstance.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(OnSyncAttributeAdvice.class).on(
+                ElementMatchers.named("getBaseValue").and(ElementMatchers.takesNoArguments())
+                    .or(ElementMatchers.named("getValue").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getModifiers").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnSetAttributeBaseAdvice.class).on(
+                ElementMatchers.named("setBaseValue").and(ElementMatchers.takesArguments(double.class))
+            ))
+            .visit(Advice.to(OnAddAttributeModifierAdvice.class).on(
+                ElementMatchers.named("addModifier").and(ElementMatchers.takesArguments(AttributeModifier.class))
+                    .or(ElementMatchers.named("addTransientModifier").and(ElementMatchers.takesArguments(AttributeModifier.class)))
+            ))
+            .visit(Advice.to(OnRemoveAttributeModifierAdvice.class).on(
+                ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(AttributeModifier.class))
+            ))
+            .visit(Advice.to(OnRemoveAttributeModifierKeyAdvice.class).on(
+                ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(Key.class))
+            ))
+            .visit(Advice.to(OnRemoveAttributeModifierUuidAdvice.class).on(
+                ElementMatchers.named("removeModifier").and(ElementMatchers.takesArguments(UUID.class))
+            ))
+        );
     }
 
     // ---- Entity mirroring & lookup helpers ----
@@ -479,7 +475,7 @@ public final class EntityBridge {
         }
         if (!NativeFastPathFfi.isInitialized()) return null;
         try {
-            EntityInfoResponse info = NativeBridgeFfi.getEntityInfo(
+            EntityInfoResponse info = EntityCalls.getEntityInfo(
                 GetEntityInfoRequest.newBuilder().setUuid(BridgeUtils.convertUuid(uuid)).build()
             );
             if (info != null && info.getFound() && info.hasUuid()) {
@@ -515,7 +511,7 @@ public final class EntityBridge {
         }
         if (!NativeFastPathFfi.isInitialized()) return null;
         try {
-            GetEntityUuidResponse res = NativeBridgeFfi.getEntityUuid(
+            GetEntityUuidResponse res = EntityCalls.getEntityUuid(
                 GetEntityUuidRequest.newBuilder().setEntityId(entityId).build()
             );
             if (res != null && res.hasUuid()) {
@@ -546,7 +542,7 @@ public final class EntityBridge {
             GetWorldEntitiesRequest req = GetWorldEntitiesRequest.newBuilder()
                 .setWorldUuid(BridgeUtils.convertUuid(worldUuid))
                 .build();
-            GetWorldEntitiesResponse res = NativeBridgeFfi.getWorldEntities(req);
+            GetWorldEntitiesResponse res = WorldCalls.getWorldEntities(req);
             if (res != null && !res.getEntitiesList().isEmpty()) {
                 for (EntitySummaryProto proto : res.getEntitiesList()) {
                     if (proto.getIsPlayer()) continue;
@@ -592,11 +588,11 @@ public final class EntityBridge {
                         .setEntityUuid(BridgeUtils.convertUuid(uuid))
                         .setEntityId(entity.getId());
                     if (entity instanceof net.minecraft.world.entity.item.ItemEntity itemEntity) {
-                        reqBuilder.setItemStack(InventoryBridge.nmsToProto(itemEntity.getItem()));
+                        reqBuilder.setItemStack(org.patchbukkit.bridge.Convert.item(itemEntity.getItem()));
                     } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb expOrb) {
                         reqBuilder.setExperience(expOrb.getValue());
                     }
-                    SpawnWorldEntityResponse resp = NativeBridgeFfi.spawnWorldEntity(reqBuilder.build());
+                    SpawnWorldEntityResponse resp = WorldCalls.spawnWorldEntity(reqBuilder.build());
                     if (resp != null && resp.getEntityId() != 0 && resp.getEntityId() != entity.getId()) {
                         entity.setId(resp.getEntityId());
                     }
@@ -608,7 +604,7 @@ public final class EntityBridge {
     public static void handleEntityRemoved(Entity entity) {
         if (entity == null || entity instanceof ServerPlayer || entity instanceof LightningBolt) return;
         try {
-            NativeBridgeFfi.removeEntity(BridgeUtils.convertUuid(entity.getUUID()));
+            EntityCalls.removeEntity(BridgeUtils.convertUuid(entity.getUUID()));
         } catch (Throwable ignored) {}
     }
 
@@ -634,7 +630,7 @@ public final class EntityBridge {
                 .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                 .setLocation(BridgeUtils.convertLocation(location))
                 .build();
-            NativeBridgeFfi.teleportEntity(req);
+            EntityCalls.teleportEntity(req);
         } catch (Throwable ignored) {}
     }
 
@@ -658,7 +654,7 @@ public final class EntityBridge {
                 .setY(velocity.getY())
                 .setZ(velocity.getZ())
                 .build();
-            NativeBridgeFfi.setEntityVelocity(req);
+            EntityCalls.setEntityVelocity(req);
         } catch (Throwable ignored) {}
     }
 
@@ -670,13 +666,13 @@ public final class EntityBridge {
         try {
             if (!NativeFastPathFfi.syncNmsEntityState(handle)) {
                 patchbukkit.common.UUID protoUuid = BridgeUtils.convertUuid(handle.getUUID());
-                patchbukkit.common.Location loc = NativeBridgeFfi.getLocation(protoUuid);
+                patchbukkit.common.Location loc = LocationCalls.getLocation(protoUuid);
                 if (loc != null && loc.hasPosition()) {
                     handle.setPosRaw(loc.getPosition().getX(), loc.getPosition().getY(), loc.getPosition().getZ());
                     handle.setYRot(loc.getYaw());
                     handle.setXRot(loc.getPitch());
                 }
-                EntityVelocityResponse vel = NativeBridgeFfi.getEntityVelocity(protoUuid);
+                EntityVelocityResponse vel = EntityCalls.getEntityVelocity(protoUuid);
                 if (vel != null) {
                     handle.setDeltaMovement(vel.getX(), vel.getY(), vel.getZ());
                 }
@@ -692,7 +688,7 @@ public final class EntityBridge {
         Entity handle = craftEntity.getHandle();
         if (handle == null) return fallback;
         try {
-            IsOnGroundResponse res = NativeBridgeFfi.isOnGround(BridgeUtils.convertUuid(handle.getUUID()));
+            IsOnGroundResponse res = EntityCalls.isOnGround(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null) {
                 return res.getOnGround();
             }
@@ -705,7 +701,7 @@ public final class EntityBridge {
         Entity handle = craftEntity.getHandle();
         if (handle == null) return;
         try {
-            NativeBridgeFfi.setEntityPose(
+            EntityCalls.setEntityPose(
                 SetEntityPoseRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setPose(pose.name())
@@ -719,7 +715,7 @@ public final class EntityBridge {
         Entity handle = craftEntity.getHandle();
         if (handle == null) return fallback;
         try {
-            GetEntityIdResponse res = NativeBridgeFfi.getEntityId(BridgeUtils.convertUuid(handle.getUUID()));
+            GetEntityIdResponse res = EntityCalls.getEntityId(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null && res.getEntityId() != 0) {
                 return res.getEntityId();
             }
@@ -735,7 +731,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            EntityMetadataResponse res = NativeBridgeFfi.getEntityMetadata(BridgeUtils.convertUuid(handle.getUUID()));
+            EntityMetadataResponse res = EntityCalls.getEntityMetadata(BridgeUtils.convertUuid(handle.getUUID()));
             if (res == null) return;
             if (!res.getCustomName().isEmpty()) {
                 handle.setCustomName(io.papermc.paper.adventure.PaperAdventure.asVanilla(
@@ -779,7 +775,7 @@ public final class EntityBridge {
             SetEntityMetadataRequest.Builder b = SetEntityMetadataRequest.newBuilder()
                 .setUuid(BridgeUtils.convertUuid(handle.getUUID()));
             patcher.accept(b);
-            NativeBridgeFfi.setEntityMetadata(b.build());
+            EntityCalls.setEntityMetadata(b.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -865,7 +861,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.modifyScoreboardTag(
+            EntityCalls.modifyScoreboardTag(
                 ModifyScoreboardTagRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setTag(tag)
@@ -889,7 +885,7 @@ public final class EntityBridge {
         if (handle == null) return fallback;
         SYNCING.set(true);
         try {
-            EntityPassengersResponse res = NativeBridgeFfi.getEntityPassengers(BridgeUtils.convertUuid(handle.getUUID()));
+            EntityPassengersResponse res = EntityCalls.getEntityPassengers(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null) {
                 List<org.bukkit.entity.Entity> list = new ArrayList<>(res.getPassengerUuidsCount());
                 for (patchbukkit.common.UUID pUuid : res.getPassengerUuidsList()) {
@@ -917,7 +913,7 @@ public final class EntityBridge {
         if (handle == null) return fallback;
         SYNCING.set(true);
         try {
-            EntityPassengersResponse res = NativeBridgeFfi.getEntityPassengers(BridgeUtils.convertUuid(handle.getUUID()));
+            EntityPassengersResponse res = EntityCalls.getEntityPassengers(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null) {
                 if (res.hasVehicleUuid()) {
                     return getOrMirrorEntityByUuid(BridgeUtils.convertUuid(res.getVehicleUuid()));
@@ -935,7 +931,7 @@ public final class EntityBridge {
         if (vehicle == null || passenger == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.modifyEntityPassenger(
+            EntityCalls.modifyEntityPassenger(
                 ModifyEntityPassengerRequest.newBuilder()
                     .setVehicleUuid(BridgeUtils.convertUuid(vehicle.getUniqueId()))
                     .setPassengerUuid(BridgeUtils.convertUuid(passenger.getUniqueId()))
@@ -953,10 +949,10 @@ public final class EntityBridge {
         SYNCING.set(true);
         try {
             patchbukkit.common.UUID vUuid = BridgeUtils.convertUuid(vehicle.getUniqueId());
-            EntityPassengersResponse res = NativeBridgeFfi.getEntityPassengers(vUuid);
+            EntityPassengersResponse res = EntityCalls.getEntityPassengers(vUuid);
             if (res != null) {
                 for (patchbukkit.common.UUID pUuid : res.getPassengerUuidsList()) {
-                    NativeBridgeFfi.modifyEntityPassenger(
+                    EntityCalls.modifyEntityPassenger(
                         ModifyEntityPassengerRequest.newBuilder()
                             .setVehicleUuid(vUuid)
                             .setPassengerUuid(pUuid)
@@ -976,9 +972,9 @@ public final class EntityBridge {
         SYNCING.set(true);
         try {
             patchbukkit.common.UUID pUuid = BridgeUtils.convertUuid(passenger.getUniqueId());
-            EntityPassengersResponse res = NativeBridgeFfi.getEntityPassengers(pUuid);
+            EntityPassengersResponse res = EntityCalls.getEntityPassengers(pUuid);
             if (res != null && res.hasVehicleUuid()) {
-                NativeBridgeFfi.modifyEntityPassenger(
+                EntityCalls.modifyEntityPassenger(
                     ModifyEntityPassengerRequest.newBuilder()
                         .setVehicleUuid(res.getVehicleUuid())
                         .setPassengerUuid(pUuid)
@@ -1000,7 +996,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            EntityHealthResponse res = NativeBridgeFfi.getEntityHealth(BridgeUtils.convertUuid(handle.getUUID()));
+            EntityHealthResponse res = EntityCalls.getEntityHealth(BridgeUtils.convertUuid(handle.getUUID()));
             if (res != null) {
                 if (res.getMaxHealth() > 0.0) {
                     AttributeInstance maxHpAttr = handle.getAttribute(Attributes.MAX_HEALTH);
@@ -1025,7 +1021,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setEntityHealth(
+            EntityCalls.setEntityHealth(
                 SetEntityHealthRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setHealth(health)
@@ -1044,7 +1040,7 @@ public final class EntityBridge {
         SYNCING.set(true);
         try {
             double maxHealth = handle.getMaxHealth();
-            NativeBridgeFfi.setEntityAttributeBase(
+            EntityCalls.setEntityAttributeBase(
                 SetEntityAttributeBaseRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setAttribute("minecraft:max_health")
@@ -1065,7 +1061,7 @@ public final class EntityBridge {
         if (!NativeFastPathFfi.isInitialized()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setEntityAbsorption(
+            EntityCalls.setEntityAbsorption(
                 SetEntityAbsorptionRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setAbsorption(absorption)
@@ -1094,7 +1090,7 @@ public final class EntityBridge {
                     req.setDamageType(source.getMsgId());
                 }
             }
-            NativeBridgeFfi.damageEntity(req.build());
+            EntityCalls.damageEntity(req.build());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1107,7 +1103,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.swingEntityHand(
+            EntityCalls.swingEntityHand(
                 SwingHandRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setOffHand(offHand)
@@ -1127,7 +1123,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            GetPotionEffectsResponse res = NativeBridgeFfi.getPotionEffects(BridgeUtils.convertUuid(handle.getUUID()));
+            GetPotionEffectsResponse res = EntityCalls.getPotionEffects(BridgeUtils.convertUuid(handle.getUUID()));
             if (res == null) return;
             handle.removeAllEffects();
             for (PotionEffectProto proto : res.getEffectsList()) {
@@ -1159,7 +1155,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.addPotionEffect(
+            EntityCalls.addPotionEffect(
                 AddPotionEffectRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setEffect(
@@ -1186,7 +1182,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.removePotionEffect(
+            EntityCalls.removePotionEffect(
                 RemovePotionEffectRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(handle.getUUID()))
                     .setEffectType(type.getKey().asString())
@@ -1204,7 +1200,7 @@ public final class EntityBridge {
         if (handle == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.clearPotionEffects(BridgeUtils.convertUuid(handle.getUUID()));
+            EntityCalls.clearPotionEffects(BridgeUtils.convertUuid(handle.getUUID()));
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -1246,7 +1242,7 @@ public final class EntityBridge {
         if (attr == null) return;
         SYNCING.set(true);
         try {
-            GetEntityAttributeResponse res = NativeBridgeFfi.getEntityAttribute(
+            GetEntityAttributeResponse res = EntityCalls.getEntityAttribute(
                 GetEntityAttributeRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(ownerUuid))
                     .setAttribute(attr.getKey().asString())
@@ -1278,7 +1274,7 @@ public final class EntityBridge {
         if (attr == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setEntityAttributeBase(
+            EntityCalls.setEntityAttributeBase(
                 SetEntityAttributeBaseRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(ownerUuid))
                     .setAttribute(attr.getKey().asString())
@@ -1303,7 +1299,7 @@ public final class EntityBridge {
         if (attr == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.modifyEntityAttributeModifier(
+            EntityCalls.modifyEntityAttributeModifier(
                 ModifyEntityAttributeModifierRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(ownerUuid))
                     .setAttribute(attr.getKey().asString())
@@ -1331,7 +1327,7 @@ public final class EntityBridge {
         if (attr == null) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.modifyEntityAttributeModifier(
+            EntityCalls.modifyEntityAttributeModifier(
                 ModifyEntityAttributeModifierRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(ownerUuid))
                     .setAttribute(attr.getKey().asString())

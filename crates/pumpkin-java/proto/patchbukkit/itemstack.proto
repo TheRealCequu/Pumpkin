@@ -8,20 +8,12 @@ option java_multiple_files = true;
 option java_package = "patchbukkit.itemstack";
 option java_outer_classname = "ItemStackProto";
 
-// message GetPatchBukkitConfigResponse {
-//   string minimum_supported_plugin_api = 1;
-// }
-
+// Empty stands for an empty slot.
 message ItemStack {
   string type = 1;
   uint32 amount = 2;
-  uint32 damage = 3;
-  string custom_name = 4;
-  repeated string lore = 5;
-  map<string, uint32> enchantments = 6;
-  bool unbreakable = 7;
-  bytes custom_data = 8;
-  bytes item_nbt = 9;
+  // The item as Minecraft saves it, with everything that is stored on it. Both sides read nothing else.
+  bytes item_nbt = 3;
 }
 
 message GetPlayerInventoryResponse {

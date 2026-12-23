@@ -7,6 +7,11 @@ import "patchbukkit/common/types.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.abilities";
 
+service AbilitiesCalls {
+  rpc GetAbilities(patchbukkit.common.UUID) returns (Abilities);
+  rpc SetAbilities(SetAbilitiesRequest) returns (SetAbilitiesResponse);
+}
+
 message SetAbilitiesRequest {
   patchbukkit.common.UUID uuid = 1;
   Abilities abilities = 2;

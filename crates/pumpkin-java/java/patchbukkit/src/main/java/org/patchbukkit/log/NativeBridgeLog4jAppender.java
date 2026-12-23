@@ -11,7 +11,7 @@ import org.apache.logging.log4j.core.config.plugins.Plugin;
 import org.apache.logging.log4j.core.config.plugins.PluginAttribute;
 import org.apache.logging.log4j.core.config.plugins.PluginElement;
 import org.apache.logging.log4j.core.config.plugins.PluginFactory;
-import patchbukkit.bridge.NativeBridgeFfi;
+import patchbukkit.log.LogCalls;
 import patchbukkit.log.LogLevel;
 import patchbukkit.log.SendLogRequest;
 
@@ -94,7 +94,7 @@ public class NativeBridgeLog4jAppender extends AbstractAppender {
 
             try {
                 if (org.patchbukkit.bridge.NativeFastPathFfi.isInitialized()) {
-                    NativeBridgeFfi.sendLog(
+                    LogCalls.sendLog(
                             SendLogRequest.newBuilder()
                                     .setLevel(logLevel)
                                     .setMessage(message)

@@ -309,6 +309,11 @@ thread_local! {
     static EXEMPTIONS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
+/// Exchanges the open scopes of this thread with `exemptions`.
+pub fn swap_exemptions(exemptions: &mut (u32, u32)) {
+    *exemptions = EXEMPTIONS.replace(*exemptions);
+}
+
 /// Spawns on this thread ignore the limits until this is dropped.
 #[must_use]
 pub struct ExemptionScope {

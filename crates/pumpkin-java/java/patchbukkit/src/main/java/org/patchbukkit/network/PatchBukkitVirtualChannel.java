@@ -1,5 +1,7 @@
 package org.patchbukkit.network;
 
+import patchbukkit.player.PlayerCalls;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -226,8 +228,8 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
                                 if (!org.patchbukkit.bridge.NativeFastPathFfi.sendRawPacket(playerUuid, buf)) {
                                     byte[] bytes = new byte[readable];
                                     buf.getBytes(buf.readerIndex(), bytes);
-                                    patchbukkit.bridge.NativeBridgeFfi.sendRawPacket(
-                                        patchbukkit.entity.SendRawPacketRequest.newBuilder()
+                                    PlayerCalls.sendRawPacket(
+                                        patchbukkit.player.SendRawPacketRequest.newBuilder()
                                             .setUuid(org.patchbukkit.bridge.BridgeUtils.convertUuid(playerUuid))
                                             .setPayload(com.google.protobuf.ByteString.copyFrom(bytes))
                                             .build()

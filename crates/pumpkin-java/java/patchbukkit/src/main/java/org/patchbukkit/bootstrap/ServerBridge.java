@@ -36,7 +36,7 @@ import org.bukkit.craftbukkit.ban.CraftIpBanList;
 import org.bukkit.craftbukkit.ban.CraftProfileBanList;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
-import patchbukkit.bridge.NativeBridgeFfi;
+import patchbukkit.server.ServerCalls;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.BanEntryProto;
 import patchbukkit.server.BroadcastMessageRequest;
@@ -81,166 +81,160 @@ public final class ServerBridge {
     private ServerBridge() {}
 
     public static void patch() {
-        try {
-            // 1. Hook CraftServer (composed with CommandBridge via BridgePatcher)
-            BridgePatcher.register(CraftServer.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(OnSyncServerInfoAdvice.class).on(
-                    ElementMatchers.named("getMotd")
-                        .or(ElementMatchers.named("motd").and(ElementMatchers.takesNoArguments()))
-                        .or(ElementMatchers.named("getMaxPlayers"))
-                        .or(ElementMatchers.named("hasWhitelist"))
-                        .or(ElementMatchers.named("isWhitelistEnforced"))
-                        .or(ElementMatchers.named("getIdleTimeout"))
-                        .or(ElementMatchers.named("getDefaultGameMode"))
-                ))
-                .visit(Advice.to(OnSetMotdAdvice.class).on(
-                    ElementMatchers.named("setMotd").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnSetMotdComponentAdvice.class).on(
-                    ElementMatchers.named("motd").and(ElementMatchers.takesArguments(Component.class))
-                ))
-                .visit(Advice.to(OnSetMaxPlayersAdvice.class).on(
-                    ElementMatchers.named("setMaxPlayers").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnSetWhitelistAdvice.class).on(
-                    ElementMatchers.named("setWhitelist").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetWhitelistEnforcedAdvice.class).on(
-                    ElementMatchers.named("setWhitelistEnforced").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnSetIdleTimeoutAdvice.class).on(
-                    ElementMatchers.named("setIdleTimeout").and(ElementMatchers.takesArguments(int.class))
-                ))
-                .visit(Advice.to(OnSetDefaultGameModeAdvice.class).on(
-                    ElementMatchers.named("setDefaultGameMode").and(ElementMatchers.takesArguments(GameMode.class))
-                ))
-                .visit(Advice.to(OnBroadcastAdvice.class).on(
-                    ElementMatchers.named("broadcast").and(ElementMatchers.takesArguments(Component.class, String.class))
-                ))
-                .visit(Advice.to(OnGetTpsAdvice.class).on(
-                    ElementMatchers.named("getTPS").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetAverageTickTimeAdvice.class).on(
-                    ElementMatchers.named("getAverageTickTime").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnSavePlayersAdvice.class).on(
-                    ElementMatchers.named("savePlayers").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnShutdownAdvice.class).on(
-                    ElementMatchers.named("shutdown").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnCreateWorldAdvice.class).on(
-                    ElementMatchers.named("createWorld").and(ElementMatchers.takesArguments(WorldCreator.class))
-                ))
-                .visit(Advice.to(OnUnloadWorldAdvice.class).on(
-                    ElementMatchers.named("unloadWorld").and(ElementMatchers.takesArguments(World.class, boolean.class))
-                ))
-                .visit(Advice.to(OnGetOperatorsAdvice.class).on(
-                    ElementMatchers.named("getOperators").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetWhitelistedPlayersAdvice.class).on(
-                    ElementMatchers.named("getWhitelistedPlayers").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnGetIpBansAdvice.class).on(
-                    ElementMatchers.named("getIPBans").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnBanIpAdvice.class).on(
-                    ElementMatchers.named("banIP").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnUnbanIpAdvice.class).on(
-                    ElementMatchers.named("unbanIP").and(ElementMatchers.takesArguments(String.class))
-                ))
-            );
+        // 1. Hook CraftServer (composed with CommandBridge via BridgePatcher)
+        BridgePatcher.register(CraftServer.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(OnSyncServerInfoAdvice.class).on(
+                ElementMatchers.named("getMotd")
+                    .or(ElementMatchers.named("motd").and(ElementMatchers.takesNoArguments()))
+                    .or(ElementMatchers.named("getMaxPlayers"))
+                    .or(ElementMatchers.named("hasWhitelist"))
+                    .or(ElementMatchers.named("isWhitelistEnforced"))
+                    .or(ElementMatchers.named("getIdleTimeout"))
+                    .or(ElementMatchers.named("getDefaultGameMode"))
+            ))
+            .visit(Advice.to(OnSetMotdAdvice.class).on(
+                ElementMatchers.named("setMotd").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnSetMotdComponentAdvice.class).on(
+                ElementMatchers.named("motd").and(ElementMatchers.takesArguments(Component.class))
+            ))
+            .visit(Advice.to(OnSetMaxPlayersAdvice.class).on(
+                ElementMatchers.named("setMaxPlayers").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnSetWhitelistAdvice.class).on(
+                ElementMatchers.named("setWhitelist").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetWhitelistEnforcedAdvice.class).on(
+                ElementMatchers.named("setWhitelistEnforced").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnSetIdleTimeoutAdvice.class).on(
+                ElementMatchers.named("setIdleTimeout").and(ElementMatchers.takesArguments(int.class))
+            ))
+            .visit(Advice.to(OnSetDefaultGameModeAdvice.class).on(
+                ElementMatchers.named("setDefaultGameMode").and(ElementMatchers.takesArguments(GameMode.class))
+            ))
+            .visit(Advice.to(OnBroadcastAdvice.class).on(
+                ElementMatchers.named("broadcast").and(ElementMatchers.takesArguments(Component.class, String.class))
+            ))
+            .visit(Advice.to(OnGetTpsAdvice.class).on(
+                ElementMatchers.named("getTPS").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetAverageTickTimeAdvice.class).on(
+                ElementMatchers.named("getAverageTickTime").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnSavePlayersAdvice.class).on(
+                ElementMatchers.named("savePlayers").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnShutdownAdvice.class).on(
+                ElementMatchers.named("shutdown").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnCreateWorldAdvice.class).on(
+                ElementMatchers.named("createWorld").and(ElementMatchers.takesArguments(WorldCreator.class))
+            ))
+            .visit(Advice.to(OnUnloadWorldAdvice.class).on(
+                ElementMatchers.named("unloadWorld").and(ElementMatchers.takesArguments(World.class, boolean.class))
+            ))
+            .visit(Advice.to(OnGetOperatorsAdvice.class).on(
+                ElementMatchers.named("getOperators").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetWhitelistedPlayersAdvice.class).on(
+                ElementMatchers.named("getWhitelistedPlayers").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnGetIpBansAdvice.class).on(
+                ElementMatchers.named("getIPBans").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnBanIpAdvice.class).on(
+                ElementMatchers.named("banIP").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnUnbanIpAdvice.class).on(
+                ElementMatchers.named("unbanIP").and(ElementMatchers.takesArguments(String.class))
+            ))
+        );
 
-            // 2. Hook CraftOfflinePlayer (isOp, setOp, isWhitelisted, setWhitelisted)
-            BridgePatcher.register(CraftOfflinePlayer.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(OnOfflineIsOpAdvice.class).on(
-                    ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnOfflineSetOpAdvice.class).on(
-                    ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-                .visit(Advice.to(OnOfflineIsWhitelistedAdvice.class).on(
-                    ElementMatchers.named("isWhitelisted").and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(OnOfflineSetWhitelistedAdvice.class).on(
-                    ElementMatchers.named("setWhitelisted").and(ElementMatchers.takesArguments(boolean.class))
-                ))
-            );
+        // 2. Hook CraftOfflinePlayer (isOp, setOp, isWhitelisted, setWhitelisted)
+        BridgePatcher.register(CraftOfflinePlayer.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(OnOfflineIsOpAdvice.class).on(
+                ElementMatchers.named("isOp").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnOfflineSetOpAdvice.class).on(
+                ElementMatchers.named("setOp").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+            .visit(Advice.to(OnOfflineIsWhitelistedAdvice.class).on(
+                ElementMatchers.named("isWhitelisted").and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(OnOfflineSetWhitelistedAdvice.class).on(
+                ElementMatchers.named("setWhitelisted").and(ElementMatchers.takesArguments(boolean.class))
+            ))
+        );
 
-            // 3. Hook CraftProfileBanList and CraftIpBanList
-            BridgePatcher.register(CraftProfileBanList.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(OnProfileGetByNameAdvice.class).on(
-                    ElementMatchers.named("getProfileByName").and(ElementMatchers.takesArguments(String.class))
-                ))
-                .visit(Advice.to(OnProfileBanSyncAdvice.class).on(
-                    ElementMatchers.named("isBanned").and(ElementMatchers.takesArguments(NameAndId.class))
-                        .or(ElementMatchers.named("getBanEntry").and(ElementMatchers.takesArguments(NameAndId.class)))
-                        .or(ElementMatchers.named("getEntries").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnProfileAddBanAdvice.class).on(
-                    ElementMatchers.named("addBan").and(
-                        ElementMatchers.takesArguments(NameAndId.class, String.class, Date.class, String.class)
-                    )
-                ))
-                .visit(Advice.to(OnProfilePardonAdvice.class).on(
-                    ElementMatchers.named("pardon").and(ElementMatchers.takesArguments(NameAndId.class))
-                ))
-            );
+        // 3. Hook CraftProfileBanList and CraftIpBanList
+        BridgePatcher.register(CraftProfileBanList.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(OnProfileGetByNameAdvice.class).on(
+                ElementMatchers.named("getProfileByName").and(ElementMatchers.takesArguments(String.class))
+            ))
+            .visit(Advice.to(OnProfileBanSyncAdvice.class).on(
+                ElementMatchers.named("isBanned").and(ElementMatchers.takesArguments(NameAndId.class))
+                    .or(ElementMatchers.named("getBanEntry").and(ElementMatchers.takesArguments(NameAndId.class)))
+                    .or(ElementMatchers.named("getEntries").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnProfileAddBanAdvice.class).on(
+                ElementMatchers.named("addBan").and(
+                    ElementMatchers.takesArguments(NameAndId.class, String.class, Date.class, String.class)
+                )
+            ))
+            .visit(Advice.to(OnProfilePardonAdvice.class).on(
+                ElementMatchers.named("pardon").and(ElementMatchers.takesArguments(NameAndId.class))
+            ))
+        );
 
-            BridgePatcher.register(CraftIpBanList.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(OnIpBanSyncAdvice.class).on(
-                    ElementMatchers.named("isBanned").and(ElementMatchers.takesArguments(String.class))
-                        .or(ElementMatchers.named("getBanEntry").and(ElementMatchers.takesArguments(String.class)))
-                        .or(ElementMatchers.named("getEntries").and(ElementMatchers.takesNoArguments()))
-                ))
-                .visit(Advice.to(OnIpAddBanAdvice.class).on(
-                    ElementMatchers.named("addBan").and(
-                        ElementMatchers.takesArguments(String.class, String.class, Date.class, String.class)
-                    )
-                ))
-                .visit(Advice.to(OnIpPardonAdvice.class).on(
-                    ElementMatchers.named("pardon").and(ElementMatchers.takesArguments(String.class))
-                ))
-            );
+        BridgePatcher.register(CraftIpBanList.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(OnIpBanSyncAdvice.class).on(
+                ElementMatchers.named("isBanned").and(ElementMatchers.takesArguments(String.class))
+                    .or(ElementMatchers.named("getBanEntry").and(ElementMatchers.takesArguments(String.class)))
+                    .or(ElementMatchers.named("getEntries").and(ElementMatchers.takesNoArguments()))
+            ))
+            .visit(Advice.to(OnIpAddBanAdvice.class).on(
+                ElementMatchers.named("addBan").and(
+                    ElementMatchers.takesArguments(String.class, String.class, Date.class, String.class)
+                )
+            ))
+            .visit(Advice.to(OnIpPardonAdvice.class).on(
+                ElementMatchers.named("pardon").and(ElementMatchers.takesArguments(String.class))
+            ))
+        );
 
-            // 4. Hook NMS ServerTickRateManager (used by CraftServerTickManager)
-            BridgePatcher.register(ServerTickRateManager.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(OnPushTickRateAdvice.class).on(
-                    ElementMatchers.named("setTickRate").and(ElementMatchers.takesArguments(float.class))
-                        .or(ElementMatchers.named("setFrozen").and(ElementMatchers.takesArguments(boolean.class)))
-                ))
-            );
+        // 4. Hook NMS ServerTickRateManager (used by CraftServerTickManager)
+        BridgePatcher.register(ServerTickRateManager.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(OnPushTickRateAdvice.class).on(
+                ElementMatchers.named("setTickRate").and(ElementMatchers.takesArguments(float.class))
+                    .or(ElementMatchers.named("setFrozen").and(ElementMatchers.takesArguments(boolean.class)))
+            ))
+        );
 
-            // 5. Hook DedicatedServer and MinecraftServer shutdown/init in headless mode
-            BridgePatcher.register(MinecraftServer.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(HaltAdvice.class).on(
-                    ElementMatchers.named("halt")
-                        .and(ElementMatchers.takesArguments(boolean.class, boolean.class))
-                ))
-            );
-            BridgePatcher.register(DedicatedServer.class, "ServerBridge", builder -> builder
-                .visit(Advice.to(StopServerAdvice.class).on(
-                    ElementMatchers.named("stopServer")
-                        .and(ElementMatchers.takesNoArguments())
-                ))
-                .visit(Advice.to(InitServerAdvice.class).on(
-                    ElementMatchers.named("initServer")
-                        .and(ElementMatchers.takesNoArguments())
-                ))
-            );
-
-            LOGGER.info("[PatchBukkit] Registered ServerBridge hooks with BridgePatcher");
-        } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "[PatchBukkit] Failed to register ServerBridge hooks", t);
-        }
+        // 5. Hook DedicatedServer and MinecraftServer shutdown/init in headless mode
+        BridgePatcher.register(MinecraftServer.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(HaltAdvice.class).on(
+                ElementMatchers.named("halt")
+                    .and(ElementMatchers.takesArguments(boolean.class, boolean.class))
+            ))
+        );
+        BridgePatcher.register(DedicatedServer.class, "ServerBridge", builder -> builder
+            .visit(Advice.to(StopServerAdvice.class).on(
+                ElementMatchers.named("stopServer")
+                    .and(ElementMatchers.takesNoArguments())
+            ))
+            .visit(Advice.to(InitServerAdvice.class).on(
+                ElementMatchers.named("initServer")
+                    .and(ElementMatchers.takesNoArguments())
+            ))
+        );
     }
 
     public static void syncServerInfoFromPumpkin(CraftServer server) {
         if (server == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            ServerInfoResponse res = NativeBridgeFfi.getServerInfo(EmptyRequest.getDefaultInstance());
+            ServerInfoResponse res = ServerCalls.getServerInfo(EmptyRequest.getDefaultInstance());
             if (res != null) {
                 if (!res.getMotd().isEmpty()) {
                     server.setMotd(res.getMotd());
@@ -268,7 +262,7 @@ public final class ServerBridge {
         if (motd == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerMotd(
+            ServerCalls.setServerMotd(
                 SetServerMotdRequest.newBuilder().setMotd(motd).build()
             );
         } catch (Throwable ignored) {
@@ -286,7 +280,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerMaxPlayers(
+            ServerCalls.setServerMaxPlayers(
                 SetServerMaxPlayersRequest.newBuilder().setMaxPlayers(maxPlayers).build()
             );
         } catch (Throwable ignored) {
@@ -299,7 +293,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerWhitelist(
+            ServerCalls.setServerWhitelist(
                 SetServerWhitelistRequest.newBuilder().setEnabled(enabled).build()
             );
         } catch (Throwable ignored) {
@@ -312,7 +306,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerWhitelistEnforced(
+            ServerCalls.setServerWhitelistEnforced(
                 SetServerWhitelistEnforcedRequest.newBuilder().setEnforced(enforced).build()
             );
         } catch (Throwable ignored) {
@@ -325,7 +319,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerIdleTimeout(
+            ServerCalls.setServerIdleTimeout(
                 SetServerIdleTimeoutRequest.newBuilder().setTimeoutMinutes(timeoutMinutes).build()
             );
         } catch (Throwable ignored) {
@@ -338,7 +332,7 @@ public final class ServerBridge {
         if (mode == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerDefaultGamemode(
+            ServerCalls.setServerDefaultGamemode(
                 SetServerDefaultGamemodeRequest.newBuilder().setGamemode(mode.name()).build()
             );
         } catch (Throwable ignored) {
@@ -352,7 +346,7 @@ public final class ServerBridge {
         SYNCING.set(true);
         try {
             String legacy = LegacyComponentSerializer.legacySection().serialize(message);
-            NativeBridgeFfi.broadcastMessage(
+            ServerCalls.broadcastMessage(
                 BroadcastMessageRequest.newBuilder()
                     .setMessage(legacy)
                     .setPermission(permission != null ? permission : "")
@@ -368,7 +362,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            ServerTickInfoResponse res = NativeBridgeFfi.getServerTickInfo(EmptyRequest.getDefaultInstance());
+            ServerTickInfoResponse res = ServerCalls.getServerTickInfo(EmptyRequest.getDefaultInstance());
             if (res != null && res.getTpsCount() >= 3) {
                 return new double[] { res.getTps(0), res.getTps(1), res.getTps(2) };
             }
@@ -383,7 +377,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            ServerTickInfoResponse res = NativeBridgeFfi.getServerTickInfo(EmptyRequest.getDefaultInstance());
+            ServerTickInfoResponse res = ServerCalls.getServerTickInfo(EmptyRequest.getDefaultInstance());
             if (res != null && res.getAverageTickTime() > 0.0) {
                 return res.getAverageTickTime();
             }
@@ -398,7 +392,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.saveAllWorlds(EmptyRequest.getDefaultInstance());
+            ServerCalls.saveAllWorlds(EmptyRequest.getDefaultInstance());
         } catch (Throwable ignored) {
         } finally {
             SYNCING.set(false);
@@ -409,7 +403,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.shutdownServer(
+            ServerCalls.shutdownServer(
                 ShutdownServerRequest.newBuilder().setSave(true).setMessage("Server shutting down").build()
             );
         } catch (Throwable ignored) {
@@ -422,7 +416,7 @@ public final class ServerBridge {
         if (manager == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.setServerTickRate(
+            ServerCalls.setServerTickRate(
                 SetServerTickRateRequest.newBuilder()
                     .setTickRate(manager.tickrate())
                     .setFrozen(manager.isFrozen())
@@ -443,7 +437,7 @@ public final class ServerBridge {
                 case THE_END -> "minecraft:the_end";
                 default -> "minecraft:overworld";
             };
-            CreateWorldResponse res = NativeBridgeFfi.createWorld(
+            CreateWorldResponse res = ServerCalls.createWorld(
                 CreateWorldRequest.newBuilder()
                     .setName(creator.name())
                     .setDimension(dim)
@@ -481,7 +475,7 @@ public final class ServerBridge {
         if (!unloaded || world == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            NativeBridgeFfi.unloadWorld(
+            ServerCalls.unloadWorld(
                 UnloadWorldRequest.newBuilder()
                     .setWorldUuid(BridgeUtils.convertUuid(world.getUID()))
                     .setWorldName(world.getName())
@@ -498,7 +492,7 @@ public final class ServerBridge {
         if (server == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            GetOperatorsResponse res = NativeBridgeFfi.getOperators(EmptyRequest.getDefaultInstance());
+            GetOperatorsResponse res = ServerCalls.getOperators(EmptyRequest.getDefaultInstance());
             if (res != null) {
                 Set<OfflinePlayer> ops = new HashSet<>();
                 for (OperatorEntryProto entry : res.getOperatorsList()) {
@@ -519,7 +513,7 @@ public final class ServerBridge {
         if (server == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            GetWhitelistResponse res = NativeBridgeFfi.getWhitelist(EmptyRequest.getDefaultInstance());
+            GetWhitelistResponse res = ServerCalls.getWhitelist(EmptyRequest.getDefaultInstance());
             if (res != null) {
                 Set<OfflinePlayer> list = new HashSet<>();
                 for (WhitelistEntryProto entry : res.getPlayersList()) {
@@ -540,7 +534,7 @@ public final class ServerBridge {
         if (!NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            GetBanListResponse res = NativeBridgeFfi.getBanList(
+            GetBanListResponse res = ServerCalls.getBanList(
                 GetBanListRequest.newBuilder().setBanType("IP").build()
             );
             if (res != null) {
@@ -574,7 +568,7 @@ public final class ServerBridge {
             if (expires != null) {
                 entry.setExpires(expires.getTime());
             }
-            NativeBridgeFfi.setBanEntry(
+            ServerCalls.setBanEntry(
                 SetBanEntryRequest.newBuilder()
                     .setBanType("IP")
                     .setEntry(entry.build())
@@ -602,7 +596,7 @@ public final class ServerBridge {
             if (expires != null) {
                 entry.setExpires(expires.getTime());
             }
-            NativeBridgeFfi.setBanEntry(
+            ServerCalls.setBanEntry(
                 SetBanEntryRequest.newBuilder()
                     .setBanType("NAME")
                     .setEntry(entry.build())
@@ -650,7 +644,7 @@ public final class ServerBridge {
         if (banList == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            GetBanListResponse res = NativeBridgeFfi.getBanList(
+            GetBanListResponse res = ServerCalls.getBanList(
                 GetBanListRequest.newBuilder().setBanType("NAME").build()
             );
             if (res == null) return;
@@ -706,7 +700,7 @@ public final class ServerBridge {
         if (banList == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
         try {
-            GetBanListResponse res = NativeBridgeFfi.getBanList(
+            GetBanListResponse res = ServerCalls.getBanList(
                 GetBanListRequest.newBuilder().setBanType("IP").build()
             );
             if (res == null) return;
@@ -741,7 +735,7 @@ public final class ServerBridge {
         if (player == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            GetOperatorsResponse res = NativeBridgeFfi.getOperators(EmptyRequest.getDefaultInstance());
+            GetOperatorsResponse res = ServerCalls.getOperators(EmptyRequest.getDefaultInstance());
             if (res != null) {
                 UUID targetUuid = player.getUniqueId();
                 String targetName = player.getName();
@@ -766,7 +760,7 @@ public final class ServerBridge {
         if (player == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return fallback;
         SYNCING.set(true);
         try {
-            GetWhitelistResponse res = NativeBridgeFfi.getWhitelist(EmptyRequest.getDefaultInstance());
+            GetWhitelistResponse res = ServerCalls.getWhitelist(EmptyRequest.getDefaultInstance());
             if (res != null) {
                 UUID targetUuid = player.getUniqueId();
                 String targetName = player.getName();
@@ -793,7 +787,7 @@ public final class ServerBridge {
         try {
             UUID uuid = player.getUniqueId();
             String name = player.getName() != null ? player.getName() : "";
-            NativeBridgeFfi.setOperator(
+            ServerCalls.setOperator(
                 SetOperatorRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(uuid))
                     .setName(name)
@@ -813,7 +807,7 @@ public final class ServerBridge {
         try {
             UUID uuid = player.getUniqueId();
             String name = player.getName() != null ? player.getName() : "";
-            NativeBridgeFfi.setWhitelistPlayer(
+            ServerCalls.setWhitelistPlayer(
                 SetWhitelistPlayerRequest.newBuilder()
                     .setUuid(BridgeUtils.convertUuid(uuid))
                     .setName(name)
