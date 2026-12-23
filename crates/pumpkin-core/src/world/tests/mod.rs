@@ -3502,6 +3502,71 @@ async fn a_written_chunk_keeps_the_records_of_its_live_mobs()
     Ok(())
 }
 
+/// Items that move while a save runs double or vanish in a crash, so the containers don't wait
+/// for the files of players and entities.
+#[test]
+fn a_save_writes_containers_without_waiting() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{block::entities::chest::ChestBlockEntity, entity::ai::test_support};
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use std::sync::{Mutex, PoisonError};
+
+    const THREADS: usize = 4;
+    // The player files are written on this one.
+    let files = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(THREADS)
+        .enable_all()
+        .build()?;
+    let folder = tempfile::tempdir()?;
+    let pos = BlockPos::new(2, 64, 3);
+    let chunk = pos.chunk_position();
+    let (server, worlds) = files.block_on(async {
+        let server = test_support::server(&folder).await?;
+        let worlds = [
+            server.get_world_from_dimension(&Dimension::OVERWORLD),
+            server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?,
+        ];
+        for world in &worlds {
+            set_test_ticket(world, chunk, true);
+            world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+            let chest = Arc::new(ChestBlockEntity::new(pos));
+            world.add_block_entity(chest.clone());
+            chest.set_stack(0, ItemStack::new(12, &Item::DIAMOND));
+        }
+        Ok::<_, Box<dyn std::error::Error>>((server, worlds))
+    })?;
+    let saved = || {
+        worlds.iter().all(|world| {
+            let items = world.level.read_chunk_sync(&chunk, |chunk| {
+                let saved = chunk.pending_block_entities.lock();
+                let saved = saved.unwrap_or_else(PoisonError::into_inner);
+                let chest = saved.get(&pos).and_then(|chest| chest.get_list("Items"));
+                chest.is_some_and(|items| !items.is_empty()) && !chunk.is_dirty()
+            });
+            items == Some(true)
+        })
+    };
+
+    let disk = Arc::new(Mutex::new(()));
+    let slow_disk = disk.lock().unwrap_or_else(PoisonError::into_inner);
+    for _ in 0..THREADS {
+        let disk = disk.clone();
+        files.spawn_blocking(move || drop(disk.lock()));
+    }
+    let result = tokio::runtime::Runtime::new()?.block_on(async {
+        // The entities of the first world wait as well.
+        let _entities = worlds[0].dimension_data_save_lock.lock().await;
+        tokio::select! {
+            saved = wait_until(std::time::Duration::from_secs(30), saved) => saved,
+            _ = server.save_all() => Err("the save did not wait"),
+        }
+    });
+    drop(slow_disk);
+    files.block_on(server.shutdown());
+    Ok(result?)
+}
+
 #[tokio::test]
 async fn chest_items_persist_on_autosave_when_only_chest_modified()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -10683,9 +10683,8 @@ impl World {
     }
 
     pub async fn save(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        let result = self.save_dimension_data().await;
-
+        // The containers, then the entities, before this waits for a file: the less time between
+        // them, the fewer items a crash can double or delete.
         let chunks: Vec<Vector2<i32>> = self
             .block_entities
             .iter()
@@ -10694,7 +10693,13 @@ impl World {
         for chunk_pos in chunks {
             self.save_block_entities(chunk_pos);
         }
+        self.level
+            .should_save
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.level.level_channel.notify();
+        let result = self.save_dimension_data().await;
 
+        self.save_forced_chunks().await;
         if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
             let _ = portal_poi.save_all();
         }
@@ -10714,11 +10719,6 @@ impl World {
                 let _ = std::fs::write(custom_data_path, nbt.write());
             }
         }
-
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
 
         result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
