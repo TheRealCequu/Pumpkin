@@ -260,7 +260,7 @@ impl FlowingFluid for FlowingLava {
         from: &BlockPos,
         pos: &BlockPos,
         new_props: FlowingFluidProperties,
-    ) {
+    ) -> bool {
         let current_state_id = world.get_block_state_id(pos);
         let block = Block::from_state_id(current_state_id);
 
@@ -273,20 +273,23 @@ impl FlowingFluid for FlowingLava {
                 .get_fluid(pos)
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
         {
+            if !super::flowing_trait::may_flow(world, from, pos, Block::LAVA.default_state.id) {
+                return false;
+            }
             if block != &Block::WATER
                 || form_from_fluid(world, pos, &Block::WATER, &Block::STONE).is_none()
             {
                 world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
             }
-            return;
+            return true;
         }
 
         // Don't flow into waterlogged blocks
         if block.is_waterlogged(current_state_id) {
-            return;
+            return true;
         }
 
         // Delegate quiescence, replacement and scheduling to the shared helper
-        self.apply_spread(world, fluid, from, pos, new_props);
+        self.apply_spread(world, fluid, from, pos, new_props)
     }
 }
