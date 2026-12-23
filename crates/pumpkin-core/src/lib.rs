@@ -508,6 +508,12 @@ impl PumpkinServer {
     }
 
     pub async fn start(&self) {
+        self.start_with(async || {}).await;
+    }
+
+    /// Like [`Self::start`]. Awaits `before_stop` when nobody can join any more, while the
+    /// players are still online and nothing is saved yet.
+    pub async fn start_with(&self, before_stop: impl AsyncFnOnce()) {
         // Console input belongs to the process, so an embedded server leaves it to the host
         if self.standalone
             && self.server.advanced_config.commands.use_console
@@ -573,6 +579,8 @@ impl PumpkinServer {
             stop_server();
         }
 
+        self.server.close_admission();
+        before_stop().await;
         self.shutdown(&tasks).await;
 
         // An embedding host may never set the logger, so don't wait for it

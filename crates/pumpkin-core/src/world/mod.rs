@@ -52,6 +52,7 @@ pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
 pub(crate) mod region;
+pub use region::{ThreadContext, ThreadOrigin};
 pub mod spawner;
 pub use spawner::{
     cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,

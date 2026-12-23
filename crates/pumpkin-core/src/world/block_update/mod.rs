@@ -11,6 +11,8 @@
 
 mod updater;
 
+pub use updater::Cascade;
+
 use std::sync::Arc;
 
 use pumpkin_data::fluid::Fluid;

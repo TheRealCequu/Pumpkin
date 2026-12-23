@@ -22,11 +22,13 @@ mod jobs;
 mod phase;
 #[cfg(test)]
 mod tests;
+mod thread_context;
 pub mod threads;
 mod watchdog;
 
 pub use jobs::{RegionJobs, SimulationPool};
 pub use phase::{Phase, PhaseTimer};
+pub use thread_context::{ThreadContext, ThreadOrigin, mark_server_tick_thread};
 
 use std::{
     cell::RefCell,

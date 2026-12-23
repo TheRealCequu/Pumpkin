@@ -36,6 +36,11 @@ thread_local! {
     static NOCLIP: Cell<Option<BlockDirection>> = const { Cell::new(None) };
 }
 
+/// Exchanges the direction of the piston that moves an entity on this thread with `noclip`.
+pub(crate) fn swap_noclip(noclip: &mut Option<BlockDirection>) {
+    *noclip = NOCLIP.replace(*noclip);
+}
+
 pub struct PistonBlockEntity {
     pub position: BlockPos,
     pub pushed_block_state: &'static BlockState,

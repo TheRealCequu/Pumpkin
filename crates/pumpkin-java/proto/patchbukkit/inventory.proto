@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package patchbukkit.inventory;
+
+import "google/protobuf/empty.proto";
+import "patchbukkit/common/types.proto";
+import "patchbukkit/itemstack.proto";
+
+option java_multiple_files = true;
+option java_package = "patchbukkit.inventory";
+
+service InventoryCalls {
+  rpc OpenEnderChest(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  rpc UpdateInventory(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  rpc GetPlayerInventory(patchbukkit.common.UUID) returns (patchbukkit.itemstack.GetPlayerInventoryResponse);
+  rpc SetPlayerInventorySlot(patchbukkit.itemstack.SetPlayerInventorySlotRequest) returns (google.protobuf.Empty);
+  rpc SetPlayerSelectedSlot(patchbukkit.itemstack.SetPlayerSelectedSlotRequest) returns (google.protobuf.Empty);
+  rpc SetPlayerEquipment(patchbukkit.itemstack.SetPlayerEquipmentRequest) returns (google.protobuf.Empty);
+  rpc ClearPlayerInventory(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  rpc GetEntityEquipment(patchbukkit.common.UUID) returns (patchbukkit.itemstack.GetEntityEquipmentResponse);
+  rpc GetPlayerEnderChest(patchbukkit.common.UUID) returns (patchbukkit.itemstack.GetPlayerEnderChestResponse);
+  rpc SetPlayerEnderChestSlot(patchbukkit.itemstack.SetPlayerEnderChestSlotRequest) returns (google.protobuf.Empty);
+  rpc ClearPlayerEnderChest(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+}

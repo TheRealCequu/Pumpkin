@@ -1,0 +1,5 @@
+# The repository ignores server folders of these names.
+!patchbukkit/
+build/
+.gradle/
+!gradle-wrapper.jar

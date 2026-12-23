@@ -26,6 +26,7 @@ pumpkin-wasm-host.workspace = true
 pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-gametest.workspace = true
+pumpkin-java = { workspace = true, optional = true }
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 
@@ -44,6 +45,9 @@ tempfile.workspace = true
 libc.workspace = true
 
 [features]
+default = ["java-plugins"]
+# Bukkit, Spigot, Paper and Folia plugins. They need Java, which the server looks for at run time.
+java-plugins = ["dep:pumpkin-java"]
 console-subscriber = ["dep:console-subscriber"]
 
 [lints]

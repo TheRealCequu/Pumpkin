@@ -73,6 +73,7 @@ impl Ticker {
         let mut schedule = TickSchedule::new();
         let mut closed_before = server.gate.closed_time();
         server.game_test_driver.set_ticker_running(true);
+        crate::world::region::mark_server_tick_thread();
 
         let park_thread = std::thread::current();
         server.tick_rate_manager.set_ticker(park_thread.clone());
