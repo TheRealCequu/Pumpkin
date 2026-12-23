@@ -329,6 +329,7 @@ def items_teleport_click(t):
         t.give(bot, 1, 1)
     bot.leave()
     t.rejoin(bot)
+    t.put(bot, t.far())
     t.at_least("clicks arrived", CLICKED_TELEPORTS // 4, moved)
     t.equal("nothing is lost or doubled", {}, difference(whole, look()))
 
