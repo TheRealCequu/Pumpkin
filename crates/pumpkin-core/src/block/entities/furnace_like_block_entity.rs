@@ -679,8 +679,10 @@ macro_rules! impl_block_entity_for_cooking {
                 let mut recipes_used_map = HashMap::new();
                 if let Some(recipes_compound) = nbt.get_compound("RecipesUsed") {
                     for (recipe_id, tag) in &recipes_compound.child_tags {
-                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag {
-                            recipes_used_map.insert(recipe_id.to_string(), *count as u32);
+                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag
+                            && let Ok(count) = u32::try_from(*count)
+                        {
+                            recipes_used_map.insert(recipe_id.to_string(), count);
                         }
                     }
                 }

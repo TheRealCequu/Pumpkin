@@ -6,19 +6,33 @@ use std::{
 };
 
 use pumpkin_data::{
-    Block, BlockDirection, entity::EntityType, game_rules::GameRuleValue, item::Item,
+    Block, BlockDirection,
+    block_properties::{
+        ComparatorLikeProperties, HorizontalFacing,
+        RedstoneWireLikeProperties as RedstoneWireProperties,
+    },
+    entity::EntityType,
+    game_rules::GameRuleValue,
+    item::Item,
     item_stack::ItemStack,
 };
 use pumpkin_inventory::Inventory;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
 
 use crate::{
+    block::{
+        blocks::redstone::redstone_wire::update_power_strength,
+        entities::{BlockEntity, comparator::ComparatorBlockEntity},
+    },
     entity::{
         EntityBase,
         ai::test_support,
+        experience_orb::ExperienceOrbEntity,
+        passive::villager::VillagerEntity,
         player::{ClientMove, ClientMoveOutcome, MovesThisTick, Player},
         r#type::from_type,
     },
@@ -331,5 +345,75 @@ async fn a_click_outside_of_the_clicked_block_is_refused() -> TestResult {
         assert_eq!(click(Vector3::new(0.5, bad, 0.5)), 0, "{bad}");
     }
     assert_eq!(click(Vector3::new(0.5, 1.5, 0.5)), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn any_amount_of_experience_fits_into_few_orbs() -> TestResult {
+    let fixture = fixture().await?;
+    let world = &fixture.world;
+    let amount = 100_000_000;
+    let spawner = world.clone();
+    finishes(move || {
+        ExperienceOrbEntity::spawn(&spawner, Vector3::new(8.5, 100.0, 8.5), amount);
+    })?;
+    let entities = world.entities.load();
+    let orbs: Vec<u32> = entities
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+        .map(ExperienceOrbEntity::experience_amount)
+        .collect();
+    assert_eq!(orbs.iter().sum::<u32>(), amount);
+    assert!(orbs.len() < 100, "{}", orbs.len());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signal_stronger_than_fifteen_does_not_leave_the_states_of_a_wire() -> TestResult {
+    let fixture = fixture().await?;
+    let world = &fixture.world;
+    let pos = BlockPos::new(8, 100, 8);
+    let comparator = ComparatorLikeProperties {
+        facing: HorizontalFacing::East,
+        powered: true,
+        ..ComparatorLikeProperties::default(&Block::COMPARATOR)
+    };
+    for (pos, state) in [
+        (pos, comparator.to_state_id(&Block::COMPARATOR)),
+        (pos.west(), Block::REDSTONE_WIRE.default_state.id),
+    ] {
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(&pos, state, BlockFlags::empty());
+    }
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("OutputSignal", 255);
+    world.add_block_entity(Arc::new(ComparatorBlockEntity::from_nbt(&nbt, pos)));
+    update_power_strength(world, &pos.west());
+    let wire = RedstoneWireProperties::from_state_id(world.get_block_state_id(&pos.west()));
+    assert_eq!(wire.power, 15);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_villager_catches_up_only_on_restocks_it_missed() -> TestResult {
+    let fixture = fixture().await?;
+    let villager = from_type(
+        &EntityType::VILLAGER,
+        Vector3::new(8.5, 100.0, 8.5),
+        &fixture.world,
+        Uuid::new_v4(),
+    );
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("RestocksToday", i32::MIN);
+    villager.read_nbt_non_mut(&nbt);
+    let villager = villager
+        .cast_any()
+        .downcast_ref::<VillagerEntity>()
+        .ok_or("no villager")?;
+    assert_eq!(villager.restocks_today.load(Ordering::Relaxed), 0);
     Ok(())
 }

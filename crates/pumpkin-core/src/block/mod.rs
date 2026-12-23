@@ -797,7 +797,8 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
     }
     let percentage = fill_sum / (size as f32);
     let output = 1.0 + percentage * 14.0;
-    output.floor() as u8
+    // Stacks above the maximum size of their item would give more.
+    (output.floor() as u8).min(15)
 }
 
 pub fn push_entities_up(

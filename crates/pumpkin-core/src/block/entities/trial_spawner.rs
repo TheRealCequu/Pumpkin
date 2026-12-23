@@ -391,7 +391,9 @@ impl TrialSpawnerConfig {
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
         let mut cfg = Self::default();
 
-        if let Some(v) = nbt.get_int("spawn_range") {
+        if let Some(v) = nbt.get_int("spawn_range")
+            && (1..=128).contains(&v)
+        {
             cfg.spawn_range = v;
         }
         if let Some(v) = nbt
