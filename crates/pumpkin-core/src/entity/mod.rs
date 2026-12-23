@@ -5956,7 +5956,8 @@ impl Entity {
     /// entity that just teleported into another region skips a tick instead of ticking twice at
     /// once.
     pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
-        (!self.ticking.swap(true, Ordering::Acquire)).then_some(TickClaim(&self.ticking))
+        // Not `then_some`: a claim made for nothing would end the one of the other thread.
+        (!self.ticking.swap(true, Ordering::Acquire)).then(|| TickClaim(&self.ticking))
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
@@ -8030,6 +8031,21 @@ mod tests {
         assert_eq!(Entity::rotation_segment(-11.25), 0);
         assert_eq!(Entity::rotation_segment(11.249_999), 0);
         assert_eq!(Entity::rotation_segment(11.25), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_claim_leaves_the_entity_to_the_other_thread()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let cow = Entity::new(world, Vector3::new(0.5, 64.0, 0.5), &EntityType::COW);
+        let claim = cow.claim_tick();
+        assert!(claim.is_some());
+        assert!(cow.claim_tick().is_none());
+        assert!(cow.claim_tick().is_none());
+        drop(claim);
+        assert!(cow.claim_tick().is_some());
+        Ok(())
     }
 
     #[tokio::test]
