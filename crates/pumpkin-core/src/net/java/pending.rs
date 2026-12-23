@@ -826,38 +826,23 @@ impl PendingConnection {
         let resource_config = &server.advanced_config.resource_pack.java;
         // The owner may have turned it off since the server asked, and then nobody is forced.
         let force = resource_config.enabled && resource_config.force;
-        match packet.response_result() {
-            ResourcePackResponseResult::Downloaded
-            | ResourcePackResponseResult::DownloadSuccess
+        let failure = match packet.response_result() {
+            // The client still loads it and answers again.
+            ResourcePackResponseResult::Accepted | ResourcePackResponseResult::Downloaded => return,
+            ResourcePackResponseResult::DownloadSuccess
             | ResourcePackResponseResult::Discarded
-            | ResourcePackResponseResult::Unknown(_) => {
-                self.start_known_packs(server).await;
-            }
-            ResourcePackResponseResult::Accepted => {}
-            ResourcePackResponseResult::Declined => {
-                if force {
-                    self.kick(TextComponent::text("Required resource pack was declined"))
-                        .await;
-                } else {
-                    self.start_known_packs(server).await;
-                }
-            }
-            ResourcePackResponseResult::DownloadFail => {
-                if force {
-                    self.kick(TextComponent::text("Failed to download resource pack"))
-                        .await;
-                } else {
-                    self.start_known_packs(server).await;
-                }
-            }
-            ResourcePackResponseResult::InvalidUrl => {
-                self.kick(TextComponent::text("Invalid resource pack URL"))
-                    .await;
-            }
-            ResourcePackResponseResult::ReloadFailed => {
-                self.kick(TextComponent::text("Failed to reload resource pack"))
-                    .await;
-            }
+            | ResourcePackResponseResult::Unknown(_) => None,
+            ResourcePackResponseResult::Declined => Some("Required resource pack was declined"),
+            ResourcePackResponseResult::DownloadFail => Some("Failed to download resource pack"),
+            ResourcePackResponseResult::InvalidUrl => Some("Invalid resource pack URL"),
+            ResourcePackResponseResult::ReloadFailed => Some("Failed to reload resource pack"),
+        };
+        if let Some(reason) = failure
+            && force
+        {
+            self.kick(TextComponent::text(reason)).await;
+        } else {
+            self.start_known_packs(server).await;
         }
     }
 
