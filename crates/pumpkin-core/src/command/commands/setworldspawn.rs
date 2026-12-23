@@ -95,7 +95,7 @@ mod tests {
     use crate::{
         command::CommandSender,
         entity::ai::test_support,
-        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        plugin::{BoxFuture, EventPriority, EventRwHandler, world::SpawnChangeEvent},
         server::Server,
     };
 
