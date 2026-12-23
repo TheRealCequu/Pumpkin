@@ -1,3 +1,5 @@
+use std::io;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -49,7 +51,7 @@ struct GameTestArgs {
 
 /// Holds the recognised options for dedicated startup.
 #[derive(Debug, Eq, Parser, PartialEq)]
-#[command(name = "phynix")]
+#[command(name = "phynix", disable_help_flag = true)]
 pub struct DedicatedServerOptions {
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
@@ -60,6 +62,15 @@ pub struct DedicatedServerOptions {
     /// The port for Java Edition, instead of the one in the configuration.
     #[arg(short, long)]
     pub port: Option<u16>,
+    /// The address of this machine to listen on, instead of the ones in the configuration.
+    #[arg(short = 'h', long, value_parser = resolve_host)]
+    pub host: Option<IpAddr>,
+}
+
+fn resolve_host(host: &str) -> io::Result<IpAddr> {
+    let mut addresses = (host, 0).to_socket_addrs()?;
+    let address = addresses.next().ok_or(io::ErrorKind::NotFound)?;
+    Ok(address.ip())
 }
 
 fn parse_dedicated_args(
@@ -73,7 +84,7 @@ fn parse_dedicated_args(
             .split_once('=')
             .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
         match flag {
-            "--convert-world" | "-p" | "--port" => {
+            "--convert-world" | "-p" | "--port" | "-h" | "--host" => {
                 known.push(arg);
                 if !inline_value {
                     known.extend(args.next_if(|value| !value.starts_with('-')));
@@ -95,8 +106,12 @@ pub fn parse_startup_command(
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
-    if !args.iter().any(|arg| {
-        arg == "--tests" || arg.starts_with("--tests=") || matches!(arg.as_str(), "-h" | "--help")
+    if !args.iter().enumerate().any(|(index, arg)| {
+        arg == "--tests"
+            || arg.starts_with("--tests=")
+            || arg == "--help"
+            // Vanilla and Paper take an address after it.
+            || arg == "-h" && args.get(index + 1).is_none_or(|next| next.starts_with('-'))
     }) {
         return parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer);
     }
@@ -127,6 +142,8 @@ mod tests {
             "--unknown-option",
             "--port",
             "25570",
+            "-h",
+            "127.0.0.2",
             "--initSettings",
         ];
         let mut reported = Vec::new();
@@ -138,6 +155,7 @@ mod tests {
             Ok(StartupCommand::DedicatedServer(options))
                 if options.convert_world.as_deref() == Some("anvil")
                     && options.port == Some(25570)
+                    && options.host == Some([127, 0, 0, 2].into())
                     && options.init_settings
         ));
         assert_eq!(reported, ["nogui", "--unknown-option"]);

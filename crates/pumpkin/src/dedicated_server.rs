@@ -43,6 +43,12 @@ pub async fn run(options: DedicatedServerOptions) {
         }
         networking.java.address.set_port(port);
     }
+    if let Some(host) = options.host {
+        let networking = &mut config.advanced.networking;
+        networking.java.address.set_ip(host);
+        networking.query.address.set_ip(host);
+        networking.bedrock.nethernet.address.set_ip(host);
+    }
 
     let vanilla_data = VanillaData::load();
 

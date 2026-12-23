@@ -65,10 +65,19 @@ public final class Starter extends Thread {
         List<String> command = new ArrayList<>();
         command.add(binary.getPath());
         command.addAll(Arrays.asList(args));
-        String port = hasPort(args) ? null : panelPort();
-        if (port != null) {
-            command.add("--port");
-            command.add(port);
+        Properties properties = serverProperties();
+        if (!hasOption(args, "-p", "--port")) {
+            // Pterodactyl sets the variable, other panels write the file of vanilla and Paper.
+            String port = System.getenv("SERVER_PORT");
+            if (port != null && !port.isEmpty()) {
+                command.add("--port");
+                command.add(port);
+            } else {
+                addProperty(command, "--port", properties, "server-port");
+            }
+        }
+        if (!hasOption(args, "-h", "--host")) {
+            addProperty(command, "--host", properties, "server-ip");
         }
         ProcessBuilder builder = new ProcessBuilder(command).inheritIO();
         // The server stops when this process is killed, instead of holding the port and the world.
@@ -185,33 +194,33 @@ public final class Starter extends Thread {
         directory.delete();
     }
 
-    private static boolean hasPort(String[] args) {
+    private static boolean hasOption(String[] args, String shortName, String name) {
         for (String arg : args) {
-            if (arg.equals("-p") || arg.equals("--port") || arg.startsWith("--port=")) {
+            if (arg.equals(shortName) || arg.equals(name) || arg.startsWith(name + "=")) {
                 return true;
             }
         }
         return false;
     }
 
-    /** Pterodactyl sets a variable, other panels write the port into the file of vanilla and Paper. */
-    private static String panelPort() {
-        String port = System.getenv("SERVER_PORT");
-        if (port != null && !port.isEmpty()) {
-            return port;
-        }
+    private static Properties serverProperties() {
         Properties properties = new Properties();
         try (InputStream in = new FileInputStream("server.properties")) {
             properties.load(in);
         } catch (IOException | IllegalArgumentException e) {
-            return null;
+            return new Properties();
         }
-        port = properties.getProperty("server-port", "").trim();
-        if (port.isEmpty()) {
-            return null;
+        return properties;
+    }
+
+    private static void addProperty(
+            List<String> command, String option, Properties properties, String key) {
+        String value = properties.getProperty(key, "").trim();
+        if (!value.isEmpty()) {
+            say("Using " + key + "=" + value + " from server.properties");
+            command.add(option);
+            command.add(value);
         }
-        say("Using port " + port + " from server.properties");
-        return port;
     }
 
     /** With -XX:+AlwaysPreTouch this process occupies its whole heap, which only waits here. */
