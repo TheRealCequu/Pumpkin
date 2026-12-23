@@ -236,8 +236,10 @@ impl BedrockClient {
                 }
                 let player_c = player.clone();
                 player.spawn_task(async move {
-                    let _respawning = respawning;
-                    player_c.world().respawn_player(&player_c, false).await;
+                    player_c
+                        .world()
+                        .respawn_player(&player_c, false, respawning)
+                        .await;
                 });
             }
             // TODO

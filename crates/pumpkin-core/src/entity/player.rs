@@ -7151,11 +7151,11 @@ impl Player {
     }
 
     pub async fn respawn(self: &Arc<Self>) {
-        let Some(_respawning) = self.begin_respawn() else {
+        let Some(respawning) = self.begin_respawn() else {
             return;
         };
         self.reset_mining();
-        self.world().respawn_player(self, false).await;
+        self.world().respawn_player(self, false, respawning).await;
         // The client rebuilt its attribute state on respawn, so send the held
         // weapon modifiers again.
         crate::entity::attributes::send_attribute_updates_for_living(
