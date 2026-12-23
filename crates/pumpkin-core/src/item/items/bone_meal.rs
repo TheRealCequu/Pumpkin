@@ -100,53 +100,34 @@ pub(crate) fn fertilize(
     else {
         return result(grow());
     };
-    let (grown, changes) = World::recording_changes(grow);
-    if changes.is_empty() {
-        return result(grown);
-    }
-    let mut changed_blocks: Vec<(BlockPos, BlockStateId)> = Vec::new();
-    for change in &changes {
-        match changed_blocks
-            .iter_mut()
-            .find(|(position, _)| *position == change.position)
-        {
-            Some((_, state)) => *state = change.new,
-            None => changed_blocks.push((change.position, change.new)),
-        }
-    }
-    // The plugins see the old blocks, but a block entity would lose what it has.
-    let shows_old_blocks = !changes
-        .iter()
-        .any(|change| change.new.to_block().has_block_entity());
-    if shows_old_blocks {
-        world.take_changes_back(&changes);
-    }
-    let event = server.plugin_manager.fire_blocking(
-        &server,
-        BlockFertilizeEvent::new(
-            *pos,
-            world.clone(),
-            player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id)),
-            changed_blocks,
-        ),
-    );
-    if event.cancelled {
-        if !shows_old_blocks {
-            world.take_changes_back(&changes);
-        }
-        world.send_changes_back(&changes);
-        return Fertilized::Cancelled;
-    }
-    if shows_old_blocks {
-        world.make_changes_again(&changes);
-    }
-    result(grown)
+    world
+        .change_blocks_if_allowed(grow, |changed_blocks| {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                BlockFertilizeEvent::new(
+                    *pos,
+                    world.clone(),
+                    player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id)),
+                    changed_blocks.clone(),
+                ),
+            );
+            !event.cancelled
+        })
+        .map_or(Fertilized::Cancelled, result)
 }
 
 impl BoneMealItem {
-    pub fn grow_crop(stack: &mut ItemStack, world: &Arc<World>, pos: &BlockPos) -> bool {
+    pub fn grow_crop(
+        stack: &mut ItemStack,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        player: Option<&Player>,
+    ) -> bool {
         let (block, state) = world.get_block_and_state(pos);
-        if world.block_registry.bone_meal(block, world, pos, state.id) {
+        if world
+            .block_registry
+            .bone_meal(block, world, pos, state.id, player)
+        {
             stack.decrement(1);
             if stack.item_count == 0 {
                 stack.clear();
@@ -253,9 +234,13 @@ impl BoneMealItem {
             if is_full_water_source(test_block, test_state) {
                 world.set_block_state(&test_pos, state_id_to_grow, BlockFlags::NOTIFY_ALL);
             } else if test_block == &Block::SEAGRASS && rng.random_range(0..10u8) == 0 {
-                let _ = world
-                    .block_registry
-                    .bone_meal(test_block, world, &test_pos, test_state.id);
+                let _ = world.block_registry.bone_meal(
+                    test_block,
+                    world,
+                    &test_pos,
+                    test_state.id,
+                    None,
+                );
             }
         }
     }
@@ -283,7 +268,7 @@ impl ItemBehaviour for BoneMealItem {
         let relative = location.offset(face.to_offset());
         let mut target = location;
         let grown = fertilize(&world, &location, Some(player), || {
-            if Self::grow_crop(item, &world, &location) {
+            if Self::grow_crop(item, &world, &location, Some(player)) {
                 return true;
             }
             target = relative;

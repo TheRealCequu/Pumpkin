@@ -12,8 +12,6 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::item::items::ignite::ignition::Ignition;
 
-use crate::plugin::api::events::world::portal_create::{PortalCreateEvent, PortalType};
-
 pub struct FlintAndSteelItem;
 
 impl ItemMetadata for FlintAndSteelItem {
@@ -43,11 +41,7 @@ impl ItemBehaviour for FlintAndSteelItem {
                 player_arc,
             );
             event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
-            let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
-            portal_event = server_ref
-                .plugin_manager
-                .fire_blocking(&server_ref, portal_event);
-            if event.cancelled || portal_event.cancelled {
+            if event.cancelled {
                 return BlockActionResult::Fail;
             }
         }

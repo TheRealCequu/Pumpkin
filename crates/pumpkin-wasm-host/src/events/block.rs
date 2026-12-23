@@ -447,6 +447,7 @@ impl ToFromWasmEvent for BlockFadeEvent {
             world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             block: &pumpkin_data::Block::ICE,
+            new_state_id: pumpkin_data::BlockStateId::AIR,
             cancelled: data.cancelled,
         }
     }

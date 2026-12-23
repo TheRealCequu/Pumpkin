@@ -1058,7 +1058,7 @@ impl DispenserBlock {
     fn dispense_bone_meal(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target = Self::target_position(ctx);
         let grown = fertilize(ctx.world, &target, None, || {
-            BoneMealItem::grow_crop(item, ctx.world, &target)
+            BoneMealItem::grow_crop(item, ctx.world, &target, None)
                 || BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
         });
         if grown == Fertilized::Nothing {

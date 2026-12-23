@@ -231,7 +231,15 @@ impl PortalType {
                         approximate_exit_pos,
                         source_portal_axis,
                     ) {
-                        NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
+                        if !NetherPortal::build_portal_frame(
+                            &dest_world,
+                            build_pos,
+                            axis,
+                            is_fallback,
+                            caller.get_entity().entity_id,
+                        ) {
+                            return None;
+                        }
                         exit_portal = Some(PortalSearchResult {
                             lower_corner: build_pos,
                             axis,

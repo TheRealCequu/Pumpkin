@@ -1,5 +1,10 @@
+use std::sync::Arc;
+
+use pumpkin_data::BlockStateId;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
+
+use crate::{entity::player::Player, world::World};
 
 /// The type of structure growing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,15 +36,31 @@ pub struct StructureGrowEvent {
 
     /// Whether bone meal was used.
     pub bone_meal: bool,
+    /// `None` only in an event that a plugin has made.
+    pub world: Option<Arc<World>>,
+    /// The player with the bone meal.
+    pub player: Option<Arc<Player>>,
+    /// What grows, not in the world yet. A plugin can take blocks from the list.
+    pub blocks: Vec<(BlockPos, BlockStateId)>,
 }
 
 impl StructureGrowEvent {
     #[must_use]
-    pub const fn new(block_pos: BlockPos, species: TreeType, bone_meal: bool) -> Self {
+    pub const fn new(
+        world: Arc<World>,
+        block_pos: BlockPos,
+        species: TreeType,
+        bone_meal: bool,
+        player: Option<Arc<Player>>,
+        blocks: Vec<(BlockPos, BlockStateId)>,
+    ) -> Self {
         Self {
             block_pos,
             species,
             bone_meal,
+            world: Some(world),
+            player,
+            blocks,
             cancelled: false,
         }
     }

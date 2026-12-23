@@ -46,6 +46,7 @@ pub(crate) use game_event::vibration;
 pub mod load;
 pub mod loot;
 pub mod map;
+mod plugin_consent;
 pub mod poi;
 pub use poi::poi_scan;
 pub mod portal;
@@ -8590,22 +8591,35 @@ impl World {
         (result, changes)
     }
 
+    /// Adds changes to an outer [`Self::recording_changes`], if there is one.
+    pub(crate) fn record_changes(changes: Vec<ChangedBlock>) {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.extend(changes);
+            }
+        });
+    }
+
     /// Undoes changes, except where there is another block by now, and tells nobody.
     pub(crate) fn take_changes_back(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes.iter().rev() {
             self.set_block_state_if(&change.position, change.old, SILENT_PLACEMENT, |current| {
                 current == change.new
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Does the changes again that [`Self::take_changes_back`] has undone, and tells nobody.
     pub(crate) fn make_changes_again(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes {
             self.set_block_state_if(&change.position, change.new, SILENT_PLACEMENT, |current| {
                 current == change.old
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Tells the clients that changes are undone.

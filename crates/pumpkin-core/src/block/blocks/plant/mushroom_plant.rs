@@ -11,7 +11,8 @@ use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
     RandomTickArgs, blocks::plant::PlantBlockBase, can_support_center,
 };
-use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
+use crate::entity::player::Player;
+use crate::plugin::api::events::world::structure_grow::TreeType;
 use crate::world::World;
 
 pub struct MushroomPlantBlock;
@@ -48,7 +49,12 @@ impl MushroomPlantBlock {
         world.get_raw_brightness(pos, 0) < 13 && Self::can_survive(world, pos)
     }
 
-    pub fn grow_mushroom(world: &Arc<World>, pos: &BlockPos, block: &Block) -> bool {
+    pub fn grow_mushroom(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        block: &Block,
+        player: Option<&Player>,
+    ) -> bool {
         let species = if block == &Block::BROWN_MUSHROOM {
             TreeType::BrownMushroom
         } else if block == &Block::RED_MUSHROOM {
@@ -56,11 +62,6 @@ impl MushroomPlantBlock {
         } else {
             TreeType::Custom
         };
-
-        let event = StructureGrowEvent::new(*pos, species, true);
-        if world.fire_block_event(pos, block, event).is_none() {
-            return false;
-        }
 
         let tree_height = mushroom_tree_height(&mut rand::rng());
 
@@ -108,15 +109,16 @@ impl MushroomPlantBlock {
             }
         }
 
-        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+        world.grow_structure(pos, species, true, player, || {
+            world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
 
-        if block == &Block::BROWN_MUSHROOM {
-            place_huge_brown_mushroom(world, pos, tree_height);
-        } else if block == &Block::RED_MUSHROOM {
-            place_huge_red_mushroom(world, pos, tree_height);
-        }
-
-        true
+            if block == &Block::BROWN_MUSHROOM {
+                place_huge_brown_mushroom(world, pos, tree_height);
+            } else if block == &Block::RED_MUSHROOM {
+                place_huge_red_mushroom(world, pos, tree_height);
+            }
+            true
+        })
     }
 }
 
@@ -292,7 +294,7 @@ impl BlockBehaviour for MushroomPlantBlock {
     }
 
     fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
-        Self::grow_mushroom(args.world, args.position, args.block);
+        Self::grow_mushroom(args.world, args.position, args.block, args.player);
     }
 }
 

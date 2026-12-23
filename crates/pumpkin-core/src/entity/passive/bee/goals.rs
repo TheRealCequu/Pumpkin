@@ -736,6 +736,7 @@ fn grow_crop(world: &std::sync::Arc<World>, pos: &BlockPos) -> Option<BlockState
             block,
             position: pos,
             state_id: state,
+            player: None,
         };
         if behaviour.is_valid_bonemeal_target(args()) {
             behaviour.perform_bonemeal(args());

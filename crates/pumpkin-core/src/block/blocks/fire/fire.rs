@@ -177,8 +177,30 @@ impl BlockBehaviour for FireBlock {
             && let Some(portal) =
                 NetherPortal::get_new_portal(args.world, args.position, HorizontalAxis::X)
         {
-            portal.create(args.world);
-            return;
+            if portal.create(args.world, World::lighter()) {
+                return;
+            }
+            let stands = self.can_place_at(CanPlaceAtArgs {
+                server: None,
+                world: Some(args.world),
+                block_accessor: args.world.as_ref(),
+                block: args.block,
+                state: args.state_id.to_state(),
+                position: args.position,
+                direction: None,
+                player: None,
+                place_context: None,
+            });
+            if !stands {
+                if args.world.may_fade(args.position, BlockStateId::AIR) {
+                    args.world.set_block_state(
+                        args.position,
+                        BlockStateId::AIR,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                }
+                return;
+            }
         }
 
         args.world.schedule_block_tick(

@@ -12,7 +12,6 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::{ItemBehaviour, ItemMetadata};
-use crate::plugin::api::events::world::portal_create::{PortalCreateEvent, PortalType};
 use crate::server::Server;
 
 pub struct FireChargeItem;
@@ -44,11 +43,7 @@ impl ItemBehaviour for FireChargeItem {
                 player_arc,
             );
             event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
-            let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
-            portal_event = server_ref
-                .plugin_manager
-                .fire_blocking(&server_ref, portal_event);
-            if event.cancelled || portal_event.cancelled {
+            if event.cancelled {
                 return BlockActionResult::Fail;
             }
         }

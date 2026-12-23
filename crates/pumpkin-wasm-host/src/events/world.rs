@@ -506,6 +506,11 @@ impl ToFromWasmEvent
                 "End" => pumpkin_core::plugin::api::events::world::portal_create::PortalType::End,
                 _ => pumpkin_core::plugin::api::events::world::portal_create::PortalType::Custom,
             },
+            reason:
+                pumpkin_core::plugin::api::events::world::portal_create::PortalCreateReason::Fire,
+            world: None,
+            entity_id: None,
+            blocks: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -557,6 +562,9 @@ impl ToFromWasmEvent
                 _ => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Custom,
             },
             bone_meal: data.bone_meal,
+            world: None,
+            player: None,
+            blocks: Vec::new(),
             cancelled: data.cancelled,
         }
     }

@@ -828,7 +828,12 @@ impl ToFromWasmEvent for EntityChangeBlockEvent {
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
+            entity: None,
             block_pos: from_wasm_block_position(data.block_pos),
+            new_state_id: pumpkin_data::Block::from_name(&data.new_block)
+                .map_or(pumpkin_data::BlockStateId::AIR, |block| {
+                    block.default_state.id
+                }),
             new_block: data.new_block,
             cancelled: data.cancelled,
         }

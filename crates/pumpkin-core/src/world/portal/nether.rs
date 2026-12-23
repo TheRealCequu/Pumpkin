@@ -8,9 +8,10 @@ use pumpkin_data::{
 use pumpkin_util::math::{
     boundingbox::EntityDimensions, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
-use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
+use pumpkin_world::chunk::ChunkHeightmapType;
 use std::sync::Arc;
 
+use crate::plugin::api::events::world::portal_create::PortalCreateReason;
 use crate::world::World;
 
 const SEARCH_RADIUS_NETHER: i32 = 16;
@@ -249,7 +250,8 @@ impl NetherPortal {
         self.height
     }
 
-    pub fn create(&self, world: &Arc<World>) {
+    /// Fills the frame, or leaves it as it is when a plugin is against it.
+    pub fn create(&self, world: &Arc<World>, entity_id: Option<i32>) -> bool {
         let mut props = NetherPortalLikeProperties::default(&Block::NETHER_PORTAL);
         props.axis = self.axis;
         let state = props.to_state_id(&Block::NETHER_PORTAL);
@@ -258,20 +260,15 @@ impl NetherPortal {
             self.lower_conor
                 .offset_dir(BlockDirection::Up.to_offset(), self.height as i32 - 1)
                 .offset_dir(self.negative_direction.to_offset(), self.width as i32 - 1),
-        );
-
-        for pos in blocks {
-            world.set_block_state(
-                &pos,
-                state,
-                BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
-            );
-            world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .add_portal(pos);
-        }
+        )
+        .map(|pos| (pos, state))
+        .collect();
+        world.place_portal(
+            self.lower_conor,
+            PortalCreateReason::Fire,
+            entity_id,
+            blocks,
+        )
     }
 
     pub fn get_new_portal(
@@ -748,12 +745,14 @@ impl NetherPortal {
         true
     }
 
+    /// `false`: a plugin is against it, and nothing is built.
     pub fn build_portal_frame(
         world: &Arc<World>,
         lower_corner: BlockPos,
         axis: HorizontalAxis,
         is_fallback: bool,
-    ) {
+        entity_id: i32,
+    ) -> bool {
         let direction = if axis == HorizontalAxis::X {
             BlockDirection::East
         } else {
@@ -767,6 +766,7 @@ impl NetherPortal {
 
         let obsidian_state = Block::OBSIDIAN.default_state.id;
         let air_state = Block::AIR.default_state.id;
+        let mut blocks = Vec::new();
 
         if is_fallback {
             // Clear area around the portal matching vanilla exactly:
@@ -786,7 +786,7 @@ impl NetherPortal {
                         } else {
                             air_state
                         };
-                        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+                        blocks.push((pos, state));
                     }
                 }
             }
@@ -798,7 +798,7 @@ impl NetherPortal {
                     let pos = lower_corner
                         .offset_dir(direction.to_offset(), portal_dir)
                         .offset_dir(BlockDirection::Up.to_offset(), height);
-                    world.set_block_state(&pos, obsidian_state, BlockFlags::NOTIFY_ALL);
+                    blocks.push((pos, obsidian_state));
                 }
             }
         }
@@ -812,18 +812,15 @@ impl NetherPortal {
                 let pos = lower_corner
                     .offset_dir(direction.to_offset(), x)
                     .offset_dir(BlockDirection::Up.to_offset(), y);
-                world.set_block_state(
-                    &pos,
-                    portal_state,
-                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
-                );
-                world
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .add_portal(pos);
+                blocks.push((pos, portal_state));
             }
         }
+        world.place_portal(
+            lower_corner,
+            PortalCreateReason::NetherPair,
+            Some(entity_id),
+            blocks,
+        )
     }
 }
 

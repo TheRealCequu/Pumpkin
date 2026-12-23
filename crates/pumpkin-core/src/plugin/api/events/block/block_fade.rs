@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_data::Block;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
@@ -17,15 +17,23 @@ pub struct BlockFadeEvent {
 
     /// The block fading.
     pub block: &'static Block,
+    /// What is left.
+    pub new_state_id: BlockStateId,
 }
 
 impl BlockFadeEvent {
     #[must_use]
-    pub const fn new(world: Arc<World>, block_pos: BlockPos, block: &'static Block) -> Self {
+    pub const fn new(
+        world: Arc<World>,
+        block_pos: BlockPos,
+        block: &'static Block,
+        new_state_id: BlockStateId,
+    ) -> Self {
         Self {
             world,
             block_pos,
             block,
+            new_state_id,
             cancelled: false,
         }
     }
