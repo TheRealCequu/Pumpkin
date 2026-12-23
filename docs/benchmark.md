@@ -10,8 +10,8 @@ players join and play, and looks for the highest number it can keep at 20 TPS.
 This takes about 15 minutes. At the end it says something like this:
 
 ```
-This server keeps 20 TPS with about 75 players spread over the map in groups of 5, or about 185 in one place.
-The limit is the CPU.
+This server keeps 20 TPS with about 100 players spread over the map in groups of 5, or about 235 in one place.
+Players in one place: The limit is how fast a single region ticks: players in one place share a region, and it can't use all CPU cores.
 Without plugins and without new land being generated: both can cost a lot on a real server.
 All numbers and how they were measured: logs/benchmark-2026-12-23_14-52-01.json
 ```

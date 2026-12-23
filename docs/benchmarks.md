@@ -21,6 +21,33 @@ python3 tools/pumpkin-load-test/bench/report.py single-tick regions
 Compare with the same load: the entity limits refuse a part of the villagers, so turn them off with
 `--set performance.entities.limits.enabled=false`. Keep the machine idle otherwise.
 
+## The built-in benchmark
+
+How many players keep 20 TPS, found by `phynix --benchmark` ([how it works](benchmark.md)) with
+default settings, so with view and simulation distance 16, of which the players see 12. 4 cores of
+a Xeon at 2.3 GHz with 16 GB for the server and the players, a release build. The players walk,
+build, fight and chat in a clear night with monsters, on land that is generated already.
+
+| `--regions` | Groups of 5 all over the map | In one place |
+| --- | --- | --- |
+| `on` | 100 | 235 |
+| `off` | 60 | 230 |
+| `whole`, the world in one piece | 50 | 185 |
+
+The same with a fixed number of players, two or more measurements of 20 seconds each. TPS of the
+slowest region, or of the server tick without regions:
+
+| Players | Groups, `on` | Groups, `off` | One place, `on` | One place, `off` |
+| --- | --- | --- | --- | --- |
+| 100 | 19.9 to 20.0 | 9.4 to 9.9 | 19.9 to 20.0 | 20.0 |
+| 250 | 5.0 to 5.4 | 3.0 to 3.1 | 15.8 to 18.2 | 15.4 to 18.0 |
+| 500 | 1.8 to 2.5 | out of memory | 0.3 | players time out |
+| 1000 | 0.5 to 0.7 | out of memory | players time out | players time out |
+
+"Out of memory" means that the benchmark ended its own server before the machine ran out of it.
+With regions, all region threads are busy with 100 players in groups. In one place a single region
+is the limit, and the tick gets much longer beyond about 250 players.
+
 ## Many players
 
 With `--players`, the bots stand in groups instead, which are 1024 blocks apart and so have a
