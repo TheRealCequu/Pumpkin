@@ -247,10 +247,15 @@ def prove(runs):
             rows = [row["ok"] for row in result["rows"] if row["step"] == step]
             return all(rows) if rows else None
 
-        if passed(whole[run.name].result) is not True:
+        normal = whole[run.name].result
+        if passed(normal) is not True:
             result = "says nothing, the step fails without it too"
+        elif passed(run.result) is False:
+            result = "noticed"
+        elif not all(row["ok"] for row in normal["rows"]):
+            result = "says nothing, the test fails without it too"
         else:
-            result = "noticed" if passed(run.result) is False else "NOT noticed"
+            result = "NOT noticed"
         proofs.append({"test": run.name, "broken": run.case, "step": step, "result": result})
         print(f"{result:12} {run.name}: {run.case} -> {step}")
     return proofs
