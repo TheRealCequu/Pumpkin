@@ -548,6 +548,8 @@ impl Clearable for PlayerInventory {
     }
 }
 
+// `update_stack` must not hold a lock here: `ScreenHandler::move_from_slot` moves stacks within this
+// inventory while it runs.
 impl Inventory for PlayerInventory {
     fn size(&self) -> usize {
         Self::MAIN_SIZE + self.equipment_slots.len()
@@ -591,28 +593,6 @@ impl Inventory for PlayerInventory {
         } else {
             ItemStack::EMPTY.clone()
         }
-    }
-
-    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        if slot < Self::MAIN_SIZE {
-            return crate::update_locked_stack(&self.main_inventory, slot, update);
-        }
-        let Some(slot) = self.equipment_slots.get(&slot) else {
-            return false;
-        };
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(stack) = equipment.equipment.get_mut(slot) {
-            return update(stack);
-        }
-        let mut stack = ItemStack::EMPTY.clone();
-        let changed = update(&mut stack);
-        if changed {
-            equipment.put(slot, stack);
-        }
-        changed
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
