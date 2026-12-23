@@ -3462,6 +3462,46 @@ async fn a_mob_that_leaves_an_unloading_chunk_stays_in_the_world()
     Ok(())
 }
 
+/// The last player stops watching a chunk that still ticks, and the server stops without another
+/// save of the mobs.
+#[tokio::test]
+async fn a_written_chunk_keeps_the_records_of_its_live_mobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, ai::test_support::world as test_world, passive::cow::CowEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let position = Vector3::new(8.5, 64.0, 8.5);
+    let entity = Entity::new(world.clone(), position, &EntityType::COW);
+    let chunk = entity.chunk_pos.load();
+    world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    world.spawn_entity_non_save(CowEntity::new(entity));
+    world.save().await?;
+
+    let world = test_world(&folder);
+    world
+        .level
+        .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    *world.active_chunks.write().map_err(|_| "poisoned")? =
+        Arc::new(std::iter::once(chunk).collect());
+    world.level.mark_chunks_as_newly_watched(&[chunk]);
+    world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    let unwatched = world.level.mark_chunks_as_not_watched([chunk]);
+    assert_eq!(unwatched, [chunk]);
+    world.remove_entities_in_chunks(&unwatched).await;
+    world.level.clean_entity_chunks(&unwatched);
+    assert_eq!(world.entities.load().len(), 1);
+    world.level.shutdown().await;
+
+    let world = test_world(&folder);
+    let loaded = world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    assert_eq!(loaded.ok_or("already active")?.len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn chest_items_persist_on_autosave_when_only_chest_modified()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -6451,7 +6451,9 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
-        let mut data = chunk
+        // The records stay in the chunk, which can be written before the next snapshot replaces
+        // them.
+        let entity_nbts = chunk
             .data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6459,9 +6461,8 @@ impl World {
             return None;
         }
 
-        let entity_nbts = std::mem::take(&mut *data);
         let mut entities = Vec::new();
-        for entity_nbt in &entity_nbts {
+        for entity_nbt in entity_nbts.iter() {
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -6493,16 +6494,8 @@ impl World {
             }
         }
         chunk.live.store(true, Ordering::Release);
-        if !entity_nbts.is_empty() {
-            // The saved records are outdated from now on, also when the mobs leave.
-            chunk.mark_dirty(true);
-        }
         self.level
             .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
-        // An in-flight save may still need the dormant records or be flushing them.
-        if self.dimension_data_save_lock.try_lock().is_err() {
-            *data = entity_nbts;
-        }
         Some(entities)
     }
 
