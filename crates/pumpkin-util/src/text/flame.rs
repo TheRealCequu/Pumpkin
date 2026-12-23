@@ -259,6 +259,7 @@ mod tests {
     #[test]
     fn translations_stay_translations_unless_the_client_is_english() {
         let name = TextComponent::text("Steve").color_named(NamedColor::White);
+        #[allow(deprecated)]
         let joined = TextComponent::translate("multiplayer.player.joined", [name]);
         let painted = joined.clone().flame();
         assert!(matches!(*painted.0.content, TextContent::Translate { .. }));

@@ -4,7 +4,6 @@
 use flate2::write::GzEncoder;
 use pumpkin_util::text::{
     TextComponent,
-    color::RGBColor,
     flame::{BLAZE, INFERNO, SPARK},
 };
 use rustyline::completion::Completer;
@@ -87,17 +86,28 @@ macro_rules! plugin_log {
 const LOG_DIR: &str = "logs";
 const MAX_ATTEMPTS: u32 = 1000;
 
-/// Puts the level of a log line into the colors of the server.
-fn paint_level(line: &str) -> Cow<'_, str> {
-    for (level, RGBColor { red, green, blue }) in [
-        ("\x1b[32m INFO", SPARK),
-        ("\x1b[33m WARN", BLAZE),
-        ("\x1b[31mERROR", INFERNO),
+/// Puts a log line into the colors of the server.
+fn paint_line(line: &str) -> Cow<'_, str> {
+    for (level, color) in [
+        ("\x1b[32m INFO\x1b[0m", SPARK),
+        ("\x1b[33m WARN\x1b[0m", BLAZE),
+        ("\x1b[31mERROR\x1b[0m", INFERNO),
     ] {
-        if let Some((before, after)) = line.split_once(level) {
-            let name = &level[5..];
-            return format!("{before}\x1b[38;2;{red};{green};{blue}m{name}{after}").into();
+        let Some((before, message)) = line.split_once(level) else {
+            continue;
+        };
+        let name = color.on_console(&level[5..10]);
+        // Some messages bring colors of their own.
+        if message.contains('\x1b') {
+            return format!("{before}{name}{message}").into();
         }
+        let text = TextComponent::text(message.trim_end().to_owned());
+        let text = match color {
+            SPARK => text.flame(),
+            INFERNO => text.embers(),
+            _ => text.color_rgb(color),
+        };
+        return format!("{before}{name}{}\n", text.to_pretty_console()).into();
     }
     line.into()
 }
@@ -130,7 +140,7 @@ impl Write for ConsoleWriter {
             while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
                 let line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
                 let msg = String::from_utf8_lossy(&line_bytes);
-                if printer.print(paint_level(&msg).into_owned()).is_err() {
+                if printer.print(paint_line(&msg).into_owned()).is_err() {
                     let mut stdout = io::stdout().lock();
                     let _ = stdout.write_all(line_bytes.as_slice());
                     let _ = stdout.flush();
@@ -139,7 +149,7 @@ impl Write for ConsoleWriter {
             Ok(buf.len())
         } else {
             let line = String::from_utf8_lossy(buf);
-            io::stdout().write_all(paint_level(&line).as_bytes())?;
+            io::stdout().write_all(paint_line(&line).as_bytes())?;
             Ok(buf.len())
         }
     }
