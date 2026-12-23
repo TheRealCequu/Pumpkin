@@ -2023,7 +2023,14 @@ impl Server {
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);
-        if self.tick_rate_manager.runs_game_elements() {
+        let manager = &self.tick_rate_manager;
+        let runs_game = if self.region_threads().is_some() {
+            // The regions only run the ticks of a sprint that this one was counted for.
+            manager.runs_normally() || manager.is_sprint_tick()
+        } else {
+            manager.runs_game_elements()
+        };
+        if runs_game {
             self.tick_worlds();
             // Always run player and network ticking, even when game is frozen
         } else {

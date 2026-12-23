@@ -204,6 +204,7 @@ pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{Cancellable, Payload};
+use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
 use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, TickState};
@@ -2968,6 +2969,7 @@ impl World {
         self: &Arc<Self>,
         server: &Arc<Server>,
         region: &region::WorldRegion,
+        turn: RegionTurn,
     ) {
         let state = &region.data.0;
         let start = std::time::Instant::now();
@@ -2977,10 +2979,10 @@ impl World {
         // Do not flush mid-tick, as in `Server::tick`.
         let suspended = self.players_of(state);
         Server::suspend_flushes(&suspended);
-        if server.tick_rate_manager.runs_game_elements() {
-            self.tick_region(server, state);
-        } else {
+        if turn == RegionTurn::Frozen {
             self.tick_players_only(server, state);
+        } else {
+            self.tick_region(server, state);
         }
         self.flush_block_updates_of(state);
         Server::resume_flushes(&suspended);
@@ -3110,7 +3112,7 @@ impl World {
             Arc::ptr_eq(&entity.world.load(), self) && self.owns(region, entity.chunk_pos.load())
         };
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
-        if server.tick_rate_manager.runs_normally() {
+        if !region.is_root() || server.tick_rate_manager.runs_normally() {
             for player in players.iter().filter(|player| still_here(player)) {
                 player.push_entities();
             }

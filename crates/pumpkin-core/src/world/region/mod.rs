@@ -114,6 +114,8 @@ pub struct RegionState {
     /// The world age this tick sees, and the one the previous tick saw.
     world_age: AtomicI64,
     previous_world_age: AtomicI64,
+    /// How many of the ticks counted by `ServerTickRateManager` this region ran.
+    counted_ticks: AtomicI64,
     pub handling_tick: AtomicBool,
     /// Block ticks of the running tick, for `will_block_tick_this_tick`.
     pub(super) block_ticks_this_tick: Mutex<BlockTicksThisTick>,
@@ -147,6 +149,7 @@ impl RegionState {
             clock: AtomicI64::new(clock),
             world_age: AtomicI64::new(world_age),
             previous_world_age: AtomicI64::new(world_age - 1),
+            counted_ticks: AtomicI64::new(0),
             handling_tick: AtomicBool::new(false),
             block_ticks_this_tick: Mutex::default(),
             tick_spawns: Mutex::default(),
@@ -269,6 +272,11 @@ impl RegionData for RegionCell {
         for age in [&into.world_age, &into.previous_world_age] {
             age.fetch_max(from.world_age.load(Ordering::Relaxed), Ordering::Relaxed);
         }
+        // No chunk runs a counted tick twice.
+        into.counted_ticks.fetch_max(
+            from.counted_ticks.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         into.active_changed.store(true, Ordering::Release);
     }
 
@@ -280,6 +288,7 @@ impl RegionData for RegionCell {
                 (&part.clock, &self.0.clock),
                 (&part.world_age, &self.0.world_age),
                 (&part.previous_world_age, &self.0.previous_world_age),
+                (&part.counted_ticks, &self.0.counted_ticks),
             ] {
                 into.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
             }

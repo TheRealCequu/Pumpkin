@@ -29,6 +29,9 @@ The tick of the root region is the server tick (`Server::tick`). It also does wh
 whole world: time and weather, chunk tickets, light, saving, custom spawners such as phantoms and
 patrols, and the packets of players in the credits.
 
+With `/tick step` and `/tick sprint` the server tick counts the ticks, and every region runs each
+of them once. In a sprint the server tick waits for the slowest region.
+
 ## Rules for code in a region tick
 
 A region tick may only change what its region owns. For everything else:

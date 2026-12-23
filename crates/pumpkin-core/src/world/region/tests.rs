@@ -9,7 +9,11 @@ use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::ai::test_support,
+    server::{Server, ticker::Ticker},
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -80,7 +84,8 @@ impl BlockEntity for Probe {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:probe"
+        // One that ticks under every load.
+        "minecraft:bell"
     }
 
     fn get_position(&self) -> BlockPos {
@@ -175,6 +180,57 @@ async fn regions_follow_their_chunks() -> TestResult {
         assert!(!probe.overlapped.load(Ordering::SeqCst));
     }
     Ok(())
+}
+
+/// Runs the server tick during `test`.
+fn with_ticker(server: &Arc<Server>, test: impl FnOnce() -> TestResult) -> TestResult {
+    let ticker = std::thread::spawn({
+        let server = server.clone();
+        move || Ticker::run(&server)
+    });
+    let result = test();
+    server.stop();
+    assert!(ticker.join().is_ok());
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_region_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let manager = &server.tick_rate_manager;
+    manager.set_frozen(&server, true);
+    server.start_regions()?;
+    let slow = Probe::add(&world, 0, Duration::from_millis(100));
+    Probe::add(&world, 100, Duration::ZERO);
+    // The game ticks of both regions, and the age of the world.
+    let ticks = || {
+        let [slow, quick] = [0, 100].map(|x| world.region_at(Vector2::new(x, 0)).clock().now);
+        (slow, quick, world.shared_world_age())
+    };
+    let ran = |ticks| (ticks, ticks, ticks);
+
+    with_ticker(&server, || {
+        wait_until("the freeze", || !manager.runs_normally())?;
+        world.regions.update_active(&chunks([0, 100]), &[]);
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(0));
+
+        assert!(manager.step_game_if_paused(&server, 3));
+        wait_until("three steps", || ticks() == ran(3))?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(3));
+
+        manager.request_game_to_sprint(&server, 20);
+        wait_until("the sprint", || ticks() == ran(23))?;
+        wait_until("the freeze after it", || manager.is_frozen())?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(23));
+
+        manager.set_frozen(&server, false);
+        wait_until("normal ticks", || slow.ticks() > 25)
+    })
 }
 
 struct RootInherits(Arc<RegionState>);
