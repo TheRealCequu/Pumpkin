@@ -2152,7 +2152,7 @@ fn is_valid_property_map(properties: &serde_json::Value) -> bool {
     let fits = |text: &str, max| {
         text.encode_utf16().nth(max).is_none()
             // NBT writes a string over 65535 bytes as an empty one.
-            && pumpkin_nbt::cesu8::to_java_cesu8(text).len() <= usize::from(u16::MAX)
+            && u16::try_from(pumpkin_nbt::cesu8::to_java_cesu8(text).len()).is_ok()
     };
     let string_fits = |text: &Value, max| text.as_str().is_some_and(|text| fits(text, max));
     match properties {
