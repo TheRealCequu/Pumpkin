@@ -7,6 +7,15 @@ import "patchbukkit/itemstack.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
+// An entity with all that Java needs to know it, even if it is already gone.
+message EntityAt {
+  int32 id = 1;
+  patchbukkit.common.UUID uuid = 2;
+  string type = 3;
+  patchbukkit.common.UUID world_uuid = 4;
+  patchbukkit.common.Vec3 position = 5;
+}
+
 message BlockAt {
   patchbukkit.common.UUID world = 1;
   int32 x = 2;
@@ -58,12 +67,8 @@ message BlockBrushEvent {
 }
 
 message BlockBurnEvent {
-  string igniting_block = 1;
-  string block = 2;
-  patchbukkit.common.UUID world_uuid = 3;
-  int32 block_x = 4;
-  int32 block_y = 5;
-  int32 block_z = 6;
+  BlockAt block = 1;
+  BlockAt igniting = 2;
 }
 
 message BlockCanBuildEvent {
@@ -149,10 +154,8 @@ message BlockExplodeEvent {
 }
 
 message BlockFadeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string block = 4;
+  BlockAt block = 1;
+  int32 new_state = 2;
 }
 
 message BlockFertilizeEvent {
@@ -185,11 +188,12 @@ message BlockGrowEvent {
 }
 
 message BlockIgniteEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string igniting_block = 4;
-  patchbukkit.common.UUID player_uuid = 5;
+  BlockAt block = 1;
+  // The name of the cause in Java.
+  string cause = 2;
+  // At most one of the two.
+  BlockAt igniting_block = 3;
+  EntityAt igniting_entity = 4;
 }
 
 message BlockMultiPlaceEvent {
@@ -259,14 +263,9 @@ message BlockShearEntityEvent {
 }
 
 message BlockSpreadEvent {
-  int32 source_pos_x = 1;
-  int32 source_pos_y = 2;
-  int32 source_pos_z = 3;
-  int32 target_pos_x = 4;
-  int32 target_pos_y = 5;
-  int32 target_pos_z = 6;
-  patchbukkit.common.UUID world_uuid = 7;
-  int32 new_state_id = 8;
+  BlockAt block = 1;
+  BlockAt source = 2;
+  int32 new_state = 3;
 }
 
 message BrewingStartEvent {
@@ -290,7 +289,7 @@ message CampfireStartEvent {
 
 message CauldronLevelChangeEvent {
   BlockAt block = 1;
-  optional int32 entity_id = 2;
+  EntityAt entity = 2;
   string reason = 3;
   int32 new_state = 4;
 }
@@ -306,7 +305,7 @@ message CrafterCraftEvent {
 
 message EntityBlockFormEvent {
   BlockAt block = 1;
-  int32 entity_id = 2;
+  EntityAt entity = 2;
   int32 new_state = 3;
 }
 
