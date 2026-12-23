@@ -97,8 +97,10 @@ fn update_from_above(world: &Arc<World>, position: BlockPos) {
 
 type Blocks = Vec<(BlockPos, BlockStateId)>;
 type Trigger = fn(&Arc<World>, BlockPos);
+type Touch<'a> = &'a dyn Fn(&Arc<World>, &dyn EntityBase);
 
 /// The event that asks, what stands there before, and what makes it change.
+#[expect(clippy::too_many_lines, reason = "a table")]
 fn natural_changes() -> Vec<(&'static str, &'static str, Blocks, Trigger)> {
     let old = |block| (AT, with(block, Property::Age(15)));
     let on = |block: &'static Block| (AT.down(), block.default_state.id);
@@ -390,7 +392,7 @@ async fn a_mob_that_may_not_use_a_block_triggers_nothing() -> TestResult {
     let mut wire = TripwireLikeProperties::default(&Block::TRIPWIRE);
     wire.attached = true;
     // How far above the block the cow is.
-    let sites: [(BlockStateId, f64, &dyn Fn(&Arc<World>, &dyn EntityBase)); 5] = [
+    let sites: [(BlockStateId, f64, Touch<'_>); 5] = [
         (Block::STONE_PRESSURE_PLATE.default_state.id, 0.0, &inside),
         (
             Block::LIGHT_WEIGHTED_PRESSURE_PLATE.default_state.id,
