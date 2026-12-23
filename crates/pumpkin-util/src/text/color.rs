@@ -201,6 +201,25 @@ impl RGBColor {
         Self { red, green, blue }
     }
 
+    /// The color at `position` (0 to 1) of the gradient through `colors`.
+    #[must_use]
+    pub fn blend(colors: &[Self], position: f32) -> Self {
+        let position = position.clamp(0.0, 1.0) * colors.len().saturating_sub(1) as f32;
+        let index = position as usize;
+        let (Some(start), Some(end)) = (colors.get(index), colors.get(index + 1).or(colors.last()))
+        else {
+            return Self::new(255, 255, 255);
+        };
+        let mix = |start: u8, end: u8| {
+            (f32::from(end) - f32::from(start)).mul_add(position.fract(), f32::from(start)) as u8
+        };
+        Self::new(
+            mix(start.red, end.red),
+            mix(start.green, end.green),
+            mix(start.blue, end.blue),
+        )
+    }
+
     /// Finds the closest standard 16 Minecraft named color using Euclidean RGB distance.
     #[must_use]
     pub fn to_nearest_named(&self) -> NamedColor {

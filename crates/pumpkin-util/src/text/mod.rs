@@ -18,6 +18,7 @@ use style::Style;
 
 pub mod click;
 pub mod color;
+pub mod flame;
 pub mod hover;
 pub mod legacy;
 mod nbt_de;
@@ -1099,9 +1100,9 @@ impl TextComponentBase {
                 Color::Named(named) => {
                     let _ = write!(text, "§{}", named.to_legacy_char());
                 }
-                Color::Rgb(_rgb) => {
-                    // Bedrock doesn't strictly support Java's §x hex format.
-                    // Most Bedrock implementations fallback to Gray or ignore it.
+                // Bedrock has no RGB colors in text.
+                Color::Rgb(rgb) => {
+                    let _ = write!(text, "§{}", rgb.to_nearest_named().to_legacy_char());
                 }
                 Color::Reset => {
                     // Explicitly handle the Reset variant
@@ -1271,6 +1272,42 @@ impl TextComponentBase {
         }
     }
 
+    /// Cuts a translation at its substitutions: the text before the first one, and everything
+    /// after it.
+    fn split_translation(translation: &str, with: Vec<Self>) -> (String, Vec<Self>) {
+        let mut translation_parent = translation.to_string();
+        let mut translation_slices = vec![];
+
+        if translation.contains('%') {
+            let (substitutions, ranges) = reorder_substitutions(translation, with);
+            for (idx, &range) in ranges.iter().enumerate() {
+                if idx == 0 {
+                    translation_parent = translation[..range.start].to_string();
+                }
+                translation_slices.push(substitutions[idx].clone());
+                if range.end >= translation.len() - 1 {
+                    continue;
+                }
+
+                translation_slices.push(Self {
+                    content: Box::new(TextContent::Text {
+                        text: if idx == ranges.len() - 1 {
+                            // Last substitution, append the rest of the translation
+                            Cow::Owned(translation[range.end + 1..].to_string())
+                        } else {
+                            Cow::Owned(
+                                translation[range.end + 1..ranges[idx + 1].start].to_string(),
+                            )
+                        },
+                    }),
+                    style: Box::new(Style::default()),
+                    extra: vec![],
+                });
+            }
+        }
+        (translation_parent, translation_slices)
+    }
+
     /// Converts this component by resolving all translations.
     ///
     /// # Returns
@@ -1300,37 +1337,8 @@ impl TextComponentBase {
             }
             TextContent::Custom { key, with, locale } => {
                 let translation = get_translation(&key, locale);
-                let mut translation_parent = translation.clone();
-                let mut translation_slices = vec![];
-
-                if translation.contains('%') {
-                    let (substitutions, ranges) = reorder_substitutions(&translation, with);
-                    for (idx, &range) in ranges.iter().enumerate() {
-                        if idx == 0 {
-                            translation_parent = translation[..range.start].to_string();
-                        }
-                        translation_slices.push(substitutions[idx].clone());
-                        if range.end >= translation.len() - 1 {
-                            continue;
-                        }
-
-                        translation_slices.push(Self {
-                            content: Box::new(TextContent::Text {
-                                text: if idx == ranges.len() - 1 {
-                                    // Last substitution, append the rest of the translation
-                                    Cow::Owned(translation[range.end + 1..].to_string())
-                                } else {
-                                    Cow::Owned(
-                                        translation[range.end + 1..ranges[idx + 1].start]
-                                            .to_string(),
-                                    )
-                                },
-                            }),
-                            style: Box::new(Style::default()),
-                            extra: vec![],
-                        });
-                    }
-                }
+                let (translation_parent, mut translation_slices) =
+                    Self::split_translation(&translation, with);
                 for i in self.extra {
                     translation_slices.push(i);
                 }
@@ -1792,24 +1800,7 @@ impl TextComponent {
             if len <= 1 {
                 return colors[0];
             }
-            let total_segments = colors.len() - 1;
-            let position = i as f32 / (len - 1) as f32;
-            let segment_f = position * total_segments as f32;
-            let segment_index = (segment_f.floor() as usize).min(total_segments - 1);
-
-            let local_t = segment_f - segment_index as f32;
-            let start = colors[segment_index];
-            let end = colors[segment_index + 1];
-
-            // LERP logic
-            color::RGBColor::new(
-                (f32::from(end.red) - f32::from(start.red)).mul_add(local_t, f32::from(start.red))
-                    as u8,
-                (f32::from(end.green) - f32::from(start.green))
-                    .mul_add(local_t, f32::from(start.green)) as u8,
-                (f32::from(end.blue) - f32::from(start.blue))
-                    .mul_add(local_t, f32::from(start.blue)) as u8,
-            )
+            color::RGBColor::blend(colors, i as f32 / (len - 1) as f32)
         })
     }
 
