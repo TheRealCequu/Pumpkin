@@ -1750,7 +1750,10 @@ async fn spawn_entity_with_rotation(
 ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
     entity.get_entity().set_rotation(yaw, pitch);
     let spawned = Arc::clone(&entity);
-    let registered = run_blocking(accessor, move || world.spawn_entity(spawned)).await?;
+    let registered = run_blocking(accessor, move || {
+        pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned))
+    })
+    .await?;
     if !registered {
         return Ok(None);
     }
@@ -1974,7 +1977,10 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         );
         size_cube_mob(&entity, &world);
         let spawned_entity = Arc::clone(&entity);
-        run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
+        run_blocking(accessor, move || {
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned_entity))
+        })
+        .await?;
         accessor.add_res(entity)
     }
 
