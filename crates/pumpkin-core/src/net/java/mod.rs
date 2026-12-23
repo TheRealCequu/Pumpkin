@@ -183,6 +183,8 @@ pub struct JavaClient {
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
+    /// The last chat message. Each one waits for the one before, plugins may take long.
+    last_chat: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
     /// Per-connection FIFO of serialized packets (vanilla Netty eventLoop).
@@ -257,6 +259,7 @@ impl JavaClient {
             close_token: pending.close_token,
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
+            last_chat: std::sync::Mutex::new(None),
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
@@ -431,6 +434,15 @@ impl JavaClient {
     }
 
     pub async fn await_tasks(&self) {
+        // What the player wrote before leaving is still theirs, but no plugin may keep them here.
+        let last_chat = self
+            .last_chat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(last_chat) = last_chat {
+            let _ = tokio::time::timeout(Self::LAST_CHAT_TIMEOUT, last_chat).await;
+        }
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -915,6 +927,8 @@ impl JavaClient {
         false
     }
 
+    const LAST_CHAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
     pub async fn await_close_interrupt(&self) {
         self.close_token.cancelled().await;
     }
@@ -1295,7 +1309,17 @@ impl JavaClient {
                 if is_command {
                     server.run_player_command(player, handle);
                 } else {
-                    server.spawn_task(handle);
+                    let mut last_chat = self
+                        .last_chat
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let before = last_chat.take();
+                    *last_chat = Some(server.spawn_task(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
+                        handle.await;
+                    }));
                 }
             }
             id if id == SClientInformationPlay::to_id(version) => {
