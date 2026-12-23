@@ -1,3 +1,4 @@
+use crate::containment::contain_job;
 use crate::{
     net::{
         DisconnectReason, GameProfile, PacketHandlerResult, PlayerConfig,
@@ -76,11 +77,13 @@ async fn verify_oidc_token_path(
     let token = token.to_string();
     let (tx, rx) = tokio::sync::oneshot::channel();
     if self_signed {
-        server.compute_pool.spawn(move || {
-            let res = pumpkin_auth::jwt::verify_oidc_token_self_signed(&token)
-                .map_err(LoginError::ChainValidationFailed);
-            let _ = tx.send(res);
-        });
+        server
+            .compute_pool
+            .spawn(contain_job("the token of a login", move || {
+                let res = pumpkin_auth::jwt::verify_oidc_token_self_signed(&token)
+                    .map_err(LoginError::ChainValidationFailed);
+                let _ = tx.send(res);
+            }));
     } else {
         let (issuer, jwks) =
             server
@@ -91,11 +94,13 @@ async fn verify_oidc_token_path(
                     AuthError::PublicKeyBuild("OIDC keys not initialized".into()),
                 ))?;
 
-        server.compute_pool.spawn(move || {
-            let res = pumpkin_auth::jwt::verify_oidc_token(&token, &issuer, &jwks)
-                .map_err(LoginError::ChainValidationFailed);
-            let _ = tx.send(res);
-        });
+        server
+            .compute_pool
+            .spawn(contain_job("the token of a login", move || {
+                let res = pumpkin_auth::jwt::verify_oidc_token(&token, &issuer, &jwks)
+                    .map_err(LoginError::ChainValidationFailed);
+                let _ = tx.send(res);
+            }));
     }
 
     rx.await.map_err(|_| {

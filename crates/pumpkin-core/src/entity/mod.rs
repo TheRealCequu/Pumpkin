@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::containment::IgnorePoison;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
@@ -2198,6 +2199,18 @@ impl Collision {
             vertical: false,
         }
     }
+
+    #[expect(clippy::float_cmp)]
+    fn new(wanted: Vector3<f64>, movement: Vector3<f64>) -> Self {
+        Self {
+            movement,
+            supporting: None,
+            // Vanilla `Mth.equal`: sideways cuts under 1e-5 are not a collision.
+            horizontal: (wanted.x - movement.x).abs() >= 1.0e-5
+                || (wanted.z - movement.z).abs() >= 1.0e-5,
+            vertical: movement.y != wanted.y,
+        }
+    }
 }
 
 impl Entity {
@@ -2482,7 +2495,7 @@ impl Entity {
         if self.has_vehicle() {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
-        if let Ok(leash_guard) = self.leashed_to.try_lock()
+        if let Ok(leash_guard) = self.leashed_to.try_lock().ignore_poison()
             && let Some(holder) = leash_guard.as_ref().and_then(Weak::upgrade)
         {
             metadata.set(
@@ -2520,7 +2533,7 @@ impl Entity {
 
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
-        let Ok(passengers) = self.passengers.try_lock() else {
+        let Ok(passengers) = self.passengers.try_lock().ignore_poison() else {
             return Vec::new();
         };
         passengers
@@ -2822,6 +2835,10 @@ impl Entity {
         let new_position = self.behavior.as_ref().map_or(new_position, |behavior| {
             behavior.position(self, new_position)
         });
+        // The loops over the blocks around an entity count on a real position.
+        if !new_position.is_finite() {
+            return;
+        }
         let old_block_pos = self.block_pos.load();
         let pos = self.pos.load();
         if pos != new_position {
@@ -2969,6 +2986,9 @@ impl Entity {
         };
         let mut step_up_box =
             grounded_box.expand_towards(movement.x, f64::from(max_up_step), movement.z);
+        if Self::is_too_large_to_scan(&step_up_box) {
+            return movement_step;
+        }
         if !on_ground_after_collision {
             step_up_box = step_up_box.expand_towards(0.0, f64::from(-1.0E-5f32), 0.0);
         }
@@ -3177,7 +3197,6 @@ impl Entity {
         self.collide_with_entities(movement, caller, &entity_colliders)
     }
 
-    #[expect(clippy::float_cmp)]
     pub(crate) fn collide_with_entities(
         &self,
         movement: Vector3<f64>,
@@ -3185,11 +3204,13 @@ impl Entity {
         entity_colliders: &[BoundingBox],
     ) -> Collision {
         let bounding_box = self.bounding_box.load();
+        let swept_box = bounding_box.stretch(movement);
+        if Self::is_too_large_to_scan(&swept_box) {
+            return self.collide_axis_by_axis(movement, caller, entity_colliders);
+        }
 
-        let (mut collisions, block_positions) = self
-            .world
-            .load()
-            .get_block_collisions(bounding_box.stretch(movement), caller);
+        let (mut collisions, block_positions) =
+            self.world.load().get_block_collisions(swept_box, caller);
 
         collisions.extend(entity_colliders.iter().copied());
 
@@ -3197,14 +3218,8 @@ impl Entity {
             return Collision::free(movement);
         }
 
-        // Vanilla `collideWithShapes`: Y, then the larger horizontal axis, on the already moved box.
-        let order = if movement.x.abs() < movement.z.abs() {
-            [Axis::Y, Axis::Z, Axis::X]
-        } else {
-            [Axis::Y, Axis::X, Axis::Z]
-        };
         let mut adjusted_movement = Vector3::new(0.0, 0.0, 0.0);
-        for axis in order {
+        for axis in Self::collision_order(movement) {
             let wanted = movement.get_axis(axis);
             if wanted == 0.0 {
                 continue;
@@ -3216,29 +3231,75 @@ impl Entity {
             adjusted_movement.set_axis(axis, allowed);
         }
 
-        // Vanilla `Mth.equal`: sideways cuts under 1e-5 are not a collision.
-        let horizontal = (movement.x - adjusted_movement.x).abs() >= 1.0e-5
-            || (movement.z - adjusted_movement.z).abs() >= 1.0e-5;
-        let vertical = adjusted_movement.y != movement.y;
-
-        let supporting = if vertical && movement.y < 0.0 {
-            Self::supporting_block_after(
+        let mut collision = Collision::new(movement, adjusted_movement);
+        if collision.vertical && movement.y < 0.0 {
+            collision.supporting = Self::supporting_block_after(
                 &collisions,
                 &block_positions,
                 &bounding_box,
                 adjusted_movement,
                 self.pos.load(),
-            )
-        } else {
-            None
-        };
-
-        Collision {
-            movement: adjusted_movement,
-            supporting,
-            horizontal,
-            vertical,
+            );
         }
+        collision
+    }
+
+    /// Vanilla `collideWithShapes`: Y, then the larger horizontal axis, on the already moved box.
+    fn collision_order(movement: Vector3<f64>) -> [Axis; 3] {
+        if movement.x.abs() < movement.z.abs() {
+            [Axis::Y, Axis::Z, Axis::X]
+        } else {
+            [Axis::Y, Axis::X, Axis::Z]
+        }
+    }
+
+    /// The box around a fast diagonal move holds up to millions of blocks that the entity never
+    /// comes near.
+    fn is_too_large_to_scan(area: &BoundingBox) -> bool {
+        const MAX_SCANNED_VOLUME: f64 = 32_768.0;
+        let size = area.max - area.min;
+        size.x * size.y * size.z > MAX_SCANNED_VOLUME
+    }
+
+    /// [`Self::collide_with_entities`] that looks only at the blocks along each axis' own path.
+    fn collide_axis_by_axis(
+        &self,
+        movement: Vector3<f64>,
+        caller: &dyn EntityBase,
+        entity_colliders: &[BoundingBox],
+    ) -> Collision {
+        let world = self.world.load();
+        let bounding_box = self.bounding_box.load();
+        let mut adjusted_movement = Vector3::new(0.0, 0.0, 0.0);
+        for axis in Self::collision_order(movement) {
+            let wanted = movement.get_axis(axis);
+            if wanted == 0.0 {
+                continue;
+            }
+            let moved_box = bounding_box.shift(adjusted_movement);
+            let mut step = Vector3::new(0.0, 0.0, 0.0);
+            step.set_axis(axis, wanted);
+            let (mut collisions, _) = world.get_block_collisions(moved_box.stretch(step), caller);
+            collisions.extend(entity_colliders.iter().copied());
+            let (allowed, _) = moved_box.collide_along(axis, &collisions, wanted);
+            adjusted_movement.set_axis(axis, allowed);
+        }
+
+        let mut collision = Collision::new(movement, adjusted_movement);
+        if collision.vertical && movement.y < 0.0 {
+            let position = self.pos.load() + adjusted_movement;
+            let final_area = Self::support_test_area(&bounding_box.shift(adjusted_movement));
+            let start_area = final_area.shift(Vector3::new(
+                -adjusted_movement.x,
+                0.0,
+                -adjusted_movement.z,
+            ));
+            collision.supporting = [final_area, start_area].into_iter().find_map(|area| {
+                let (collisions, block_positions) = world.get_block_collisions(area, caller);
+                Self::find_supporting_block(&collisions, &block_positions, &area, &position)
+            });
+        }
+        collision
     }
 
     /// Vanilla `checkSupportingBlock`: a thin box under the final position, else under the start X/Z.
@@ -4238,7 +4299,7 @@ impl Entity {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
-        let Ok(mut manager_guard) = self.portal_manager.try_lock() else {
+        let Ok(mut manager_guard) = self.portal_manager.try_lock().ignore_poison() else {
             return;
         };
         let mut should_remove = false;
@@ -6612,7 +6673,7 @@ impl Entity {
         }
 
         let holder = {
-            let Ok(guard) = self.leashed_to.try_lock() else {
+            let Ok(guard) = self.leashed_to.try_lock().ignore_poison() else {
                 return LeashTick::NotLeashed;
             };
             let Some(holder) = guard.as_ref() else {

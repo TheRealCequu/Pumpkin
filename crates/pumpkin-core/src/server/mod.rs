@@ -1,12 +1,13 @@
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
+use crate::containment::{contain_job, uncontained};
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
-use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
+use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -32,6 +33,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryC
 use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
+use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -271,6 +273,8 @@ pub struct Server {
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
+    /// The connections that have not joined yet.
+    pub pending_slots: Arc<crate::net::PendingSlots>,
     /// Every tick passes through it, see [`Self::stop_others`].
     pub gate: Arc<Gate>,
     /// See [`Self::tick_in_order`].
@@ -414,6 +418,7 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        let idle_timeout = basic_config.player_idle_timeout;
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -513,6 +518,7 @@ impl Server {
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
+            pending_slots: Arc::default(),
             gate: Arc::default(),
             ticks_in_order: AtomicBool::new(false),
             region_threads: std::sync::OnceLock::new(),
@@ -521,7 +527,7 @@ impl Server {
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
-            player_idle_timeout: AtomicI32::new(0),
+            player_idle_timeout: AtomicI32::new(idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
@@ -681,17 +687,15 @@ impl Server {
     /// Runs the command of a player. In a whole world that happens in the tick that handles the
     /// packet, as in vanilla.
     // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Player, command: F)
+    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Arc<Player>, command: F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let command = player.contained("a command", command);
         let world = player.world();
         if world.regions.is_whole() && world.may_help_region() {
             let _limits = ExemptionScope::suspend();
-            let run = || PluginManager::block_on_dispatch(self, std::pin::pin!(command));
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-                error!("A command of {} panicked", player.gameprofile.name);
-            }
+            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
         } else {
             self.spawn_task(command);
         }
@@ -1483,7 +1487,7 @@ impl Server {
     /// # Note
     ///
     /// You still have to spawn the `Player` in a `World` to let them join and make them visible.
-    fn load_player_world(
+    pub(crate) fn load_player_world(
         &self,
         id: &uuid::Uuid,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
@@ -1491,17 +1495,29 @@ impl Server {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        let Ok(Some(mut data)) = self.player_data_storage.load_data(id) else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
             return Some((respawn_world, Some(data)));
         };
-        let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
-        };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+        let main = self.basic_config.get_world_path();
+        let path = data.get_string(EXTRA_WORLD).map_or_else(
+            || Some(main.clone()),
+            |name| world_storage_path(&main, Path::new(name)),
+        );
+        let world = Dimension::from_name(dimension_key)
+            .zip(path)
+            .and_then(|(dimension, path)| self.find_world(&path, dimension))
+            .filter(|world| !world.is_unloading());
+        if let Some(world) = world {
+            return Some((world, Some(data)));
+        }
+        warn!("The world a player left in isn't loaded, so they join at the spawn");
+        // Their coordinates mean nothing in another world.
+        data.child_tags
+            .retain(|key, _| !PLACE_OF_PLAYER.contains(&key.as_ref()));
+        Some((respawn_world, Some(data)))
     }
 
     pub fn add_player(
@@ -1540,9 +1556,11 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
-            // The data file itself proves this is a returning player. Older Bedrock
-            // sessions could persist HasPlayedBefore as false and mask a valid Pos.
-            player.has_played_before.store(true, Ordering::Relaxed);
+            // Older Bedrock sessions could persist HasPlayedBefore as false and mask a valid Pos.
+            // Without one, the player goes to the spawn like a new one.
+            player
+                .has_played_before
+                .store(nbt_data.get_list("Pos").is_some(), Ordering::Relaxed);
         }
 
         // Wrap in Arc after data is loaded
@@ -1925,17 +1943,25 @@ impl Server {
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
             if let Err(err) = world.shutdown().await {
-                error!("Failed to save dimension during shutdown: {err}");
+                write_failed(format_args!(
+                    "Failed to save dimension during shutdown: {err}"
+                ));
             }
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
-            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
+            Ok(Err(err)) => {
+                write_failed(format_args!("Failed to save maps during shutdown: {err}"));
+            }
+            Err(err) => {
+                write_failed(format_args!(
+                    "Failed to join map save task during shutdown: {err}"
+                ));
+            }
         }
         if let Err(err) = self.save_all_world_info() {
-            error!("Failed to save level.dat: {err}");
+            write_failed(format_args!("Failed to save level.dat: {err}"));
         }
         self.world_locks().clear();
         info!("Completed worlds");
@@ -2338,9 +2364,10 @@ impl Server {
         let key_store = self.get_or_init_key_store().await.clone();
         let data = data.to_vec();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.compute_pool.spawn(move || {
-            let _ = tx.send(key_store.decrypt(&data));
-        });
+        self.compute_pool
+            .spawn(contain_job("the key of a login", move || {
+                let _ = tx.send(key_store.decrypt(&data));
+            }));
         rx.await.map_err(|_| EncryptionError::FailedDecrypt)?
     }
 
@@ -2486,7 +2513,9 @@ impl Server {
                 world.tick(self);
             }
         } else {
-            worlds.par_iter().for_each(|world| world.tick(self));
+            worlds
+                .par_iter()
+                .for_each(|world| uncontained(|| world.tick(self)));
         }
 
         // Global tasks
@@ -2631,6 +2660,9 @@ fn is_new_world(folder: &Path) -> bool {
         entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == LOCK_FILE_NAME))
     })
 }
+
+/// What only counts in the world a player left in.
+const PLACE_OF_PLAYER: [&str; 4] = ["Pos", "Motion", "fall_distance", "RootVehicle"];
 
 /// Resolves a portable world name below `root`. The primary world also accepts its own name.
 /// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).

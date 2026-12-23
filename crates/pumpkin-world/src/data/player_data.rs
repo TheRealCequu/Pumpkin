@@ -1,4 +1,5 @@
 use crate::chunk::io::write_file_atomically;
+use pumpkin_datafix::{DataFixType, FixContext, update_to_current};
 use pumpkin_nbt::compound::NbtCompound;
 use std::fs::{File, create_dir_all};
 use std::io;
@@ -102,8 +103,16 @@ impl PlayerDataStorage {
         };
 
         match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file) {
-            Ok(nbt) => {
+            Ok(mut nbt) => {
                 debug!("Loaded player data for {uuid} from disk");
+                if let Some(version) = nbt.get_int("DataVersion") {
+                    update_to_current(
+                        DataFixType::Player,
+                        &mut nbt,
+                        version,
+                        &FixContext::default(),
+                    );
+                }
                 Ok((true, nbt))
             }
             Err(e) => {
@@ -169,5 +178,34 @@ impl PlayerDataStorage {
         }
         debug!("Saved player data for {uuid} to disk");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use uuid::Uuid;
+
+    use super::PlayerDataStorage;
+
+    #[test]
+    fn updates_players_of_an_older_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(folder.path(), true);
+        let mut attribute = NbtCompound::new();
+        attribute.put_string("id", "minecraft:nameplate_distance".to_owned());
+        let mut player = NbtCompound::new();
+        player.put_int("DataVersion", 4671);
+        player.put_list("attributes", vec![NbtTag::Compound(attribute)]);
+        storage.save_player_data(&Uuid::nil(), player).unwrap();
+
+        let (_, player) = storage.load_player_data(&Uuid::nil()).unwrap();
+        let Some([NbtTag::Compound(attribute)]) = player.get_list("attributes") else {
+            panic!("the attributes are lost");
+        };
+        assert_eq!(
+            attribute.get_string("id"),
+            Some("minecraft:name_tag_distance")
+        );
     }
 }

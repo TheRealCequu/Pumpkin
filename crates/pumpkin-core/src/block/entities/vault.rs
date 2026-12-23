@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::FxHashSet;
@@ -36,17 +37,17 @@ impl BlockEntity for VaultBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(cfg) = self.config.lock()
+        if let Ok(cfg) = self.config.lock().ignore_poison()
             && let Some(cfg) = cfg.as_ref()
         {
             nbt.put_compound("config", cfg.clone());
         }
-        if let Ok(data) = self.server_data.lock()
+        if let Ok(data) = self.server_data.lock().ignore_poison()
             && let Some(data) = data.as_ref()
         {
             nbt.put_compound("server_data", data.clone());
         }
-        if let Ok(shared) = self.shared_data.lock()
+        if let Ok(shared) = self.shared_data.lock().ignore_poison()
             && let Some(shared) = shared.as_ref()
         {
             nbt.put_compound("shared_data", shared.clone());
@@ -55,7 +56,7 @@ impl BlockEntity for VaultBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(shared) = self.shared_data.try_lock()
+        if let Ok(shared) = self.shared_data.try_lock().ignore_poison()
             && let Some(ref shared) = *shared
         {
             nbt.put_compound("shared_data", shared.clone());

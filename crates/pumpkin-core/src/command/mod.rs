@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt;
-use std::io::Write;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -162,8 +161,7 @@ impl CommandSender {
         match self {
             Self::Console => {
                 let text = paint(text.in_english()).to_pretty_console();
-                // Unlike println, a panel that no longer reads must not end the server.
-                let _ = writeln!(std::io::stdout(), "{text}");
+                crate::console_output::print(format!("{text}\n"));
             }
             Self::Player(player) => player.send_text(&paint(player.server_text(text)), false),
             Self::CommandBlock(block_entity, world, open) => {

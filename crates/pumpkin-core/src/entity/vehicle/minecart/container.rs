@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
@@ -77,12 +78,12 @@ impl MinecartInventory {
             )
         });
         let has_loot_table = loot_table.is_some();
-        if let Ok(mut guard) = self.loot_table.try_lock() {
+        if let Ok(mut guard) = self.loot_table.try_lock().ignore_poison() {
             *guard = loot_table;
         }
 
         // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
-        if let Ok(mut items) = self.items.try_write() {
+        if let Ok(mut items) = self.items.try_write().ignore_poison() {
             items.fill_with(|| ItemStack::EMPTY.clone());
             if !has_loot_table {
                 self.read_data(nbt, &mut items);
@@ -94,6 +95,7 @@ impl MinecartInventory {
         let loot_table = self
             .loot_table
             .try_lock()
+            .ignore_poison()
             .ok()
             .and_then(|guard| guard.clone());
         if let Some((loot_table, seed)) = loot_table {
@@ -101,7 +103,7 @@ impl MinecartInventory {
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Ok(items) = self.items.try_read() {
+        } else if let Ok(items) = self.items.try_read().ignore_poison() {
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
                 if let Some(mut compound) = stack.to_nbt() {

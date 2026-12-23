@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -26,7 +27,7 @@ impl CommandExecutor for DeopExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = GameProfileArgumentType::get(context, "targets")?;
         let server = context.source.server();
-        let mut config = server.data.operator_config.write().unwrap();
+        let mut config = server.data.operator_config.write().ignore_poison().unwrap();
 
         let mut removed = Vec::new();
         for profile in &targets {
@@ -71,7 +72,13 @@ impl SuggestionProvider for DeopSuggestionProvider {
         context: &CommandContext,
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
-        let ops = context.server().data.operator_config.read().unwrap();
+        let ops = context
+            .server()
+            .data
+            .operator_config
+            .read()
+            .ignore_poison()
+            .unwrap();
         for op in &ops.ops {
             builder = builder.suggest(op.name.clone());
         }

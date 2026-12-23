@@ -4,7 +4,7 @@ use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
-use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu, write_failed};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
@@ -314,7 +314,7 @@ pub async fn io_write_work(
                     .save_chunks(&level.level_folder, vec)
                     .await
                 {
-                    error!("Failed to save chunks: {:?}", e);
+                    write_failed(format_args!("Failed to save chunks: {e:?}"));
                 }
                 false
             }
@@ -324,7 +324,7 @@ pub async fn io_write_work(
         release_chunk_writes(&lock, positions);
 
         if upgrade_failed {
-            error!("Failed to upgrade chunks for saving");
+            write_failed(format_args!("Failed to upgrade chunks for saving"));
             break;
         }
     }
