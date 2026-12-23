@@ -193,6 +193,8 @@ fn takes_over_forwarding_with_its_secret() {
     assert!(proxy.enabled && proxy.velocity.enabled);
     assert_eq!(proxy.velocity.secret, "hidden");
     assert!(!read(folder.path(), "phynix/taken-over.txt").contains("hidden"));
+    let copy = "phynix/old-settings/config/paper-global.yml";
+    assert!(read(folder.path(), copy).contains("hidden"));
 
     let folder = old_server("online-mode=false");
     write(
@@ -221,6 +223,7 @@ fn old_world() -> TempDir {
     write(folder.path(), "lobby/stats/a.json", "stats");
     write(folder.path(), "lobby_nether/level.dat", level(4671));
     write(folder.path(), "lobby_nether/DIM-1/region/x", "nether");
+    write(folder.path(), "lobby_nether/uid.dat", "id of the nether");
     write(folder.path(), "other/level.dat", level(4671));
     folder
 }
@@ -239,6 +242,10 @@ fn copies_the_world_and_leaves_the_old_one() {
         (
             "phynix/lobby/dimensions/minecraft/the_nether/region/x",
             "nether",
+        ),
+        (
+            "phynix/lobby/dimensions/minecraft/the_nether/uid.dat",
+            "id of the nether",
         ),
     ] {
         assert_eq!(read(folder.path(), file), content);
@@ -304,6 +311,15 @@ fn tells_a_new_folder_of_a_panel_from_an_old_server() {
         assert_eq!(config.basic.white_list, is_old);
         assert_eq!(config.basic.default_level_name, "phynix/world");
     }
+}
+
+#[test]
+fn knows_the_settings_that_java_plugins_need() {
+    let folder = tempdir().unwrap();
+    write(folder.path(), "config/paper-global.yml", "");
+    refusal(&folder);
+    write(folder.path(), "data/ops.json", "[]");
+    assert!(run(folder.path(), false).unwrap().is_none());
 }
 
 #[test]

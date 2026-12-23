@@ -6,18 +6,19 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Path, State},
     http::{
         HeaderMap, HeaderValue, StatusCode, Uri,
-        header::{CONTENT_TYPE, HOST},
+        header::{CONNECTION, CONTENT_TYPE, HOST},
     },
-    middleware::from_fn,
+    middleware::{from_fn, map_response},
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::ListenerExt,
 };
 use pumpkin_auth::{jwt::Jwks, p384::ecdsa::SigningKey};
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use serde::Serialize;
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, OnceCell, mpsc},
+    sync::{Mutex, OnceCell, Semaphore, mpsc},
 };
 use tracing::{debug, info, trace, warn};
 
@@ -28,13 +29,15 @@ use crate::{
 };
 
 use super::ice_socket::IceSocket;
-use super::state::NetherNetState;
+use super::signaling_stream::LimitedListener;
+use super::state::{MAX_LAN_LOGINS, NetherNetState};
 use super::{
     discovery::NetherNetDiscovery, ice_router::IceRouter, peer::negotiate_direct,
     session::IncomingSession,
 };
 
-const MAX_SDP_SIZE: usize = 1 << 20;
+/// An offer with its identity token has a few KiB.
+const MAX_SDP_SIZE: usize = 64 * 1024;
 
 /// Accepts Bedrock `NetherNet` connections negotiated through Mojang's HTTP endpoint.
 pub struct NetherNetListener {
@@ -74,20 +77,10 @@ impl NetherNetListener {
             ice_local_addr,
             external_ip: config.external_ip,
             ice_router,
+            pending_slots: server.pending_slots.clone(),
+            lan_slots: Arc::new(Semaphore::new(MAX_LAN_LOGINS)),
             stop_token: server.stop_token.clone(),
         };
-        let router = Router::new()
-            .route("/v1/join", get(status))
-            .route("/join", get(status))
-            .route("/v1/ping", get(status))
-            .route("/ping", get(status))
-            .route("/status", get(status))
-            .route("/v1/join/{network_id}", post(join))
-            .fallback(unknown_request)
-            .layer(from_fn(contained_request))
-            .layer(DefaultBodyLimit::max(MAX_SDP_SIZE))
-            .with_state(state.clone());
-
         match NetherNetDiscovery::bind(local_addr, server.server_guid).await {
             Ok(discovery) => {
                 if let Ok(address) = discovery.local_addr() {
@@ -114,18 +107,7 @@ impl NetherNetListener {
             Err(error) => warn!("Failed to bind NetherNet LAN discovery: {error}"),
         }
 
-        let stop_token = server.stop_token.clone();
-        tokio::spawn(async move {
-            let result = axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(stop_token.cancelled_owned())
-            .await;
-            if let Err(error) = result {
-                warn!("NetherNet signaling server stopped: {error}");
-            }
-        });
+        tokio::spawn(serve_signaling(listener, state));
 
         info!("Bedrock NetherNet signaling is listening on {local_addr}");
         info!("Bedrock NetherNet ICE is listening on {ice_local_addr}");
@@ -142,6 +124,41 @@ impl NetherNetListener {
     pub const fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
+}
+
+/// Answers `NetherNet` signaling requests until the server stops.
+pub(super) async fn serve_signaling(listener: TcpListener, state: NetherNetState) {
+    let stop_token = state.stop_token.clone();
+    let pending_slots = state.pending_slots.clone();
+    let router = Router::new()
+        .route("/v1/join", get(status))
+        .route("/join", get(status))
+        .route("/v1/ping", get(status))
+        .route("/ping", get(status))
+        .route("/status", get(status))
+        .route("/v1/join/{network_id}", post(join))
+        .fallback(unknown_request)
+        .layer(from_fn(contained_request))
+        .layer(map_response(close_connection))
+        .layer(DefaultBodyLimit::max(MAX_SDP_SIZE))
+        .with_state(state);
+    let result = axum::serve(
+        LimitedListener::new(listener, pending_slots).tap_io(|_| {}),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop_token.cancelled_owned())
+    .await;
+    if let Err(error) = result {
+        warn!("NetherNet signaling server stopped: {error}");
+    }
+}
+
+/// A client asks once, and an idle connection would keep its slot.
+async fn close_connection(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 async fn unknown_request(ConnectInfo(address): ConnectInfo<SocketAddr>, uri: Uri) -> Response {
@@ -243,9 +260,9 @@ async fn join(
             response
         }
         Err(error) => {
-            warn!(
-                "NetherNet negotiation with {address} failed: {error}",
-                address = logged(address)
+            debug!(
+                "NetherNet negotiation with {} failed: {error}",
+                logged(address)
             );
             (StatusCode::BAD_REQUEST, error).into_response()
         }

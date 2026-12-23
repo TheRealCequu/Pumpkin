@@ -60,6 +60,7 @@ pub struct PumpFile {
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
+    lost_chunks: usize,
 }
 
 impl PumpFile {
@@ -230,6 +231,7 @@ impl RegionFile for PumpFile {
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             unsynced: false,
+            lost_chunks: 0,
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
 
@@ -267,6 +269,7 @@ impl RegionFile for PumpFile {
                     "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
                     path.display()
                 );
+                this.lost_chunks += 1;
                 continue;
             }
             this.offsets[index] = offset;
@@ -277,6 +280,10 @@ impl RegionFile for PumpFile {
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
+    }
+
+    fn lost_chunks(&self) -> usize {
+        self.lost_chunks
     }
 
     fn has_chunk(&self, index: usize) -> bool {

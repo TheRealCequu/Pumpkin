@@ -22,11 +22,13 @@ mod jobs;
 mod phase;
 #[cfg(test)]
 mod tests;
+mod thread_context;
 pub mod threads;
 mod watchdog;
 
 pub use jobs::{RegionJobs, SimulationPool};
 pub use phase::{Phase, PhaseTimer};
+pub use thread_context::{ThreadContext, ThreadOrigin, mark_server_tick_thread};
 
 use std::{
     cell::RefCell,
@@ -50,8 +52,8 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use super::{
-    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingEndArrival,
-    PendingPortalTeleport, World, entities::entity_islands, natural_spawner::SpawnState,
+    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingArrival, PendingPortalTeleport,
+    World, entities::entity_islands, natural_spawner::SpawnState,
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
@@ -74,7 +76,7 @@ pub struct Mailbox {
     pub block_entity_migrations: Vec<Vector2<i32>>,
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
-    pub end_arrivals: Vec<PendingEndArrival>,
+    pub arrivals: Vec<PendingArrival>,
     /// Entity id and what happens to it.
     pub remote_effects: Vec<(i32, RemoteEffect)>,
     /// Vehicle id and rider.
@@ -90,7 +92,7 @@ impl Mailbox {
             .extend(other.block_entity_migrations);
         self.wet_vein_retries.extend(other.wet_vein_retries);
         self.portal_teleports.extend(other.portal_teleports);
-        self.end_arrivals.extend(other.end_arrivals);
+        self.arrivals.extend(other.arrivals);
         self.remote_effects.extend(other.remote_effects);
         self.mounts.extend(other.mounts);
     }
@@ -375,6 +377,8 @@ pub struct WorldRegions {
     threaded: OnceLock<Regionizer<RegionCell>>,
     /// The world is never split, and its root region ticks on a thread of its own.
     whole: AtomicBool,
+    /// Plugins still prepare the new world, so its own thread does not tick it yet.
+    pub(crate) initializing: AtomicBool,
     /// The active chunks of every section, one bit per chunk. Only kept for region threading.
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
@@ -401,6 +405,7 @@ impl WorldRegions {
             root: Arc::new(RegionState::new(ROOT_REGION, 0, world_age)),
             threaded: OnceLock::new(),
             whole: AtomicBool::new(false),
+            initializing: AtomicBool::new(false),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
             dropped_ticks: AtomicI64::new(0),
@@ -559,7 +564,7 @@ thread_local! {
 pub struct RegionScope(Option<CurrentRegion>);
 
 impl RegionScope {
-    pub fn enter(world: &World, state: &Arc<RegionState>) -> Self {
+    pub(crate) fn enter(world: &World, state: &Arc<RegionState>) -> Self {
         let current = CurrentRegion {
             world: world.uuid,
             state: state.clone(),
@@ -709,6 +714,29 @@ impl World {
                 region: owner,
             })
             .collect()
+    }
+
+    /// Whether the tick that this thread works for is the one that ticks the chunk. Then nobody
+    /// else changes it right now. `None` asks for the settings of the world, like its weather.
+    pub fn is_ticked_here(&self, chunk: Option<Vector2<i32>>) -> bool {
+        let Some(chunk) = chunk else {
+            return self.regions.regionizer().is_none()
+                && self.is_ticked_here(Some(Vector2::new(0, 0)));
+        };
+        let owner = self.region_at(chunk);
+        match ThreadOrigin::of_this_thread() {
+            ThreadOrigin::Region { world, region } => world == self.uuid && region == owner.id,
+            ThreadOrigin::ServerTick => owner.is_root() && !self.regions.is_whole(),
+            ThreadOrigin::Loose => false,
+        }
+    }
+
+    /// Makes this thread work for the region of the chunk, or for the root region, until the
+    /// guard is dropped. Only while no other tick runs, see
+    /// [`Server::stop_others`](crate::server::Server::stop_others).
+    pub fn enter_region_at(&self, chunk: Option<Vector2<i32>>) -> RegionScope {
+        let region = chunk.map_or_else(|| self.regions.root.clone(), |chunk| self.region_at(chunk));
+        RegionScope::enter(self, &region)
     }
 
     /// Whether `region` owns the chunk right now.

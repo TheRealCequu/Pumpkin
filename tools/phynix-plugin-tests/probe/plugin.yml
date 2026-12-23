@@ -1,0 +1,14 @@
+name: Probe
+version: "1"
+main: phynix.probe.Probe
+api-version: "26.4"
+folia-supported: true
+softdepend: [PlaceholderAPI]
+description: Writes what plugins see into probe.jsonl and does what a test asks for.
+commands:
+  probe:
+    description: probe ID now|when EVENT|every TICKS|later TICKS|async|at WORLD X Z ACTION [ARGUMENTS]
+    permission: probe.use
+permissions:
+  probe.use:
+    default: op

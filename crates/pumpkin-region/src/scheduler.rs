@@ -151,6 +151,14 @@ impl TickHandle {
         }
     }
 
+    /// Start and duration of every tick since `since`, at most a minute back.
+    #[must_use]
+    pub fn ticks_since(&self, since: Instant) -> Vec<(Instant, Duration)> {
+        let state = self.0.lock();
+        let samples = state.samples.iter();
+        samples.filter(|(at, _)| *at >= since).copied().collect()
+    }
+
     /// Ticks dropped because the handle was too far behind to catch up.
     #[must_use]
     pub fn skipped_ticks(&self) -> u64 {
@@ -612,12 +620,7 @@ impl RegionScheduler {
 
     /// Finishes the running ticks and ends the workers.
     pub fn stop(&self) {
-        let queue = self.shared.lock();
-        self.shared.stopped.store(true, Ordering::Release);
-        drop(queue);
-        self.shared.gate.wake();
-        self.shared.work.notify_all();
-        self.shared.lone_work.notify_all();
+        self.halt();
         if IS_WORKER.get() {
             return;
         }
@@ -627,6 +630,16 @@ impl RegionScheduler {
                 tracing::error!("A region thread panicked");
             }
         }
+    }
+
+    /// Starts no new ticks, without waiting for the running ones.
+    pub fn halt(&self) {
+        let queue = self.shared.lock();
+        self.shared.stopped.store(true, Ordering::Release);
+        drop(queue);
+        self.shared.gate.wake();
+        self.shared.work.notify_all();
+        self.shared.lone_work.notify_all();
     }
 }
 

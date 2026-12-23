@@ -283,6 +283,9 @@ impl PlayerInventory {
 
         if self_stack.is_empty() {
             *self_stack = stack.copy_with_count(0);
+        } else if !self_stack.are_items_and_components_equal(&stack) {
+            // Another thread was faster than the search for a slot.
+            return stack.item_count as usize;
         }
 
         let count_left = self_stack
@@ -532,7 +535,15 @@ impl PlayerInventory {
                 present.item_count
             };
             let items_fit = stack.get_max_stack_size().saturating_sub(present);
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            if items_fit == 0 {
+                player.drop_item(stack, false);
+                break;
+            }
+            let mut part = stack.copy_with_count(items_fit.min(stack.item_count));
+            let before = part.item_count;
+            let is_inserted = self.insert_stack(room_for_stack, &mut part);
+            stack.decrement(before - part.item_count);
+            if is_inserted && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),
@@ -772,6 +783,14 @@ mod tests {
         let off_hand = inv.off_hand_item();
         assert_eq!(off_hand.item.id, Item::SHIELD.id);
         assert_eq!(off_hand.item_count, 1);
+    }
+
+    #[test]
+    fn add_stack_to_slot_rejects_a_slot_that_another_item_took() {
+        let inv = create_test_inventory();
+        inv.set_stack(5, ItemStack::new(10, &Item::DIRT));
+        let leftover = inv.add_stack_to_slot(5, ItemStack::new(3, &Item::DIAMOND));
+        assert_eq!((leftover, inv.get_stack(5).item_count), (3, 10));
     }
 
     #[test]
