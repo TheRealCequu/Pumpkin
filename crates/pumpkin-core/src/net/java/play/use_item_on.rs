@@ -7,7 +7,7 @@ use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
 
 /// Vanilla `handleUseItemOn`: how far from the block's centre a click may be on each axis.
-const MAX_CURSOR_DISTANCE: f32 = 1.000_000_1;
+pub(in crate::net) const MAX_CURSOR_DISTANCE: f32 = 1.000_000_1;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]

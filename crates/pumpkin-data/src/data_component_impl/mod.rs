@@ -759,6 +759,7 @@ pub mod combat;
 pub mod entity_variant;
 pub mod food;
 mod item_predicate;
+mod shared_list;
 pub mod utility;
 
 // Re-export all component implementations
@@ -768,6 +769,7 @@ pub use book::*;
 pub use combat::*;
 pub use entity_variant::*;
 pub use food::*;
+pub use shared_list::SharedList;
 pub use utility::*;
 
 #[must_use]

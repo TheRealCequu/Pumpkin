@@ -10,6 +10,7 @@ use std::{
 use aes::cipher::BlockSizeUser;
 use bytes::Bytes;
 pub use codec::var_int::VarInt;
+use pumpkin_nbt::{compound::NbtCompound, serializer::NbtWriteHelperJava, tag::NbtTag};
 use pumpkin_util::{
     resource_location::ResourceLocation,
     text::{TextComponent, style::Style},
@@ -329,14 +330,60 @@ pub enum NumberFormat {
     Fixed(TextComponent),
 }
 
+fn style_to_nbt(style: &Style) -> NbtCompound {
+    let mut text = TextComponent::empty();
+    *text.0.style = style.clone();
+    let mut tag = text.0.to_nbt_compound();
+    tag.child_tags.remove("text");
+    tag
+}
+
 impl NumberFormat {
+    /// Vanilla `NumberFormatTypes.CODEC`
+    #[must_use]
+    pub fn from_nbt(tag: &NbtCompound) -> Option<Self> {
+        let name = tag.get_string("type")?;
+        match name.strip_prefix("minecraft:").unwrap_or(name) {
+            "blank" => Some(Self::Blank),
+            "fixed" => TextComponent::try_from_nbt(tag.get("value")?).map(Self::Fixed),
+            "styled" => {
+                let mut text = tag.clone();
+                text.child_tags.remove("type");
+                text.put_string("text", String::new());
+                let text = TextComponent::try_from_nbt(&NbtTag::Compound(text))?;
+                Some(Self::Styled(*text.0.style))
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn to_nbt(&self) -> NbtCompound {
+        let (name, mut tag) = match self {
+            Self::Blank => ("minecraft:blank", NbtCompound::new()),
+            Self::Styled(style) => ("minecraft:styled", style_to_nbt(style)),
+            Self::Fixed(text) => {
+                let mut tag = NbtCompound::new();
+                let value = text.0.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4);
+                tag.put("value", value);
+                ("minecraft:fixed", tag)
+            }
+        };
+        tag.put_string("type", name.to_owned());
+        tag
+    }
+
     pub fn write(&self, write: &mut impl ser::NetworkWriteExt) -> Result<(), ser::WritingError> {
         match self {
             Self::Blank => write.write_var_int(&0.into()),
-            Self::Styled(_style) => {
+            Self::Styled(style) => {
                 write.write_var_int(&1.into())?;
-                // TODO: Style write
-                Ok(())
+                let mut bytes = Vec::new();
+                let mut writer = NbtWriteHelperJava::new(&mut bytes);
+                NbtTag::Compound(style_to_nbt(style))
+                    .serialize(&mut writer)
+                    .map_err(|error| ser::WritingError::Message(error.to_string()))?;
+                write.write_slice(&bytes)
             }
             Self::Fixed(text) => {
                 write.write_var_int(&2.into())?;

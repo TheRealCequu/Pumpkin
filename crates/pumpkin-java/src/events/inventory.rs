@@ -25,7 +25,7 @@ use pumpkin_protocol::java::server::play::SlotActionType;
 use pumpkin_util::math::position::BlockPos;
 use tracing::warn;
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::{
     calls::{entity::state, itemstack},
     host::{
@@ -39,36 +39,61 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.inventory.InventoryOpenEvent"
-        | "org.bukkit.event.inventory.InventoryCloseEvent" => {}
-        // These share their listeners, so a plugin that wants one gets asked for all.
-        "org.bukkit.event.inventory.InventoryClickEvent"
-        | "org.bukkit.event.inventory.InventoryCreativeEvent"
-        | "org.bukkit.event.inventory.CraftItemEvent"
-        | "org.bukkit.event.inventory.SmithItemEvent"
-        | "io.papermc.paper.event.player.CartographyItemEvent" => {
-            listen::<InventoryClickEvent>();
-            listen::<InventoryCreativeEvent>();
-        }
-        "org.bukkit.event.inventory.InventoryDragEvent" => listen::<InventoryDragEvent>(),
-        "org.bukkit.event.player.PlayerDropItemEvent" => listen::<PlayerDropItemEvent>(),
-        "org.bukkit.event.player.PlayerAttemptPickupItemEvent" => {
-            listen::<PlayerAttemptPickupItemEvent>();
-        }
-        "org.bukkit.event.player.PlayerPickupItemEvent" => {
-            listen::<EntityPickupItemEvent>();
-            // Bukkit's event of an arrow is one of these too.
-            listen::<PlayerPickupArrowEvent>();
-        }
-        "org.bukkit.event.entity.EntityPickupItemEvent" => listen::<EntityPickupItemEvent>(),
-        "org.bukkit.event.player.PlayerPickupArrowEvent" => listen::<PlayerPickupArrowEvent>(),
-        "org.bukkit.event.player.PlayerSwapHandItemsEvent" => listen::<PlayerSwapHandItemsEvent>(),
-        _ => return false,
-    }
-    true
-}
+/// The bridge always listens to these.
+const fn always() {}
+
+pub const EVENTS: &[Connection] = &[
+    ("org.bukkit.event.inventory.InventoryOpenEvent", always),
+    ("org.bukkit.event.inventory.InventoryCloseEvent", always),
+    (
+        "org.bukkit.event.inventory.InventoryClickEvent",
+        listen::<InventoryClickEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryCreativeEvent",
+        listen::<InventoryCreativeEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.CraftItemEvent",
+        listen::<InventoryClickEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.SmithItemEvent",
+        listen::<InventoryClickEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.CartographyItemEvent",
+        listen::<InventoryClickEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryDragEvent",
+        listen::<InventoryDragEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerDropItemEvent",
+        listen::<PlayerDropItemEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerAttemptPickupItemEvent",
+        listen::<PlayerAttemptPickupItemEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerPickupItemEvent",
+        listen::<EntityPickupItemEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityPickupItemEvent",
+        listen::<EntityPickupItemEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerPickupArrowEvent",
+        listen::<PlayerPickupArrowEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerSwapHandItemsEvent",
+        listen::<PlayerSwapHandItemsEvent>,
+    ),
+];
 
 /// Java has the screens that players have open, even if no plugin wants the events.
 pub fn always_listen() {

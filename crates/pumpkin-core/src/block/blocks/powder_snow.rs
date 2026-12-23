@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::BlockState;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
@@ -32,12 +33,16 @@ pub(crate) fn can_entity_walk_on_powder_snow(entity: &dyn EntityBase) -> bool {
         return false;
     };
 
-    living.entity_equipment.try_lock().is_ok_and(|equipment| {
-        equipment
-            .equipment
-            .get(&EquipmentSlot::FEET)
-            .is_some_and(|boots| boots.item == &Item::LEATHER_BOOTS)
-    })
+    living
+        .entity_equipment
+        .try_lock()
+        .ignore_poison()
+        .is_ok_and(|equipment| {
+            equipment
+                .equipment
+                .get(&EquipmentSlot::FEET)
+                .is_some_and(|boots| boots.item == &Item::LEATHER_BOOTS)
+        })
 }
 
 fn is_entity_above_block(entity: &crate::entity::Entity, position: &BlockPos) -> bool {

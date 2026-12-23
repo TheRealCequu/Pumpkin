@@ -14,7 +14,7 @@ use pumpkin_protocol::{Sample, Version};
 use pumpkin_util::{Hand, text::TextComponent};
 use uuid::Uuid;
 
-use super::{JavaEvent, Lane, listen};
+use super::{Connection, JavaEvent, Lane, listen};
 use crate::{
     calls::message,
     host::players,
@@ -24,48 +24,77 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "com.destroystokyo.paper.event.server.AsyncTabCompleteEvent" => {
-            listen::<PlayerTabCompleteEvent>();
-        }
-        "com.destroystokyo.paper.event.server.PaperServerListPingEvent"
-        | "org.bukkit.event.server.ServerListPingEvent" => listen::<ServerListPingEvent>(),
-        "io.papermc.paper.event.connection.configuration.AsyncPlayerConnectionConfigureEvent" => {
-            listen::<PlayerConfigureEvent>();
-        }
-        "io.papermc.paper.event.player.PlayerServerFullCheckEvent" => {
-            listen::<PlayerServerFullCheckEvent>();
-        }
-        "org.bukkit.event.player.PlayerCommandPreprocessEvent" => {
-            listen::<PlayerCommandPreprocessEvent>();
-        }
-        "org.bukkit.event.player.PlayerCommandSendEvent" => listen::<PlayerCommandSendEvent>(),
-        "org.bukkit.event.server.ServerCommandEvent" => listen::<ServerCommandEvent>(),
-        _ => return is_fired_by_paper(class),
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "com.destroystokyo.paper.event.server.AsyncTabCompleteEvent",
+        listen::<PlayerTabCompleteEvent>,
+    ),
+    (
+        "com.destroystokyo.paper.event.server.PaperServerListPingEvent",
+        listen::<ServerListPingEvent>,
+    ),
+    (
+        "org.bukkit.event.server.ServerListPingEvent",
+        listen::<ServerListPingEvent>,
+    ),
+    (
+        "io.papermc.paper.event.connection.configuration.AsyncPlayerConnectionConfigureEvent",
+        listen::<PlayerConfigureEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.PlayerServerFullCheckEvent",
+        listen::<PlayerServerFullCheckEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerCommandPreprocessEvent",
+        listen::<PlayerCommandPreprocessEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerCommandSendEvent",
+        listen::<PlayerCommandSendEvent>,
+    ),
+    (
+        "org.bukkit.event.server.ServerCommandEvent",
+        listen::<ServerCommandEvent>,
+    ),
+    (
+        "com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent",
+        fired_by_paper,
+    ),
+    (
+        "com.destroystokyo.paper.event.server.ServerTickStartEvent",
+        fired_by_paper,
+    ),
+    (
+        "com.destroystokyo.paper.event.server.ServerExceptionEvent",
+        fired_by_paper,
+    ),
+    (
+        "io.papermc.paper.threadedregions.RegionizedServerInitEvent",
+        fired_by_paper,
+    ),
+    ("org.bukkit.event.server.PluginDisableEvent", fired_by_paper),
+    ("org.bukkit.event.server.PluginEnableEvent", fired_by_paper),
+    // Phynix has no RCON.
+    (
+        "org.bukkit.event.server.RemoteServerCommandEvent",
+        fired_by_paper,
+    ),
+    ("org.bukkit.event.server.ServerLoadEvent", fired_by_paper),
+    (
+        "org.bukkit.event.server.ServiceRegisterEvent",
+        fired_by_paper,
+    ),
+    (
+        "org.bukkit.event.server.ServiceUnregisterEvent",
+        fired_by_paper,
+    ),
+    ("org.bukkit.event.world.WorldInitEvent", fired_by_paper),
+    ("org.bukkit.event.world.WorldLoadEvent", fired_by_paper),
+];
 
-/// What Paper, the bridge or the plugins fire themselves, so there is nothing to connect.
-fn is_fired_by_paper(class: &str) -> bool {
-    matches!(
-        class,
-        "com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent"
-            | "com.destroystokyo.paper.event.server.ServerTickStartEvent"
-            | "com.destroystokyo.paper.event.server.ServerExceptionEvent"
-            | "io.papermc.paper.threadedregions.RegionizedServerInitEvent"
-            | "org.bukkit.event.server.PluginDisableEvent"
-            | "org.bukkit.event.server.PluginEnableEvent"
-            // Phynix has no RCON.
-            | "org.bukkit.event.server.RemoteServerCommandEvent"
-            | "org.bukkit.event.server.ServerLoadEvent"
-            | "org.bukkit.event.server.ServiceRegisterEvent"
-            | "org.bukkit.event.server.ServiceUnregisterEvent"
-            | "org.bukkit.event.world.WorldInitEvent"
-            | "org.bukkit.event.world.WorldLoadEvent"
-    )
-}
+/// Paper, the bridge or the plugins fire it themselves, so there is nothing to connect.
+pub const fn fired_by_paper() {}
 
 fn json(text: &TextComponent) -> String {
     text.to_json_for_version(&CURRENT_MC_VERSION)

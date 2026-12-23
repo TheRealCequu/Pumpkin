@@ -13,8 +13,9 @@ pub struct SuggestionsBuilder {
     /// Represents the input of the [`SuggestionsBuilder`].
     pub input: String,
 
-    /// Represents the lowercase version of the input of the [`SuggestionsBuilder`].
-    pub input_lowercase: String,
+    /// The lowercase version of the input from `start` on. Lowercasing changes the length of some
+    /// characters, so `start` is no position in the lowercase version of the whole input.
+    remaining_lowercase: String,
 
     /// The eventual result of this [`SuggestionsBuilder`].
     pub result: Vec<Suggestion>,
@@ -27,7 +28,7 @@ impl SuggestionsBuilder {
     pub fn new(input: &str, start: usize) -> Self {
         Self {
             input: input.to_string(),
-            input_lowercase: input.to_lowercase(),
+            remaining_lowercase: input[start.min(input.len())..].to_lowercase(),
             start,
             result: Vec::new(),
         }
@@ -42,7 +43,7 @@ impl SuggestionsBuilder {
     /// Gets the remaining substring of the underlying lowercased input string.
     #[must_use]
     pub fn remaining_lowercase(&self) -> &str {
-        &self.input_lowercase[self.start.min(self.input_lowercase.len())..]
+        &self.remaining_lowercase
     }
 
     /// Builds the [`Suggestions`] object, consuming itself in the process.
@@ -97,12 +98,7 @@ impl SuggestionsBuilder {
     /// by copying the input and taking the starting position.
     #[must_use]
     pub fn create_offset(&self, start: usize) -> Self {
-        Self {
-            input: self.input.clone(),
-            input_lowercase: self.input_lowercase.clone(),
-            start,
-            result: Vec::new(),
-        }
+        Self::new(&self.input, start)
     }
 
     /// Takes only the values that satisfy the current builder prefix, and
@@ -477,5 +473,18 @@ impl TextCoordinates {
             Self::Local => "^",
             Self::Global => "~",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SuggestionsBuilder;
+
+    #[test]
+    fn lowercase_text_that_is_longer_than_the_input() {
+        let input = "tag \u{130}\u{130} \u{130}b";
+        let builder = SuggestionsBuilder::new(input, input.len() - 3);
+        assert_eq!(builder.remaining_lowercase(), "i\u{307}b");
+        assert_eq!(builder.create_offset(4).remaining().chars().count(), 5);
     }
 }

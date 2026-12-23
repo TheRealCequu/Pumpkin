@@ -179,7 +179,10 @@ impl EnchantingTableScreenHandler {
         }
 
         let level_requirement = self.level_requirements[id as usize];
-        if player.experience_level() < level_requirement && !player.is_creative() {
+        // A button without an offer has no price.
+        if level_requirement <= 0
+            || player.experience_level() < level_requirement && !player.is_creative()
+        {
             return None;
         }
 

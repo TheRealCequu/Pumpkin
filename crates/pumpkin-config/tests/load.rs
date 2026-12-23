@@ -14,7 +14,7 @@ fn missing_values_are_written_without_resetting_explicit_settings()
         "default_gamemode = \"Creative\"\nforce_gamemode = true\naccepts-transfers = false\n[telemetry]\nenabled = true\n",
     )?;
 
-    let config = PumpkinConfig::load(&dir);
+    let config = PumpkinConfig::load(&dir)?;
     let saved = fs::read_to_string(&path)?;
     fs::remove_dir_all(&dir)?;
 
@@ -68,7 +68,7 @@ interval_secs = 600
     fs::create_dir(&dir)?;
     let path = dir.join("phynix.toml");
     fs::write(&path, source)?;
-    let config = PumpkinConfig::load(&dir);
+    let config = PumpkinConfig::load(&dir)?;
     let unchanged = fs::read_to_string(&path)?;
     fs::remove_dir_all(&dir)?;
 
@@ -109,13 +109,13 @@ fn the_file_of_an_earlier_version_is_renamed_unless_there_is_a_new_one()
     let new = dir.path().join("phynix.toml");
 
     fs::write(&old, "default_gamemode = \"Creative\"\n")?;
-    let config = PumpkinConfig::load(dir.path());
+    let config = PumpkinConfig::load(dir.path())?;
     assert_eq!(config.basic.default_gamemode, GameMode::Creative);
     assert!(!old.exists());
     assert!(fs::read_to_string(&new)?.contains("default_gamemode = \"Creative\""));
 
     fs::write(&old, "default_gamemode = \"Adventure\"\n")?;
-    let config = PumpkinConfig::load(dir.path());
+    let config = PumpkinConfig::load(dir.path())?;
     assert_eq!(config.basic.default_gamemode, GameMode::Creative);
     assert!(old.exists());
     Ok(())

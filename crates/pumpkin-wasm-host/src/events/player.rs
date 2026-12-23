@@ -96,7 +96,6 @@ use crate::{
 };
 use bytes::Bytes;
 use pumpkin_core::net::DisconnectReason;
-use pumpkin_data::item_stack::ItemStack;
 use pumpkin_core::plugin::player::{
     async_player_chat::AsyncPlayerChatEvent,
     async_player_pre_login::AsyncPlayerPreLoginEvent,
@@ -170,6 +169,7 @@ use pumpkin_core::plugin::player::{
     player_unregister_channel::PlayerUnregisterChannelEvent,
     player_velocity::PlayerVelocityEvent,
 };
+use pumpkin_data::item_stack::ItemStack;
 
 const fn to_wasm_fish_state(state: PlayerFishState) -> WasmPlayerFishState {
     match state {

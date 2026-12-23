@@ -89,12 +89,15 @@ impl<W: Write> NbtWriteHelper for NbtWriteHelperJava<W> {
 
     fn write_string(&mut self, value: &str) -> Result<()> {
         let java_string = crate::cesu8::to_java_cesu8(value);
-        let len = java_string.len();
-        if len > u16::MAX as usize {
-            return Err(Error::LargeLength(len));
-        }
+        // Vanilla writes an empty string for one that is too long. An error here would leave the
+        // rest of the document out.
+        let java_string = if java_string.len() > usize::from(u16::MAX) {
+            [].as_slice().into()
+        } else {
+            java_string
+        };
 
-        self.write_string_len(len as u16)?;
+        self.write_string_len(java_string.len() as u16)?;
         self.writer
             .write_all(&java_string)
             .map_err(Error::Incomplete)?;

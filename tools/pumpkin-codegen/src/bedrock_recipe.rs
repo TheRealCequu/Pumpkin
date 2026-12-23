@@ -132,6 +132,11 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for LeNbtReadHelper<D> {
         &mut self.reader
     }
 
+    /// The blobs come from our own assets, so they need no limit.
+    fn account(&mut self, _bytes: usize) -> pumpkin_nbt::deserializer::Result<()> {
+        Ok(())
+    }
+
     fn skip_string(&mut self) -> pumpkin_nbt::deserializer::Result<()> {
         let len = i64::from(self.get_string_len()?);
         self.skip_bytes(len)

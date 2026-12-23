@@ -270,7 +270,7 @@ mod tests {
     use super::*;
     use crate::entity_equipment::EntityEquipment;
     use pumpkin_data::Enchantment;
-    use pumpkin_data::data_component_impl::{EnchantmentsImpl, IDSet, IdOr};
+    use pumpkin_data::data_component_impl::{EnchantmentsImpl, IDSet, IdOr, MaxStackSizeImpl};
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::item::Item;
     use pumpkin_data::sound::Sound;
@@ -333,6 +333,16 @@ mod tests {
             creative,
         };
         (handler, player)
+    }
+
+    /// A plugin can still make such a stack.
+    #[test]
+    fn offering_a_stack_that_fits_nowhere_ends() {
+        let (_, player) = make_handler(true);
+        let mut stack = ItemStack::new(5, &Item::STONE);
+        stack.set_data_component(MaxStackSizeImpl { size: 0 });
+        player.inventory.offer(stack, true, &player);
+        assert!(player.inventory.is_empty());
     }
 
     #[test]

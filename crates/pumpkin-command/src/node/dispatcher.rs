@@ -35,6 +35,13 @@ pub const USAGE_OR: &str = "|";
 pub const UNRESOLVED_REDIRECT: LiteralCommandErrorType =
     LiteralCommandErrorType::new("Could not resolve redirect to node");
 
+/// How many nodes of one input follow each other, over all redirects. Every one takes stack, and a
+/// stack overflow ends the process.
+const MAX_PARSED_NODES: usize = 512;
+
+pub const TOO_MANY_ARGUMENTS: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("Too many arguments");
+
 /// Represents the result of parsing.
 pub struct ParsingResult<'a, S: CommandSource = DummySource> {
     pub context: CommandContextBuilder<'a, S>,
@@ -510,7 +517,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             ROOT_NODE_ID,
             reader.cursor(),
         );
-        self.parse_nodes(ROOT_NODE_ID, reader, &context)
+        self.parse_nodes(ROOT_NODE_ID, reader, &context, 0)
     }
 
     fn parse_nodes<'a>(
@@ -518,7 +525,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
         node: NodeId,
         original_reader: &mut StringReader<'_>,
         context_so_far: &CommandContextBuilder<'a, S>,
+        depth: usize,
     ) -> ParsingResult<'a, S> {
+        if depth >= MAX_PARSED_NODES {
+            let error = TOO_MANY_ARGUMENTS.create(original_reader);
+            return ParsingResult {
+                context: context_so_far.clone(),
+                errors: std::iter::once((node, error)).collect(),
+                reader: original_reader.clone_into_owned(),
+            };
+        }
         let source = context_so_far.source.clone();
         let mut errors: FxHashMap<NodeId, CommandSyntaxError> = FxHashMap::default();
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
@@ -561,7 +577,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     };
                     let child_context =
                         CommandContextBuilder::new(self, source, redirect, reader.cursor());
-                    let parsed = self.parse_nodes(redirect, &mut reader, &child_context);
+                    let parsed = self.parse_nodes(redirect, &mut reader, &child_context, depth + 1);
                     context.with_child(parsed.context);
                     return ParsingResult {
                         context,
@@ -569,7 +585,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                         reader: parsed.reader,
                     };
                 }
-                let parsed = self.parse_nodes(child, &mut reader, &context);
+                let parsed = self.parse_nodes(child, &mut reader, &context, depth + 1);
                 potentials.push(parsed);
             } else {
                 potentials.push(ParsingResult {
@@ -1077,10 +1093,10 @@ mod test {
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
     };
     use crate::argument_types::core::{integer::IntegerArgumentType, string::StringArgumentType};
-    use crate::context::command_context::CommandContext;
+    use crate::context::command_context::{CommandContext, FORK_LIMIT_REACHED};
     use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
     use crate::node::dispatcher::CommandDispatcher;
-    use crate::node::{CommandExecutor, CommandExecutorResult};
+    use crate::node::{CommandExecutor, CommandExecutorResult, RedirectModifier};
     use crate::source::{CommandSource, DummySource};
 
     #[test]
@@ -1471,6 +1487,22 @@ mod test {
             dispatcher.execute_input("recurse 1 2 4 8 16 32 64 128 256 512", &source),
             Ok(1)
         );
+
+        // As much as fits into a chat command, on a thread as small as those of the server.
+        std::thread::scope(|scope| {
+            let long = || {
+                let input = |numbers| format!("recurse{}", " 1".repeat(numbers));
+                assert_eq!(dispatcher.execute_input(&input(500), &source), Ok(1));
+                let error = dispatcher.execute_input(&input(16_000), &source);
+                let error = error.expect_err("too long").message.get_text();
+                assert_eq!(error, "Too many arguments");
+                assert!(dispatcher.suggest(&input(16_000), &source).is_empty());
+            };
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn_scoped(scope, long)
+                .expect("a thread");
+        });
     }
 
     #[test]
@@ -1487,5 +1519,28 @@ mod test {
         assert_eq!(dispatcher.execute_input("//set", &source), Ok(42));
         // Execution via /set alias (as sent by Java client for //set)
         assert_eq!(dispatcher.execute_input("/set", &source), Ok(42));
+    }
+
+    #[test]
+    fn forks_stop_at_the_limit() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        let twice = RedirectModifier::Custom(std::sync::Arc::new(|context: &CommandContext| {
+            Ok(vec![context.source.clone(); 2])
+        }));
+        let builder = CommandArgumentBuilder::new("fork", "Doubles the sources");
+        let id = builder.id();
+        dispatcher.register(
+            builder
+                .then(LiteralArgumentBuilder::new("twice").fork(id, twice))
+                .then(LiteralArgumentBuilder::new("run").executes(executor)),
+        );
+
+        let source = DummySource::dummy();
+        let input = |forks| format!("fork{} run", " twice".repeat(forks));
+        assert_eq!(dispatcher.execute_input(&input(16), &source), Ok(65536));
+        // Without the limit this needs more memory than there is.
+        let error = dispatcher.execute_input(&input(60), &source);
+        assert!(error.expect_err("too many").is(&FORK_LIMIT_REACHED));
     }
 }

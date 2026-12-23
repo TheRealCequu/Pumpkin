@@ -98,14 +98,24 @@ fn main() -> Result<()> {
     println!("cargo::rustc-check-cfg=cfg(no_java_bridge)");
     println!("cargo::rerun-if-env-changed=PHYNIX_JAVA_BRIDGE");
     let folder = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
-    let jar = env::var("PHYNIX_JAVA_BRIDGE").map_or_else(
-        |_| folder.join("java/patchbukkit/build/libs/patchbukkit.jar"),
-        PathBuf::from,
-    );
-    println!("cargo::rerun-if-changed={}", jar.display());
+    let named = env::var("PHYNIX_JAVA_BRIDGE").map(PathBuf::from);
+    if let Ok(jar) = &named
+        && !jar.is_file()
+    {
+        return Err(format!(
+            "PHYNIX_JAVA_BRIDGE names {}, which is no file",
+            jar.display()
+        )
+        .into());
+    }
+    let jar = named.unwrap_or_else(|_| folder.join("java/patchbukkit/build/libs/patchbukkit.jar"));
     if jar.is_file() {
+        println!("cargo::rerun-if-changed={}", jar.display());
         println!("cargo::rustc-env=PHYNIX_JAVA_BRIDGE={}", jar.display());
     } else {
+        // Cargo would run this again on every build because of a file that does not exist. Gradle
+        // puts the jar somewhere below this folder.
+        println!("cargo::rerun-if-changed=java/patchbukkit");
         println!("cargo::rustc-cfg=no_java_bridge");
     }
     Ok(())

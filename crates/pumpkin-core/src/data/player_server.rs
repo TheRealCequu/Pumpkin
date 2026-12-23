@@ -1,8 +1,10 @@
 use crate::{
+    containment::contain,
     entity::{
         NBTStorage,
         player::{Player, held_calls::HeldCalls},
     },
+    plugin::player::InventoryCloseReason,
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
@@ -46,15 +48,19 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        {
+        // The save has to follow, whatever happens in the menus.
+        let name = &player.gameprofile.name;
+        let _ = contain(format_args!("closing the inventory of {name}"), || {
             let _held = HeldCalls::start(player);
             player
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .on_closed(player.as_ref());
-        };
-        player.on_screen_closed(crate::plugin::player::InventoryCloseReason::Disconnect);
+        });
+        let _ = contain(format_args!("closing the menu of {name}"), || {
+            player.on_screen_closed(InventoryCloseReason::Disconnect);
+        });
 
         self.extract_data_and_save_player(player)
     }
@@ -150,28 +156,9 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        let result = self.storage.load_player_data(uuid);
-
-        match result {
-            Ok((should_load, data)) => {
-                if !should_load {
-                    // No data to load, continue with default data
-                    return Ok(None);
-                }
-                Ok(Some(data))
-            }
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(None)
-            }
-        }
+        self.storage
+            .load_player_data(uuid)
+            .map(|(is_there, data)| is_there.then_some(data))
     }
 
     /// Extracts and saves data from a player.

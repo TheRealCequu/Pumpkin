@@ -83,6 +83,11 @@ pub trait CommandSource: Clone + Send + Sync + 'static {
         true
     }
 
+    /// The value of the game rule `max_command_forks` for this source.
+    fn max_command_forks(&self) -> usize {
+        65536
+    }
+
     /// Returns the position of this command source in the world.
     fn position(&self) -> Vector3<f64> {
         Vector3::default()
@@ -161,6 +166,10 @@ impl<S: CommandSource> CommandSource for Arc<S> {
 
     fn has_permission(&self, permission: &str) -> bool {
         (**self).has_permission(permission)
+    }
+
+    fn max_command_forks(&self) -> usize {
+        (**self).max_command_forks()
     }
 
     fn position(&self) -> Vector3<f64> {

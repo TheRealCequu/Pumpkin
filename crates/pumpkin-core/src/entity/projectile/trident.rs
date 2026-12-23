@@ -397,9 +397,7 @@ impl TridentEntity {
         let allowed = match self.pickup.load() {
             ArrowPickup::Disallowed => false,
             ArrowPickup::CreativeOnly => player.is_creative(),
-            ArrowPickup::Allowed => {
-                player.inventory.insert_stack_anywhere(&mut item.clone())
-            }
+            ArrowPickup::Allowed => player.inventory.insert_stack_anywhere(&mut item.clone()),
         };
         allowed
             || (self.entity.no_physics.load(Ordering::Relaxed)

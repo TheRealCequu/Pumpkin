@@ -14,10 +14,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     LOGGER_IMPL, SHOULD_STOP, STOP_INTERRUPT,
-    command::{self, context::command_source::Origin},
     logging::PumpkinCommandCompleter,
-    plugin::server::server_command::ServerCommandEvent,
-    server::Server,
+    server::{Server, command_queue::ConsoleCommands},
     stop_or_exit_server, stop_server,
 };
 
@@ -93,7 +91,8 @@ impl Input {
     }
 }
 
-fn is_stop(line: &str) -> bool {
+/// `stop` changes no world, and it must also work while a tick hangs.
+pub(crate) fn is_stop(line: &str) -> bool {
     let command = line.trim().trim_start_matches('/');
     command.strip_prefix("minecraft:").unwrap_or(command) == "stop"
 }
@@ -182,6 +181,7 @@ impl Console {
         {
             *known = Some(Arc::clone(&server));
         }
+        let mut commands = ConsoleCommands::new(server);
         while !SHOULD_STOP.load(Ordering::Relaxed) {
             // stdin may never reach EOF (a pipe), so stopping must wake this up too
             let line = select! {
@@ -191,7 +191,11 @@ impl Console {
             let Some(line) = line else {
                 break;
             };
-            run_command(&server, &line).await;
+            commands.run(line).await;
+            if self.lines.is_empty() {
+                // Many lines at once run in one tick.
+                commands.wait().await;
+            }
             self.done.add_one();
         }
         self.lines.close();
@@ -204,30 +208,6 @@ impl Console {
         }
         debug!("Stopped console commands task");
     }
-}
-
-/// Runs what somebody typed into the console.
-async fn run_command(server: &Arc<Server>, line: &str) {
-    // Plugins get this one.
-    let shown = command::commands::phynix::hide_secret(line);
-    let event = ServerCommandEvent::new(shown.clone());
-    let event = server.plugin_manager.fire(server, event).await;
-    if event.cancelled {
-        return;
-    }
-    let (command, origin) = if event.command == shown {
-        (line, Origin::Typed)
-    } else {
-        // A plugin has made something else of it.
-        (event.command.as_str(), Origin::Program)
-    };
-    let source = command::CommandSender::Console
-        .into_source(server)
-        .with_origin(origin);
-    server
-        .command_dispatcher
-        .load()
-        .handle_command(&source, command);
 }
 
 fn read_stdin(mut input: Input) {

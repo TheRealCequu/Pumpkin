@@ -7,6 +7,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::containment::IgnorePoison;
 use crate::entity::EntityBase;
 use crate::net::authentication::{fetch_profile_by_uuid, lookup_profile_by_name};
 use crate::net::{GameProfile, offline_uuid};
@@ -155,7 +156,13 @@ async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<Gam
         return Some(player.gameprofile.clone());
     }
 
-    let cached_entry = server.data.user_cache.write().unwrap().get_by_name(name);
+    let cached_entry = server
+        .data
+        .user_cache
+        .write()
+        .ignore_poison()
+        .unwrap()
+        .get_by_name(name);
 
     let auth_config = server
         .advanced_config
@@ -173,6 +180,7 @@ async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<Gam
             .data
             .user_cache
             .write()
+            .ignore_poison()
             .unwrap()
             .upsert(uuid, resolved_name.clone());
         let auth_config_clone = server
@@ -215,6 +223,7 @@ async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<Gam
             .data
             .user_cache
             .write()
+            .ignore_poison()
             .unwrap()
             .upsert(uuid, name.to_string());
         return Some(profile);
@@ -241,12 +250,19 @@ async fn fetch_profile_by_id_helper(server: &Server, id: Uuid) -> Option<GamePro
             .data
             .user_cache
             .write()
+            .ignore_poison()
             .unwrap()
             .upsert(profile.id, profile.name.clone());
         return Some(profile);
     }
 
-    let cached_entry = server.data.user_cache.write().unwrap().get_by_uuid(id);
+    let cached_entry = server
+        .data
+        .user_cache
+        .write()
+        .ignore_poison()
+        .unwrap()
+        .get_by_uuid(id);
     if let Some(entry) = cached_entry {
         return Some(GameProfile {
             id: entry.uuid,

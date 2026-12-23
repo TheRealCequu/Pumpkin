@@ -4,8 +4,10 @@ use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
+use benchmark::BenchmarkOptions;
 use clap::Parser;
 
+pub mod benchmark;
 pub mod takeover;
 
 /// Selects the server startup path.
@@ -13,6 +15,9 @@ pub mod takeover;
 pub enum StartupCommand {
     DedicatedServer(DedicatedServerOptions),
     GameTestServer(GameTestOptions),
+    Benchmark(BenchmarkOptions),
+    /// The test server of a benchmark, which starts it itself.
+    BenchmarkServer,
 }
 
 /// Holds the options for a `GameTest` server run.
@@ -55,12 +60,17 @@ struct GameTestArgs {
 
 /// Holds the recognised options for dedicated startup.
 #[derive(Debug, Eq, Parser, PartialEq)]
-#[command(name = "phynix", disable_help_flag = true)]
+#[command(name = "phynix", version, disable_help_flag = true)]
+#[command(after_help = "Without options it starts the server in this folder.\n\
+    --benchmark measures how many players this machine can take, --benchmark --help says how.")]
 pub struct DedicatedServerOptions {
+    /// Convert the chunks of all worlds to this format (anvil, linear or pump) and exit.
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
+    /// Write the settings files and exit.
     #[arg(long = "init-settings", alias = "initSettings")]
     pub init_settings: bool,
+    /// Bring all chunks to the current version before the start.
     #[arg(long = "force-upgrade", alias = "forceUpgrade")]
     pub force_upgrade: bool,
     /// Take over the files of the server that ran here before, although there are settings already.
@@ -72,6 +82,9 @@ pub struct DedicatedServerOptions {
     /// The address of this machine to listen on, instead of the ones in the configuration.
     #[arg(short = 'h', long, value_parser = resolve_host)]
     pub host: Option<IpAddr>,
+    /// Print this help and exit.
+    #[arg(long, action = clap::ArgAction::HelpShort)]
+    help: Option<bool>,
 }
 
 fn resolve_host(host: &str) -> io::Result<IpAddr> {
@@ -91,6 +104,10 @@ fn parse_dedicated_args(
             .split_once('=')
             .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
         match flag {
+            // Start commands of other servers have an address after it.
+            "-h" if args.peek().is_none_or(|next| next.starts_with('-')) => {
+                known.push("--help".to_owned());
+            }
             "--convert-world" | "-p" | "--port" | "-h" | "--host" => {
                 known.push(arg);
                 if !inline_value {
@@ -98,7 +115,7 @@ fn parse_dedicated_args(
                 }
             }
             "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade"
-            | "--take-over" => {
+            | "--take-over" | "--help" | "--version" | "-V" => {
                 known.push(arg);
             }
             _ => warn_unknown(&arg),
@@ -107,20 +124,27 @@ fn parse_dedicated_args(
     DedicatedServerOptions::try_parse_from(known)
 }
 
-/// Selects `GameTest` mode when `--tests` is present and parses its options.
+/// Selects the benchmark for `--benchmark` and `GameTest` mode when `--tests` is
+/// present and parses its options.
 /// Unknown dedicated server arguments are reported through `warn_unknown`.
 pub fn parse_startup_command(
     args: impl IntoIterator<Item = String>,
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
-    if !args.iter().enumerate().any(|(index, arg)| {
-        arg == "--tests"
-            || arg.starts_with("--tests=")
-            || arg == "--help"
-            // Start commands of other servers have an address after it.
-            || arg == "-h" && args.get(index + 1).is_none_or(|next| next.starts_with('-'))
-    }) {
+    if args.iter().any(|arg| arg == benchmark::SERVER_FLAG) {
+        return Ok(StartupCommand::BenchmarkServer);
+    }
+    if args.iter().any(|arg| arg == "--benchmark") {
+        // Panels add this to every start.
+        let args = args.into_iter().filter(|arg| arg != "nogui");
+        let args = std::iter::once("phynix".to_string()).chain(args);
+        return BenchmarkOptions::try_parse_from(args).map(StartupCommand::Benchmark);
+    }
+    if !args
+        .iter()
+        .any(|arg| arg == "--tests" || arg.starts_with("--tests="))
+    {
         return parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer);
     }
 
@@ -177,6 +201,24 @@ mod tests {
             ["--tests", "--unknown-option"],
         ] {
             assert!(parse_startup_command(args.into_iter().map(str::to_owned), |_| {}).is_err());
+        }
+    }
+
+    #[test]
+    fn help_and_version_are_printed_instead_of_a_start() {
+        use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+        for (args, expected, text) in [
+            (vec!["--version"], DisplayVersion, env!("CARGO_PKG_VERSION")),
+            (vec!["nogui", "-V"], DisplayVersion, "phynix"),
+            (vec!["--help"], DisplayHelp, "--take-over"),
+            (vec!["-h"], DisplayHelp, "--port"),
+            (vec!["-h", "--port", "25570"], DisplayHelp, "--port"),
+            (vec!["--tests", "--help"], DisplayHelp, "--repeatCount"),
+        ] {
+            let error =
+                parse_startup_command(args.into_iter().map(str::to_owned), |_| {}).unwrap_err();
+            assert_eq!(error.kind(), expected);
+            assert!(error.to_string().contains(text), "{error}");
         }
     }
 

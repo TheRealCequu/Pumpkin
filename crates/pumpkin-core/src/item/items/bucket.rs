@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -287,7 +288,7 @@ fn resync_bucket_hand(player: &Player, hand: Hand) {
     let stack = player.inventory.get_stack_in_hand(hand);
     player.sync_hand_slot(slot_index, stack);
     // The client may have predicted a filled bucket in another slot; overwrite predictions.
-    if let Ok(mut handler) = player.player_screen_handler.lock() {
+    if let Ok(mut handler) = player.player_screen_handler.lock().ignore_poison() {
         handler.sync_state();
     }
 }

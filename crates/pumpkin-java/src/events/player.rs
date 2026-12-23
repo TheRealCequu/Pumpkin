@@ -53,7 +53,7 @@ use pumpkin_util::{
 use tracing::warn;
 use uuid::Uuid;
 
-use super::{JavaEvent, Lane, listen};
+use super::{Connection, JavaEvent, Lane, listen, server::fired_by_paper};
 use crate::{
     calls::{self, itemstack, message, player},
     host::{
@@ -68,51 +68,132 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.player.AsyncPlayerPreLoginEvent" => listen::<AsyncPlayerPreLoginEvent>(),
-        "org.bukkit.event.player.PlayerLoginEvent"
-        | "org.bukkit.event.player.PlayerJoinEvent"
-        | "org.bukkit.event.player.PlayerQuitEvent" => {}
-        "org.bukkit.event.player.PlayerKickEvent" => listen::<PlayerKickEvent>(),
-        "org.bukkit.event.player.AsyncPlayerChatEvent"
-        | "org.bukkit.event.player.PlayerChatEvent"
-        | "io.papermc.paper.event.player.AsyncChatEvent"
-        | "io.papermc.paper.event.player.ChatEvent"
-        | "io.papermc.paper.event.player.AsyncChatDecorateEvent" => listen::<PlayerChatEvent>(),
-        "org.bukkit.event.player.PlayerTeleportEvent" => listen::<PlayerTeleportEvent>(),
-        "org.bukkit.event.player.PlayerChangedWorldEvent" => listen::<PlayerChangedWorldEvent>(),
-        "org.bukkit.event.player.PlayerRespawnEvent" => listen::<PlayerRespawnEvent>(),
-        "org.bukkit.event.player.PlayerToggleSneakEvent" => listen::<PlayerToggleSneakEvent>(),
-        "org.bukkit.event.player.PlayerToggleSprintEvent" => listen::<PlayerToggleSprintEvent>(),
-        "org.bukkit.event.player.PlayerToggleFlightEvent" => listen::<PlayerToggleFlightEvent>(),
-        "org.bukkit.event.player.PlayerGameModeChangeEvent" => {
-            listen::<PlayerGamemodeChangeEvent>();
-        }
-        "org.bukkit.event.player.PlayerItemHeldEvent" => listen::<PlayerItemHeldEvent>(),
-        "org.bukkit.event.player.PlayerLevelChangeEvent" => listen::<PlayerLevelChangeEvent>(),
-        "org.bukkit.event.player.PlayerExpChangeEvent" => listen::<PlayerExpChangeEvent>(),
-        "org.bukkit.event.player.PlayerVelocityEvent" => listen::<PlayerVelocityEvent>(),
-        "org.bukkit.event.player.PlayerMoveEvent" => listen::<PlayerMoveEvent>(),
-        "org.bukkit.event.player.PlayerInteractEvent" => listen::<PlayerInteractEvent>(),
-        "org.bukkit.event.player.PlayerInteractEntityEvent"
-        | "org.bukkit.event.player.PlayerInteractAtEntityEvent" => {
-            listen::<PlayerInteractEntityEvent>();
-        }
-        "org.bukkit.event.player.PlayerItemConsumeEvent" => listen::<PlayerItemConsumeEvent>(),
-        "org.bukkit.event.entity.FoodLevelChangeEvent" => listen::<FoodLevelChangeEvent>(),
-        "org.bukkit.event.entity.PlayerDeathEvent" => listen::<PlayerDeathEvent>(),
-        "org.bukkit.event.player.PlayerAdvancementDoneEvent" => {
-            listen::<PlayerAdvancementDoneEvent>();
-        }
-        "org.bukkit.event.player.PlayerBedEnterEvent" => listen::<PlayerBedEnterEvent>(),
-        "org.bukkit.event.player.PlayerEggThrowEvent" => listen::<PlayerEggThrowEvent>(),
-        "org.bukkit.event.player.PlayerFishEvent" => listen::<PlayerFishEvent>(),
-        "org.bukkit.event.player.PlayerShearEntityEvent" => listen::<PlayerShearEntityEvent>(),
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.player.AsyncPlayerPreLoginEvent",
+        listen::<AsyncPlayerPreLoginEvent>,
+    ),
+    // The bridge always listens to these.
+    ("org.bukkit.event.player.PlayerLoginEvent", fired_by_paper),
+    ("org.bukkit.event.player.PlayerJoinEvent", fired_by_paper),
+    ("org.bukkit.event.player.PlayerQuitEvent", fired_by_paper),
+    (
+        "org.bukkit.event.player.PlayerKickEvent",
+        listen::<PlayerKickEvent>,
+    ),
+    (
+        "org.bukkit.event.player.AsyncPlayerChatEvent",
+        listen::<PlayerChatEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerChatEvent",
+        listen::<PlayerChatEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.AsyncChatEvent",
+        listen::<PlayerChatEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.ChatEvent",
+        listen::<PlayerChatEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.AsyncChatDecorateEvent",
+        listen::<PlayerChatEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerTeleportEvent",
+        listen::<PlayerTeleportEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerChangedWorldEvent",
+        listen::<PlayerChangedWorldEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerRespawnEvent",
+        listen::<PlayerRespawnEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerToggleSneakEvent",
+        listen::<PlayerToggleSneakEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerToggleSprintEvent",
+        listen::<PlayerToggleSprintEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerToggleFlightEvent",
+        listen::<PlayerToggleFlightEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerGameModeChangeEvent",
+        listen::<PlayerGamemodeChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerItemHeldEvent",
+        listen::<PlayerItemHeldEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerLevelChangeEvent",
+        listen::<PlayerLevelChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerExpChangeEvent",
+        listen::<PlayerExpChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerVelocityEvent",
+        listen::<PlayerVelocityEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerMoveEvent",
+        listen::<PlayerMoveEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerInteractEvent",
+        listen::<PlayerInteractEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerInteractEntityEvent",
+        listen::<PlayerInteractEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerInteractAtEntityEvent",
+        listen::<PlayerInteractEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerItemConsumeEvent",
+        listen::<PlayerItemConsumeEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.FoodLevelChangeEvent",
+        listen::<FoodLevelChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.PlayerDeathEvent",
+        listen::<PlayerDeathEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerAdvancementDoneEvent",
+        listen::<PlayerAdvancementDoneEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerBedEnterEvent",
+        listen::<PlayerBedEnterEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerEggThrowEvent",
+        listen::<PlayerEggThrowEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerFishEvent",
+        listen::<PlayerFishEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerShearEntityEvent",
+        listen::<PlayerShearEntityEvent>,
+    ),
+];
 
 /// Java has a player of its own for everybody who is online, even if no plugin wants the events.
 pub fn always_listen() {
@@ -191,6 +272,14 @@ impl JavaEvent for PlayerLoginEvent {
 impl JavaEvent for PlayerJoinEvent {
     fn to_java(&self) -> Option<Event> {
         players::join(&self.player);
+        // If the player is gone already, nobody heard of the join, and nobody will of the quit.
+        let online = crate::server()
+            .ok()?
+            .get_player_by_uuid(self.player.gameprofile.id);
+        if online.is_none_or(|online| !Arc::ptr_eq(&online, &self.player)) {
+            players::leave(&self.player);
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerJoin(events::PlayerJoinEvent {

@@ -160,6 +160,11 @@ fn deserialize_consume_effect(
         2 => Ok(ConsumeEffect::ClearAllEffects),
         3 => {
             let diameter = seq.get_f32()?;
+            if !ConsumeEffect::is_valid_diameter(diameter) {
+                return Err(ReadingError::Message(
+                    "Teleport diameter out of range".into(),
+                ));
+            }
             Ok(ConsumeEffect::TeleportRandomly(diameter, seq.get_bool()?))
         }
         4 => {
@@ -223,9 +228,8 @@ impl DataComponentCodec<Self> for MaxStackSizeImpl {
         seq.write_var_int(&VarInt::from(self.size))
     }
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let size = u8::try_from(seq.get_var_int()?.0)
-            .map_err(|_| ReadingError::Message("No MaxStackSize VarInt!".into()))?;
-        Ok(Self { size })
+        Self::new(seq.get_var_int()?.0)
+            .ok_or_else(|| ReadingError::Message("Max stack size out of range".into()))
     }
 }
 
@@ -265,7 +269,7 @@ impl DataComponentCodec<Self> for EnchantmentsImpl {
         if len > MAX_ENCHANTMENTS {
             return Err(ReadingError::Message("Too many enchantments".into()));
         }
-        let mut enc = Vec::with_capacity(len);
+        let mut enc: Vec<(&'static Enchantment, i32)> = Vec::with_capacity(len);
         for _ in 0..len {
             let id = seq.get_var_int()?.0 as u8;
             let level = seq.get_var_int()?.0;
@@ -274,12 +278,15 @@ impl DataComponentCodec<Self> for EnchantmentsImpl {
                     "Enchantment level {level} out of range"
                 )));
             }
-            enc.push((
-                Enchantment::from_id(id).ok_or(ReadingError::Message(
-                    "EnchantmentsImpl Enchantment VarInt Incorrect!".into(),
-                ))?,
-                level,
-            ));
+            let enchantment = Enchantment::from_id(id).ok_or(ReadingError::Message(
+                "EnchantmentsImpl Enchantment VarInt Incorrect!".into(),
+            ))?;
+            // Vanilla reads a map, so the last level of an enchantment counts.
+            if let Some(known) = enc.iter_mut().find(|(known, _)| *known == enchantment) {
+                known.1 = level;
+            } else {
+                enc.push((enchantment, level));
+            }
         }
         Ok(Self {
             enchantment: Cow::from(enc),
@@ -2208,7 +2215,8 @@ impl DataComponentCodec<Self> for ToolImpl {
             });
         }
         let default_mining_speed = seq.get_f32()?;
-        let damage_per_block = seq.get_var_int()?.0 as u32;
+        let damage_per_block = u32::try_from(seq.get_var_int()?.0)
+            .map_err(|_| ReadingError::Message("Negative tool damage".into()))?;
         let can_destroy_blocks_in_creative = seq.get_bool()?;
         Ok(Self {
             rules: Cow::Owned(rules),
@@ -2226,7 +2234,8 @@ impl DataComponentCodec<Self> for WeaponImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let item_damage_per_attack = seq.get_var_int()?.0 as u32;
+        let item_damage_per_attack = u32::try_from(seq.get_var_int()?.0)
+            .map_err(|_| ReadingError::Message("Negative weapon damage".into()))?;
         let disable_blocking_for_seconds = seq.get_f32()?;
         Ok(Self {
             item_damage_per_attack,
@@ -2252,14 +2261,16 @@ impl DataComponentCodec<Self> for AttackRangeImpl {
         let max_creative_reach = seq.get_f32()?;
         let hitbox_margin = seq.get_f32()?;
         let mob_factor = seq.get_f32()?;
-        Ok(Self {
+        Self {
             min_reach,
             max_reach,
             min_creative_reach,
             max_creative_reach,
             hitbox_margin,
             mob_factor,
-        })
+        }
+        .validated()
+        .ok_or_else(|| ReadingError::Message("Attack range out of range".into()))
     }
 }
 
@@ -3374,7 +3385,9 @@ impl DataComponentCodec<Self> for ContainerImpl {
                 items.push((slot as u8, stack));
             }
         }
-        Ok(Self { items })
+        Ok(Self {
+            items: items.into(),
+        })
     }
 }
 
@@ -3966,6 +3979,16 @@ mod tests {
         }
     }
 
+    /// Whoever hands out a stack of nothing never gets done.
+    #[test]
+    fn a_stack_size_that_no_stack_can_have_is_refused() {
+        let read = |size: u8| deserialize(DataComponent::MaxStackSize, &mut [size].as_slice());
+        assert!(read(0).is_err());
+        assert!(read(1).is_ok());
+        assert!(read(99).is_ok());
+        assert!(read(100).is_err());
+    }
+
     #[test]
     fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {
         let mut bytes = vec![1]; // one bundle entry
@@ -4500,5 +4523,32 @@ mod tests {
             BannerPatternsImpl::read_data(&inline.write_data()),
             Some(inline)
         );
+    }
+
+    #[test]
+    fn values_that_vanilla_refuses_are_refused() {
+        assert!(MaxStackSizeImpl::deserialize(&mut &[0u8][..]).is_err());
+        assert!(MaxStackSizeImpl::deserialize(&mut &[100u8, 0][..]).is_err());
+
+        for diameter in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            let bytes = [&[3u8][..], &diameter.to_be_bytes()].concat();
+            assert!(
+                deserialize_consume_effect(&mut &bytes[..]).is_err(),
+                "{diameter}"
+            );
+        }
+
+        let mut range = Vec::new();
+        for value in [0.0f32, 1.0e30, 0.0, 5.0, 0.3, 1.0] {
+            range.extend(value.to_be_bytes());
+        }
+        assert!(AttackRangeImpl::deserialize(&mut &range[..]).is_err());
+    }
+
+    #[test]
+    fn an_enchantment_named_twice_counts_once() {
+        let enchantments = EnchantmentsImpl::deserialize(&mut &[2u8, 5, 1, 5, 3][..]).unwrap();
+        assert_eq!(enchantments.enchantment.len(), 1);
+        assert_eq!(enchantments.enchantment[0].1, 3);
     }
 }

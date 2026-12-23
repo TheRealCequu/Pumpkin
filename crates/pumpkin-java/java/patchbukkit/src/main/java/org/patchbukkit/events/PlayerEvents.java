@@ -24,6 +24,7 @@ import net.minecraft.util.Unit;
 import net.minecraft.world.attribute.BedRule;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.entity.projectile.FishingHook;
+import net.minecraft.world.item.Item;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -382,6 +383,15 @@ final class PlayerEvents {
         return Convert.item(CraftItemStack.asNMSCopy(item));
     }
 
+    /** Split if there are more than one stack can have. */
+    private static List<patchbukkit.itemstack.ItemStack> stacks(ItemStack item) {
+        List<patchbukkit.itemstack.ItemStack> stacks = new ArrayList<>();
+        for (int left = item.getAmount(); left > 0; left -= Math.min(left, Item.ABSOLUTE_MAX_STACK_SIZE)) {
+            stacks.add(item(item.asQuantity(Math.min(left, Item.ABSOLUTE_MAX_STACK_SIZE))));
+        }
+        return stacks;
+    }
+
     private static EquipmentSlot hand(boolean offHand) {
         return offHand ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
     }
@@ -460,10 +470,10 @@ final class PlayerEvents {
                 .setReviveHealth(event.getReviveHealth())
                 .setPlaySound(event.shouldPlayDeathSound() && event.getDeathSound() != null);
             for (ItemStack drop : event.getDrops()) {
-                if (drop != null) changed.addDrops(item(drop));
+                if (drop != null) changed.addAllDrops(stacks(drop));
             }
             for (ItemStack kept : event.getItemsToKeep()) {
-                if (kept != null) changed.addKeptItems(item(kept));
+                if (kept != null) changed.addAllKeptItems(stacks(kept));
             }
             Component message = event.deathMessage();
             if (isEmpty(message)) {
@@ -507,7 +517,7 @@ final class PlayerEvents {
             Registry.ENTITY_TYPE.getOrThrow(NamespacedKey.minecraft(data.getHatchingType())));
         return new Fired(event, answer -> answer.setPlayerEggThrow(data.toBuilder()
             .setHatching(event.isHatching())
-            .setNumHatches(event.getNumHatches())
+            .setNumHatches(Math.max(0, event.getNumHatches()))
             .setHatchingType(event.getHatchingType().getKey().getKey())));
     }
 

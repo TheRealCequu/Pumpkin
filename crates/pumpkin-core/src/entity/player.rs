@@ -1,3 +1,5 @@
+use crate::containment::IgnorePoison;
+use crate::containment::{self, contain, contain_task};
 use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::plugin::api::events::entity::{
@@ -13,7 +15,8 @@ mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
 
-pub use client_move::{ClientMove, ClientMoveOutcome};
+pub(crate) use client_move::FLOATING_MIN_RISE;
+pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -392,10 +395,10 @@ use crate::plugin::player::inventory_interact::InventoryClickEvent;
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
 use crate::plugin::player::player_drop_item::PlayerDropItemEvent;
-use crate::plugin::player::player_swap_hands::PlayerSwapHandItemsEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
 use crate::plugin::player::player_respawn::RespawnPlace;
+use crate::plugin::player::player_swap_hands::PlayerSwapHandItemsEvent;
 use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause};
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
@@ -417,6 +420,8 @@ use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageIni
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
+/// Room for the two largest packets there can be.
+const MAX_INBOUND_BYTES: usize = 2 * pumpkin_protocol::MAX_PACKET_DATA_SIZE + (1 << 20);
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
@@ -438,12 +443,19 @@ pub(crate) struct AfterDeath {
 const PLAYED: &str = "bukkit";
 const FIRST_PLAYED: &str = "firstPlayed";
 const LAST_PLAYED: &str = "lastPlayed";
+const KEEP_LEVEL: &str = "keepLevel";
+const NEW_LEVEL: &str = "newLevel";
+const NEW_EXP: &str = "newExp";
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |now| now.as_millis() as i64)
 }
+
+/// How long the save of a leaving player waits for the tick that still has them. Shorter than
+/// `SESSION_END_TIMEOUT`, so that the player can rejoin.
+const LAST_TICK_WAIT: Duration = Duration::from_secs(5);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
@@ -783,6 +795,15 @@ impl PendingTransfer {
     }
 }
 
+/// Ends when it is dropped, see [`Player::begin_respawn`].
+pub(crate) struct Respawning(Arc<Player>);
+
+impl Drop for Respawning {
+    fn drop(&mut self) {
+        self.0.respawning.store(false, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -865,6 +886,7 @@ pub struct Player {
     /// Set while a dimension change awaits its teleport confirmation.
     // TODO: vanilla also skips the portal cooldown countdown while this is set.
     pub is_changing_dimension: AtomicBool,
+    pub moves_this_tick: AtomicCell<MovesThisTick>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
@@ -923,6 +945,8 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    /// What the player file has under [`PLAYED`].
+    played: std::sync::Mutex<NbtCompound>,
     /// When the player first came here, in milliseconds since 1970.
     pub first_played: AtomicI64,
     /// When the player was saved before this session, 0 if never.
@@ -965,12 +989,16 @@ pub struct Player {
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
     pub won_game: AtomicBool,
+    /// See [`Self::begin_respawn`].
+    respawning: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
-    pub inbound_packets: SegQueue<RawPacket>,
+    inbound_packets: SegQueue<RawPacket>,
+    /// What the packets in `inbound_packets` take in memory.
+    inbound_bytes: AtomicUsize,
     shoulders: Mutex<shoulders::Shoulders>,
     /// What the others read when this player is gone, set by a kick.
     pub(crate) leave_message_after_kick: Mutex<Option<TextComponent>>,
@@ -1225,6 +1253,7 @@ impl Player {
             teleport_id_count: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
+            moves_this_tick: AtomicCell::new(MovesThisTick::default()),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -1298,6 +1327,7 @@ impl Player {
             joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            played: std::sync::Mutex::default(),
             first_played: AtomicI64::new(now_millis()),
             last_played: AtomicI64::new(0),
             root_vehicle_uuid: AtomicCell::new(None),
@@ -1329,11 +1359,13 @@ impl Player {
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
+            respawning: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            inbound_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -1576,6 +1608,7 @@ impl Player {
     /// Client tasks are tracked until disconnect. Simulated player tasks are tracked until server
     /// shutdown, so they must finish on their own. Returns `None` if the client is closed or the
     /// simulated player's server is unavailable.
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -1593,6 +1626,17 @@ impl Player {
         } else {
             self.client.spawn_task(task)
         }
+    }
+
+    /// Keeps a panic of `work`, which a packet of this player asked for, in this connection.
+    pub fn contained<F: Future>(
+        self: &Arc<Self>,
+        what: &str,
+        work: F,
+    ) -> impl Future<Output = F::Output> + use<F> {
+        let cause = format!("{what} of {}", self.gameprofile.name);
+        let player = self.clone();
+        contain_task(cause, move || containment::disconnect(&player.client), work)
     }
 
     /// Pairs tracked entities in chunks that were just queued for a player.
@@ -1778,6 +1822,27 @@ impl Player {
         }
     }
 
+    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
+    /// player could pick up an item after the save, or a stack in a container that is closed
+    /// already, and it would be gone.
+    pub(crate) async fn end_ticks(&self) {
+        let claimed = async {
+            loop {
+                if let Some(claim) = self.get_entity().claim_tick() {
+                    std::mem::forget(claim);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if tokio::time::timeout(LAST_TICK_WAIT, claimed).await.is_err() {
+            warn!(
+                "Saving {} while a tick still has them: it takes too long",
+                self.gameprofile.name
+            );
+        }
+    }
+
     async fn save_with_kills(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -1786,18 +1851,24 @@ impl Player {
         let player = self.clone();
         let storage = server.clone();
         let save = server.runtime.spawn_blocking(move || {
-            while let Some(trigger) = pending.pop() {
-                let adv = player
-                    .advancements
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                player.award_kill(adv, trigger);
-            }
-            storage.player_data_storage.handle_player_leave(&player)
+            let name = &player.gameprofile.name;
+            let _ = contain(format_args!("the last kills of {name}"), || {
+                while let Some(trigger) = pending.pop() {
+                    let adv = player
+                        .advancements
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    player.award_kill(adv, trigger);
+                }
+            });
+            contain(format_args!("the save of {name}"), || {
+                storage.player_data_storage.handle_player_leave(&player)
+            })
         });
         let data = save
             .await
             .map_err(|e| format!("Player disconnect task failed: {e}"))?
+            .map_err(|_| "The save panicked".to_owned())?
             .map_err(|e| format!("Failed to save player data: {e}"));
         let advancements = server
             .advancement_manager
@@ -1818,16 +1889,23 @@ impl Player {
             .as_any()
             .is::<PlayerScreenHandler>()
         {
-            self.on_screen_closed(InventoryCloseReason::Disconnect);
+            // A menu that panicked before may do it again, and the player must leave the world.
+            let name = &self.gameprofile.name;
+            let _ = containment::contain(format_args!("{name} leaving a menu"), || {
+                self.on_screen_closed(InventoryCloseReason::Disconnect);
+            });
         }
 
         let vehicle = self.living_entity.entity.get_vehicle();
         if let Some(vehicle) = vehicle {
             self.root_vehicle_uuid
                 .store(Some(vehicle.get_entity().entity_uuid));
-            vehicle
-                .get_entity()
-                .remove_passenger_on_disconnect(self.entity_id());
+            let name = &self.gameprofile.name;
+            let _ = containment::contain(format_args!("{name} leaving a vehicle"), || {
+                vehicle
+                    .get_entity()
+                    .remove_passenger_on_disconnect(self.entity_id());
+            });
         }
 
         self.stats
@@ -1854,7 +1932,7 @@ impl Player {
         }
 
         let cylindrical = self.take_watched_section();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
+        if let Ok(mut sender) = self.chunk_sender.lock().ignore_poison() {
             sender.reset();
         }
 
@@ -1948,7 +2026,7 @@ impl Player {
         new_world: &Arc<crate::world::World>,
     ) {
         self.clean_up_chunk_tickets(old_level);
-        if let Ok(mut listener) = self.chunk_listener.lock() {
+        if let Ok(mut listener) = self.chunk_listener.lock().ignore_poison() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
@@ -2342,11 +2420,11 @@ impl Player {
     /// applied to the local hotbar on later 1.21.x clients. Screen-handler slot
     /// updates are the vanilla path and (should) work on every supported version.
     pub fn sync_inventory_to_client(&self) {
-        if let Ok(mut handler) = self.player_screen_handler.try_lock() {
+        if let Ok(mut handler) = self.player_screen_handler.try_lock().ignore_poison() {
             handler.send_content_updates();
         }
 
-        let Ok(current_guard) = self.current_screen_handler.try_lock() else {
+        let Ok(current_guard) = self.current_screen_handler.try_lock().ignore_poison() else {
             return;
         };
         let current = current_guard.clone();
@@ -2358,7 +2436,7 @@ impl Player {
             return;
         }
 
-        if let Ok(mut handler) = current.try_lock() {
+        if let Ok(mut handler) = current.try_lock().ignore_poison() {
             handler.send_content_updates();
         }
     }
@@ -2893,10 +2971,12 @@ impl Player {
         let sprinting = self.get_entity().is_sprinting();
 
         if !self.get_entity().has_vehicle() {
-            let fly_speed =
-                self.abilities.try_lock().ok().and_then(|abilities| {
-                    abilities.flying.then_some(f64::from(abilities.fly_speed))
-                });
+            let fly_speed = self
+                .abilities
+                .try_lock()
+                .ignore_poison()
+                .ok()
+                .and_then(|abilities| abilities.flying.then_some(f64::from(abilities.fly_speed)));
 
             if let Some(flying) = fly_speed {
                 return if sprinting { flying * 2.0 } else { flying };
@@ -2907,7 +2987,10 @@ impl Player {
     }
 
     pub fn is_flying(&self) -> bool {
-        self.abilities.try_lock().is_ok_and(|a| a.flying)
+        self.abilities
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|a| a.flying)
     }
 
     pub fn set_sprinting(&self, is_sprinting: bool) {
@@ -3616,6 +3699,24 @@ impl Player {
         }
     }
 
+    /// Hands a packet over to the tick. Returns `false` if the client sent more than the tick could
+    /// handle, and has to be disconnected.
+    #[must_use]
+    pub(crate) fn queue_inbound(&self, packet: RawPacket) -> bool {
+        let size = Self::inbound_size(&packet);
+        let queued = self.inbound_bytes.fetch_add(size, Ordering::Relaxed);
+        if queued + size > MAX_INBOUND_BYTES {
+            self.inbound_bytes.fetch_sub(size, Ordering::Relaxed);
+            return false;
+        }
+        self.inbound_packets.push(packet);
+        true
+    }
+
+    const fn inbound_size(packet: &RawPacket) -> usize {
+        size_of::<RawPacket>() + packet.payload.len()
+    }
+
     /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
     /// caller. The rest waits for the player's new region.
     pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
@@ -3650,11 +3751,18 @@ impl Player {
         while owned(self.get_entity().chunk_pos.load())
             && let Some(mut packet) = self.inbound_packets.pop()
         {
+            self.inbound_bytes
+                .fetch_sub(Self::inbound_size(&packet), Ordering::Relaxed);
             if self.client.closed() {
                 break;
             }
 
-            match self.client.as_ref() {
+            let packet_id = packet.id;
+            let name = &self.gameprofile.name;
+            let handled = contain(format_args!("packet {packet_id} of {name}"), || match self
+                .client
+                .as_ref()
+            {
                 ClientPlatform::Java(client) => {
                     if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
                         if e.is_kick() {
@@ -3706,11 +3814,16 @@ impl Player {
                         && let Err(err) =
                             client.handle_play_packet(&player_arc, &server_arc, &packet, sent_by)
                     {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
+                        // Not louder, or a client could fill the disk with it.
+                        debug!("Failed to handle Bedrock play packet: {err}");
                     }
                 }
 
                 ClientPlatform::SimulatedPlayer(_) => {}
+            });
+            if handled.is_err() {
+                containment::disconnect(&self.client);
+                break;
             }
 
             count += 1;
@@ -3738,6 +3851,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        self.moves_this_tick.store(MovesThisTick::default());
         crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
@@ -3884,18 +3998,26 @@ impl Player {
             }
         }
 
-        if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
+        if let Ok(current_screen_handler_guard) =
+            self.current_screen_handler.try_lock().ignore_poison()
+        {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
-            let is_invalid = current_screen_handler
-                .try_lock()
-                .is_ok_and(|screen_handler| !screen_handler.can_use(self));
+            let is_invalid =
+                current_screen_handler
+                    .try_lock()
+                    .ignore_poison()
+                    .is_ok_and(|screen_handler| {
+                        !screen_handler.get_behaviour().is_closed
+                            && !screen_handler.still_valid(self)
+                    });
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                     p.close_screen(InventoryCloseReason::CantUse);
                 }
-            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock() {
+            } else if let Ok(mut screen_handler) = current_screen_handler.try_lock().ignore_poison()
+            {
                 screen_handler.send_content_updates();
             }
         }
@@ -3921,7 +4043,7 @@ impl Player {
             }
         }
 
-        if let Ok(mut xp) = self.experience_pick_up_delay.try_lock()
+        if let Ok(mut xp) = self.experience_pick_up_delay.try_lock().ignore_poison()
             && *xp > 0
         {
             *xp -= 1;
@@ -3930,8 +4052,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tick();
-        if let Ok(listener) = self.chunk_listener.try_lock()
-            && let Ok(mut sender) = self.chunk_sender.try_lock()
+        if let Ok(listener) = self.chunk_listener.try_lock().ignore_poison()
+            && let Ok(mut sender) = self.chunk_sender.try_lock().ignore_poison()
         {
             let watched = self.watched_section.load();
             while let Ok((pos, _)) = listener.try_recv() {
@@ -3954,9 +4076,13 @@ impl Player {
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             None
         } else {
-            self.chunk_sender.try_lock().ok().and_then(|mut sender| {
-                sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
-            })
+            self.chunk_sender
+                .try_lock()
+                .ignore_poison()
+                .ok()
+                .and_then(|mut sender| {
+                    sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                })
         };
 
         if let Some(batch) = prepared_batch {
@@ -3985,7 +4111,7 @@ impl Player {
                         .flatten()
                         .collect();
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let commit = self.chunk_sender.try_lock().map_or_else(
+                    let commit = self.chunk_sender.try_lock().ignore_poison().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
@@ -4048,7 +4174,7 @@ impl Player {
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let chunks = self.chunk_sender.try_lock().map_or_else(
+                    let chunks = self.chunk_sender.try_lock().ignore_poison().map_or_else(
                         |_| Vec::new(),
                         |mut sender| sender.commit_bedrock_batch(&batch, current_epoch),
                     );
@@ -4199,7 +4325,7 @@ impl Player {
         self.check_inventory_advancements();
         if self.tick_counter.load(Ordering::Relaxed) % 20 == 0 {
             if !self.living_entity.is_dead_or_dying()
-                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock()
+                && let Ok(mut pending) = self.pending_beacon_refunds.try_lock().ignore_poison()
             {
                 pending.retain_mut(|stack| {
                     self.inventory.insert_stack_anywhere(stack);
@@ -4213,7 +4339,7 @@ impl Player {
                 crate::entity::player::advancement::trigger::AdvancementTrigger::Tick,
             );
         }
-        if let Ok(mut adv) = self.advancements.try_lock() {
+        if let Ok(mut adv) = self.advancements.try_lock().ignore_poison() {
             adv.flush_dirty(self, true);
         }
 
@@ -4677,6 +4803,10 @@ impl Player {
     }
 
     pub fn set_client_loaded(&self, loaded: bool) {
+        if let Some(client) = self.client.java().filter(|_| !loaded) {
+            // Its moves don't count until then, so it would float on.
+            client.reset_flying_ticks();
+        }
         if !self.supports_player_loaded() {
             self.client_loaded.store(true, Ordering::Relaxed);
             self.client_loaded_timeout.store(0, Ordering::Relaxed);
@@ -4699,7 +4829,7 @@ impl Player {
         // Check, claim and enqueue under the sender lock: a world change resets the sender
         // under it, so a task of the old world can neither claim the new latch nor queue its spawn.
         // Chunk tasks finish concurrently, so only one may spawn
-        let Ok(sender) = self.chunk_sender.try_lock() else {
+        let Ok(sender) = self.chunk_sender.try_lock().ignore_poison() else {
             return;
         };
         if sender.ready_chunks_count() <= 4 || self.bedrock_spawned.swap(true, Ordering::Relaxed) {
@@ -6726,9 +6856,75 @@ impl Player {
         }) < d * d
     }
 
+    /// Puts on what is in the hand, if using it does that, and takes off what was there.
+    pub(crate) fn equip_from_hand(self: &Arc<Self>, hand: Hand, held: &mut ItemStack) {
+        let inventory = self.inventory();
+        let equipment_slot = held
+            .get_data_component::<EquippableImpl>()
+            .filter(|equippable| {
+                equippable.swappable
+                    && (equippable.slot.slot_type()
+                        == pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
+                        || matches!(equippable.slot, EquipmentSlot::OffHand(_)))
+                    && equippable.allowed_entities.as_ref().is_none_or(|allowed| {
+                        allowed.contains(&pumpkin_data::entity::EntityType::PLAYER)
+                    })
+            })
+            .map(|equippable| equippable.slot.clone());
+        if let Some(slot) = equipment_slot {
+            // The equipment lock has to be released before touching the hand again:
+            // the off hand lives in the same map, so holding it here would deadlock.
+            let current_equipped = inventory
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&slot);
+            let gamemode = self.gamemode.load();
+            if (current_equipped.has_prevent_armor_change() && gamemode != GameMode::Creative)
+                || current_equipped.are_items_and_components_equal(held)
+            {
+                return;
+            }
+
+            let equipped = if held.item_count <= 1 {
+                let swapped_to_eq = if gamemode == GameMode::Creative {
+                    held.clone()
+                } else {
+                    held.copy_with_count(1)
+                };
+                if gamemode != GameMode::Creative || !current_equipped.is_empty() {
+                    *held = current_equipped;
+                }
+                swapped_to_eq
+            } else {
+                let swapped_to_eq = held.copy_with_count(1);
+                held.decrement_unless_creative(gamemode, 1);
+                if !current_equipped.is_empty() {
+                    inventory.offer(current_equipped, false, self.as_ref());
+                }
+                swapped_to_eq
+            };
+
+            self.enqueue_equipment_change(&slot, &equipped);
+            inventory
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(&slot, equipped);
+            inventory.set_stack_in_hand(hand, held.clone());
+            self.player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send_content_updates();
+        }
+    }
+
     #[must_use]
     pub fn may_build(&self) -> bool {
-        self.abilities.lock().is_ok_and(|a| a.allow_modify_world)
+        self.abilities
+            .lock()
+            .ignore_poison()
+            .is_ok_and(|a| a.allow_modify_world)
     }
 
     /// Vanilla `Player.blockActionRestricted`.
@@ -7186,11 +7382,16 @@ impl Player {
                 .is_village(&player_pos)
                 .then_some(player_pos)
                 .or_else(|| {
-                    world.raids.try_lock().ok().and_then(|raids| {
-                        raids
-                            .get_nearby_raid(&player_pos, 64.0 * 64.0)
-                            .map(|r| r.center)
-                    })
+                    world
+                        .raids
+                        .try_lock()
+                        .ignore_poison()
+                        .ok()
+                        .and_then(|raids| {
+                            raids
+                                .get_nearby_raid(&player_pos, 64.0 * 64.0)
+                                .map(|r| r.center)
+                        })
                 });
 
             if let Some(pos) = village_pos {
@@ -7347,9 +7548,19 @@ impl Player {
         self.client.address().to_string()
     }
 
+    /// Keeps a second respawn from starting until the result is dropped: it would clear the
+    /// inventory again. `None` while one runs. Check only after this whether the player is dead.
+    pub(crate) fn begin_respawn(self: &Arc<Self>) -> Option<Respawning> {
+        // Not `then_some`: a value made for nothing would end the respawn that runs.
+        (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
+        let Some(respawning) = self.begin_respawn() else {
+            return;
+        };
         self.reset_mining();
-        self.world().respawn_player(self, false).await;
+        self.world().respawn_player(self, false, respawning).await;
         // The client rebuilt its attribute state on respawn, so send the held
         // weapon modifiers again.
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -7516,6 +7727,16 @@ impl Player {
         );
     }
 
+    /// What the player drops if a death takes the inventory.
+    #[must_use]
+    pub fn death_drops(&self) -> Vec<ItemStack> {
+        let inventory = self.inventory();
+        (0..inventory.size())
+            .map(|slot| inventory.get_stack(slot))
+            .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
+            .collect()
+    }
+
     /// Asks listeners about a death. If the player lives on, the error is their health.
     pub(crate) fn death_event(
         self: &Arc<Self>,
@@ -7526,15 +7747,7 @@ impl Player {
     ) -> Result<PlayerDeathEvent, f32> {
         let rules = &self.world().level_info.load().game_rules;
         let keep = rules.keep_inventory || self.is_spectator();
-        let inventory = self.inventory();
-        let drops = if keep {
-            Vec::new()
-        } else {
-            (0..inventory.size())
-                .map(|slot| inventory.get_stack(slot))
-                .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack))
-                .collect()
-        };
+        let drops = if keep { Vec::new() } else { self.death_drops() };
         let mut event = PlayerDeathEvent {
             player: self.clone(),
             death_message,
@@ -8279,7 +8492,7 @@ impl Player {
             {
                 let map_id = map_id_comp.id;
                 let packet_payload = server.map_manager.get_map(map_id).and_then(|map_data_arc| {
-                    let mut map_data = map_data_arc.try_lock().ok()?;
+                    let mut map_data = map_data_arc.try_lock().ignore_poison().ok()?;
                     if !map_data.locked {
                         map_data.update(self);
                     }
@@ -8698,6 +8911,16 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
+        if current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .is_closed
+        {
+            // Another thread or a listener of its closing is at it.
+            return;
+        }
+
         let world = self.living_entity.entity.world.load();
         let address = Arc::as_ptr(&current_screen_handler).addr();
         // A listener that closes the screen or opens another one is not asked again.
@@ -8729,7 +8952,12 @@ impl Player {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if handler.get_behaviour().is_closed {
+                return;
+            }
             handler.on_closed(self);
+            // The player's own menu is never gone.
+            handler.get_behaviour_mut().is_closed = !handler.as_any().is::<PlayerScreenHandler>();
             handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
@@ -8740,20 +8968,32 @@ impl Player {
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
             self.player_screen_handler.clone();
 
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
+        {
+            let mut current = self
+                .current_screen_handler
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_own = Arc::ptr_eq(&current, &player_screen_handler);
+            // A listener can have opened another menu, or this one again.
+            if Arc::ptr_eq(&current, &current_screen_handler)
+                && (is_own
+                    || current
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_behaviour()
+                        .is_closed)
+            {
+                if !is_own {
+                    player_screen_handler
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .copy_shared_slots(current_screen_handler);
+                    *current = player_screen_handler;
+                }
+                self.open_container_pos.store(None);
+                self.bedrock_mount_screen.store(None);
+            }
         }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
 
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
@@ -8803,6 +9043,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Plugins can open the same menu more than once.
+        screen_handler.get_behaviour_mut().is_closed = false;
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }
@@ -9478,6 +9720,12 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Another thread can be closing it.
+        if !screen_handler.can_use(self.as_ref()) {
+            screen_handler.sync_state();
+            return;
+        }
+
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()
@@ -9608,7 +9856,7 @@ impl Player {
             && lock()
                 .as_any_mut()
                 .downcast_mut::<EnchantingTableScreenHandler>()
-                .is_some_and(|table| table.enchant(self, button, offer))
+                .is_some_and(|table| table.can_use(self) && table.enchant(self, button, offer))
     }
 
     /// Fires a held back [`PrepareItemEnchantEvent`] and shows its offers if the table has not
@@ -9830,13 +10078,16 @@ impl Player {
         &self,
         advancement: &'static pumpkin_data::advancement::Advancement,
     ) -> bool {
-        self.advancements.try_lock().is_ok_and(|advancements| {
-            advancements
-                .progress
-                .map
-                .get(advancement)
-                .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
-        })
+        self.advancements
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|advancements| {
+                advancements
+                    .progress
+                    .map
+                    .get(advancement)
+                    .is_some_and(crate::entity::player::advancement::AdvancementProgress::is_done)
+            })
     }
 
     pub fn has_item_in_inventory(&self, item: &pumpkin_data::item::Item) -> bool {
@@ -9871,6 +10122,7 @@ impl Player {
         let Some((player, result)) =
             self.advancements
                 .try_lock()
+                .ignore_poison()
                 .ok()
                 .and_then(|mut advancements| {
                     let player = advancements.player.upgrade()?;
@@ -10448,7 +10700,16 @@ impl EntityBase for Player {
             "HasPlayedBefore",
             self.has_played_before.load(Ordering::Relaxed),
         );
-        let mut played = NbtCompound::new();
+        let mut played = self
+            .played
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(after) = self.after_death.load() {
+            played.put_bool(KEEP_LEVEL, after.keep_level);
+            played.put_int(NEW_LEVEL, after.level);
+            played.put_int(NEW_EXP, after.exp);
+        }
         played.put_long(FIRST_PLAYED, self.first_played.load(Ordering::Relaxed));
         played.put_long(LAST_PLAYED, now_millis());
         nbt.put_compound(PLAYED, played);
@@ -10663,6 +10924,19 @@ impl EntityBase for Player {
             if let Some(last) = played.get_long(LAST_PLAYED) {
                 self.last_played.store(last, Ordering::Relaxed);
             }
+            if nbt.get_float("Health").is_some_and(|health| health <= 0.0)
+                && let Some(keep_level) = played.get_bool(KEEP_LEVEL)
+            {
+                self.after_death.store(Some(AfterDeath {
+                    keep_level,
+                    level: played.get_int(NEW_LEVEL).unwrap_or(0),
+                    exp: played.get_int(NEW_EXP).unwrap_or(0),
+                }));
+            }
+            *self
+                .played
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = played.clone();
         }
 
         self.hunger_manager.read_nbt_non_mut(nbt);
@@ -11171,6 +11445,10 @@ impl InventoryPlayer for Player {
 
     fn is_creative(&self) -> bool {
         self.gamemode.load() == GameMode::Creative
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.living_entity.is_dead_or_dying()
     }
 
     fn is_spectator(&self) -> bool {

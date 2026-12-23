@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -175,6 +176,7 @@ fn mace_smash_can_knockback(
             && player
                 .abilities
                 .lock()
+                .ignore_poison()
                 .is_ok_and(|abilities| abilities.flying)
     })
 }

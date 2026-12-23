@@ -212,7 +212,7 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
         }
         Change::Experience(change) => {
             let points = experience::points_in_level(change.level) as f32 * change.progress;
-            player.set_experience(change.level, change.progress, points as i32);
+            player.set_experience(change.level, change.progress, points.round() as i32);
             true
         }
         Change::Abilities(change) => {
@@ -282,7 +282,12 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
             true
         }
         Change::PersistentData(data) => {
-            *lock(&player.get_entity().custom_data) = plugin_data::read(&data)?;
+            let set = plugin_data::read(&data.set)?;
+            plugin_data::change(
+                &mut lock(&player.get_entity().custom_data),
+                set,
+                &data.removed,
+            );
             true
         }
         Change::Skin(skin) => {
@@ -370,6 +375,9 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
     let world = claim_world(calls::id(world.as_ref())?, Access::Write)?;
     let cause = teleport_cause(&request.cause);
     let (yaw, pitch) = (Some(location.yaw), Some(location.pitch));
+    if player.living_entity.health.load() <= 0.0 {
+        return Ok(TeleportPlayerResponse { teleported: false });
+    }
 
     let current = player.world();
     // Not joined yet or gone.

@@ -1,7 +1,7 @@
 //! Sends the events of the server to the plugins.
 //!
-//! To connect an event, implement [`JavaEvent`] for it in the file of its area, name the Bukkit
-//! class in `connect` of that file, and add the class to the Java file with the same name. The
+//! To connect an event, implement [`JavaEvent`] for it in the file of its area, add the Bukkit
+//! class to `EVENTS` of that file, and add the class to the Java file with the same name. The
 //! server only fires events that somebody listens to, so one that no plugin wants costs nothing.
 
 use std::{
@@ -42,9 +42,25 @@ pub mod world;
 pub enum Lane {
     /// The Java main thread.
     Main,
-    /// A thread of the pool, for the events that Paper fires asynchronously. Those of one player
-    /// stay in order.
+    /// A thread of the pool, for the events that Paper fires asynchronously. Events of the same
+    /// kind stay in order for one player.
     Async(Uuid),
+}
+
+/// A Bukkit class, and what makes the server fire it.
+type Connection = (&'static str, fn());
+
+fn connections() -> impl Iterator<Item = &'static Connection> {
+    [
+        block::EVENTS,
+        entity::EVENTS,
+        inventory::EVENTS,
+        player::EVENTS,
+        server::EVENTS,
+        world::EVENTS,
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// An event of the server that has a counterpart in Bukkit.
@@ -126,17 +142,15 @@ fn dispatch(env: &mut Env<'_>, event: &[u8]) -> Result<Option<Event>, JobError> 
 /// The Bukkit classes that plugins listen to and that nothing fires.
 static MISSING: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
 
+/// The Bukkit classes that plugins can listen to.
+pub fn connected() -> Vec<String> {
+    connections().map(|(name, _)| (*name).to_owned()).collect()
+}
+
 /// Connects the Bukkit event `class`, because `plugin` listens to it.
 pub fn listen_to(class: &str, plugin: &str) {
-    let areas = [
-        block::connect,
-        entity::connect,
-        inventory::connect,
-        player::connect,
-        server::connect,
-        world::connect,
-    ];
-    if areas.iter().any(|connect| connect(class)) {
+    if let Some((_, connect)) = connections().find(|(name, _)| *name == class) {
+        connect();
         return;
     }
     let started = crate::bridge().is_ok_and(|bridge| bridge.active.load(Ordering::Acquire));

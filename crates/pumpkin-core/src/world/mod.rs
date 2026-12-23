@@ -3,7 +3,8 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
-use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::block::entities::{BlockEntity, block_entity_from_nbt, is_block_entity_of};
+use crate::containment::IgnorePoison;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -24,7 +25,8 @@ use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
-use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
+use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids, take_saved_data};
+use pumpkin_world::world_info::uid;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
@@ -70,7 +72,7 @@ use crate::{
     command::client_suggestions,
     entity::{
         Entity, EntityBase, RemovalReason,
-        player::Player,
+        player::{Player, Respawning},
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -114,9 +116,9 @@ use pumpkin_data::{
     world::{RAW, WorldEvent},
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, HorizontalFacingExt, translation};
+use pumpkin_inventory::Inventory;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CCreakingPropertySchema, CSetActorData, PropertySyncData,
@@ -351,11 +353,11 @@ impl Drop for Entering {
     }
 }
 
-/// A traveller waiting for the End platform.
-pub(crate) struct PendingEndArrival {
-    source_world: Arc<World>,
-    entity_id: i32,
-    transition: portal::TeleportTransition,
+/// A traveller waiting for the place where it arrives.
+pub(crate) struct PendingArrival {
+    pub source_world: Arc<World>,
+    pub entity_id: i32,
+    pub site: portal::ArrivalSite,
 }
 
 /// Pumpkin's own world data, empty when missing or unreadable.
@@ -493,6 +495,8 @@ pub struct World {
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Held while the forced chunks are saved, so that an older save never ends last.
+    forced_chunks_save: tokio::sync::Mutex<()>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Chunks that plugins hold, apart from those that commands force.
@@ -661,6 +665,19 @@ impl World {
             .await
     }
 
+    /// Gives the world another id if one of these has the same, because its folder is a copy.
+    pub fn keep_id_apart(&mut self, others: &[Arc<Self>]) {
+        if others.iter().any(|other| other.uuid == self.uuid) {
+            let folder = &self.level.level_folder.dim_folder;
+            warn!(
+                "{} is a copy of another world, so it gets an id of its own",
+                folder.display()
+            );
+            self.uuid = Uuid::new_v4();
+            uid::write_world_uid(folder, self.uuid);
+        }
+    }
+
     #[must_use]
     pub fn load(
         level: Arc<Level>,
@@ -694,6 +711,12 @@ impl World {
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
         let raids = raid::Raids::from_save_data(read_raids(dimension_folder));
+        let worldborder =
+            take_saved_data(dimension_folder, border::SAVE_FILE, Worldborder::from_nbt)
+                .unwrap_or_else(|| {
+                    let level = level_info.load();
+                    Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
+                });
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -704,9 +727,12 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let is_overworld = dimension == Dimension::OVERWORLD;
+        let uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
+
         let regions = region::WorldRegions::new(level_time.world_age);
         Self {
-            uuid: Uuid::new_v4(),
+            uuid,
             level,
             level_info,
             metadata_save: Arc::default(),
@@ -716,14 +742,7 @@ impl World {
             player_index: Arc::default(),
             random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard,
-            worldborder: std::sync::Mutex::new(Worldborder::new(
-                0.0,
-                0.0,
-                5.999_996_8E7,
-                0,
-                5,
-                300,
-            )),
+            worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
@@ -757,6 +776,7 @@ impl World {
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
+            forced_chunks_save: tokio::sync::Mutex::new(()),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             plugin_chunks: std::sync::Mutex::default(),
             chunks_reloaded_by_listeners: std::sync::Mutex::default(),
@@ -1521,7 +1541,7 @@ impl World {
 
     fn process_poi_chunks(&self) {
         let mut chunks = Vec::new();
-        if let Ok(receiver) = self.poi_chunk_receiver.try_lock() {
+        if let Ok(receiver) = self.poi_chunk_receiver.try_lock().ignore_poison() {
             for _ in 0..poi_scan::MAX_CHUNKS_PER_TICK {
                 let Ok((_, chunk)) = receiver.try_recv() else {
                     break;
@@ -1821,62 +1841,84 @@ impl World {
         }
     }
 
-    /// Leaves the platform to the region of the End that owns it. The traveller comes back as
-    /// [`portal::PortalDestination::OnPlatform`].
-    pub(crate) fn queue_end_arrival(
-        &self,
-        source_world: Arc<Self>,
-        entity_id: i32,
-        transition: portal::TeleportTransition,
-    ) {
-        let mut pending = Some(PendingEndArrival {
-            source_world,
-            entity_id,
-            transition,
-        });
-        self.post(
-            portal::end::EndPortal::END_SPAWN_POINT.chunk_position(),
-            |mail| mail.end_arrivals.extend(pending.take()),
-        );
+    /// Leaves it to the region that owns the place to build what is missing there. The traveller
+    /// then comes back to its own region.
+    pub(crate) fn prepare_arrival(&self, arrival: PendingArrival) {
+        // The chunks must not unload before the region gets to it.
+        self.place_portal_ticket(arrival.site.anchor());
+        self.queue_arrival(arrival);
     }
 
-    fn prepare_end_arrivals(self: &Arc<Self>, region: &RegionState) {
-        let spawn_chunk = portal::end::EndPortal::END_SPAWN_POINT.chunk_position();
-        for arrival in region.take(|mail| std::mem::take(&mut mail.end_arrivals)) {
-            let PendingEndArrival {
-                source_world,
-                entity_id,
-                transition,
-            } = arrival;
-            let loaded = portal::end::EndPortal::platform_chunks()
+    fn queue_arrival(&self, arrival: PendingArrival) {
+        let chunk = arrival.site.anchor().chunk_position();
+        let mut pending = Some(arrival);
+        self.post(chunk, |mail| mail.arrivals.extend(pending.take()));
+    }
+
+    fn build_arrival_sites(self: &Arc<Self>, region: &RegionState) {
+        for arrival in region.take(|mail| std::mem::take(&mut mail.arrivals)) {
+            let chunk = arrival.site.anchor().chunk_position();
+            let loaded = arrival
+                .site
+                .chunks()
                 .iter()
                 .all(|chunk| self.level.is_chunk_loaded(chunk));
-            // An unloaded chunk would swallow the platform. The ticket brings it back.
-            let waits = !loaded && self.has_portal_ticket(spawn_chunk);
-            if waits || !self.owns(region, spawn_chunk) {
-                self.queue_end_arrival(source_world, entity_id, transition);
+            // An unloaded chunk would swallow the blocks. The ticket brings it back.
+            let waits = !loaded && self.has_portal_ticket(chunk);
+            if waits || !self.owns(region, chunk) {
+                self.queue_arrival(arrival);
                 continue;
             }
-            let ready = loaded
-                && source_world
-                    .get_entity_by_id(entity_id)
-                    .is_some_and(|entity| {
-                        entity
-                            .get_entity()
-                            .prepare_end_platform(self, transition.position)
-                    });
-            if ready {
-                source_world.queue_portal_teleport(
-                    entity_id,
-                    TeleportCause::EndPortal,
-                    portal::PortalDestination::OnPlatform(transition),
-                );
-            }
+            let PendingArrival {
+                source_world,
+                entity_id,
+                site,
+            } = arrival;
+            let Some(entity) = source_world.get_entity_by_id(entity_id).filter(|_| loaded) else {
+                continue;
+            };
+            let (cause, destination) = match site {
+                portal::ArrivalSite::EndPlatform(transition) => {
+                    if !entity
+                        .get_entity()
+                        .prepare_end_platform(self, transition.position)
+                    {
+                        continue;
+                    }
+                    (
+                        TeleportCause::EndPortal,
+                        portal::PortalDestination::OnPlatform(transition),
+                    )
+                }
+                portal::ArrivalSite::NetherPortal(entry, portal) => {
+                    // Somebody may have built one since the search, or something else in its place.
+                    let exit = portal::NetherPortal::closest_portal(self, entry.target)
+                        .or_else(|| portal.has_room(self).then(|| portal.build(self)));
+                    let Some(exit) = exit else {
+                        let portal = portal::NetherPortal::find_safe_location(
+                            self,
+                            entry.target,
+                            entry.axis,
+                        );
+                        self.prepare_arrival(PendingArrival {
+                            source_world,
+                            entity_id,
+                            site: portal::ArrivalSite::NetherPortal(entry, portal),
+                        });
+                        continue;
+                    };
+                    (
+                        TeleportCause::NetherPortal,
+                        portal::PortalDestination::Ready(entry.transition(self.clone(), &exit)),
+                    )
+                }
+            };
+            source_world.queue_portal_teleport(entity_id, cause, destination);
         }
     }
 
     fn drain_pending_portal_teleports(self: &Arc<Self>, region: &RegionState) {
-        self.prepare_end_arrivals(region);
+        self.build_arrival_sites(region);
         let (teleports, mounts) = region.take(|mail| {
             (
                 std::mem::take(&mut mail.portal_teleports),
@@ -3448,6 +3490,17 @@ impl World {
                 && Level::in_block_ticking_range(chunk, active_chunks))
     }
 
+    /// Vanilla `BoundTickingBlockEntity.tick`: an entity that outlived its block must not take the
+    /// new one for its own.
+    fn tick_block_entity(self: &Arc<Self>, entity: &dyn BlockEntity) {
+        if self
+            .get_block_state_id_if_loaded(&entity.get_position())
+            .is_some_and(|state| is_block_entity_of(entity, state.to_block()))
+        {
+            entity.tick(self);
+        }
+    }
+
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
     // TODO: vanilla also ticks other block entities in the ring.
@@ -3877,7 +3930,7 @@ impl World {
             jobs.batches(&ticking_block_entities, 16, 64, |batch| {
                 for be in batch {
                     if be.game_event_listener().is_none() {
-                        be.tick(self);
+                        self.tick_block_entity(be.as_ref());
                     }
                 }
             });
@@ -3888,7 +3941,7 @@ impl World {
             jobs.batches(&other_block_entities, 16, 64, |batch| {
                 for be in batch {
                     if be.game_event_listener().is_none() {
-                        be.tick(self);
+                        self.tick_block_entity(be.as_ref());
                     }
                 }
             });
@@ -3898,7 +3951,7 @@ impl World {
         }
         for be in &ticking_block_entities {
             if be.game_event_listener().is_some() {
-                be.tick(self);
+                self.tick_block_entity(be.as_ref());
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
@@ -6665,7 +6718,12 @@ impl World {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+    pub(crate) async fn respawn_player(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        alive: bool,
+        respawning: Respawning,
+    ) {
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6929,10 +6987,7 @@ impl World {
                 player.set_experience(after.level, 0.0, 0);
                 player.add_experience_points(after.exp);
             }
-            None if !keep_inventory => {
-                player.set_experience(0, 0.0, 0);
-                player.inventory.clear();
-            }
+            None if !keep_inventory => player.set_experience(0, 0.0, 0),
             _ => {}
         }
 
@@ -6941,6 +6996,8 @@ impl World {
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
+        // What follows can wait for other clients, and the player can die again meanwhile.
+        drop(respawning);
 
         player.send_permission_lvl_update();
 
@@ -11236,7 +11293,7 @@ impl World {
         context: &pumpkin_world::clip::ClipContext,
     ) -> (pumpkin_world::clip::BlockHitResult, bool) {
         let hit = self.clip(context);
-        let Ok(border) = self.worldborder.lock() else {
+        let Ok(border) = self.worldborder.lock().ignore_poison() else {
             return (hit, false);
         };
         let from = context.from;
@@ -11611,6 +11668,8 @@ impl World {
     }
 
     async fn save_forced_chunks(&self) {
+        // Two saves at once would also share the temporary file.
+        let _saving = self.forced_chunks_save.lock().await;
         let forced_chunks = self
             .forced_chunks
             .lock()
@@ -11716,12 +11775,23 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_save_data()
         };
+        let worldborder = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
         let snapshot = self.snapshot_dragon_fight().await;
         self.level.save_entity_chunks().await;
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
+            let border = pumpkin_world::world_info::data_files::write_saved_data(
+                &folder,
+                border::SAVE_FILE,
+                worldborder,
+            )
+            .map_err(|err| format!("Failed to save the world border: {err}"));
             if let Some(data) = snapshot? {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -11730,7 +11800,7 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            raids
+            raids.and(border)
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?

@@ -21,6 +21,9 @@ JAVA_HOME=... probe/build.sh PAPER/libraries probe.jar
 `PAPER` is a folder in which Paper has unpacked its `cache`, `libraries` and `versions`. `PLUGINS` holds the plugin jars.
 `--list` shows the tests. Names and patterns choose some of them: `./run.py ... 'freeze_*' soak`.
 
+Some tests need neither Java nor plugins, `--binary` and `--bots` are enough for them: `items_teleport_click`,
+`terminal_lines` and `terminal_busy`.
+
 A baseline of Paper needs an `eula.txt` whose owner has agreed to Minecraft's EULA. The tool never writes one.
 
 ```sh
@@ -58,6 +61,8 @@ def my_test(t):
         bot.command("lp info")
     t.like("the answer comes", "Running LuckPerms", ...)
 ```
+
+`plugins=None` gives the test a server without any plugin and without the probe.
 
 Every "nothing happened" needs a step before it in which the same action did happen. `alone=True` gives the test a server
 of its own, it has to be there when the test stops the server or may freeze it.

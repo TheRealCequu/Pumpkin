@@ -591,17 +591,18 @@ impl DataComponentImpl for ChargedProjectilesImpl {
 
 #[derive(Clone)]
 pub struct BundleContentsImpl {
-    pub items: Vec<crate::item_stack::ItemStack>,
+    pub items: super::SharedList<crate::item_stack::ItemStack>,
     pub selected_item: i32,
 }
 impl PartialEq for BundleContentsImpl {
     fn eq(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
-            && self
-                .items
-                .iter()
-                .zip(&other.items)
-                .all(|(a, b)| a.are_equal(b))
+        self.items.is_same(&other.items)
+            || self.items.len() == other.items.len()
+                && self
+                    .items
+                    .iter()
+                    .zip(&other.items)
+                    .all(|(a, b)| a.are_equal(b))
     }
 }
 impl Eq for BundleContentsImpl {}
@@ -666,14 +667,14 @@ impl WeightFraction {
 impl BundleContentsImpl {
     pub const NO_SELECTED_ITEM_INDEX: i32 = -1;
     pub const EMPTY: Self = Self {
-        items: Vec::new(),
+        items: super::SharedList::new(),
         selected_item: Self::NO_SELECTED_ITEM_INDEX,
     };
 
     #[must_use]
-    pub const fn new(items: Vec<crate::item_stack::ItemStack>) -> Self {
+    pub fn new(items: Vec<crate::item_stack::ItemStack>) -> Self {
         Self {
-            items,
+            items: items.into(),
             selected_item: Self::NO_SELECTED_ITEM_INDEX,
         }
     }
@@ -758,11 +759,11 @@ impl BundleContentsImpl {
     }
 
     #[must_use]
-    pub const fn index_is_outside_allowed_bounds(&self, index: i32) -> bool {
+    pub fn index_is_outside_allowed_bounds(&self, index: i32) -> bool {
         index < 0 || (index as usize) >= self.items.len()
     }
 
-    pub const fn toggle_selected_item(&mut self, index: i32) {
+    pub fn toggle_selected_item(&mut self, index: i32) {
         self.selected_item =
             if self.selected_item != index && !self.index_is_outside_allowed_bounds(index) {
                 index
@@ -772,7 +773,7 @@ impl BundleContentsImpl {
     }
 
     #[must_use]
-    pub const fn get_selected_item_index(&self) -> i32 {
+    pub fn get_selected_item_index(&self) -> i32 {
         if self.index_is_outside_allowed_bounds(self.selected_item) {
             Self::NO_SELECTED_ITEM_INDEX
         } else {
