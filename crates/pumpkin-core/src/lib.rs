@@ -51,6 +51,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+pub mod benchmark;
 pub mod block;
 pub mod command;
 pub mod console_output;

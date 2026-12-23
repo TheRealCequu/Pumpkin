@@ -8,6 +8,7 @@ use std::{
 
 use pumpkin::{
     DedicatedServerOptions,
+    benchmark::RunFolder,
     takeover::{self, Report},
 };
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
@@ -218,6 +219,8 @@ pub async fn run(options: DedicatedServerOptions) {
         .server
         .use_settings_file(settings_file, start_options);
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+
+    RunFolder::remove_leftovers(&exec_dir);
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 

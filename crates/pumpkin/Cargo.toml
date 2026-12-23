@@ -21,6 +21,7 @@ OriginalFilename = "phynix.exe"
 LegalCopyright = "Copyright © 2026 Aleksander Medvedev"
 
 [dependencies]
+pumpkin-bot-client.workspace = true
 pumpkin-core.workspace = true
 pumpkin-wasm-host.workspace = true
 pumpkin-config.workspace = true
@@ -31,17 +32,19 @@ pumpkin-gametest.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 
+rand.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-time = { workspace = true, features = ["formatting", "macros", "parsing"] }
+sysinfo.workspace = true
+time = { workspace = true, features = ["formatting", "local-offset", "macros", "parsing"] }
 toml.workspace = true
 uuid.workspace = true
 yaml-rust2.workspace = true
 clap.workspace = true
 zip.workspace = true
 rustls.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 console-subscriber = { workspace = true, optional = true }
 

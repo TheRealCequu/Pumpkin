@@ -3059,6 +3059,7 @@ dependencies = [
  "clap",
  "console-subscriber",
  "libc",
+ "pumpkin-bot-client",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
@@ -3068,10 +3069,12 @@ dependencies = [
  "pumpkin-util",
  "pumpkin-wasm-host",
  "pumpkin-world",
+ "rand 0.10.5",
  "rayon",
  "rustls",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "time",
  "tokio",
@@ -3117,9 +3120,11 @@ name = "pumpkin-bot-client"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "bytes",
+ "flate2",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
+ "rand 0.10.5",
  "tokio",
  "uuid",
 ]

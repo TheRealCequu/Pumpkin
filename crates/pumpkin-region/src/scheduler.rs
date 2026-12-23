@@ -151,6 +151,14 @@ impl TickHandle {
         }
     }
 
+    /// Start and duration of every tick since `since`, at most a minute back.
+    #[must_use]
+    pub fn ticks_since(&self, since: Instant) -> Vec<(Instant, Duration)> {
+        let state = self.0.lock();
+        let samples = state.samples.iter();
+        samples.filter(|(at, _)| *at >= since).copied().collect()
+    }
+
     /// Ticks dropped because the handle was too far behind to catch up.
     #[must_use]
     pub fn skipped_ticks(&self) -> u64 {

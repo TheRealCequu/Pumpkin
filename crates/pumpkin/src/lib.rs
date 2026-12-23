@@ -4,8 +4,10 @@ use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
+use benchmark::BenchmarkOptions;
 use clap::Parser;
 
+pub mod benchmark;
 pub mod takeover;
 
 /// Selects the server startup path.
@@ -13,6 +15,9 @@ pub mod takeover;
 pub enum StartupCommand {
     DedicatedServer(DedicatedServerOptions),
     GameTestServer(GameTestOptions),
+    Benchmark(BenchmarkOptions),
+    /// The test server of a benchmark, which starts it itself.
+    BenchmarkServer,
 }
 
 /// Holds the options for a `GameTest` server run.
@@ -56,7 +61,8 @@ struct GameTestArgs {
 /// Holds the recognised options for dedicated startup.
 #[derive(Debug, Eq, Parser, PartialEq)]
 #[command(name = "phynix", version, disable_help_flag = true)]
-#[command(after_help = "Without options it starts the server in this folder.")]
+#[command(after_help = "Without options it starts the server in this folder.\n\
+    --benchmark measures how many players this machine can take, --benchmark --help says how.")]
 pub struct DedicatedServerOptions {
     /// Convert the chunks of all worlds to this format (anvil, linear or pump) and exit.
     #[arg(long = "convert-world")]
@@ -118,13 +124,23 @@ fn parse_dedicated_args(
     DedicatedServerOptions::try_parse_from(known)
 }
 
-/// Selects `GameTest` mode when `--tests` is present and parses its options.
+/// Selects the benchmark for `--benchmark` and `GameTest` mode when `--tests` is
+/// present and parses its options.
 /// Unknown dedicated server arguments are reported through `warn_unknown`.
 pub fn parse_startup_command(
     args: impl IntoIterator<Item = String>,
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
+    if args.iter().any(|arg| arg == benchmark::SERVER_FLAG) {
+        return Ok(StartupCommand::BenchmarkServer);
+    }
+    if args.iter().any(|arg| arg == "--benchmark") {
+        // Panels add this to every start.
+        let args = args.into_iter().filter(|arg| arg != "nogui");
+        let args = std::iter::once("phynix".to_string()).chain(args);
+        return BenchmarkOptions::try_parse_from(args).map(StartupCommand::Benchmark);
+    }
     if !args
         .iter()
         .any(|arg| arg == "--tests" || arg.starts_with("--tests="))
