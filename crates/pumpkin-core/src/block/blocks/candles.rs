@@ -12,6 +12,7 @@ use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockAccessor;
 use pumpkin_world::world::BlockFlags;
 
+use crate::block::blocks::fire::FireBlockBase;
 use crate::{
     block::{
         BlockBehaviour, BlockIsReplacing, CanPlaceAtArgs, CanUpdateAtArgs, ExplodeArgs,
@@ -67,7 +68,11 @@ impl BlockBehaviour for CandleBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let mut properties = CandleLikeProperties::from_state_id(args.state.id);
-        if args.projectile.is_on_fire() && !properties.waterlogged && !properties.lit {
+        if args.projectile.is_on_fire()
+            && !properties.waterlogged
+            && !properties.lit
+            && FireBlockBase::ignites_from_projectile(args.world, args.position, args.projectile)
+        {
             properties.lit = true;
             args.world.set_block_state(
                 args.position,

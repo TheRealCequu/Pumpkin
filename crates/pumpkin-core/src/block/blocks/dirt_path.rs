@@ -17,6 +17,12 @@ pub struct DirtPathBlock;
 
 impl BlockBehaviour for DirtPathBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
+        if !args
+            .world
+            .may_fade(args.position, Block::DIRT.default_state.id)
+        {
+            return;
+        }
         // TODO: push up entities
         args.world.set_block_state(
             args.position,

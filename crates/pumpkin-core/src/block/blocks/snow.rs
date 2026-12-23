@@ -47,7 +47,9 @@ impl BlockBehaviour for LayeredSnowBlock {
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         // Snow layers melt when lit by block light above level 11,
         // e.g. from a nearby torch.
-        if args.world.get_block_light_level(args.position).unwrap_or(0) > 11 {
+        if args.world.get_block_light_level(args.position).unwrap_or(0) > 11
+            && args.world.may_fade(args.position, BlockStateId::AIR)
+        {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
         }

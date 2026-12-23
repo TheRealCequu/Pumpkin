@@ -2,19 +2,24 @@
 //! other half.
 
 use pumpkin_core::{
+    entity::EntityBase,
     plugin::{
         block::{
             block_break::BlockBreakEvent,
+            block_burn::BlockBurnEvent,
             block_damage::BlockDamageEvent,
             block_dispense::BlockDispenseEvent,
             block_exp::BlockExpEvent,
             block_explode::BlockExplodeEvent,
+            block_fade::BlockFadeEvent,
             block_fertilize::BlockFertilizeEvent,
             block_form::BlockFormEvent,
             block_from_to::BlockFromToEvent,
+            block_ignite::{BlockIgniteEvent, IgniteCause},
             block_physics::BlockPhysicsEvent,
             block_piston::{BlockPistonExtendEvent, BlockPistonRetractEvent},
             block_place::BlockPlaceEvent,
+            block_spread::BlockSpreadEvent,
             cauldron_level_change::{CauldronChangeReason, CauldronLevelChangeEvent},
             entity_block_form::EntityBlockFormEvent,
             leaves_decay::LeavesDecayEvent,
@@ -39,13 +44,14 @@ use crate::{
     calls::{itemstack, message},
     proto::patchbukkit::{
         common,
-        events::{self, BlockAt, Event, ExplosionResult, event::Data},
+        events::{self, BlockAt, EntityAt, Event, ExplosionResult, event::Data},
     },
 };
 
 pub fn connect(class: &str) -> bool {
     match class {
         "org.bukkit.event.block.BlockBreakEvent" => listen::<BlockBreakEvent>(),
+        "org.bukkit.event.block.BlockBurnEvent" => listen::<BlockBurnEvent>(),
         "org.bukkit.event.block.BlockDamageEvent" => listen::<BlockDamageEvent>(),
         "org.bukkit.event.block.BlockDispenseEvent" => listen::<BlockDispenseEvent>(),
         // A break is also an event about experience.
@@ -54,6 +60,7 @@ pub fn connect(class: &str) -> bool {
             listen::<BlockBreakEvent>();
         }
         "org.bukkit.event.block.BlockExplodeEvent" => listen::<BlockExplodeEvent>(),
+        "org.bukkit.event.block.BlockFadeEvent" => listen::<BlockFadeEvent>(),
         "org.bukkit.event.block.BlockFertilizeEvent" => listen::<BlockFertilizeEvent>(),
         "org.bukkit.event.block.BlockFormEvent" => {
             listen::<BlockFormEvent>();
@@ -61,6 +68,7 @@ pub fn connect(class: &str) -> bool {
         }
         "org.bukkit.event.block.EntityBlockFormEvent" => listen::<EntityBlockFormEvent>(),
         "org.bukkit.event.block.BlockFromToEvent" => listen::<BlockFromToEvent>(),
+        "org.bukkit.event.block.BlockIgniteEvent" => listen::<BlockIgniteEvent>(),
         "org.bukkit.event.block.BlockPistonExtendEvent" => listen::<BlockPistonExtendEvent>(),
         "org.bukkit.event.block.BlockPistonRetractEvent" => listen::<BlockPistonRetractEvent>(),
         "org.bukkit.event.block.BlockPhysicsEvent" => listen::<BlockPhysicsEvent>(),
@@ -68,6 +76,7 @@ pub fn connect(class: &str) -> bool {
         | "org.bukkit.event.block.BlockMultiPlaceEvent" => {
             listen::<BlockPlaceEvent>();
         }
+        "org.bukkit.event.block.BlockSpreadEvent" => listen::<BlockSpreadEvent>(),
         "org.bukkit.event.block.CauldronLevelChangeEvent" => listen::<CauldronLevelChangeEvent>(),
         "org.bukkit.event.block.LeavesDecayEvent" => listen::<LeavesDecayEvent>(),
         "org.bukkit.event.block.SignChangeEvent" => listen::<SignChangeEvent>(),
@@ -107,6 +116,17 @@ fn exploding(world: &World, blocks: &[BlockPos]) -> Vec<BlockAt> {
         .filter(|pos| !world.get_block_state(pos).is_air())
         .map(|pos| at(world, *pos))
         .collect()
+}
+
+fn entity_at(entity: &dyn EntityBase) -> EntityAt {
+    let entity = entity.get_entity();
+    EntityAt {
+        id: entity.entity_id,
+        uuid: Some(entity.entity_uuid.into()),
+        r#type: entity.entity_type.resource_name.to_owned(),
+        world_uuid: Some(entity.world.load().uuid.into()),
+        position: Some(vec3(entity.pos.load())),
+    }
 }
 
 const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
@@ -349,7 +369,7 @@ impl JavaEvent for EntityBlockFormEvent {
             cancelled: self.cancelled,
             data: Some(Data::EntityBlockForm(events::EntityBlockFormEvent {
                 block: Some(at(&self.world, self.block_pos)),
-                entity_id: self.entity.get_entity().entity_id,
+                entity: Some(entity_at(self.entity.as_ref())),
                 new_state: self.new_state_id.as_u16().into(),
             })),
         })
@@ -362,6 +382,88 @@ impl JavaEvent for EntityBlockFormEvent {
         {
             self.new_state_id = state;
         }
+    }
+}
+
+impl JavaEvent for BlockSpreadEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockSpread(events::BlockSpreadEvent {
+                block: Some(at(&self.world, self.target_pos)),
+                source: Some(at(&self.world, self.source_pos)),
+                new_state: self.new_state_id.as_u16().into(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::BlockSpread(data) = data
+            && let Some(state) = state_id(data.new_state)
+        {
+            self.new_state_id = state;
+        }
+    }
+}
+
+impl JavaEvent for BlockFadeEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockFade(events::BlockFadeEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                new_state: self.new_state_id.as_u16().into(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for BlockBurnEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockBurn(events::BlockBurnEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                igniting: Some(at(&self.world, self.igniting_pos)),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for BlockIgniteEvent {
+    fn to_java(&self) -> Option<Event> {
+        let cause = match self.cause {
+            IgniteCause::Lava => "LAVA",
+            IgniteCause::FlintAndSteel => "FLINT_AND_STEEL",
+            IgniteCause::Spread => "SPREAD",
+            IgniteCause::Lightning => "LIGHTNING",
+            IgniteCause::Fireball => "FIREBALL",
+            IgniteCause::EndCrystal => "ENDER_CRYSTAL",
+            IgniteCause::Explosion => "EXPLOSION",
+            IgniteCause::Arrow => "ARROW",
+        };
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockIgnite(events::BlockIgniteEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                cause: cause.to_owned(),
+                igniting_block: self.igniting_block.map(|pos| at(&self.world, pos)),
+                igniting_entity: self.igniting_entity.as_deref().map(entity_at),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
     }
 }
 
@@ -431,10 +533,7 @@ impl JavaEvent for CauldronLevelChangeEvent {
             data: Some(Data::CauldronLevelChange(
                 events::CauldronLevelChangeEvent {
                     block: Some(at(&self.world, self.block_pos)),
-                    entity_id: self
-                        .entity
-                        .as_ref()
-                        .map(|entity| entity.get_entity().entity_id),
+                    entity: self.entity.as_deref().map(entity_at),
                     reason: reason.to_owned(),
                     new_state: self.new_state_id.as_u16().into(),
                 },

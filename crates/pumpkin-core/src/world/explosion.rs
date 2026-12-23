@@ -1,5 +1,6 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::fire::{FireBlockBase, fire::FireBlock};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -1038,11 +1039,17 @@ impl<'a> Explosion<'a> {
     }
 
     /// Vanilla `ServerExplosion.createFire`.
-    fn create_fire(world: &Arc<World>, blocks: &[BlockPos]) {
+    fn create_fire(&self, world: &Arc<World>, blocks: &[BlockPos]) {
         for pos in blocks {
             if rand::random_range(0..3) == 0
                 && world.get_block_state(pos).is_air()
                 && world.get_block_state(&pos.down()).is_solid_render()
+                && FireBlockBase::ignites_from_entity(
+                    world,
+                    pos,
+                    IgniteCause::Explosion,
+                    self.source,
+                )
             {
                 let fire = FireBlockBase::get_fire_type(world, pos);
                 let state = if fire == Block::FIRE {
@@ -1198,7 +1205,7 @@ impl<'a> Explosion<'a> {
             }
         };
         if self.fire {
-            Self::create_fire(world, &blocks);
+            self.create_fire(world, &blocks);
         }
         Some(count)
     }
