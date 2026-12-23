@@ -2055,6 +2055,10 @@ impl Server {
             .fetch_add(tick_duration_nanos - old_time, Ordering::Relaxed);
 
         let target_tick_nanos = self.tick_rate_manager.nanoseconds_per_tick();
+        crate::world::load::publish(
+            self.get_average_tick_time_nanos() as f64,
+            target_tick_nanos as f64,
+        );
         let idle_nanos = target_tick_nanos.saturating_sub(tick_duration_nanos);
 
         let sample_slice = [

@@ -40,6 +40,7 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+pub mod load;
 pub mod loot;
 pub mod map;
 pub mod poi;
@@ -85,7 +86,7 @@ pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, Explosion, ExplosionDamageCalculator,
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
-use pumpkin_config::BasicConfiguration;
+use pumpkin_config::{BasicConfiguration, PerformanceConfig};
 use pumpkin_data::block_properties::{blocks_movement, is_air};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -445,6 +446,7 @@ pub struct World {
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     /// Scheduled and random tick buffers, reused every tick.
     tick_data: std::sync::Mutex<pumpkin_world::level::TickData>,
+    block_tick_budget: std::sync::Mutex<load::BlockTickBudget>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
@@ -674,6 +676,7 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
+            block_tick_budget: std::sync::Mutex::default(),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
@@ -2709,18 +2712,45 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    /// The throttle for this tick with the thresholds, maximum skip and curve from `settings`.
+    fn throttle(
+        &self,
+        settings: impl FnOnce(&PerformanceConfig) -> Option<((f64, f64), u32, f64)>,
+    ) -> Option<load::Throttle> {
+        let server = self.server.upgrade()?;
+        let (thresholds, max_skip, curve) = settings(&server.advanced_config.performance)?;
+        load::Throttle::new(
+            load::utilisation(),
+            thresholds,
+            max_skip,
+            curve,
+            self.get_world_age(),
+        )
+    }
+
     fn tickable_entities<'a>(
         &self,
         entities: &'a [Arc<dyn EntityBase>],
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<&'a Arc<dyn EntityBase>> {
+        let throttle = self.throttle(|config| {
+            let config = &config.entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        });
         entities
             .par_iter()
             .filter(|entity| {
                 let base = entity.get_entity();
                 let chunk = base.chunk_pos.load();
                 if active_chunks.contains(&chunk) && self.level.is_chunk_loaded(&chunk) {
-                    return true;
+                    return throttle.is_none_or(|throttle| {
+                        !throttle.skips(u64::from(base.entity_id.cast_unsigned()))
+                            || !load::may_skip_entity_tick(entity.as_ref())
+                    });
                 }
 
                 if let Some(mob) = entity.get_mob()
@@ -2751,6 +2781,19 @@ impl World {
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
+        if let Some(throttle) = self.throttle(|config| {
+            let config = &config.block_entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        }) {
+            block_entities.retain(|entity| {
+                !load::may_skip_block_entity_tick(entity.as_ref())
+                    || !throttle.skips(entity.get_position().as_long().cast_unsigned())
+            });
+        }
         // Moving pistons must see saved entities before their first collision pass.
         if !self.moving_blocks.is_empty() {
             block_entities.retain(|entity| {
@@ -3452,10 +3495,24 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        let lock_budget = || {
+            self.block_tick_budget
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        tick_data.block_tick_budget = self.server.upgrade().and_then(|server| {
+            let config = &server
+                .advanced_config
+                .performance
+                .redstone
+                .update_throttling;
+            lock_budget().next(load::utilisation(), config)
+        });
         // Collected ticks leave their chunk, so it must stay loaded until they ran.
         let unloads = self.level.hold_unloads();
         self.level
             .get_tick_data(&mut tick_data, &active_chunks, random_tick_speed);
+        lock_budget().record(tick_data.block_ticks.len());
 
         // 1. Block ticks, then fluid ticks, one at a time in collected order (vanilla
         // `ServerLevel.tick`). Redstone depends on this order.

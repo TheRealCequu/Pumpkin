@@ -14,8 +14,8 @@ use crate::{
     },
     generation::get_world_gen_with_all_settings,
     tick::{
-        ChunkTickMerge, OrderedTick, ScheduledTick, TickPriority, order,
-        scheduler::ChunkTickScheduler,
+        ChunkTickMerge, MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickPriority,
+        order, scheduler::ChunkTickScheduler,
     },
     world::WorldPortalExt,
 };
@@ -148,6 +148,10 @@ pub struct Level {
 /// Ticks due this level tick. Reused between ticks so the buffers keep their capacity.
 #[derive(Default)]
 pub struct TickData {
+    /// Most block ticks to take, `None` for the vanilla limit. The rest stay queued in order.
+    pub block_tick_budget: Option<usize>,
+    /// Lets the scheduled ticks in the ring around the entity ticking chunks wait.
+    pub only_entity_ticking_chunks: bool,
     pub block_ticks: Vec<OrderedTick<&'static Block>>,
     pub fluid_ticks: Vec<OrderedTick<&'static Fluid>>,
     pub random_ticks: Vec<RandomTickSample>,
@@ -155,6 +159,23 @@ pub struct TickData {
     scheduled_chunks: Vec<Vector2<i32>>,
     entity_tick_updates: FxHashSet<Vector2<i32>>,
     merge: ChunkTickMerge,
+}
+
+/// Which scheduled ticks run this level tick.
+struct DueLimits<'a> {
+    active_chunks: &'a FxHashSet<Vector2<i32>>,
+    only_entity_ticking_chunks: bool,
+    budget: usize,
+}
+
+impl DueLimits<'_> {
+    fn is_ticking(&self, pos: Vector2<i32>) -> bool {
+        if self.only_entity_ticking_chunks {
+            self.active_chunks.contains(&pos)
+        } else {
+            Level::in_block_ticking_range(pos, self.active_chunks)
+        }
+    }
 }
 
 impl TickData {
@@ -823,7 +844,13 @@ impl Level {
         // 2. Scheduled block ticks. Fluid ticks follow in `collect_fluid_ticks`.
         self.snapshot_scheduled_chunks(ticks);
         self.collect_due(
-            active_chunks,
+            &DueLimits {
+                active_chunks,
+                only_entity_ticking_chunks: ticks.only_entity_ticking_chunks,
+                budget: ticks
+                    .block_tick_budget
+                    .unwrap_or(MAX_SCHEDULED_TICKS_PER_TICK),
+            },
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             // Vanilla packs both queues with the level time. The chunk can save while the
@@ -851,7 +878,11 @@ impl Level {
         // Block ticks may have scheduled ticks in new chunks.
         self.snapshot_scheduled_chunks(ticks);
         self.collect_due(
-            active_chunks,
+            &DueLimits {
+                active_chunks,
+                only_entity_ticking_chunks: ticks.only_entity_ticking_chunks,
+                budget: MAX_SCHEDULED_TICKS_PER_TICK,
+            },
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
@@ -899,7 +930,7 @@ impl Level {
     /// `drainContainers`.
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
-        active_chunks: &FxHashSet<Vector2<i32>>,
+        limits: &DueLimits<'_>,
         waiting_for_entities: &mut Vec<Vector2<i32>>,
         chunks: &[Vector2<i32>],
         queue: fn(&ChunkData, Option<i64>) -> &ChunkTickScheduler<&'static T>,
@@ -913,7 +944,7 @@ impl Level {
                 continue;
             };
             let queue = queue(chunk.value(), Some(now));
-            if !Self::in_block_ticking_range(pos, active_chunks) {
+            if !limits.is_ticking(pos) {
                 queue.advance_clock(now);
             } else if entity_ready.contains(&pos) {
                 if let Some(head) = queue.due_head(now) {
@@ -924,9 +955,9 @@ impl Level {
             }
         }
         drop(entity_ready);
-        merge.merge(out, |index, next, ticks| {
+        merge.merge(out, limits.budget, |index, next, ticks| {
             let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(now, next, ticks)
+            queue(chunk.value(), None).drain_due(now, next, limits.budget, ticks)
         });
     }
 
