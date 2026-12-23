@@ -44,7 +44,7 @@ pub fn build() -> LiteralArgumentBuilder {
             )
             .back("")
             .show(&context.source);
-        Ok(plugins.len() as i32)
+        plugins.len() as i32
     })
     .then(named(
         PART,

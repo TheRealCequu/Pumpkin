@@ -15,35 +15,37 @@ impl BedrockClient {
         }
         let typed = packet.command.strip_prefix('/').unwrap_or(&packet.command);
 
+        // Plugins and the log get this one.
+        let shown = crate::command::commands::phynix::hide_secret(typed);
         send_cancellable! {{
             server;
             PlayerCommandPreprocessEvent {
                 player: player.clone(),
-                command: typed.to_string(),
+                command: shown.clone(),
                 cancelled: false
             };
 
             'after: {
-                let command = event.command;
-                let origin = if command == typed {
-                    Origin::Typed
+                let shown_command = event.command;
+                let (command, origin) = if shown_command == shown {
+                    (typed, Origin::Typed)
                 } else {
                     // A plugin has made something else of it.
-                    Origin::Program
+                    (shown_command.as_str(), Origin::Program)
                 };
                 let dispatcher = server.command_dispatcher.load();
                 dispatcher.handle_command(
                     &player
                         .get_command_source(server)
                         .with_origin(origin),
-                    &command,
+                    command,
                 );
 
                 if server.advanced_config.commands.log_console {
                     info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
-                        crate::command::commands::phynix::hide_secret(server, &command)
+                        shown_command
                     );
                 }
             }

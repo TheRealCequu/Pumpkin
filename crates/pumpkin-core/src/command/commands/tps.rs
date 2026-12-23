@@ -58,7 +58,9 @@ impl CommandExecutor for TpsExecutor {
         regions.sort_by(|a, b| b.stats.utilisation.total_cmp(&a.stats.utilisation));
         context.source.send_message(summary(server, &regions));
         for region in regions.iter().take(limit) {
-            context.source.send_message(region_line(region, target));
+            context
+                .source
+                .send_message(region_line(server, region, target));
         }
         Ok(lowest_and_median_tps(server, &regions)[0] as i32)
     }
@@ -120,7 +122,7 @@ pub(super) fn stats_text(stats: &TickStats, target: f64) -> TextComponent {
     ))
 }
 
-pub(super) fn region_line(region: &RegionReport, target: f64) -> TextComponent {
+pub(super) fn region_line(server: &Server, region: &RegionReport, target: f64) -> TextComponent {
     let (x, z) = ((region.center.x << 4) | 7, (region.center.y << 4) | 7);
     let world = &region.world;
     let teleport = format!(
@@ -130,7 +132,7 @@ pub(super) fn region_line(region: &RegionReport, target: f64) -> TextComponent {
     TextComponent::text("Region ")
         .add_child(value(region.id.to_string(), SPARK))
         .add_child(TextComponent::text(" in "))
-        .add_child(value(world.get_world_name(), SPARK))
+        .add_child(value(server.name_of_world(world), SPARK))
         .add_child(TextComponent::text(" at "))
         .add_child(value(format!("{x}, {z}"), SPARK))
         .add_child(TextComponent::text("\n  "))

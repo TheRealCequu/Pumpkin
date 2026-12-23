@@ -70,7 +70,7 @@ const TARGET: &str = "name";
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
-fn overview(context: &CommandContext) -> CommandExecutorResult {
+fn overview(context: &CommandContext) -> i32 {
     let server = context.server();
     Page::new("Phynix")
         .line(version())
@@ -102,7 +102,7 @@ fn overview(context: &CommandContext) -> CommandExecutorResult {
         .button("Server", "Save, reload, stop", server::PART)
         .button("Benchmark", "Measures the server", benchmark::PART)
         .show(&context.source);
-    Ok(1)
+    1
 }
 
 fn version() -> TextComponent {
@@ -158,11 +158,11 @@ fn uptime() -> String {
 /// A part that any operator may look at.
 fn part(
     name: &'static str,
-    page: impl Fn(&CommandContext) -> CommandExecutorResult + Send + Sync + 'static,
+    page: impl Fn(&CommandContext) -> i32 + Send + Sync + 'static,
 ) -> LiteralArgumentBuilder {
     literal(name)
         .requires(move |source: &CommandSource| may(source, name, Need::Look))
-        .executes(page)
+        .executes(move |context: &CommandContext| Ok(page(context)))
 }
 
 /// Something below a part that changes the server or moves the player.
@@ -247,7 +247,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     dispatcher.register_with_aliases(
         command(NAME, DESCRIPTION)
             .requires(|source: &CommandSource| may(source, "", Need::Look))
-            .executes(overview)
+            .executes(|context: &CommandContext| Ok(overview(context)))
             .then(config::build())
             .then(regions::build())
             .then(worlds::build())

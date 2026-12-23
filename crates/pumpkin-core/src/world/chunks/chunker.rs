@@ -6,6 +6,7 @@ use pumpkin_protocol::{
         chunk_radius_updated::CChunkRadiusUpdated,
         network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
     },
+    codec::var_int::VarInt,
     java::client::play::{CCenterChunk, CSetChunkCacheRadius, CSetSimulationDistance},
 };
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
@@ -92,15 +93,15 @@ pub fn follow_settings(player: &Player, server: &Server) {
     match player.client.as_ref() {
         ClientPlatform::Java(client) => {
             if old.0 != new.0 {
-                client.try_send_packet(&CSetChunkCacheRadius::new(i32::from(new.0.get()).into()));
+                client.try_send_packet(&CSetChunkCacheRadius::new(VarInt(new.0.get().into())));
             }
             if old.1 != new.1 {
-                client.try_send_packet(&CSetSimulationDistance::new(i32::from(new.1.get()).into()));
+                client.try_send_packet(&CSetSimulationDistance::new(VarInt(new.1.get().into())));
             }
         }
         ClientPlatform::Bedrock(client) => {
             client.try_enqueue_client_packet(&CChunkRadiusUpdated {
-                chunk_radius: i32::from(get_view_distance(&player).get()).into(),
+                chunk_radius: VarInt(get_view_distance(&player).get().into()),
             });
         }
         ClientPlatform::SimulatedPlayer(_) => {}

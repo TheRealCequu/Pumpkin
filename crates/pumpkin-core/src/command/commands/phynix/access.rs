@@ -32,7 +32,7 @@ impl Need {
 /// Permissions can only take something away here. Neither a permission that a plugin gives nor
 /// `commands.default_op_level` makes somebody an operator.
 pub fn may(source: &CommandSource, part: &str, need: Need) -> bool {
-    if source.origin == Origin::Program {
+    if !matches!(source.origin, Origin::Typed | Origin::Menu) {
         return false;
     }
     let player = match &source.output {

@@ -966,10 +966,40 @@ impl Server {
             .then(|| Arc::clone(first))
     }
 
-    /// Whether there are files of a world with this name. `None` if no world can be called that.
-    pub(crate) fn has_world_files(&self, name: &str) -> Option<bool> {
-        world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
-            .map(|path| path.is_dir())
+    /// A name for people. The dimensions of the main world are called by the dimension alone.
+    #[must_use]
+    pub fn name_of_world(&self, world: &Arc<World>) -> String {
+        let short = world.get_world_name();
+        let dimension = world.dimension.minecraft_name;
+        if world.dimension == Dimension::OVERWORLD {
+            short.to_string()
+        } else if world.level.level_folder.root_folder == self.basic_config.get_world_path() {
+            dimension.to_string()
+        } else {
+            format!("{short} {}", dimension.trim_start_matches("minecraft:"))
+        }
+    }
+
+    /// The dimensions of a world that are saved, whether it is loaded or not. An error if no new
+    /// world can be called that either.
+    pub(crate) fn saved_dimensions(&self, name: &str) -> Result<Vec<Dimension>, String> {
+        let path = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            .ok_or_else(|| "A world can't be called that.".to_string())?;
+        let saved: Vec<_> = [
+            Dimension::OVERWORLD,
+            Dimension::THE_NETHER,
+            Dimension::THE_END,
+        ]
+        .into_iter()
+        .filter(|dimension| {
+            let folder = Level::dimension_folder(&path, dimension);
+            folder.join("region").is_dir()
+        })
+        .collect();
+        if saved.is_empty() && path.exists() {
+            return Err(format!("The folder {name} has something else in it."));
+        }
+        Ok(saved)
     }
 
     /// Saves a world and takes it off the server.
@@ -978,9 +1008,18 @@ impl Server {
     /// can wait for the plugin call this runs in. The world cannot be found or entered any more
     /// then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
-        let world_to_unload = self
+        let world = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
+        self.unload(world).await
+    }
+
+    /// Like [`Self::unload_world`], for a world that another one shares its name with.
+    pub(crate) async fn unload(
+        self: &Arc<Self>,
+        world_to_unload: Arc<World>,
+    ) -> Result<(), String> {
+        let name = self.name_of_world(&world_to_unload);
         let worlds = self.worlds.load();
 
         if let Some(first_world) = worlds.first()
@@ -989,13 +1028,18 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let player_count =
-            world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
-        if player_count > 0 {
-            return Err(format!(
-                "Cannot unload world '{name}': {player_count} players are still in this world"
-            ));
-        }
+        let nobody_is_in = || {
+            let players = world_to_unload.players.load().len()
+                + world_to_unload.players_in_credits.load().len();
+            if players == 0 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Cannot unload world '{name}': {players} players are still in this world"
+                ))
+            }
+        };
+        nobody_is_in()?;
 
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
@@ -1003,13 +1047,21 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        // From here on nobody can enter. Another call for the same world may have been faster.
+        if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        // Somebody may have come in during the save.
+        if let Err(err) = nobody_is_in() {
+            world_to_unload.unloading.store(false, Ordering::Release);
+            return Err(err);
+        }
         let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
             .await
             .is_ok();
-        // Another call for the same world can have started the task below already.
-        if stopped && !world_to_unload.is_unloading() {
+        if stopped {
             self.finish_unload(&world_to_unload).await;
-        } else if !world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+        } else {
             let server = self.clone();
             self.spawn_task(async move {
                 world_to_unload.stop_regions().await;

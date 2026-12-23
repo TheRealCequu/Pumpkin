@@ -7,7 +7,6 @@ use super::{action, ask, confirmed, named, part, run};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder};
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
-use crate::command::node::CommandExecutorResult;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::server::Server;
@@ -77,7 +76,7 @@ fn names(server: &Server) -> Vec<String> {
 fn about(server: &Server, player: &Player) -> String {
     let world = player.world();
     let ping = player.ping.load(Ordering::Relaxed);
-    let place = world.get_world_name();
+    let place = server.name_of_world(&world);
     if server.region_threads().is_none() {
         return format!("{ping} ms, in {place}");
     }
@@ -85,7 +84,7 @@ fn about(server: &Server, player: &Player) -> String {
     format!("{ping} ms, in {place}, region {}", region.id)
 }
 
-fn list(context: &CommandContext) -> CommandExecutorResult {
+fn list(context: &CommandContext) -> i32 {
     let server = context.server();
     let players = server.get_all_players();
     let mut page = Page::new("Players").fact("Online", players.len().to_string());
@@ -96,11 +95,11 @@ fn list(context: &CommandContext) -> CommandExecutorResult {
     page.button(
         "Whitelist and joining",
         "The settings white_list, enforce_whitelist and more",
-        "config",
+        "config list general",
     )
     .back("")
     .show(&context.source);
-    Ok(players.len() as i32)
+    players.len() as i32
 }
 
 fn show(source: &CommandSource, name: &str) -> i32 {

@@ -11,6 +11,7 @@ Only the console and operators. Normal players don't see it, and to them it answ
 - Every operator can look. Only operators with level 4 can change something, that is what `/op` gives.
 - No permission opens it to a player, also none from a plugin. A permission can only take something away: deny `pumpkin:command.phynix` to an operator, or just a part of it, like `pumpkin:command.phynix.config`.
 - Command blocks, functions and plugins can't use it, and `/execute as` lets nobody else in.
+- If a book, a sign or a message in the chat wants you to run `/phynix`, the game asks you first. Say no if you don't know why it asks.
 
 If your server is in offline mode (`online_mode = false`) without a proxy that checks the accounts, anybody can join with the name of an operator and is one. No command can protect you from that.
 
@@ -24,6 +25,7 @@ All settings are in the file `phynix.toml`. You can edit the file, or use the co
 | `/phynix config search afk` | Finds settings by name and description |
 | `/phynix config get tps` | Shows a setting: value, default, what it is for |
 | `/phynix config list chat` | Shows a section |
+| `/phynix config list general` | Shows the settings that belong to no section |
 | `/phynix config set tps 20` | Changes a setting |
 | `/phynix config reset tps` | Back to the default |
 | `/phynix config add <setting> <value>` | Adds something to a list |
@@ -32,7 +34,7 @@ All settings are in the file `phynix.toml`. You can edit the file, or use the co
 
 Press Tab to see the names and values you can use.
 
-The answer always says when a change counts: now, or after a restart, or only for new worlds. A value that makes no sense is refused, with what is allowed, and nothing changes. Your comments in the file stay. Every change is in the log, with who made it and the old and new value.
+The answer always says when a change counts: now, or after a restart, or only when the main world is made new. A value that makes no sense is refused, with what is allowed, and nothing changes. Your comments in the file stay. Every change is in the log, with who made it and the old and new value.
 
 Some settings give power over the machine and not only over the game, like the addresses the server listens on, or whether plugins need a signature. They can only be changed in the console. If you want to change them in the game too, type `phynix config set commands.machine_settings_in_game true` in the console.
 
@@ -49,7 +51,7 @@ A setting that your hosting panel passes as a start option wins over the file. T
 | `/phynix players show <name>` | One player, with buttons to teleport, kick, ban, make operator and whitelist |
 | `/phynix worlds` | The worlds and how fast they run |
 | `/phynix worlds load <name>` | Loads a world whose folder is there |
-| `/phynix worlds create <name>` | Makes a new world. Add `the_nether` or `the_end` for one of these |
+| `/phynix worlds create <name>` | Makes a new world. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
 | `/phynix worlds unload <name>` | Saves a world and takes it off the server. Its files stay |
 | `/phynix worlds save <name>` | Saves a world |
 | `/phynix worlds teleport <name>` | Takes you to its spawn |

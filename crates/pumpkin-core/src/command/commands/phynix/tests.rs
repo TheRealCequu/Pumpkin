@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_config::op::Op;
+use pumpkin_config::settings::{Actor, Change, To};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
 use pumpkin_protocol::MultiVersionJavaPacket;
@@ -120,8 +121,19 @@ fn click(server: &Arc<Server>, player: &Arc<Player>, payload: NbtCompound) {
     menu::clicked(server, player, Some(&bytes));
 }
 
+/// All text in a dialog. The gradient puts every letter into a component of its own.
 fn text_of(tag: &NbtTag) -> String {
-    format!("{tag:?}")
+    match tag {
+        NbtTag::String(text) => text.to_string(),
+        NbtTag::List(tags) => tags.iter().map(text_of).collect(),
+        NbtTag::Compound(tags) => tags
+            .child_tags
+            .iter()
+            .filter(|(name, _)| &***name != "color")
+            .map(|(_, tag)| text_of(tag))
+            .collect(),
+        _ => String::new(),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -242,6 +254,18 @@ async fn a_click_counts_only_from_the_menu_and_for_an_operator() -> TestResult {
     Ok(())
 }
 
+/// What the game sends for the button to save, before it adds the fields.
+fn save_payload(dialog: &NbtCompound) -> Option<NbtCompound> {
+    dialog.get_list("actions")?.iter().find_map(|button| {
+        let NbtTag::Compound(button) = button else {
+            return None;
+        };
+        let payload = button.get_compound("action")?.get_compound("additions")?;
+        payload.get_compound(menu::FIELDS)?;
+        Some(payload.clone())
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -261,7 +285,7 @@ async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
     let inputs = dialogs[0].get_list("inputs").ok_or("no form")?;
 
     // Fill the form in like the game: every field comes back, also the untouched ones.
-    let mut form = menu::payload(&player, &format!("{}chat.anti_spam", config::SAVE));
+    let mut form = save_payload(&dialogs[0]).ok_or("no button to save")?;
     for input in inputs {
         let NbtTag::Compound(input) = input else {
             return Err("no input".into());
@@ -291,13 +315,22 @@ async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
     // Another one changes something else in the same section meanwhile.
     std::fs::write(
         &file,
-        "# Mine\n[chat.anti_spam]\nmessage_cost = 20\ndecay_per_tick = 2 # fast\n",
+        "# Mine\n[chat.anti_spam]\nmessage_cost = 20\ndecay_per_tick = 1 # fast\n",
     )?;
+    let console = Actor {
+        name: "Console".to_string(),
+        console: true,
+    };
+    let decay = Change::new("chat.anti_spam.decay_per_tick", To::Value("2".to_string()));
+    server
+        .change_settings(&console, &[decay])
+        .map_err(|error| error.to_string())?;
     click(&server, &player, form.clone());
     client.dialogs().await?;
     let changed = "# Mine\n[chat.anti_spam]\nmessage_cost = 35\ndecay_per_tick = 2 # fast\n";
     assert_eq!(std::fs::read_to_string(&file)?, changed);
     assert_eq!(server.advanced_config.chat.anti_spam.message_cost, 35);
+    assert_eq!(server.advanced_config.chat.anti_spam.decay_per_tick, 2);
 
     // What was typed stays in the field, next to what is wrong with it.
     click(&server, &player, nonsense);
@@ -307,13 +340,29 @@ async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
 
     // An operator who may only look can't send it either.
     set_operator(&server, &player, Some(PermissionLvl::Three));
-    form.put_string("setting_1", "77".to_string());
-    click(&server, &player, form);
+    click(&server, &player, form.clone());
     client.dialogs().await?;
     assert_eq!(std::fs::read_to_string(&file)?, changed);
 
+    // Neither does one see the settings whose part was taken away.
+    let permissions = &server.permission_manager;
+    let node = "pumpkin:command.phynix.config";
+    permissions.set_permission(player.gameprofile.id, node, false);
+    let forged = menu::payload(&player, &format!("{}chat", config::SAVE));
+    click(&server, &player, forged);
+    assert!(client.dialogs().await?.0.is_empty());
+    permissions.remove_attachment(&player.gameprofile.id);
+
     // Secrets don't reach the client, and only the console can change them.
     set_operator(&server, &player, Some(PermissionLvl::Four));
+    let mut field = NbtCompound::new();
+    field.put_string(menu::NAME, "networking.proxy.velocity.secret".to_string());
+    let mut fields = NbtCompound::new();
+    fields.put_compound("other", field);
+    form.put_compound(menu::FIELDS, fields);
+    form.put_string("other", "forged".to_string());
+    click(&server, &player, form);
+    client.dialogs().await?;
     client.types(&server, "phynix config list networking.proxy.velocity");
     client.types(&server, "phynix config search velocity");
     client.types(
@@ -323,7 +372,8 @@ async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
     let (dialogs, _) = client.dialogs().await?;
     assert_eq!(dialogs.len(), 2);
     for dialog in dialogs {
-        assert!(!text_of(&NbtTag::Compound(dialog)).contains("xyzzy"));
+        let text = text_of(&NbtTag::Compound(dialog));
+        assert!(text.contains("hidden") && !text.contains("xyzzy"), "{text}");
     }
     assert_eq!(
         server.advanced_config.networking.proxy.velocity.secret,
@@ -332,22 +382,25 @@ async fn a_form_changes_only_what_was_changed_in_it() -> TestResult {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_log_never_has_a_secret() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server_with(&folder, |_| {}).await?;
+#[test]
+fn the_log_never_has_a_secret() {
     let secret = "networking.proxy.velocity.secret";
     for line in [
         format!("phynix config set {secret} xyzzy plugh"),
         format!("/ABOUT  config   set {secret}  xyzzy"),
         format!("execute as @a run phynix config set {secret} xyzzy"),
-        format!("phynix conifg set {secret} xyzzy"),
+        format!("phynix cnfg set {secret} xyzzy"),
         format!("phynix config {secret} xyzzy"),
         "phynix config set networking.proxy.velocity.secrte xyzzy".to_string(),
         "phynix config set secret xyzzy".to_string(),
+        format!("phynix config set {secret}=xyzzy"),
+        format!("phynix config set \"{secret} xyzzy"),
+        format!("phynx config set {secret} xyzzy"),
+        "phynix set secret xyzzy".to_string(),
+        format!("execute if score phynix server matches 1 run phynix config set {secret} xyzzy"),
         "phynix config set plugins.overrides.\"my plugin\".environment.KEY xyzzy".to_string(),
     ] {
-        let logged = super::hide_secret(&server, &line);
+        let logged = super::hide_secret(&line);
         assert!(
             !logged.contains("xyzzy") && logged.contains("hidden"),
             "{logged}"
@@ -357,9 +410,8 @@ async fn the_log_never_has_a_secret() -> TestResult {
         "phynix config set tps 15",
         "phynix config set networking.java.motd Hello you",
         "phynix players kick Bob",
-        "say config set secret xyzzy",
+        "say the secret is in the castle",
     ] {
-        assert_eq!(super::hide_secret(&server, line), line);
+        assert_eq!(super::hide_secret(line), line);
     }
-    Ok(())
 }

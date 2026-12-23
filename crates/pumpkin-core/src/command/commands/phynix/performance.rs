@@ -8,7 +8,6 @@ use super::{CONFIRM, action, ask, part, run};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder, literal};
 use crate::command::commands::tps::summary;
 use crate::command::context::command_context::CommandContext;
-use crate::command::node::CommandExecutorResult;
 
 pub const PART: &str = "performance";
 const TOP: usize = 10;
@@ -58,7 +57,7 @@ fn count_types(context: &CommandContext) -> FxHashMap<String, usize> {
     counts
 }
 
-fn show(context: &CommandContext) -> CommandExecutorResult {
+fn show(context: &CommandContext) -> i32 {
     let server = context.server();
     let mut regions = busiest(server);
     let mut page = Page::new("Performance").line(summary(server, &regions));
@@ -78,7 +77,11 @@ fn show(context: &CommandContext) -> CommandExecutorResult {
     regions.sort_by_key(|region| std::cmp::Reverse(region.entities));
     for region in regions.iter().take(TOP_REGIONS) {
         page = page.fact(
-            &format!("Region {} in {}", region.id, region.world.get_world_name()),
+            &format!(
+                "Region {} in {}",
+                region.id,
+                server.name_of_world(&region.world)
+            ),
             format!("{} entities", region.entities),
         );
     }
@@ -132,5 +135,5 @@ fn show(context: &CommandContext) -> CommandExecutorResult {
         );
     }
     page.back("").show(&context.source);
-    Ok(entities as i32)
+    entities as i32
 }

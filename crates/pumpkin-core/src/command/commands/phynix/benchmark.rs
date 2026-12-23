@@ -13,6 +13,6 @@ pub fn build() -> LiteralArgumentBuilder {
             .text("This version has no benchmark yet.")
             .back("")
             .show(&context.source);
-        Ok(1)
+        1
     })
 }

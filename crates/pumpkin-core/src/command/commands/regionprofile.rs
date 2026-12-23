@@ -114,7 +114,9 @@ impl CommandExecutor for AllExecutor {
             TextComponent::text("Regions: ").add_child(value(regions.len().to_string(), SPARK)),
         );
         for region in regions.iter().take(MAX_REGIONS) {
-            context.source.send_message(region_line(region, target));
+            context
+                .source
+                .send_message(region_line(server, region, target));
         }
         Ok(regions.len() as i32)
     }

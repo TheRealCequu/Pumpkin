@@ -50,9 +50,12 @@ enum ButtonKind {
 
 /// A field of the form.
 pub struct Input {
-    pub key: String,
+    /// What it is for: the path of a setting, or [`menu::ARGUMENT`].
+    pub name: String,
     pub label: String,
     pub field: Field,
+    /// The value before anybody typed something.
+    pub shown: String,
 }
 
 pub enum Field {
@@ -127,12 +130,13 @@ impl Page {
     /// The only field of a page. What is in it becomes the end of the command.
     pub fn argument(self, label: &str) -> Self {
         self.input(Input {
-            key: menu::ARGUMENT.to_string(),
+            name: menu::ARGUMENT.to_string(),
             label: label.to_string(),
             field: Field::Text {
                 value: String::new(),
                 multiline: false,
             },
+            shown: String::new(),
         })
     }
 
@@ -200,13 +204,23 @@ impl Page {
             NbtTag::Compound(message)
         });
         dialog.put_list("body", body.collect());
+        let mut fields = NbtCompound::new();
+        for (number, input) in self.inputs.iter().enumerate() {
+            fields.put_compound(&field_key(number), input.shown());
+        }
+        let inputs = self.inputs.into_iter().enumerate();
         dialog.put_list(
             "inputs",
-            self.inputs.into_iter().map(Input::into_nbt).collect(),
+            inputs
+                .map(|(number, input)| input.into_nbt(number))
+                .collect(),
         );
         let shown = |button: &Button| button.kind != ButtonKind::Text;
         let buttons = self.buttons.into_iter().filter(shown).map(|button| {
-            let payload = menu::payload(player, &button.command);
+            let mut payload = menu::payload(player, &button.command);
+            if button.kind == ButtonKind::Save {
+                payload.put_compound(menu::FIELDS, fields.clone());
+            }
             let mut action = NbtCompound::new();
             if matches!(button.kind, ButtonKind::Submit | ButtonKind::Save) {
                 action.put_string("type", "minecraft:dynamic/custom".to_string());
@@ -246,10 +260,29 @@ fn labelled(label: String) -> NbtCompound {
     button
 }
 
+/// The game only takes letters, digits and `_` here.
+fn field_key(number: usize) -> String {
+    format!("field_{number}")
+}
+
 impl Input {
-    fn into_nbt(self) -> NbtTag {
+    /// What the form says about itself when it comes back, so that only what was changed in it
+    /// counts, and for the right setting.
+    fn shown(&self) -> NbtCompound {
+        let mut shown = NbtCompound::new();
+        shown.put_string(menu::NAME, self.name.clone());
+        shown.put_string(menu::VALUE, self.shown.clone());
+        shown
+    }
+
+    fn into_nbt(self, number: usize) -> NbtTag {
         let mut input = NbtCompound::new();
-        input.put_string("key", self.key);
+        let key = if self.name == menu::ARGUMENT {
+            self.name
+        } else {
+            field_key(number)
+        };
+        input.put_string("key", key);
         input.put("label", paint(TextComponent::text(self.label)));
         match self.field {
             Field::Switch(on) => {

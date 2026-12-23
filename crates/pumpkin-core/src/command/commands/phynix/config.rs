@@ -1,17 +1,17 @@
 //! `/phynix config`: every setting, from the configuration types.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use pumpkin_config::settings::{
     Actor, Change, Changed, Effect, Entry, Kind, Section, Settings, SettingsError, Shown, To, View,
+    is_secret, up_to_secret,
 };
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::text::TextComponent;
 
 use super::access::{Need, may};
 use super::page::{Field, Input, Page, close, fact, fail, is_menu, quiet, tell, value};
-use super::{ALIASES, NAME, PARTS};
+use super::{ALIASES, NAME, menu};
 use crate::command::CommandSender;
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, literal,
@@ -74,7 +74,14 @@ pub fn build() -> LiteralArgumentBuilder {
                     Ok(1)
                 })),
         )
-        .then(literal("reload").requires(may_change).executes(reload))
+        .then(
+            literal("reload")
+                .requires(may_change)
+                .executes(|context: &CommandContext| {
+                    reload(context);
+                    Ok(1)
+                }),
+        )
 }
 
 /// Offers sections and settings.
@@ -207,7 +214,7 @@ fn page(source: &CommandSource, path: &str, sent: Option<Sent<'_>>) -> Result<Pa
             );
     }
 
-    let mut fields = 0;
+    let mut is_form = false;
     let mut sections = Vec::new();
     for entry in entries {
         match entry {
@@ -219,13 +226,13 @@ fn page(source: &CommandSource, path: &str, sent: Option<Sent<'_>>) -> Result<Pa
                         .values
                         .iter()
                         .find(|change| change.path == view.setting.path);
-                    page = page.input(input(fields, &view, typed));
-                    fields += 1;
+                    page = page.input(input(&view, typed));
+                    is_form = true;
                 }
             }
         }
     }
-    if fields > 0 {
+    if is_form {
         page = page.save(format!("{SAVE}{path}"));
     }
     for Section {
@@ -246,7 +253,7 @@ fn page(source: &CommandSource, path: &str, sent: Option<Sent<'_>>) -> Result<Pa
             format!("{PART} list {path}"),
         );
     }
-    if fields > 0 && one {
+    if is_form && one {
         page = page
             .hint("Changes it", format!("{PART} set {path} <value>"))
             .button(
@@ -331,7 +338,11 @@ fn describe(server: &Server, view: &View, in_list: bool, in_menu: bool) -> TextC
         notes.push(format!("default: {}", view.default));
     }
     if let Some(waiting) = &view.waiting {
-        notes.push(format!("{waiting} after a restart"));
+        notes.push(if setting.effect.is_live() {
+            format!("{waiting} in the file, Reload uses it")
+        } else {
+            format!("{waiting} after a restart")
+        });
     }
     if let Some(now) = server.setting_until_restart(&setting.path) {
         notes.push(format!("a command has set it to {now} until the restart"));
@@ -372,12 +383,13 @@ const fn written(view: &View) -> &Shown {
     }
 }
 
-fn input(number: usize, view: &View, typed: Option<&Change>) -> Input {
+fn input(view: &View, typed: Option<&Change>) -> Input {
     let setting = &view.setting;
+    let shown = initial(written(view));
     let value = match typed.map(|change| &change.to) {
         Some(To::Value(typed)) if !setting.secret => typed.clone(),
         Some(To::Values(typed)) => typed.join("\n"),
-        _ => initial(written(view)),
+        _ => shown.clone(),
     };
     let name = name(&setting.path);
     let label = match (&setting.kind, setting.secret) {
@@ -386,8 +398,9 @@ fn input(number: usize, view: &View, typed: Option<&Change>) -> Input {
         _ => name.to_string(),
     };
     Input {
-        key: field_key(number),
+        name: setting.path.clone(),
         label,
+        shown,
         field: match &setting.kind {
             Kind::Switch if !setting.optional => Field::Switch(value == "true"),
             Kind::Switch => Field::Choice {
@@ -411,25 +424,27 @@ fn input(number: usize, view: &View, typed: Option<&Change>) -> Input {
     }
 }
 
-fn field_key(number: usize) -> String {
-    format!("setting_{number}")
-}
-
 /// Changes what is different in the form of a section or a setting.
 pub fn save_form(source: &Arc<CommandSource>, section: &str, form: &NbtCompound) {
+    if !may(source, PART, Need::Change) {
+        return close(source);
+    }
     let settings = source.server().settings();
-    let entries = match entries(&settings, section) {
-        Ok(entries) => entries,
-        Err(error) => return fail(source, error.to_string(), PART),
-    };
-    let editable = entries.into_iter().filter_map(|entry| match entry {
-        Entry::Setting(view) if may_edit(source, &settings, &view) => Some(view),
-        _ => None,
-    });
-    let changes: Vec<_> = editable
-        .enumerate()
-        .filter_map(|(number, view)| from_form(form, &field_key(number), &view))
-        .collect();
+    let mut changes = Vec::new();
+    if let Some(fields) = form.get_compound(menu::FIELDS) {
+        for (key, field) in &fields.child_tags {
+            let NbtTag::Compound(field) = field else {
+                continue;
+            };
+            let view = field
+                .get_string(menu::NAME)
+                .and_then(|path| settings.get(path).ok());
+            if let Some(view) = view.filter(|view| may_edit(source, &settings, view)) {
+                let shown = field.get_string(menu::VALUE).unwrap_or_default();
+                changes.extend(from_form(form, key, shown, &view));
+            }
+        }
+    }
     if changes.is_empty() {
         let nothing = vec![TextComponent::text("Nothing was changed.")];
         return show_sent(source, section, nothing, &[]);
@@ -437,13 +452,13 @@ pub fn save_form(source: &Arc<CommandSource>, section: &str, form: &NbtCompound)
     apply(source, changes, Some(section.to_string()));
 }
 
-/// The change a field asks for, if its value is another one now.
-fn from_form(form: &NbtCompound, key: &str, view: &View) -> Option<Change> {
+/// The change a field asks for, if its value is another one than the form came with.
+fn from_form(form: &NbtCompound, key: &str, shown: &str, view: &View) -> Option<Change> {
     let value = form
         .get_string(key)
         .map(|text| text.replace('\r', ""))
         .or_else(|| form.get_bool(key).map(|on| on.to_string()))?;
-    if value == initial(written(view)).replace('\r', "") {
+    if value == shown.replace('\r', "") {
         return None;
     }
     let to = if matches!(view.setting.kind, Kind::List(_)) {
@@ -509,7 +524,7 @@ fn apply(source: &Arc<CommandSource>, changes: Vec<Change>, section: Option<Stri
     });
 }
 
-fn reload(context: &CommandContext) -> CommandExecutorResult {
+fn reload(context: &CommandContext) {
     write(&context.source, |source, server| {
         match server.reload_settings(&actor(source)) {
             Ok(changed) if changed.is_empty() => tell(
@@ -521,7 +536,6 @@ fn reload(context: &CommandContext) -> CommandExecutorResult {
             Err(error) => fail(source, error.to_string(), PART),
         }
     });
-    Ok(1)
 }
 
 /// Does what writes the file away from the ticks and the network, if the source may still do it.
@@ -553,10 +567,10 @@ fn report(changed: &[Changed]) -> Vec<TextComponent> {
             if !changed.is_change() {
                 return line.add_child(quiet("  (as before)"));
             }
-            let mut notes = format!("  (was {}, {})", short(&changed.old), changed.effect);
-            if let Some(option) = changed.start_option {
-                notes = format!("  (not used, the start option {option} counts)");
-            }
+            let notes = changed.start_option.map_or_else(
+                || format!("  (was {}, {})", short(&changed.old), changed.effect),
+                |option| format!("  (not used, the start option {option} counts)"),
+            );
             line.add_child(quiet(notes))
         })
         .collect()
@@ -605,46 +619,34 @@ fn search(context: &CommandContext) -> CommandExecutorResult {
     Ok(found.len() as i32)
 }
 
-/// A command line for the log, without what `/phynix config` sets a secret to. A value whose
-/// setting is misspelled could be a secret too.
-pub fn hide_secret(server: &Server, line: &str) -> String {
-    let harmless = |path: &str| {
-        let view = server.settings().get(path);
-        view.is_ok_and(|view| !view.setting.secret)
-    };
-    masked(line, harmless).into_owned()
-}
-
-fn masked(line: &str, is_harmless: impl Fn(&str) -> bool) -> Cow<'_, str> {
-    let Some(name) = line.split_whitespace().find(|word| is_name(word)) else {
-        return Cow::Borrowed(line);
-    };
-    let mut rest = &line[offset(line, name) + name.len()..];
-    let mut number = 0;
-    while let Some((word, after)) = split(&format!("{} ", rest.trim_start()))
-        .map(|(word, _)| word.len())
-        .filter(|length| *length > 0)
-        .map(|length| rest.trim_start().split_at(length))
+/// A command line for the log and for plugins, without a secret that `/phynix config` could have
+/// got. It is also hidden if the command is misspelled, since the secret is there all the same.
+pub fn hide_secret(line: &str) -> String {
+    let is_config = |word: &&str| word.eq_ignore_ascii_case(PART);
+    if !line
+        .split_whitespace()
+        .any(|word| is_name(word) || is_config(&word))
     {
-        if number == 0 && PARTS.contains(&word) && word != PART {
-            break;
-        }
-        // The path is the third word, but somebody can have left one out.
-        if (number == 2 || word.contains('.')) && !is_harmless(word) {
-            if after.trim().is_empty() {
+        return line.to_string();
+    }
+    if let Some(shown) = up_to_secret(line) {
+        return format!("{shown} <hidden>");
+    }
+    // A setting that doesn't exist can be a misspelled secret.
+    let mut after_config = false;
+    let mut after_verb = false;
+    for word in line.split_whitespace() {
+        if after_verb || (after_config && word.contains('.')) {
+            if is_secret(word) == Some(false) {
                 break;
             }
-            return Cow::Owned(format!("{} <hidden>", &line[..offset(line, after)]));
+            let start = word.as_ptr() as usize - line.as_ptr() as usize;
+            return format!("{}<hidden>", &line[..start]);
         }
-        number += 1;
-        rest = after;
+        after_config |= is_config(&word);
+        after_verb = after_config && ["set", "add", "remove"].contains(&word);
     }
-    Cow::Borrowed(line)
-}
-
-/// Where a part of `line` begins.
-fn offset(line: &str, part: &str) -> usize {
-    part.as_ptr() as usize - line.as_ptr() as usize
+    line.to_string()
 }
 
 fn is_name(word: &str) -> bool {

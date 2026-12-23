@@ -25,7 +25,7 @@ pub fn build() -> LiteralArgumentBuilder {
             )
             .back("")
             .show(&context.source);
-        Ok(1)
+        1
     })
     .then(action(PART, "save").executes(|context: &CommandContext| {
         run(&context.source, "save-all");

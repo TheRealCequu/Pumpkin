@@ -19,6 +19,10 @@ use crate::server::Server;
 pub const ACTION: &str = "phynix:menu";
 /// The field whose text becomes the end of the command.
 pub const ARGUMENT: &str = "argument";
+/// The fields of a form: for each key the name and the value it was shown with.
+pub const FIELDS: &str = "fields";
+pub const NAME: &str = "name";
+pub const VALUE: &str = "value";
 const COMMAND: &str = "command";
 const TOKEN: &str = "token";
 
