@@ -1636,6 +1636,16 @@ impl Drop for TickClaim<'_> {
     }
 }
 
+/// Keeps the entity where it is if it is dropped, see [`Entity::transfer_to_world`].
+struct Transfer<'a>(&'a Entity);
+
+impl Drop for Transfer<'_> {
+    fn drop(&mut self) {
+        self.0.removal_reason.store(None);
+        self.0.removed.store(false, Ordering::Release);
+    }
+}
+
 /// Position, motion and packed rotation for spawn packets.
 struct SpawnState {
     pos: Vector3<f64>,
@@ -5858,12 +5868,31 @@ impl Entity {
             return None;
         }
         self.removed.store(true, Ordering::Release);
+        // Until the copy is in `dest_world`, whatever fails must not lose the entity.
+        let transfer = Transfer(self);
 
         // Vanilla `calculatePassengerTransition`: each passenger keeps its offset and
         // its rotation relative to the vehicle.
         let old_position = self.pos.load();
         let yaw_delta = yaw.map(|y| y - self.yaw.load());
         let pitch_delta = pitch.map(|p| p - self.pitch.load());
+
+        // Snapshot entity state into NBT before tearing down source-world links.
+        let mut nbt = NbtCompound::new();
+        old_arc.write_nbt(&mut nbt);
+        nbt.child_tags.remove("Passengers");
+        nbt.child_tags.remove("leash");
+        nbt.child_tags.remove("RaidId");
+
+        let new_entity =
+            crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)?;
+        let new_base = new_entity.get_entity();
+        new_base.apply_teleport_transform(position, yaw, pitch);
+        new_base.last_pos.store(position);
+        match new_entity.get_mob() {
+            Some(mob) => mob.mob_init_data_tracker(),
+            None => new_entity.init_data_tracker(),
+        }
 
         let old_passengers = self
             .passengers
@@ -5874,13 +5903,73 @@ impl Entity {
             self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
 
-        // Snapshot entity state into NBT before tearing down source-world links.
-        let mut nbt = NbtCompound::new();
-        old_arc.write_nbt(&mut nbt);
-        nbt.child_tags.remove("Passengers");
-        nbt.child_tags.remove("leash");
-        nbt.child_tags.remove("RaidId");
+        // Transfer non-player passengers recursively before spawning the new vehicle so they can
+        // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
+        // so they can re-mount once `Player::teleport_world` finishes.
+        let mut new_passengers = Vec::with_capacity(old_passengers.len());
+        let mut player_passengers = Vec::new();
+        for passenger in old_passengers {
+            let passenger_entity = passenger.get_entity();
+            let passenger_position = position + (passenger_entity.pos.load() - old_position);
+            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
+            let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
+            if passenger.get_player().is_some() {
+                player_passengers.push((
+                    passenger,
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                ));
+            } else if let Some(passenger_position) =
+                // A passenger a plugin keeps back stays in `source_world`, unlinked.
+                passenger_entity.fire_teleport_event(passenger_position)
+                && let Some(new_passenger) = passenger_entity.transfer_to_world(
+                    source_world,
+                    dest_world,
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    cause,
+                    true,
+                )
+            {
+                new_passengers.push(new_passenger);
+            }
+        }
 
+        for new_passenger in new_passengers {
+            new_base.add_passenger_silently(new_entity.clone(), new_passenger);
+        }
+        let added = dest_world.add_entity_silent(new_entity.clone());
+        if added {
+            std::mem::forget(transfer);
+            self.leave_world_after_transfer(source_world, &old_arc);
+        }
+        for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
+            if added && let Some(player) = passenger.get_player() {
+                player.teleport_world_and_mount(
+                    dest_world.clone(),
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    cause,
+                    new_base.entity_id,
+                );
+            } else {
+                passenger.teleport_with_cause(
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    dest_world.clone(),
+                    cause,
+                );
+            }
+        }
+        added.then_some(new_entity)
+    }
+
+    /// Takes the old instance out of `source_world` once its copy is in another one.
+    fn leave_world_after_transfer(&self, source_world: &Arc<World>, old_arc: &Arc<dyn EntityBase>) {
         // Release leashes in `source_world`, dropping the lead item when allowed.
         if !self.drop_leash() {
             self.remove_leash();
@@ -5934,89 +6023,6 @@ impl Entity {
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
-
-        // Transfer non-player passengers recursively before spawning the new vehicle so they can
-        // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
-        // so they can re-mount once `Player::teleport_world` finishes.
-        let mut new_passengers = Vec::with_capacity(old_passengers.len());
-        let mut player_passengers = Vec::new();
-        for passenger in old_passengers {
-            let passenger_entity = passenger.get_entity();
-            let passenger_position = position + (passenger_entity.pos.load() - old_position);
-            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
-            let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
-            if passenger.get_player().is_some() {
-                player_passengers.push((
-                    passenger,
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                ));
-            } else if let Some(passenger_position) =
-                // A passenger a plugin keeps back stays in `source_world`, unlinked.
-                passenger_entity.fire_teleport_event(passenger_position)
-                && let Some(new_passenger) = passenger_entity.transfer_to_world(
-                    source_world,
-                    dest_world,
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    true,
-                )
-            {
-                new_passengers.push(new_passenger);
-            }
-        }
-
-        let Some(new_entity) =
-            crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
-        else {
-            // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
-            for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
-            {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
-            return None;
-        };
-        let new_base = new_entity.get_entity();
-        new_base.apply_teleport_transform(position, yaw, pitch);
-        new_base.last_pos.store(position);
-        match new_entity.get_mob() {
-            Some(mob) => mob.mob_init_data_tracker(),
-            None => new_entity.init_data_tracker(),
-        }
-        for new_passenger in new_passengers {
-            new_base.add_passenger_silently(new_entity.clone(), new_passenger);
-        }
-        let added = dest_world.add_entity_silent(new_entity.clone());
-        for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
-            if added && let Some(player) = passenger.get_player() {
-                player.teleport_world_and_mount(
-                    dest_world.clone(),
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    cause,
-                    new_base.entity_id,
-                );
-            } else {
-                passenger.teleport_with_cause(
-                    passenger_position,
-                    passenger_yaw,
-                    passenger_pitch,
-                    dest_world.clone(),
-                    cause,
-                );
-            }
-        }
-        added.then_some(new_entity)
     }
 
     /// Claims the entity for a tick on this thread. `None` while another thread ticks it: an
@@ -8890,6 +8896,29 @@ mod cross_dimension_teleport_tests {
             .ok_or("nested missing back in overworld")?;
         assert!(!returned_nested.get_entity().has_vehicle());
         assert!(!new_passenger.get_entity().has_passengers());
+
+        overworld.level.shutdown().await;
+        end_world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_entity_that_cannot_arrive_stays_in_its_world() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let end_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let uuid = Uuid::new_v4();
+        let cart = from_type(&EntityType::CHEST_MINECART, start, &overworld, uuid);
+        assert!(overworld.add_entity_silent(cart.clone()));
+        // Something there has the same UUID already.
+        let other = from_type(&EntityType::COW, start, &end_world, uuid);
+        assert!(end_world.add_entity_silent(other));
+
+        cart.teleport(start, None, None, end_world.clone());
+        assert!(!cart.get_entity().is_removed());
+        assert!(overworld.get_entity_by_uuid(uuid).is_some());
 
         overworld.level.shutdown().await;
         end_world.level.shutdown().await;
