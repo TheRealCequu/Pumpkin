@@ -45,7 +45,7 @@ impl BedrockClient {
                     info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
-                        shown_command
+                        crate::net::hide_addresses(&shown_command)
                     );
                 }
             }

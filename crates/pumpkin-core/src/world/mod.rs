@@ -179,7 +179,10 @@ use pumpkin_util::{
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{
+        io::{Dirtiable, write_failed},
+        palette::bedrock_water_state,
+    },
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -521,6 +524,8 @@ pub(crate) enum BlockEntityLookup {
 }
 
 impl World {
+    /// The first block coordinate that is too far out, on the X and Z axis.
+    const MAX_HORIZONTAL: i32 = 30_000_000;
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
@@ -1369,6 +1374,35 @@ impl World {
         dx <= radius && dz <= radius
     }
 
+    /// The name that `Server::create_world` takes, if this is not a dimension of the main world.
+    pub(crate) fn extra_world_name(&self) -> Option<String> {
+        let main = self.server.upgrade()?.basic_config.get_world_path();
+        let name = self
+            .level
+            .level_folder
+            .root_folder
+            .strip_prefix(main)
+            .ok()?;
+        (!name.as_os_str().is_empty()).then(|| name.to_string_lossy().into_owned())
+    }
+
+    /// Vanilla `ServerLevel.isPvpAllowed`, and the setting of the server.
+    #[must_use]
+    pub fn is_pvp_allowed(&self) -> bool {
+        self.level_info.load().game_rules.pvp
+            && self
+                .server
+                .upgrade()
+                .is_none_or(|server| server.advanced_config.pvp.enabled)
+    }
+
+    /// Whether players see the arms of others swing.
+    pub(crate) fn shows_swings(&self) -> bool {
+        self.server
+            .upgrade()
+            .is_none_or(|server| server.advanced_config.pvp.swing)
+    }
+
     /// Whether the world is about to go. Nobody may enter it any more.
     pub fn is_unloading(&self) -> bool {
         self.unloading.load(Ordering::Acquire)
@@ -1405,8 +1439,8 @@ impl World {
         let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
         match tokio::task::spawn_blocking(save).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => error!("Failed to save POI: {e}"),
-            Err(e) => error!("Failed to save POI: {e}"),
+            Ok(Err(e)) => write_failed(format_args!("Failed to save POI: {e}")),
+            Err(e) => write_failed(format_args!("Failed to save POI: {e}")),
         }
     }
 
@@ -2335,6 +2369,18 @@ impl World {
                 ClientPlatform::Bedrock(be) => Some(be),
                 ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
             }),
+        );
+    }
+
+    /// Sends a packet to the players on Bedrock without one of them.
+    pub(crate) fn broadcast_bedrock_except<P: BClientPacket>(&self, except: &Player, packet: &P) {
+        let players = self.players.load();
+        let others = players
+            .iter()
+            .filter(|player| player.gameprofile.id != except.gameprofile.id);
+        Self::broadcast_bedrock_grouped(
+            packet,
+            others.filter_map(|player| player.client.bedrock()),
         );
     }
 
@@ -4367,10 +4413,9 @@ impl World {
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
-        let pos_iter = BlockPos::iterate(min, max);
         let ignored = entity.ignored_block_collisions();
 
-        for pos in pos_iter {
+        for pos in self.loaded_blocks_between(min, max) {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
@@ -4439,6 +4484,55 @@ impl World {
         }
 
         (collisions, positions)
+    }
+
+    /// The blocks of a box without those above, below or beside the world, and for a wide box
+    /// without unloaded chunks: an entity can move so fast that nearly all of it is.
+    fn loaded_blocks_between(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+    ) -> impl Iterator<Item = BlockPos> {
+        const NARROW: i32 = 32;
+        let (min, max) = (min.0, max.0);
+        let min_y = min.y.max(self.get_bottom_y());
+        let max_y = max.y.min(self.get_top_y());
+        let min_x = min.x.max(-Self::MAX_HORIZONTAL);
+        let max_x = max.x.min(Self::MAX_HORIZONTAL - 1);
+        let min_z = min.z.max(-Self::MAX_HORIZONTAL);
+        let max_z = max.z.min(Self::MAX_HORIZONTAL - 1);
+        let is_wide = max_x - min_x >= NARROW || max_z - min_z >= NARROW;
+        let narrow = (!is_wide)
+            .then(|| BlockPos::iterate_block_pos(min_x, min_y, min_z, max_x, max_y, max_z));
+        let wide = is_wide.then(|| {
+            BlockPos::iterate_block_pos(
+                pumpkin_util::math::get_section_cord(min_x),
+                0,
+                pumpkin_util::math::get_section_cord(min_z),
+                pumpkin_util::math::get_section_cord(max_x),
+                0,
+                pumpkin_util::math::get_section_cord(max_z),
+            )
+            .filter(|chunk| {
+                self.level
+                    .is_chunk_loaded(&Vector2::new(chunk.0.x, chunk.0.z))
+            })
+            .flat_map(move |chunk| {
+                let (x, z) = (chunk.0.x << 4, chunk.0.z << 4);
+                BlockPos::iterate_block_pos(
+                    min_x.max(x),
+                    min_y,
+                    min_z.max(z),
+                    max_x.min(x + 15),
+                    max_y,
+                    max_z.min(z + 15),
+                )
+            })
+        });
+        narrow
+            .into_iter()
+            .flatten()
+            .chain(wide.into_iter().flatten())
     }
 
     fn liquid_collision_shape_for_entity(
@@ -9430,8 +9524,8 @@ impl World {
     #[must_use]
     pub fn is_valid_horizontally(dest: BlockPos) -> bool {
         // Note: 30_000_000 is not valid, but -30_000_000 is.
-        (-30_000_000..30_000_000).contains(&dest.0.x)
-            && (-30_000_000..30_000_000).contains(&dest.0.z)
+        let valid = -Self::MAX_HORIZONTAL..Self::MAX_HORIZONTAL;
+        valid.contains(&dest.0.x) && valid.contains(&dest.0.z)
     }
     #[must_use]
     pub fn is_valid_vertically(y: i32) -> bool {
@@ -10914,8 +11008,8 @@ impl World {
         .await
         {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
+            Ok(Err(error)) => write_failed(format_args!("Failed to save forced chunks: {error}")),
+            Err(error) => write_failed(format_args!("Failed to save forced chunks: {error}")),
         }
     }
 

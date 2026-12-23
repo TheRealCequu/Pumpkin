@@ -408,6 +408,9 @@ const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
+/// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
+pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
+
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
     let value = uuid.as_u128();
     let mut root_vehicle = NbtCompound::new();
@@ -1705,7 +1708,9 @@ impl Player {
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
-            tracing::error!("Failed to save player on disconnect: {error}");
+            pumpkin_world::chunk::io::write_failed(format_args!(
+                "Failed to save player on disconnect: {error}"
+            ));
         }
     }
 
@@ -2258,7 +2263,6 @@ impl Player {
                 }
             }
         }
-        if config.swing {}
     }
 
     /// Returns the durability cost for using the held item as a weapon in combat.
@@ -4274,7 +4278,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .chunk_position();
         let world = self.world();
-        if !world.owns(&world.current_region(), chunk) {
+        if !world.is_ours(chunk) {
             self.reset_mining();
         }
     }
@@ -6790,6 +6794,23 @@ impl Player {
         if invulnerable {
             return false;
         }
+        let attacker = cause.or(source);
+        // Vanilla also asks the owner of an arrow that nobody else answers for.
+        let shooter = attacker
+            .filter(|attacker| {
+                crate::entity::projectile::abstract_arrow::is_abstract_arrow(
+                    attacker.get_entity().entity_type,
+                )
+            })
+            .and_then(EntityBase::get_owner_entity);
+        if [attacker, shooter.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(EntityBase::get_player)
+            .any(|attacker| !self.can_harm_player(attacker))
+        {
+            return false;
+        }
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
@@ -7108,7 +7129,7 @@ impl Player {
                 self.gameprofile.name,
                 self.gameprofile.id,
                 source_str,
-                string_reason
+                crate::net::hide_addresses(&string_reason)
             );
         }
 
@@ -7176,9 +7197,9 @@ impl Player {
         if log_to_console {
             tracing::info!(
                 "Banning IP {} by {}: {}",
-                target_ip,
+                crate::net::logged(target_ip),
                 source_str,
-                string_reason
+                crate::net::hide_addresses(&string_reason)
             );
         }
 
@@ -8711,6 +8732,11 @@ impl Player {
             return;
         }
 
+        let checked_screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -8720,12 +8746,7 @@ impl Player {
             cursor_item,
             window_type,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = checked_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8999,6 +9020,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // A listener of the events above can close the window or open another one.
+        if !Arc::ptr_eq(&screen_handler_arc, &checked_screen_handler) {
+            self.resync_container();
+            return;
+        }
         let _held = HeldCalls::start(self);
         let mut screen_handler = screen_handler_arc
             .lock()
@@ -9221,6 +9247,13 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
+    /// Vanilla `ServerPlayer.canHarmPlayer`.
+    #[must_use]
+    pub fn can_harm_player(&self, target: &Self) -> bool {
+        self.world().is_pvp_allowed()
+            && (self as &dyn EntityBase).do_teams_allow_damage(target as &dyn EntityBase)
+    }
+
     /// Swing the hand of the player
     pub fn swing_hand(&self, hand: Hand, all: bool) {
         let world = self.world();
@@ -9239,7 +9272,11 @@ impl Player {
             hand: u8::from(hand == Hand::Left),
         };
 
-        if all {
+        if !world.shows_swings() {
+            if all {
+                self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            }
+        } else if all {
             world.broadcast_editioned(&je_packet, &be_packet);
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
@@ -9976,10 +10013,11 @@ impl EntityBase for Player {
                 .clamp(0, super::breath::DROWNING_INTERVAL - 1),
         );
 
-        nbt.put_string(
-            "Dimension",
-            self.world().dimension.minecraft_name.to_string(),
-        );
+        let world = self.world();
+        nbt.put_string("Dimension", world.dimension.minecraft_name.to_string());
+        if let Some(name) = world.extra_world_name() {
+            nbt.put_string(EXTRA_WORLD, name);
+        }
 
         if let Some(respawn) = self
             .respawn_point

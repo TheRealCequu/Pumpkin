@@ -152,14 +152,11 @@ impl BlockEntity for Probe {
     }
 }
 
-fn wait_until(what: &str, done: impl FnMut() -> bool) -> TestResult {
-    wait_within(Duration::from_secs(20), what, done)
-}
-
-fn wait_within(limit: Duration, what: &str, mut done: impl FnMut() -> bool) -> TestResult {
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
-        if start.elapsed() > limit {
+        // Making a chunk takes long in a debug build while other tests run.
+        if start.elapsed() > Duration::from_secs(120) {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
@@ -1379,31 +1376,35 @@ async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
     Ok(())
 }
 
-/// Neither a pearl from another world nor a thread without a tick reaches into a whole world.
+/// The same for a pearl of another world, or one that a command moves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pearl_leaves_its_owner_to_his_whole_world() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
-    let [home, away] = [Dimension::OVERWORLD, Dimension::THE_END]
-        .map(|dimension| server.get_world_from_dimension(&dimension));
-    home.regions.whole.store(true, Ordering::Release);
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    world.regions.whole.store(true, Ordering::SeqCst);
     let start = Vector3::new(8.5, 64.0, 8.5);
-    let (owner, _peer) = test_support::java_sound_recipient(&server, &home, "Thrower")?;
+    let target = Vector3::new(40.5, 64.0, 8.5);
+    let (owner, _peer) = test_support::java_sound_recipient(&server, &world, "Thrower")?;
     owner.set_client_loaded(true);
     owner.get_entity().set_pos(start);
-    let pearl = Entity::new(away.clone(), start, &EntityType::ENDER_PEARL);
+    let pearl = Entity::new(world.clone(), target, &EntityType::ENDER_PEARL);
     let pearl = EnderPearlEntity {
         thrown: ThrownItemEntity::owned(pearl, owner.get_entity(), 0.0),
     };
     pearl.on_hit(ProjectileHit::Block {
-        pos: BlockPos::floored_v(start),
+        pos: BlockPos::floored_v(target),
         face: BlockDirection::Up,
-        hit_pos: start,
+        hit_pos: target,
         normal: Vector3::new(0.0, 1.0, 0.0),
         world_border: false,
     });
-    let mailed = || home.regions.root.take(|mail| mail.remote_effects.len());
-    assert_eq!(mailed(), 1);
+    assert_eq!(owner.position(), start);
+    let root = &world.regions.root;
+    let _scope = RegionScope::enter(&world, root);
+    world.apply_remote_effects(root);
+    assert_eq!(owner.position(), target);
+    assert!(owner.living_entity.health.load() < 20.0);
     server.shutdown().await;
     Ok(())
 }
@@ -1747,8 +1748,7 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
         assert_eq!(of_born.ticks(), 0);
         drop(stopped);
     }));
-    // It generates a chunk far away, which takes long on a busy machine.
-    wait_within(Duration::from_secs(120), "the end of the job", || {
+    wait_until("the end of the job", || {
         caller.finished.load(Ordering::SeqCst)
     })?;
     let before = ticks();

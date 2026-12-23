@@ -26,6 +26,7 @@ use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
+use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
 use rustyline::Editor;
 use rustyline::history::FileHistory;
@@ -346,6 +347,20 @@ impl PumpkinServer {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
 
+        let networking = &server.advanced_config.networking;
+        let proxy = &networking.proxy;
+        // The login asks for the others first.
+        let uses_bungeecord = networking.java.enabled
+            && proxy.enabled
+            && proxy.bungeecord.enabled
+            && !proxy.vine.enabled
+            && !proxy.velocity.enabled;
+        if uses_bungeecord && proxy.bungeecord.secret.is_empty() {
+            warn!(
+                "networking.proxy.bungeecord has no secret, so whoever reaches the port of this server directly can join as anybody, also as an operator. Only the proxy may reach it"
+            );
+        }
+
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
         } else {
@@ -586,13 +601,16 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        WRITE_FAILED.store(false, Ordering::Release);
 
         if let Err(e) = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
         {
-            error!("Error saving all players during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players during shutdown: {e}"
+            ));
         }
 
         if let Err(e) = self
@@ -601,7 +619,9 @@ impl PumpkinServer {
             .save_all_players(&self.server.get_all_players())
             .await
         {
-            error!("Error saving all players advancements during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players advancements during shutdown: {e}"
+            ));
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -620,7 +640,12 @@ impl PumpkinServer {
 
         self.server.shutdown().await;
 
-        info!("Completed save!");
+        if WRITE_FAILED.load(Ordering::Acquire) {
+            error!("The save is incomplete, see the errors above");
+            SERVER_EXIT_CODE.store(1, Ordering::Release);
+        } else {
+            info!("Completed save!");
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -642,12 +667,10 @@ impl PumpkinServer {
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
-                        let formatted_address = if self.server.basic_config.scrub_ips {
-                            scrub_address(&format!("{client_addr}"))
-                        } else {
-                            format!("{client_addr}")
-                        };
-                        debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
+                        debug!(
+                            "Accepted connection from Java Edition: {} (id {client_id})",
+                            net::logged(client_addr)
+                        );
                         let server_clone = self.server.clone();
 
                         tasks.spawn(async move {
@@ -869,12 +892,6 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
         drop(rx);
         debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }
 
 #[cfg(target_family = "unix")]

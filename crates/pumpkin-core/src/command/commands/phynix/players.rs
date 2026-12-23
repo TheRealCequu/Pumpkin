@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use super::page::{Page, fail};
-use super::{action, ask, confirmed, named, part, run};
+use super::{action, ask, confirmed, named, part, run, run_apart};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder};
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
@@ -21,6 +21,13 @@ pub fn build() -> LiteralArgumentBuilder {
             Ok(1)
         })
     }
+    /// The same for what changes a list. The player doesn't have to be online for these.
+    fn listed(name: &'static str, line: &'static str) -> LiteralArgumentBuilder {
+        named(PART, name, names, move |context, player| {
+            run_apart(&context.source, format!("{line} {}", quoted(player)));
+            Ok(1)
+        })
+    }
     part(PART, list)
         .then(named(PART, "show", names, |context, name| {
             Ok(show(&context.source, name))
@@ -34,7 +41,7 @@ pub fn build() -> LiteralArgumentBuilder {
         .then(named(PART, "ban", names, |context, name| {
             let (name, sure) = confirmed(name);
             if sure {
-                run(&context.source, &format!("ban {}", quoted(name)));
+                run_apart(&context.source, format!("ban {}", quoted(name)));
             } else {
                 ask(
                     &context.source,
@@ -45,13 +52,13 @@ pub fn build() -> LiteralArgumentBuilder {
             }
             Ok(1)
         }))
-        .then(simple("pardon", "pardon"))
-        .then(simple("op", "op"))
-        .then(simple("deop", "deop"))
+        .then(listed("pardon", "pardon"))
+        .then(listed("op", "op"))
+        .then(listed("deop", "deop"))
         .then(
             action(PART, "whitelist")
-                .then(simple("add", "whitelist add"))
-                .then(simple("remove", "whitelist remove")),
+                .then(listed("add", "whitelist add"))
+                .then(listed("remove", "whitelist remove")),
         )
 }
 

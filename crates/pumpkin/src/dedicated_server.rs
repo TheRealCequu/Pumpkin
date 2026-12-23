@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin::DedicatedServerOptions;
+use pumpkin::{
+    DedicatedServerOptions,
+    takeover::{self, Report},
+};
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
@@ -29,9 +32,14 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
+    let takeover =
+        takeover::run(&exec_dir, options.take_over).unwrap_or_else(|error| refuse(&error));
     let mut config = PumpkinConfig::load(&exec_dir);
 
     if options.init_settings {
+        if let Some(report) = takeover {
+            show(&report);
+        }
         exit(0);
     }
     let settings_file = PumpkinConfig::path_in(&exec_dir);
@@ -54,14 +62,28 @@ pub async fn run(options: DedicatedServerOptions) {
         networking.bedrock.nethernet.address.set_ip(host);
     }
 
-    let vanilla_data = VanillaData::load();
+    // Converting and upgrading change the world before the server opens and locks it itself. And the
+    // logger puts the log of the last start away, which can be that of a server that still runs.
+    let world_dir = exec_dir.join(config.basic.get_world_path());
+    let world_lock =
+        DirectoryLock::create(&world_dir).unwrap_or_else(|error| refuse(&error.to_string()));
 
     pumpkin_core::init_logger(&config.advanced);
 
-    // Converting and upgrading change the world before the server opens and locks it itself.
-    let world_dir = exec_dir.join(config.basic.get_world_path());
-    let world_lock =
-        DirectoryLock::create(&world_dir).unwrap_or_else(|error| fail(error.to_string()));
+    if let Some(report) = takeover {
+        if !report.is_new && !report.taken.is_empty() {
+            say(text(
+                "Took over the server that ran here before. Its files are unchanged",
+            ));
+        }
+        for line in report.taken {
+            info!("Taken over: {line}");
+        }
+        for line in report.notes {
+            warn!("Please note: {line}");
+        }
+    }
+    let vanilla_data = VanillaData::load().unwrap_or_else(|error| fail(error));
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {
@@ -250,6 +272,25 @@ fn port(edition: &'static str, address: SocketAddr) -> String {
 
 fn say(message: TextComponent) {
     info!("{}", message.flame().to_pretty_console());
+}
+
+#[expect(clippy::print_stdout, reason = "there is no log without a server")]
+fn show(report: &Report) {
+    for line in &report.taken {
+        println!("Taken over: {line}");
+    }
+    for line in &report.notes {
+        println!("Please note: {line}");
+    }
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "a server that doesn't start leaves the log alone"
+)]
+fn refuse(message: &str) -> ! {
+    eprintln!("{message}");
+    exit(1);
 }
 
 fn fail(message: String) -> ! {

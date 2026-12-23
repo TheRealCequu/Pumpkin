@@ -159,10 +159,7 @@ impl PearlLanding {
         }
         // The claim keeps the owner's packets and ticks out until he is moved and hurt.
         let claim = entity.claim_tick().filter(|_| {
-            Arc::ptr_eq(&owner_world, &self.world)
-                && self
-                    .world
-                    .owns(&self.world.current_region(), entity.chunk_pos.load())
+            Arc::ptr_eq(&owner_world, &self.world) && owner_world.is_ours(entity.chunk_pos.load())
         });
         if claim.is_some() {
             self.teleport(owner);
@@ -289,11 +286,7 @@ fn after_owner_teleport(owner: &dyn EntityBase) {
 fn hurt_owner(owner: &dyn EntityBase, in_tick: bool) {
     let entity = owner.get_entity();
     let world = entity.world.load();
-    let is_here = || {
-        in_tick
-            && world.may_help_region()
-            && world.owns(&world.current_region(), entity.chunk_pos.load())
-    };
+    let is_here = || in_tick && world.is_ours(entity.chunk_pos.load());
     if !world.regions.is_threaded() || is_here() {
         owner.damage(owner, DAMAGE, DamageType::ENDER_PEARL);
     } else {

@@ -1,7 +1,10 @@
 use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
 use base64::{Engine, engine::general_purpose};
-use pumpkin_config::{AuthenticationConfig, networking::auth::TextureConfig};
+use pumpkin_config::{
+    AuthenticationConfig,
+    networking::auth::{PlayerProfileConfig, TextureConfig},
+};
 use pumpkin_protocol::Property;
 use reqwest::{StatusCode, Url};
 use rsa::PublicKey as RsaPublicKey;
@@ -124,13 +127,15 @@ pub async fn authenticate(
     let mut last_unknown_status = None;
 
     for url_template in candidate_urls {
+        // The address can have the IP of the player in it, so it doesn't belong into the log.
         let address = format_auth_url(url_template, username, server_hash, ip);
 
         let response = match client.get(&address).send().await {
             Ok(resp) => resp,
             Err(err) => {
                 tracing::warn!(
-                    "Authentication server at '{address}' is down or unreachable: {err}"
+                    "Authentication server at '{url_template}' is down or unreachable: {}",
+                    err.without_url()
                 );
                 continue;
             }
@@ -138,7 +143,9 @@ pub async fn authenticate(
 
         let status = response.status();
         if status.is_server_error() {
-            tracing::warn!("Authentication server at '{address}' returned server error: {status}");
+            tracing::warn!(
+                "Authentication server at '{url_template}' returned server error: {status}"
+            );
             continue;
         }
 
@@ -146,7 +153,10 @@ pub async fn authenticate(
             StatusCode::OK => match response.json::<GameProfile>().await {
                 Ok(profile) => return Ok(profile),
                 Err(err) => {
-                    tracing::warn!("Failed to parse GameProfile response from '{address}': {err}");
+                    tracing::warn!(
+                        "Failed to parse GameProfile response from '{url_template}': {}",
+                        err.without_url()
+                    );
                 }
             },
             StatusCode::NO_CONTENT => {
@@ -165,6 +175,17 @@ pub async fn authenticate(
     } else {
         Err(AuthError::FailedResponse)
     }
+}
+
+/// Whether the server lets a player in for whom Mojang may have reported a ban of the name or skin.
+#[must_use]
+pub fn is_profile_allowed(profile: &GameProfile, config: &PlayerProfileConfig) -> bool {
+    config.allow_banned_players
+        || profile
+            .profile_actions
+            .iter()
+            .flatten()
+            .all(|action| config.allowed_actions.contains(action))
 }
 
 /// Checks that a `textures` property decodes and only points at allowed texture URLs.
@@ -426,8 +447,6 @@ pub enum AuthError {
     UnverifiedUsername,
     #[error("You are banned from Authentication servers")]
     Banned,
-    #[error("You have disallowed actions from Authentication servers")]
-    DisallowedAction,
     #[error("Failed to parse JSON into Game Profile")]
     FailedParse,
     #[error("Unknown Status Code {0}")]
@@ -455,9 +474,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Engine, ProfileTextures, Property, TextureConfig, general_purpose, retain_valid_textures,
+        Engine, PlayerProfileConfig, ProfileTextures, Property, TextureConfig, general_purpose,
+        is_profile_allowed, retain_valid_textures,
     };
     use crate::net::GameProfile;
+    use pumpkin_util::ProfileAction;
 
     const TEXTURES: &str = r#"{"timestamp":0,"profileId":"069a79f444e94726a5befca90e38aaf5","profileName":"Notch","textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/abc"}}}"#;
 
@@ -480,6 +501,22 @@ mod tests {
 
     fn encoded_textures(textures: &str) -> Property {
         property("textures", &general_purpose::STANDARD.encode(textures))
+    }
+
+    #[test]
+    fn only_banned_players_stay_outside() {
+        let clean = profile_with(Vec::new());
+        let mut banned = profile_with(Vec::new());
+        banned.profile_actions = Some(vec![ProfileAction::UsingBannedSkin]);
+        let config = |allow_banned_players, allowed_actions| PlayerProfileConfig {
+            allow_banned_players,
+            allowed_actions,
+        };
+        let strict = config(false, vec![ProfileAction::ForcedNameChange]);
+        assert!(is_profile_allowed(&clean, &strict));
+        assert!(!is_profile_allowed(&banned, &strict));
+        assert!(is_profile_allowed(&banned, &config(true, Vec::new())));
+        assert!(is_profile_allowed(&banned, &PlayerProfileConfig::default()));
     }
 
     // authlib-injector servers add `uploadableTextures`, whose value is a comma separated

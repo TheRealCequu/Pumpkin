@@ -49,7 +49,7 @@ impl JavaClient {
             ),
         );
         let config = &server.advanced_config.pvp;
-        if event.cancelled || event.action != ActionType::Attack || !config.enabled {
+        if event.cancelled || event.action != ActionType::Attack {
             return;
         }
         let target = event.target;

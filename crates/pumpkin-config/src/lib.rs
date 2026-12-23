@@ -292,8 +292,7 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().force_gamemode)]
     #[setting(live)]
     pub force_gamemode: bool,
-    /// Hides the IP address of players in the log line for new connections. Other lines can still
-    /// contain it.
+    /// Hides the IP addresses of players in the log. The answers of commands still show them.
     #[toml(default = Self::default().scrub_ips)]
     #[setting(live)]
     pub scrub_ips: bool,
@@ -338,6 +337,9 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().spawn_protection)]
     #[setting(live)]
     pub spawn_protection: u32,
+    /// Minutes after which a player who does nothing is kicked. Set to 0 to never do that.
+    #[toml(default = Self::default().player_idle_timeout)]
+    pub player_idle_timeout: i32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
     #[toml(default = Self::default().status_contact_details)]
@@ -377,6 +379,7 @@ impl Default for BasicConfiguration {
             accepts_transfers: true,
             allow_flight: false,
             spawn_protection: 16,
+            player_idle_timeout: 0,
             status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),
