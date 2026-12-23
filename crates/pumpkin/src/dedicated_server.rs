@@ -216,7 +216,7 @@ pub async fn run(options: DedicatedServerOptions) {
         "Server is now running. Connect using port: {}",
         ports.join(" | ")
     );
-    // Eggs for vanilla and Paper wait for this line.
+    // Eggs made for `server.jar` wait for this line.
     info!(
         "Done ({:.3}s)! For help, type \"help\"",
         time_elapsed.as_secs_f64()

@@ -28,7 +28,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::settings::SettingsFile;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::Pause;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -55,14 +55,16 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
+use std::task::{Context, Poll};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -91,9 +93,38 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
-/// How long [`Server::unload_world`] waits for the region ticks of the world. One of them can wait
-/// for the plugin call that unloads it.
+/// How long [`Server::unload_world`] waits for the ticks of the world. One of them can wait for
+/// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
+/// How long [`Server::wait_for_unload`] waits at most.
+const UNLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// Work that goes on as a task of the server if its caller stops waiting for it.
+struct Unstoppable<F: Future<Output = ()> + Send + 'static> {
+    server: Arc<Server>,
+    work: Option<Pin<Box<F>>>,
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Future for Unstoppable<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if let Some(work) = &mut self.work {
+            std::task::ready!(work.as_mut().poll(context));
+            self.work = None;
+        }
+        Poll::Ready(())
+    }
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Drop for Unstoppable<F> {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.take() {
+            self.server.spawn_task(work);
+        }
+    }
+}
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -111,6 +142,25 @@ impl Default for SimulatedPlayerOptions {
             persistent: false,
             counts_toward_sleep: true,
         }
+    }
+}
+
+/// The data of a player that a login may load, see [`Server::claim_session`].
+struct SessionClaim<'a> {
+    server: &'a Server,
+    id: uuid::Uuid,
+}
+
+impl Drop for SessionClaim<'_> {
+    fn drop(&mut self) {
+        // The session of an admitted player goes on.
+        self.server.sessions.send_if_modified(|sessions| {
+            let unused = sessions.get(&self.id).is_some_and(Option::is_none);
+            if unused {
+                sessions.remove(&self.id);
+            }
+            unused
+        });
     }
 }
 
@@ -176,6 +226,10 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    /// The players whose data is in use, from before it is loaded until it is saved again, and
+    /// `None` until they are admitted. A player who changes worlds or is leaving is in no world's
+    /// list, but nobody may load their data yet.
+    sessions: watch::Sender<FxHashMap<uuid::Uuid, Option<Arc<Player>>>>,
     /// Manages all maps on the server
     pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -239,6 +293,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// How long a new login waits for the previous session of the same UUID to be saved.
+    const SESSION_END_TIMEOUT: Duration = Duration::from_secs(10);
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -426,6 +483,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
+            sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
                 level_info.load().map_id,
@@ -1039,7 +1097,7 @@ impl Server {
 
     /// Saves a world and takes it off the server.
     ///
-    /// Returns before that is done if a region of the world does not end its tick, as that tick
+    /// Returns before that is done if the world does not end its tick, as that tick
     /// can wait for the plugin call this runs in, or if another call is at it already. The world
     /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
@@ -1090,22 +1148,52 @@ impl Server {
             world_to_unload.unloading.store(false, Ordering::Release);
             return Err(err);
         }
-        let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
-            .await
-            .is_ok();
-        if stopped {
-            self.finish_unload(&world_to_unload).await;
-        } else {
-            let server = self.clone();
-            self.spawn_task(async move {
-                world_to_unload.stop_regions().await;
-                server.finish_unload(&world_to_unload).await;
-            });
+        let stopped = Arc::new(AtomicBool::new(false));
+        // Runs here as long as it can, so that the unload handlers of a plugin that waits for this
+        // call count as part of the call.
+        let unload = Unstoppable {
+            server: self.clone(),
+            work: Some(Box::pin({
+                let (server, stopped) = (self.clone(), stopped.clone());
+                async move {
+                    world_to_unload.end_ticks().await;
+                    stopped.store(true, Ordering::Release);
+                    server.finish_unload(&world_to_unload).await;
+                }
+            })),
+        };
+        let hangs = async {
+            tokio::time::sleep(UNLOAD_GRACE).await;
+            if stopped.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = unload => {}
+            () = hangs => {}
         }
         Ok(())
     }
 
-    /// Saves and closes a world whose regions have stopped.
+    /// Waits until a world that is being unloaded is gone, so that it can be created again. Gives
+    /// up after a while, as the caller can be what the world waits for.
+    pub async fn wait_for_unload(&self, name: &str, dimension: &Dimension) {
+        let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+        else {
+            return;
+        };
+        let gone = async {
+            while self
+                .find_world(&path, dimension)
+                .is_some_and(|world| world.is_unloading())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = tokio::time::timeout(UNLOAD_WAIT, gone).await;
+    }
+
+    /// Saves and closes a world that does not tick any more.
     async fn finish_unload(&self, world: &Arc<World>) {
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.
@@ -1344,6 +1432,18 @@ impl Server {
         profile: GameProfile,
         config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
+        // Of several logins that waited for the same session to end, only one may go on.
+        let Some(_claim) = self.claim_session(profile.id) else {
+            client.try_kick(
+                DisconnectReason::LoggedInOtherLocation,
+                &TextComponent::translate_cross(
+                    translation::java::MULTIPLAYER_DISCONNECT_DUPLICATE_LOGIN,
+                    translation::bedrock::DISCONNECTIONSCREEN_LOGGEDINOTHERLOCATION,
+                    [],
+                ),
+            );
+            return None;
+        };
         let gamemode = self
             .defaultgamemode
             .lock()
@@ -1531,6 +1631,9 @@ impl Server {
             server_listing: false,
             ..PlayerConfig::default()
         };
+        let Some(_claim) = self.claim_session(id) else {
+            return Err(format!("Player '{name}' is already online"));
+        };
         let mut player = Player::new(
             Arc::new(ClientPlatform::simulated_player(persistent)),
             profile,
@@ -1607,6 +1710,42 @@ impl Server {
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
+        self.sessions.send_modify(|sessions| {
+            sessions.retain(|_, other| {
+                other
+                    .as_ref()
+                    .is_none_or(|other| !std::ptr::eq(other.as_ref(), player))
+            });
+        });
+    }
+
+    /// Reserves the data of the player with this UUID for a login, until the player is admitted
+    /// or the claim is dropped. `None` if it is in use.
+    fn claim_session(&self, id: uuid::Uuid) -> Option<SessionClaim<'_>> {
+        self.sessions
+            .send_if_modified(|sessions| {
+                let free = !sessions.contains_key(&id);
+                if free {
+                    sessions.insert(id, None);
+                }
+                free
+            })
+            .then(|| SessionClaim { server: self, id })
+    }
+
+    /// The player with this UUID, also while they change worlds or their data is being saved.
+    pub(crate) fn session(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
+        self.sessions.borrow().get(&id).cloned().flatten()
+    }
+
+    /// Waits until the data of the player with this UUID is saved and may be loaded again.
+    /// Returns `false` if their session is still there after [`Self::SESSION_END_TIMEOUT`].
+    pub(crate) async fn wait_for_session_end(&self, id: uuid::Uuid) -> bool {
+        let mut sessions = self.sessions.subscribe();
+        let ended = sessions.wait_for(|sessions| !sessions.contains_key(&id));
+        tokio::time::timeout(Self::SESSION_END_TIMEOUT, ended)
+            .await
+            .is_ok()
     }
 
     /// Adds the player to `world` unless shutdown already closed admission.
@@ -1615,7 +1754,13 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        let admitted = !*closed && world.add_player(player).is_ok();
+        if admitted {
+            self.sessions.send_modify(|sessions| {
+                sessions.insert(player.gameprofile.id, Some(player.clone()));
+            });
+        }
+        admitted
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {

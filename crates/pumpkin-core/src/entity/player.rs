@@ -385,7 +385,7 @@ use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause}
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
-use crate::server::Server;
+use crate::server::{Server, status::ShownBar};
 use crate::world::{BlockBreakingProgress, World, region::RegionJobs};
 use bytes::Bytes;
 
@@ -822,6 +822,8 @@ pub struct Player {
     pub watched_section: AtomicCell<Cylindrical>,
     /// The view distance of the server and the simulation distance that the client was told.
     pub(crate) known_distances: AtomicCell<Option<(NonZero<u8>, NonZero<u8>)>>,
+    /// The status bars the player switched on.
+    pub(crate) status_bars: Mutex<Vec<ShownBar>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1187,6 +1189,7 @@ impl Player {
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
             known_distances: AtomicCell::new(None),
+            status_bars: Mutex::default(),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
@@ -1778,7 +1781,7 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
+        let cylindrical = self.take_watched_section();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
         }
@@ -1800,20 +1803,7 @@ impl Player {
         self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
-        let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-        // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
-        // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = world.entity_chunks_to_clean();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
+        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -1822,7 +1812,28 @@ impl Player {
             level.loaded_chunk_count(),
         );
 
-        //self.world().level.list_cached();
+        // The player still has to be saved, which must not wait for a save of the world.
+        if let Some(server) = world.server.upgrade() {
+            server.spawn_task(async move {
+                // Remove chunks with no watchers from the cache
+                world.unload_unwatched_entities(chunks_to_clean).await;
+                // Remove left over entries from all possiblily loaded chunks
+                let left_over = world.entity_chunks_to_clean();
+                world.unload_unwatched_entities(left_over).await;
+            });
+        }
+    }
+
+    /// The chunks the player watched. Taken, so that nobody else unwatches them again. Only for a
+    /// player who is out of the world's list already, see `chunker::update_position`.
+    fn take_watched_section(&self) -> Cylindrical {
+        let _tickets = self
+            .held_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A view distance of 1 holds no chunks.
+        self.watched_section
+            .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN))
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -4030,6 +4041,8 @@ impl Player {
             self.reset_mining();
         }
 
+        self.stop_mining_in_other_regions();
+
         if self.has_delayed_destroy.load(Ordering::Relaxed)
             && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
@@ -4240,6 +4253,26 @@ impl Player {
             .store(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
             .store(0, Ordering::Relaxed);
+    }
+
+    /// A block that now belongs to another region is out of reach by far, and only its own region
+    /// may break it.
+    fn stop_mining_in_other_regions(&self) {
+        let position = if self.has_delayed_destroy.load(Ordering::Relaxed) {
+            &self.delayed_destroy_pos
+        } else if self.mining.load(Ordering::Relaxed) {
+            &self.mining_pos
+        } else {
+            return;
+        };
+        let chunk = position
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunk_position();
+        let world = self.world();
+        if !world.owns(&world.current_region(), chunk) {
+            self.reset_mining();
+        }
     }
 
     /// Stops the delayed break animation and resynchronizes the target block.
@@ -4544,6 +4577,13 @@ impl Player {
             ClientPlatform::Bedrock(_) => true,
             ClientPlatform::SimulatedPlayer(_) => false,
         }
+    }
+
+    /// Vanilla `ServerGamePacketListenerImpl.hasClientLoaded`, which is false until a dead player
+    /// has respawned.
+    #[must_use]
+    pub(crate) fn can_act(&self) -> bool {
+        self.has_client_loaded() && !self.living_entity.is_dead_or_dying()
     }
 
     #[must_use]
@@ -5597,27 +5637,18 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
-        let radial_chunks = self.watched_section.load().all_chunks_within();
-        let level = &world.level;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
-        }
+    pub fn unload_watched_chunks(&self, world: &Arc<World>) {
+        let radial_chunks = self.take_watched_section().all_chunks_within();
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
         for chunk in &chunks_to_clean {
-            self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
-                .await;
+            self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
-
-        self.watched_section.store(Cylindrical::new(
-            Vector2::new(0, 0),
-            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-        ));
+        // The player is between two worlds, and must not stay there for a whole save.
+        if let Some(server) = world.server.upgrade() {
+            let world = world.clone();
+            server
+                .spawn_task(async move { world.unload_unwatched_entities(chunks_to_clean).await });
+        }
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -5766,7 +5797,7 @@ impl Player {
         };
         let dest_world = server.find_respawn_dimension();
         let player = self.clone();
-        server.spawn_task(async move {
+        self.spawn_task(async move {
             let transition = crate::world::portal::PortalType::end_destination(
                 &world,
                 dest_world,
@@ -5964,7 +5995,7 @@ impl Player {
                     new_list
                 });
                 new_world.update_sleeping_player_list();
-                self.unload_watched_chunks(&current_world).await;
+                self.unload_watched_chunks(&current_world);
 
                 self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
@@ -7592,7 +7623,7 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let mut item_stack = self.inventory().held_item();
+        let item_stack = self.inventory().held_item();
 
         if item_stack.is_empty() {
             return;
@@ -7616,11 +7647,16 @@ impl Player {
             }
         }
 
-        item_stack.decrement(drop_amount);
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
-
-        self.drop_item(dropped_stack);
+        let mut updated_stack = item_stack.clone();
+        updated_stack.decrement(drop_amount);
+        // A listener may have changed or emptied the hand. The update below corrects the client.
+        if self.inventory.replace_stack_in_hand(
+            pumpkin_util::Hand::Right,
+            &item_stack,
+            updated_stack.clone(),
+        ) {
+            self.drop_item(dropped_stack);
+        }
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -8665,9 +8701,25 @@ impl Player {
         self.open_container_pos.store(None);
     }
 
+    fn resync_container(&self) {
+        let screen_handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sync_state();
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
+        if self.living_entity.is_dead_or_dying() {
+            self.resync_container();
+            return;
+        }
 
         let (
             sync_id,
@@ -8780,15 +8832,7 @@ impl Player {
         }
 
         if self.gamemode.load() == GameMode::Spectator {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sync_state();
+            self.resync_container();
             return;
         }
 
@@ -11714,5 +11758,151 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    /// The owner dies while a packet of his is handled, and goes on sending packets.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_death_during_a_packet_drops_the_items_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::entity::{Entity, EntityBase, ai::test_support, item::ItemEntity};
+        use crate::plugin::player::{
+            player_drop_item::PlayerDropItemEvent, player_edit_book::PlayerEditBookEvent,
+        };
+        use pumpkin_data::{
+            damage::DamageType, dimension::Dimension, entity::EntityType, item::Item,
+            item_stack::ItemStack,
+        };
+        use pumpkin_protocol::codec::{
+            item_stack_seralizer::OptionalItemStackHash, var_int::VarInt,
+        };
+        use pumpkin_protocol::java::server::play::{
+            ActionType, SClickSlot, SEditBook, SInteract, SPlayerAction, SlotActionType, Status,
+        };
+
+        fn kill(player: &Player) {
+            player.damage(player, 100.0, DamageType::GENERIC_KILL);
+        }
+
+        struct Kill;
+        impl EventRwHandler<PlayerDropItemEvent> for Kill {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerDropItemEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { kill(&event.player) })
+            }
+        }
+        impl EventRwHandler<PlayerEditBookEvent> for Kill {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PlayerEditBookEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move { kill(&event.player) })
+            }
+        }
+
+        struct KillsOnTouch(Entity);
+        impl EntityBase for KillsOnTouch {
+            fn interact(&self, player: &Arc<Player>, _: &mut ItemStack) -> bool {
+                kill(player);
+                true
+            }
+            fn get_entity(&self) -> &Entity {
+                &self.0
+            }
+            fn get_living_entity(&self) -> Option<&crate::entity::living::LivingEntity> {
+                None
+            }
+            fn cast_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let kill_on = Arc::new(Kill);
+        let plugins = &server.plugin_manager;
+        plugins.register_blocking::<PlayerDropItemEvent, _>(
+            kill_on.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        plugins.register_blocking::<PlayerEditBookEvent, _>(kill_on, EventPriority::Normal, None);
+        let on_floor = |item: &Item| -> i32 {
+            let items = world.entities.load();
+            let stacks = items
+                .iter()
+                .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+                .filter_map(|entity| entity.get_item_stack().lock().ok());
+            stacks
+                .filter(|stack| stack.item.id == item.id)
+                .map(|stack| i32::from(stack.item_count))
+                .sum()
+        };
+
+        let mut results = Vec::new();
+        for item in [&Item::DIAMOND, &Item::WRITABLE_BOOK, &Item::EMERALD] {
+            let (player, _peer) =
+                test_support::java_sound_recipient(&server, &world, item.registry_key)?;
+            let client = player.client.java().ok_or("expected a Java client")?;
+            player.set_client_loaded(true);
+            player.inventory().set_held_item(ItemStack::new(1, item));
+            if item == &Item::DIAMOND {
+                player.drop_held_item(true);
+            } else if item == &Item::WRITABLE_BOOK {
+                let book = SEditBook {
+                    slot: VarInt(0),
+                    pages: vec!["page"],
+                    title: None,
+                };
+                client.handle_edit_book(&player, &book);
+            } else {
+                let entity = Entity::new(world.clone(), player.position(), &EntityType::COW);
+                let entity = Arc::new(KillsOnTouch(entity));
+                assert!(world.add_entity_silent(entity.clone()));
+                let touch = SInteract {
+                    entity_id: VarInt(entity.0.entity_id),
+                    r#type: VarInt(ActionType::Interact as i32),
+                    target_position: None,
+                    hand: Some(VarInt(0)),
+                    sneaking: false,
+                };
+                client.handle_interact(&player, &touch, &server);
+            }
+            assert!(player.living_entity.is_dead_or_dying());
+            let in_hand = player.inventory().held_item().item_count;
+            let dropped = on_floor(item);
+
+            // On the death screen.
+            player.set_client_loaded(true);
+            player
+                .inventory()
+                .set_held_item(ItemStack::new(1, &Item::APPLE));
+            let drop_all = SPlayerAction {
+                status: VarInt(Status::DropItemStack as i32),
+                position: BlockPos::ZERO,
+                face: 0,
+                sequence: VarInt(0),
+            };
+            client.handle_player_action(&player, &drop_all, &server);
+            let throw = SClickSlot {
+                sync_id: VarInt(0),
+                revision: VarInt(0),
+                slot: 36,
+                button: 1,
+                mode: SlotActionType::Throw,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            player.on_slot_click(throw, &server);
+            results.push((in_hand, dropped, on_floor(&Item::APPLE)));
+        }
+        assert_eq!(results, [(0, 1, 0); 3]);
+        server.shutdown().await;
+        Ok(())
     }
 }

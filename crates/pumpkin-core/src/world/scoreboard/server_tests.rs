@@ -26,6 +26,7 @@ use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
 use crate::server::Server;
+use crate::world::chunker;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -344,6 +345,40 @@ async fn a_player_who_leaves_does_not_wait_for_another_world() -> TestResult {
     player.client.java().ok_or("a Java player")?.close();
     assert!(!tokio::time::timeout(Duration::from_secs(5), change).await?);
     overworld.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn nobody_waits_for_a_save_of_the_world_they_leave() -> TestResult {
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let client = Client::join(&server, overworld, 1)?;
+    let player = &client.player;
+    let watches = |world: &World| {
+        let chunk = player.living_entity.entity.chunk_pos.load();
+        world.level.is_chunk_watched(&chunk)
+    };
+
+    chunker::update_position(player);
+    assert!(watches(overworld));
+    let saving = overworld.dimension_data_save_lock.lock().await;
+    tokio::time::timeout(LIMIT, travel_to_nether(player, nether)).await?;
+    drop(saving);
+    assert!(watches(nether));
+
+    let saving = nether.dimension_data_save_lock.lock().await;
+    tokio::time::timeout(LIMIT, player.remove()).await?;
+    drop(saving);
+    // A region was still handling a move of the player.
+    chunker::update_position(player);
+    shutdown(&server).await;
+    assert!(!watches(overworld) && !watches(nether));
     Ok(())
 }
 

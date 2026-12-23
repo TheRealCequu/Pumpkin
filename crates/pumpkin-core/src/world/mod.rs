@@ -211,7 +211,9 @@ use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, TickState};
+use crate::world::region::{
+    Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, RemoteEffect, TickState,
+};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
@@ -322,6 +324,13 @@ pub(crate) struct PendingPortalTeleport {
     entity_id: i32,
     cause: TeleportCause,
     transition: portal::PortalDestination,
+}
+
+/// A traveller waiting for the End platform.
+pub(crate) struct PendingEndArrival {
+    source_world: Arc<World>,
+    entity_id: i32,
+    transition: portal::TeleportTransition,
 }
 
 /// Pumpkin's own world data, empty when missing or unreadable.
@@ -441,6 +450,10 @@ pub struct World {
     pub(crate) regions: region::WorldRegions,
     /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
+    /// Held during a tick of the root region.
+    root_tick: std::sync::Mutex<()>,
+    /// The world does not tick any more.
+    ended: AtomicBool,
     entity_limiter: entities::entity_limits::EntityLimiter,
     activation_limiter: redstone::activation_limit::ActivationLimiter,
     /// The entity ticking chunks of the whole world.
@@ -463,7 +476,7 @@ pub struct World {
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
     /// Moving blocks, for their tick order and collisions.
     pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
-    /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
+    /// Persistent custom data for the world
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
@@ -658,6 +671,8 @@ impl World {
             dragon_fight,
             regions,
             unloading: AtomicBool::new(false),
+            root_tick: std::sync::Mutex::new(()),
+            ended: AtomicBool::new(false),
             entity_limiter: entities::entity_limits::EntityLimiter::default(),
             activation_limiter: redstone::activation_limit::ActivationLimiter::default(),
             active_chunks: RwLock::new(Arc::default()),
@@ -1468,7 +1483,89 @@ impl World {
         });
     }
 
+    pub(crate) fn queue_remote_effect(&self, target: &Entity, effect: RemoteEffect) {
+        let mut pending = Some((target.entity_id, effect));
+        self.post(target.chunk_pos.load(), |mail| {
+            mail.remote_effects.extend(pending.take());
+        });
+    }
+
+    /// Call it before the packets, so the owner of a pearl can't act between his teleport and
+    /// the damage.
+    fn apply_remote_effects(&self, region: &RegionState) {
+        for (target_id, effect) in region.take(|mail| std::mem::take(&mut mail.remote_effects)) {
+            let Some(target) = self.get_entity_by_id(target_id) else {
+                continue;
+            };
+            let entity = target.get_entity();
+            let claim = entity
+                .claim_tick()
+                .filter(|_| self.owns(region, entity.chunk_pos.load()));
+            if claim.is_some() {
+                effect.apply(&target);
+            } else {
+                // Another region ticks the target now, or still does.
+                self.queue_remote_effect(entity, effect);
+            }
+        }
+    }
+
+    /// Leaves the platform to the region of the End that owns it. The traveller comes back as
+    /// [`portal::PortalDestination::OnPlatform`].
+    pub(crate) fn queue_end_arrival(
+        &self,
+        source_world: Arc<Self>,
+        entity_id: i32,
+        transition: portal::TeleportTransition,
+    ) {
+        let mut pending = Some(PendingEndArrival {
+            source_world,
+            entity_id,
+            transition,
+        });
+        self.post(
+            portal::end::EndPortal::END_SPAWN_POINT.chunk_position(),
+            |mail| mail.end_arrivals.extend(pending.take()),
+        );
+    }
+
+    fn prepare_end_arrivals(self: &Arc<Self>, region: &RegionState) {
+        let spawn_chunk = portal::end::EndPortal::END_SPAWN_POINT.chunk_position();
+        for arrival in region.take(|mail| std::mem::take(&mut mail.end_arrivals)) {
+            let PendingEndArrival {
+                source_world,
+                entity_id,
+                transition,
+            } = arrival;
+            let loaded = portal::end::EndPortal::platform_chunks()
+                .iter()
+                .all(|chunk| self.level.is_chunk_loaded(chunk));
+            // An unloaded chunk would swallow the platform. The ticket brings it back.
+            let waits = !loaded && self.has_portal_ticket(spawn_chunk);
+            if waits || !self.owns(region, spawn_chunk) {
+                self.queue_end_arrival(source_world, entity_id, transition);
+                continue;
+            }
+            let ready = loaded
+                && source_world
+                    .get_entity_by_id(entity_id)
+                    .is_some_and(|entity| {
+                        entity
+                            .get_entity()
+                            .prepare_end_platform(self, transition.position)
+                    });
+            if ready {
+                source_world.queue_portal_teleport(
+                    entity_id,
+                    TeleportCause::EndPortal,
+                    portal::PortalDestination::OnPlatform(transition),
+                );
+            }
+        }
+    }
+
     fn drain_pending_portal_teleports(self: &Arc<Self>, region: &RegionState) {
+        self.prepare_end_arrivals(region);
         let (teleports, mounts) = region.take(|mail| {
             (
                 std::mem::take(&mut mail.portal_teleports),
@@ -1484,8 +1581,13 @@ impl World {
                 self.queue_portal_teleport(pending.entity_id, pending.cause, pending.transition);
                 continue;
             }
+            let mut on_platform = false;
             let transition = match pending.transition {
                 portal::PortalDestination::Ready(transition) => transition,
+                portal::PortalDestination::OnPlatform(transition) => {
+                    on_platform = true;
+                    transition
+                }
                 portal::PortalDestination::Gateway(request, exit) => {
                     let entity = entity_arc.get_entity();
                     let accepted = entity
@@ -1511,7 +1613,13 @@ impl World {
                     portal::TeleportTransition::absolute(self.clone(), position, angle, angle)
                 }
             };
-            Entity::complete_portal_teleport(self, &entity_arc, pending.cause, transition);
+            Entity::complete_portal_teleport(
+                self,
+                &entity_arc,
+                pending.cause,
+                transition,
+                on_platform,
+            );
         }
         for (vehicle_id, player_uuid) in mounts {
             let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
@@ -3033,7 +3141,25 @@ impl World {
     /// Ticks the root region, and with it everything that concerns the world as a whole.
     /// Without region threading that is the whole world.
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
-        self.tick_region(server, &self.regions.root);
+        let _tick = self
+            .root_tick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.ended.load(Ordering::Acquire) {
+            self.tick_region(server, &self.regions.root);
+        }
+    }
+
+    /// Waits for the last tick of all regions.
+    pub(crate) async fn end_ticks(&self) {
+        self.stop_regions().await;
+        self.ended.store(true, Ordering::Release);
+        while matches!(
+            self.root_tick.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// The tick of a region that runs on a region thread.
@@ -3089,6 +3215,7 @@ impl World {
     /// Handles the packets that waited for this tick.
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
+        self.apply_remote_effects(region);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
@@ -6154,7 +6281,7 @@ impl World {
                         if self.remove_player(player, false).await.is_none() {
                             return;
                         }
-                        player.unload_watched_chunks(self).await;
+                        player.unload_watched_chunks(self);
                         player.change_world_chunks(&self.level, &destination);
                         player.living_entity.entity.set_world(destination.clone());
                         destination.players.rcu(|current_list| {
@@ -7658,6 +7785,16 @@ impl World {
         chunks
     }
 
+    /// Saves and unloads the entities of chunks that nobody watches any more. Waits for a save of
+    /// this world, so a player must never wait for this.
+    pub(crate) async fn unload_unwatched_entities(self: &Arc<Self>, mut chunks: Vec<Vector2<i32>>) {
+        self.retain_active_raid_entity_chunks(&mut chunks);
+        if !chunks.is_empty() {
+            self.remove_entities_in_chunks(&chunks).await;
+            self.level.clean_entity_chunks(&chunks);
+        }
+    }
+
     pub async fn remove_entities_in_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -7904,7 +8041,22 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+        self.write_block_state_checked(position, block_state_id, condition, |_| true, false)
+    }
+
+    /// Takes the block out of the world together with its block entity, so only one of several
+    /// breakers gets its drops. The caller finishes with [`Self::on_block_state_set`].
+    fn claim_block(
+        &self,
+        position: &BlockPos,
+        expected: BlockStateId,
+        replacement: BlockStateId,
+    ) -> Option<BlockChange> {
+        if expected.to_block().has_block_entity() {
+            // A saved one only gets its world when it goes live.
+            self.get_block_entity(position);
+        }
+        self.write_block_state_checked(position, replacement, |id| id == expected, |_| true, true)
     }
 
     fn write_block_state_checked(
@@ -7913,6 +8065,7 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl Fn(BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
+        detach: bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
@@ -7932,7 +8085,8 @@ impl World {
                         // A later placement can install another entity of the same type
                         // before the callbacks run. Claim the outgoing one with the write.
                         if old_block != new_block
-                            && detach_before_callbacks(old_block, new_block)
+                            && ((detach && old_block.has_block_entity())
+                                || detach_before_callbacks(old_block, new_block))
                             && !self
                                 .block_registry
                                 .get_pumpkin_block(new_block.id)
@@ -8306,7 +8460,7 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
+        let mut rolled = (infested && cause.is_none() && drops)
             .then(|| crate::block::roll_loot(self, broken_block, &params));
         let block_entity = cause
             .filter(|player| !player.is_creative())
@@ -8315,6 +8469,14 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
+        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
+            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
+        } else {
+            None
+        };
+        let drops = drops && creative_beehive_drop.is_none();
+        let replacement = Fluid::fluid_state_of(state.id).1.block_state_id;
+        let mut claimed = None;
         // Publish the removal before a drop listener can refill a hive or replace the air.
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
@@ -8327,31 +8489,35 @@ impl World {
         } else if infested || evacuating_player.is_some() {
             Some(self.remove_block_before_loot(position, state.id, flags)?)
         } else {
-            None
-        };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
-            Some((previous, replacement))
-        } else {
+            // A pot's sherds come from the block entity, which leaves with the block.
+            rolled = drops.then(|| crate::block::roll_loot(self, broken_block, &params));
+            claimed = Some(self.claim_block(position, state.id, replacement)?);
             None
         };
 
-        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
-        } else {
-            None
-        };
-        let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
-        if drops
-            && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(position, broken_block, &params, rolled, pending)
-        {
-            return None;
+        if drops {
+            let entity = claimed
+                .as_ref()
+                .and_then(|change| change.outgoing_entity.as_deref());
+            let items =
+                rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, &params));
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                entity,
+                items,
+            );
         }
 
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        let (broken_state_id, new_state_id) = if let Some(change) = claimed {
+            let broken = self.on_block_state_set(position, change, replacement, flags);
+            (broken, replacement)
+        } else {
+            removed?
+        };
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
@@ -8398,23 +8564,6 @@ impl World {
         }
     }
 
-    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
-    /// still `pending` removal, which stops the break; a moved player still loses the block,
-    /// or it could be mined again.
-    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
-    fn drop_break_loot(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        broken_block: &'static Block,
-        params: &loot::LootContextParameters,
-        rolled: Option<Vec<ItemStack>>,
-        pending: Option<BlockStateId>,
-    ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
-        crate::block::drop_rolled_loot(self, broken_block, position, true, params, items);
-        pending.is_none_or(|state| self.get_block_state_id(position) == state)
-    }
-
     pub(crate) fn remove_creaking_heart(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -8433,6 +8582,7 @@ impl World {
                 (None, None) => true,
                 _ => false,
             },
+            false,
         )?;
         // A death or drop listener can place a new heart, even with the same state.
         if let Some(entity) = change.outgoing_entity.as_deref() {
@@ -8454,28 +8604,6 @@ impl World {
         let previous =
             self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
         Some((previous, replacement))
-    }
-
-    fn replace_broken_block_state(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        flags: BlockFlags,
-        committed: Option<(BlockChange, BlockStateId)>,
-    ) -> (BlockStateId, BlockStateId) {
-        if let Some((previous, replacement)) = committed {
-            return (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            );
-        }
-        // Level.destroyBlock: the fluid's legacy block, air when empty.
-        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-        (
-            self.set_block_state(position, replacement, flags),
-            replacement,
-        )
     }
 
     fn fire_block_break_event(
@@ -8648,23 +8776,37 @@ impl World {
         };
         let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
+        let broken_state_id = broken_block_state.id;
+        let new_state_id = Fluid::fluid_state_of(broken_state_id).1.block_state_id;
+        let mut claimed = None;
         let removed = if infested {
-            let Some(change) =
-                self.remove_block_before_loot(position, broken_block_state.id, flags)
-            else {
-                return false;
-            };
-            Some(change)
+            self.remove_block_before_loot(position, broken_state_id, flags)
+                .is_some()
         } else {
-            None
+            claimed = self.claim_block(position, broken_state_id, new_state_id);
+            claimed.is_some()
         };
-
-        if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+        if !removed {
+            return false;
         }
 
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
+        if let Some(items) = items {
+            let entity = claimed
+                .as_ref()
+                .and_then(|change| change.outgoing_entity.as_deref());
+            crate::block::drop_rolled_loot(
+                self,
+                broken_block,
+                position,
+                true,
+                &params,
+                entity,
+                items,
+            );
+        }
+        if let Some(change) = claimed {
+            self.on_block_state_set(position, change, new_state_id, flags);
+        }
         if let Some(spawn_tool) = spawn_tool {
             InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }

@@ -157,16 +157,25 @@ fn update_chunks(player: &Arc<Player>, renew_tickets: bool) {
         }
         ClientPlatform::SimulatedPlayer(_) => {}
     }
-    let (loading_iter, unloading_iter) =
-        Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
-    let loading_chunks: Vec<_> = loading_iter.collect();
-    let unloading_chunks: Vec<_> = unloading_iter.collect();
 
     let level = &world.level;
     let mut held_tickets = player
         .held_chunk_tickets
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Who left this world has given their chunks back under this lock and must not take new ones.
+    if !world
+        .players
+        .load()
+        .iter()
+        .any(|other| Arc::ptr_eq(other, player))
+    {
+        return;
+    }
+    let (loading_iter, unloading_iter) =
+        Cylindrical::changed_chunks(player.watched_section.load(), new_cylindrical);
+    let loading_chunks: Vec<_> = loading_iter.collect();
+    let unloading_chunks: Vec<_> = unloading_iter.collect();
 
     let is_spectator = player.is_spectator();
     let spectators_generate_chunks = world
@@ -204,11 +213,9 @@ fn update_chunks(player: &Arc<Player>, renew_tickets: bool) {
     }
     loading.send_change();
     drop(loading);
-    drop(held_tickets);
-    if let Some(tickets_in_another_world) = old_tickets {
-        tickets_in_another_world.release();
-    }
-
+    // Together, so a player who leaves right now gives back exactly the chunks they watch.
+    level.mark_chunks_as_newly_watched(&loading_chunks);
+    player.watched_section.store(new_cylindrical);
     {
         let mut sender = player
             .chunk_sender
@@ -221,30 +228,19 @@ fn update_chunks(player: &Arc<Player>, renew_tickets: bool) {
             sender.enqueue_chunk(*pos);
         }
     }
-    player.watched_section.store(new_cylindrical);
+    drop(held_tickets);
+    if let Some(tickets_in_another_world) = old_tickets {
+        tickets_in_another_world.release();
+    }
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
-    if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
-            server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
-            });
-        }
+    if !unloading_chunks.is_empty()
+        && let Some(server) = world.server.upgrade()
+    {
+        let world = world.clone();
+        server.spawn_task(async move {
+            let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+            world.unload_unwatched_entities(chunks_to_clean).await;
+        });
     }
 
     if !loading_chunks.is_empty() {

@@ -4,16 +4,28 @@ use std::{
 };
 
 use pumpkin_config::performance::EntityLimitsConfig;
-use pumpkin_data::{dimension::Dimension, entity::EntityType};
+use pumpkin_data::{
+    Block, BlockDirection, damage::DamageType, data_component_impl::EquipmentSlot,
+    dimension::Dimension, enchantment::Enchantment, entity::EntityType, item::Item,
+    item_stack::ItemStack,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
-use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
+use pumpkin_world::world::BlockFlags;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
 use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
-    entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
+    enchantment::EnchantmentHelper,
+    entity::{
+        Entity, EntityBase,
+        ai::test_support,
+        passive::cow::CowEntity,
+        projectile::{ProjectileHit, ThrownItemEntity, ender_pearl::EnderPearlEntity},
+        r#type::from_type,
+    },
     plugin::{
         BoxFuture, EventRoHandler,
         api::events::{
@@ -27,7 +39,7 @@ use crate::{
     },
     server::{Server, ticker::Ticker},
     world::{
-        portal::{PortalProcessor, PortalType},
+        portal::{PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
         tests::set_test_ticket,
     },
 };
@@ -231,10 +243,21 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     assert!(Arc::ptr_eq(&instead, &overworld), "a portal leads there");
 
     drop(gate);
-    wait_until("the end of the world", || {
-        let worlds = server.worlds.load();
-        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
-    })?;
+    server.wait_for_unload("arena", &nether).await;
+    let arena = create()?;
+
+    // Nobody waits for the end of this one.
+    let begun = async {
+        while !arena.is_unloading() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = begun => {}
+        ended = server.unload_world("arena") => ended?,
+    }
+    server.wait_for_unload("arena", &nether).await;
     assert!(!Arc::ptr_eq(&create()?, &arena));
     server.stop_regions();
     Ok(())
@@ -294,6 +317,7 @@ struct LateVisitor {
     cow: Arc<dyn EntityBase>,
     found: AtomicBool,
     entered: AtomicBool,
+    ticked: AtomicBool,
 }
 
 impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
@@ -316,6 +340,10 @@ impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
         let joined = test_support::java_sound_recipient(server, &event.world, "Late");
         let entered = entered.is_some() || joined.is_ok();
         self.entered.store(entered, Ordering::SeqCst);
+        let before = event.world.get_world_age();
+        event.world.tick(server);
+        let ticked = event.world.get_world_age() != before;
+        self.ticked.store(ticked, Ordering::SeqCst);
         Box::pin(async {})
     }
 }
@@ -332,6 +360,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
         cow,
         found: AtomicBool::new(false),
         entered: AtomicBool::new(false),
+        ticked: AtomicBool::new(false),
     });
     server
         .plugin_manager
@@ -340,6 +369,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
     server.unload_world("arena").await?;
     assert!(!visitor.found.load(Ordering::SeqCst));
     assert!(!visitor.entered.load(Ordering::SeqCst));
+    assert!(!visitor.ticked.load(Ordering::SeqCst), "nothing saves it");
     assert_eq!(overworld.entities.load().len(), 1);
     server.create_world("arena".into(), Dimension::OVERWORLD)?;
     Ok(())
@@ -708,6 +738,17 @@ fn attach_idle_regions(world: &World) {
     assert!(world.regions.threaded.set(regionizer).is_ok());
 }
 
+/// Splits the world into regions that only tick when the test does it for them.
+fn split_by_hand(world: &Arc<World>, active: &[Vector2<i32>]) {
+    attach_idle_regions(world);
+    for &chunk in active {
+        world
+            .level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    world.regions.update_active(active, &[]);
+}
+
 /// A world with regions that only tick by hand.
 fn unscheduled_world(folder: &tempfile::TempDir) -> Arc<World> {
     let world = test_support::world(folder);
@@ -956,5 +997,220 @@ async fn regions_with_other_world_ages_share_one_entity_count() -> TestResult {
     assert!(admits(&left, LEFT));
     assert!(admits(&right, RIGHT));
     assert!(!admits(&left, LEFT));
+    Ok(())
+}
+
+/// The pearl lands in another region while the owner's region still handles a packet of his.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let start = Vector3::new(8.5, 64.0, 8.5);
+    let target = Vector3::new(1608.5, 64.0, 8.5);
+    let [home, away] = [0, 100].map(|x| world.region_at(Vector2::new(x, 0)));
+
+    let (owner, _peer) = test_support::java_sound_recipient(&server, &world, "Thrower")?;
+    owner.set_client_loaded(true);
+    owner.get_entity().set_pos(start);
+    let pearl = Entity::new(world.clone(), target, &EntityType::ENDER_PEARL);
+    let pearl = EnderPearlEntity {
+        thrown: ThrownItemEntity::owned(pearl, owner.get_entity(), 0.0),
+    };
+    let state = || (owner.position(), owner.living_entity.health.load());
+    let tick = |region| {
+        let _scope = RegionScope::enter(&world, region);
+        world.apply_remote_effects(region);
+        state()
+    };
+
+    let packet = owner.get_entity().claim_tick();
+    let scope = RegionScope::enter(&world, &away);
+    pearl.on_hit(ProjectileHit::Block {
+        pos: BlockPos::floored_v(target),
+        face: BlockDirection::Up,
+        hit_pos: target,
+        normal: Vector3::new(0.0, 1.0, 0.0),
+        world_border: false,
+    });
+    drop(scope);
+    assert_eq!(state(), (start, 20.0));
+    assert_eq!(tick(&home), (start, 20.0));
+    drop(packet);
+
+    // The death drops lie where he arrived, so the region there does the damage.
+    assert_eq!(tick(&home), (target, 20.0));
+    assert_eq!(tick(&away), (target, 15.0));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let block = BlockPos::new(8, 64, 8);
+    world.set_block_state(&block, Block::DIRT.default_state.id, BlockFlags::NOTIFY_ALL);
+    let (miner, _peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
+    // The spawn is somewhere else in every run, and with it its protection.
+    miner.permission_lvl.store(PermissionLvl::Four);
+    let mine_from = |x: i32, delayed: bool| {
+        miner
+            .get_entity()
+            .set_pos(Vector3::new(f64::from(x) * 16.0 + 8.5, 65.0, 8.5));
+        *lock(&miner.mining_pos) = block;
+        miner.mining.store(true, Ordering::Relaxed);
+        if delayed {
+            miner.start_delayed_destroy(block);
+        }
+        // Long enough to break it.
+        miner.tick_counter.store(10_000, Ordering::Relaxed);
+        let _scope = RegionScope::enter(&world, &world.region_at(Vector2::new(x, 0)));
+        miner.tick(&server);
+        (
+            world.get_block(&block),
+            miner.mining.load(Ordering::Relaxed)
+                || miner.has_delayed_destroy.load(Ordering::Relaxed),
+        )
+    };
+
+    let from_afar = [false, true].map(|delayed| mine_from(100, delayed));
+    assert_eq!(from_afar, [(&Block::DIRT, false); 2]);
+    assert_eq!(mine_from(0, true), (&Block::AIR, false));
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_region_of_the_end_platform_builds_it() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
+    let spawn = EndPortal::END_SPAWN_POINT;
+    split_by_hand(&end, &EndPortal::platform_chunks());
+    end.set_block_state(
+        &spawn,
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let id = Uuid::new_v4();
+    let start = Vector3::new(0.5, 64.0, 0.5);
+    let cow = from_type(&EntityType::COW, start, &overworld, id);
+    assert!(overworld.add_entity_silent(cow.clone()));
+
+    Entity::complete_portal_teleport(
+        &overworld,
+        &cow,
+        TeleportCause::EndPortal,
+        TeleportTransition::absolute(end.clone(), spawn.to_f64(), None, None),
+        false,
+    );
+    assert_eq!(end.get_block(&spawn), &Block::STONE);
+    assert!(overworld.get_entity_by_uuid(id).is_some());
+
+    let owner = end.region_at(spawn.chunk_position());
+    let scope = RegionScope::enter(&end, &owner);
+    end.drain_pending_portal_teleports(&owner);
+    drop(scope);
+    assert_eq!(end.get_block(&spawn), &Block::AIR);
+    assert_eq!(end.get_block(&spawn.add(0, -2, 0)), &Block::OBSIDIAN);
+    assert!(end.get_entity_by_uuid(id).is_none());
+
+    overworld.drain_pending_portal_teleports(&overworld.regions.root);
+    assert!(end.get_entity_by_uuid(id).is_some());
+    overworld.level.shutdown().await;
+    end.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_traveller_waits_for_the_chunks_of_the_end_platform() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
+    let spawn = EndPortal::END_SPAWN_POINT;
+    let platform = EndPortal::platform_chunks();
+    split_by_hand(&end, &[]);
+    end.regions.update_active(&platform, &[]);
+    let start = Vector3::new(0.5, 64.0, 0.5);
+    let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+    assert!(overworld.add_entity_silent(cow.clone()));
+    let owner = end.region_at(spawn.chunk_position());
+    let arrives = || {
+        let _scope = RegionScope::enter(&end, &owner);
+        end.drain_pending_portal_teleports(&owner);
+        let back = |mail: &mut Mailbox| !mail.portal_teleports.is_empty();
+        overworld.regions.root.take(back)
+    };
+
+    Entity::complete_portal_teleport(
+        &overworld,
+        &cow,
+        TeleportCause::EndPortal,
+        TeleportTransition::absolute(end.clone(), spawn.to_f64(), None, None),
+        false,
+    );
+    // The chunks unloaded after the lookup of the destination.
+    assert!(end.level.is_chunk_retained(&spawn.chunk_position()));
+    assert!(!arrives());
+
+    for chunk in platform {
+        end.level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    assert!(arrives());
+    assert_eq!(end.get_block(&spawn.add(0, -2, 0)), &Block::OBSIDIAN);
+    overworld.level.shutdown().await;
+    end.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let [home, away] = [0, 100].map(|x| world.region_at(Vector2::new(x, 0)));
+    let (shooter, _peer) = test_support::java_sound_recipient(&server, &world, "Shooter")?;
+    shooter.set_client_loaded(true);
+    shooter.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+
+    let there = Vector3::new(1608.5, 64.0, 8.5);
+    let victim = from_type(&EntityType::ZOMBIE, there, &world, Uuid::new_v4());
+    assert!(world.add_entity_silent(victim.clone()));
+    let mut armor = ItemStack::new(1, &Item::DIAMOND_CHESTPLATE);
+    // At this level every hit counts.
+    armor.add_enchantment(&Enchantment::THORNS, 7);
+    lock(&victim.get_living_entity().unwrap().entity_equipment).put(&EquipmentSlot::CHEST, armor);
+    let hit_from = |region| {
+        let _scope = RegionScope::enter(&world, region);
+        let shooter: &dyn EntityBase = shooter.as_ref();
+        EnchantmentHelper::on_post_attack_with_item_source(
+            victim.as_ref(),
+            None,
+            Some(shooter),
+            Some(shooter),
+            DamageType::ARROW,
+        );
+        shooter.get_living_entity().unwrap().health.load()
+    };
+
+    assert_eq!(hit_from(&away), 20.0);
+    {
+        let _scope = RegionScope::enter(&world, &home);
+        world.apply_remote_effects(&home);
+    }
+    let health = shooter.living_entity.health.load();
+    assert!(health < 20.0);
+    shooter
+        .living_entity
+        .hurt_cooldown
+        .store(0, Ordering::Relaxed);
+    assert!(hit_from(&home) < health);
+    server.shutdown().await;
     Ok(())
 }

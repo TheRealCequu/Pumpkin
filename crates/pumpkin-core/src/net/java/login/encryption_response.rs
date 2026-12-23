@@ -165,7 +165,9 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         };
 
-        if let Some(online_player) = &server.get_player_by_uuid(profile.id) {
+        // A closed one may still be saved, which `evict_previous_session` waits for.
+        let is_open = |player: &Arc<Player>| !player.client.closed();
+        if let Some(online_player) = &server.session(profile.id).filter(is_open) {
             debug!(
                 "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (username '{}')",
                 logged(self.address),
@@ -182,7 +184,7 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
 
-        if let Some(online_player) = &server.get_player_by_name(&profile.name) {
+        if let Some(online_player) = &server.get_player_by_name(&profile.name).filter(is_open) {
             debug!(
                 "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', username '{}')",
                 logged(self.address),
@@ -267,15 +269,7 @@ impl PendingConnection {
         self.login_success_sent = true;
         // Clients before 1.20.2 have no configuration state and enter play right away.
         if self.version.load() < JavaMinecraftVersion::V_1_20_2 {
-            self.connection_state.store(ConnectionState::Play);
-            if let Some(reason) = crate::net::can_not_join(profile, &self.address, server).await {
-                self.kick(reason).await;
-                return Some(PacketHandlerResult::Stop);
-            }
-            return Some(PacketHandlerResult::ReadyToPlay(
-                profile.clone(),
-                self.config.clone().unwrap_or_default(),
-            ));
+            return Some(self.enter_play(server, profile.clone()).await);
         }
         None
     }

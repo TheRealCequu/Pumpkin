@@ -9,7 +9,7 @@ impl JavaClient {
         interact: &SInteract,
         server: &Arc<Server>,
     ) {
-        if !player.has_client_loaded() {
+        if !player.can_act() {
             return;
         }
         player.update_last_action_time();
@@ -147,7 +147,12 @@ impl JavaClient {
                                     );
                                 }
                             }
-                            player.inventory().set_stack_in_hand(hand, stack);
+                            // A listener may have edited or emptied the hand in the meantime.
+                            let inventory = player.inventory();
+                            let current = inventory.get_stack_in_hand(hand);
+                            if let Some(used) = Player::used_hand_stack(&current, &before, &stack) {
+                                inventory.replace_stack_in_hand(hand, &current, used);
+                            }
                         }
                     }
                 }
@@ -170,5 +175,65 @@ impl JavaClient {
                 }
             }}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{Entity, ai::test_support, living::LivingEntity};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+
+    /// Uses up one item while a listener renames the stack in the hand.
+    struct TakesOne(Entity);
+
+    impl EntityBase for TakesOne {
+        fn interact(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
+            let mut renamed = stack.clone();
+            renamed.set_custom_name("Plugin".to_string());
+            player.inventory().set_held_item(renamed);
+            stack.decrement(1);
+            true
+        }
+        fn get_entity(&self) -> &Entity {
+            &self.0
+        }
+        fn get_living_entity(&self) -> Option<&LivingEntity> {
+            None
+        }
+        fn cast_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edit_of_the_hand_does_not_make_the_item_free()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Feeder")?;
+        let client = player.client.java().ok_or("expected a Java client")?;
+        player.set_client_loaded(true);
+        player
+            .inventory()
+            .set_held_item(ItemStack::new(2, &Item::WHEAT));
+        let entity = Entity::new(world.clone(), player.position(), &EntityType::COW);
+        let entity = Arc::new(TakesOne(entity));
+        assert!(world.add_entity_silent(entity.clone()));
+
+        let touch = SInteract {
+            entity_id: VarInt(entity.0.entity_id),
+            r#type: VarInt(ActionType::Interact as i32),
+            target_position: None,
+            hand: Some(VarInt(0)),
+            sneaking: false,
+        };
+        client.handle_interact(&player, &touch, &server);
+        let held = player.inventory().held_item();
+        assert_eq!(held.item_count, 1);
+        assert!(held.get_custom_name().is_some());
+        server.shutdown().await;
+        Ok(())
     }
 }

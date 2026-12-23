@@ -3,7 +3,7 @@ use super::*;
 
 impl JavaClient {
     pub fn handle_attack(&self, player: &Arc<Player>, attack: &SAttack, server: &Arc<Server>) {
-        if !player.has_client_loaded() || player.gamemode.load() == GameMode::Spectator {
+        if !player.can_act() || player.gamemode.load() == GameMode::Spectator {
             return;
         }
         player.update_last_action_time();

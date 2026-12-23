@@ -1514,7 +1514,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             )));
         }
 
-        // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
+        // Preserve custom persistent data on both live and pending paths.
         if let Some(custom_data) = nbt
             .get_compound("PumpkinCustomData")
             .or_else(|| nbt.get_compound("BukkitValues"))
