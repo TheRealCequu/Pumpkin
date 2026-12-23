@@ -1,7 +1,7 @@
 //! Random input for everything that a player in the world can send.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
@@ -688,10 +688,10 @@ struct Found(BTreeMap<String, String>);
 
 impl Found {
     fn add(&mut self, problem: String, input: String) {
-        if !self.0.contains_key(&problem) {
+        if let Entry::Vacant(entry) = self.0.entry(problem) {
             // A long run can still get stuck.
-            report(&format!("{problem}\n  {input}"));
-            self.0.insert(problem, input);
+            report(&format!("{}\n  {input}", entry.key()));
+            entry.insert(input);
         }
     }
 }
