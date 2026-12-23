@@ -3,15 +3,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
+use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
 use crate::{
     block::entities::BlockEntity,
-    entity::ai::test_support,
+    entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity},
     plugin::{
         BoxFuture, EventRoHandler,
         api::events::{
@@ -214,6 +215,47 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
         !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
     })?;
     assert!(!Arc::ptr_eq(&create()?, &arena));
+    server.stop_regions();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    let arena = create()?;
+    let probe = Probe::add(&arena, 0, Duration::ZERO);
+    let chunk = Vector2::new(0, 0);
+    arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
+    let spawn = || {
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let cow = CowEntity::new(Entity::new(arena.clone(), position, &EntityType::COW));
+        arena.spawn_entity_non_save(cow.clone());
+        cow
+    };
+    let uuid = |cow: &dyn EntityBase| cow.get_entity().entity_uuid;
+    let killed = spawn();
+    let gate = probe.gate.lock().await;
+    arena.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
+
+    server.unload_world("arena").await?;
+    // The rest of the tick.
+    arena.remove_entity(killed.as_ref());
+    let born = spawn();
+    drop(gate);
+    wait_until("the end of the world", || {
+        let worlds = server.worlds.load();
+        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
+    })?;
+
+    let arena = create()?;
+    let cows = arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
+    let cows = cows.ok_or("already active")?;
+    let cows: Vec<_> = cows.iter().map(|cow| uuid(cow.as_ref())).collect();
+    assert_eq!(cows, [uuid(born.as_ref())]);
     server.stop_regions();
     Ok(())
 }

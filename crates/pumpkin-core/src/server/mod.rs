@@ -1015,6 +1015,13 @@ impl Server {
 
     /// Saves and closes a world whose regions have stopped.
     async fn finish_unload(&self, world: &Arc<World>) {
+        // The last region ticks came after the first save. What they moved between an entity and
+        // a block would be in the files twice or not at all.
+        if world.regions.regionizer().is_some()
+            && let Err(err) = world.save_for_shutdown().await
+        {
+            error!("Failed to save {} again: {err}", world.get_world_name());
+        }
         world.close_storage().await;
         world.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
