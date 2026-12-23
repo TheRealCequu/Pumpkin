@@ -1,6 +1,6 @@
 #![allow(async_fn_in_trait)]
 
-//! Persistent custom data container API (Bukkit-style `PersistentDataHolder`).
+//! Persistent custom data container API.
 //!
 //! Provides namespaced persistent data storage on entities, block entities, chunks,
 //! worlds, and item stacks that is automatically persisted to disk in NBT format.
@@ -112,7 +112,6 @@ pub fn long_array_tree(val: Vec<i64>) -> NbtTree {
 
 /// Trait for objects that can hold persistent, namespaced custom NBT data.
 ///
-/// Analogous to Bukkit's `PersistentDataHolder` interface.
 pub trait PersistentDataHolder {
     /// Sets a raw NBT tree under the specified namespace and key.
     async fn set_custom_data(&self, namespace: &str, key: &str, value: &NbtTree);

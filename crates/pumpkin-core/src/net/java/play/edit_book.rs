@@ -80,7 +80,7 @@ impl JavaClient {
     }
 }
 
-/// Returns the UTF-8 size of `pages` and the byte budget they are allowed, as Paper computes it.
+/// Returns the UTF-8 size of `pages` and the byte budget they are allowed.
 ///
 /// Each page adds a share of `page_max` proportional to its length (at least a tenth, at
 /// most a full page), and pages with several multi-byte characters lose one byte each.
