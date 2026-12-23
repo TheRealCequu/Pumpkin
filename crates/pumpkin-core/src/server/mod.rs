@@ -2638,11 +2638,11 @@ fn is_new_world(folder: &Path) -> bool {
     })
 }
 
-/// Resolves a portable world name below `root`. The primary world also accepts its own name.
-/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 /// What only counts in the world a player left in.
 const PLACE_OF_PLAYER: [&str; 4] = ["Pos", "Motion", "fall_distance", "RootVehicle"];
 
+/// Resolves a portable world name below `root`. The primary world also accepts its own name.
+/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
     let folder = world_folder(name);
     if folder.as_os_str().is_empty() {
