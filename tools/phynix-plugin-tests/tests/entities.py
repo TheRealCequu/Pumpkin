@@ -392,7 +392,13 @@ def entity_blast_events(t):
     happens.of("an explosion", ["minecraft:tnt"], tnt, wait=1)
     t.equal("it breaks the ground", False, t.server_block((x, y - 1, z), "dirt"))
     ground()
+    victim = f"cow{t.number}"
+    summon(t, "cow", victim, dx=2)
     during(t, "EntityExplodeEvent", "cancel", lambda: (tnt(), time.sleep(1)))
+    t.like("it only spares the blocks", "No entity|data: [0-9](\\.[0-9]*)?f", data(t, victim, "Health"))
+    t.console(f"kill @e[tag={victim}]")
+    crystal = lambda: t.console(f"summon end_crystal {x + 0.5} {y} {z + 0.5}", "damage @e[type=end_crystal,limit=1] 1")
+    during(t, "EntityExplodeEvent", "cancel", lambda: happens.of("a crystal", ["minecraft:end_crystal"], crystal, events=("EntityExplodeEvent",)))
     t.equal("a plugin forbids it", True, t.server_block((x, y - 1, z), "dirt"))
     t.equal("a plugin spares blocks", [True], during(t, "EntityExplodeEvent", "event-spare", lambda: (tnt(), time.sleep(1)))[1])
     left = [t.server_block(place, "dirt") for place in ((x, y - 1, z), (x + 1, y - 1, z), (x, y - 1, z + 1))]
@@ -521,3 +527,38 @@ def entity_targets(t):
     t.console(f"kill @e[tag=other{t.number}]", f"kill @e[tag={second}]")
     time.sleep(1.5)
     t.equal("a plugin forbids the target", None, during(t, "EntityTargetEvent", "cancel", target)[0])
+
+
+@test(broken={"nothing is done": "the data of a new cow"})
+def entity_care(t):
+    """What plugins do in passing: with what they were given, with what is gone, from two threads."""
+    t.bot("Near")
+    tag = f"care{t.number}"
+    x, y, z = t.at(4)
+    if t.broken_by("nothing is done"):
+        summon(t, "cow", f"{tag}cow", dx=4)
+    else:
+        same(t, "what it says", t.server.probe(f"entity-care {tag} world {x} {y} {z}"))
+    time.sleep(1)
+    for name, path, pattern in (
+        ("cow", "BukkitValues", r"41"), ("one", "Item.count", r"data: 4$"), ("cart", "Items[0].count", r"data: 5$"),
+        ("zombie", "HasVisualFire", "1b"), ("donkey", "Items", r"emerald.*diamond"), ("donkey", "CustomName", "Slow"),
+    ):
+        step = "the data of a new cow" if name == "cow" else f"the {path} of the {name}"
+        t.like(step, pattern, data(t, tag + name, path))
+    summon(t, "cow", f"{tag}gone")
+    same(t, "one that is gone", t.server.probe(f"entity-gone {tag}gone"))
+    t.like("it stays gone", "No entity", data(t, f"{tag}gone", "Health"))
+
+    summon(t, "cow", f"{tag}race")
+    same(t, "two threads", t.server.probe(f"entity-data-race {tag}race"))
+    t.like("the last value", "race99", data(t, f"{tag}race", "BukkitValues"))
+
+    summon(t, "zombie", f"{tag}armed", dx=-4, more='drop_chances:{head:2f},equipment:{head:{id:"minecraft:iron_helmet",count:1}}')
+    summon(t, "cow", f"{tag}victim", dx=-5)
+    # Whoever hears of deaths asks for the cause.
+    same(t, "an attack", during(t, "EntityDeathEvent", "primary", lambda: t.server.probe(f"entity-attack {tag}armed {tag}victim"))[0])
+    drops = during(t, "EntityDeathEvent", "death-save", lambda: t.server.probe(f"entity-kill {tag}armed"))[1]
+    t.like("the helmet is one of the drops", "IRON_HELMET", str(drops))
+    for path, pattern in (("CustomName", "Saved"), ("equipment.head.id", "iron_helmet"), ("Health", "7(.0)?f")):
+        t.like(f"it lives on with its {path}", pattern, data(t, f"{tag}armed", path))
