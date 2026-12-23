@@ -16,7 +16,12 @@ use pumpkin_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
+use pumpkin_protocol::bedrock::server::item_stack_request::{
+    ItemStackRequestAction, ItemStackRequestSlotInfo,
+};
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetCursorItem,
+};
 
 fn can_insert_stack(handler: &dyn ScreenHandler, index: usize, stack: &ItemStack) -> bool {
     let slot = &handler.get_behaviour().slots[index];
@@ -80,9 +85,36 @@ impl Created {
         }
     }
 
+    /// The next of the stacks it makes up. Larger ones could not be saved.
     fn as_stack(&self) -> ItemStack {
+        let most = self.stack.get_max_stack_size();
         self.stack
-            .copy_with_count(u8::try_from(self.count).unwrap_or(u8::MAX))
+            .copy_with_count(u8::try_from(self.count).map_or(most, |count| count.min(most)))
+    }
+}
+
+/// Sends what [`ScreenHandler::update_to_client`] leaves out for a Bedrock client.
+fn send_cursor_and_grid(
+    client: &BedrockClient,
+    player: &Player,
+    screen_handler: &dyn ScreenHandler,
+) {
+    /// The container of the cursor and the crafting grid, and the grid's first slot in it.
+    const WINDOW_ID_UI: u32 = 124;
+    const PLAYER_GRID_START: u32 = 28;
+
+    let behaviour = screen_handler.get_behaviour();
+    let cursor = behaviour
+        .cursor_stack
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    player.enqueue_cursor_packet(&CSetCursorItem::new(&ItemStackSerializer::from(cursor)));
+    if screen_handler.as_any().is::<PlayerScreenHandler>() {
+        for (slot, target) in behaviour.slots[1..5].iter().zip(PLAYER_GRID_START..) {
+            let target = (WINDOW_ID_UI, ContainerName::CraftingInput, target);
+            send_bedrock_inventory_slot(client, target, &slot.get_cloned_stack());
+        }
     }
 }
 
@@ -207,8 +239,6 @@ impl BedrockClient {
             CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
             ItemStackResponseSlotInfo,
         };
-        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
-
         let (responses, inventory_updated) = {
             let current_screen_handler = player
                 .current_screen_handler
@@ -237,6 +267,7 @@ impl BedrockClient {
                         .actions
                         .iter()
                         .any(|action| touches_unroutable_slot(&*screen_handler, action))
+                    || crafts_from_outside_the_grid(&*screen_handler, &request.actions)
                 {
                     tracing::debug!(
                         "Item stack request of a dead player, a spectator or for a slot outside the open screen"
@@ -388,6 +419,7 @@ impl BedrockClient {
 
                                 let merchant_result = screen_handler.window_type()
                                     == Some(pumpkin_data::screen::WindowType::Merchant)
+                                    && !is_created(&source_slot, created_item.as_ref())
                                     && get_output_screen_slot(&*screen_handler, &source).is_some();
                                 if merchant_result {
                                     if count != source_stack.item_count {
@@ -1083,12 +1115,13 @@ impl BedrockClient {
             if has_failed {
                 // The client goes back to how it was, but actions before the failed one count.
                 screen_handler.update_to_client();
+                send_cursor_and_grid(self, player, &*screen_handler);
             } else {
                 screen_handler.send_content_updates();
             }
 
             // Collect inventory updates if we modified player inventory
-            let mut inventory_updated = false;
+            let mut inventory_updated = has_failed;
             for response in &responses {
                 if response.result == 0 {
                     for info in &response.containers {
@@ -1130,6 +1163,22 @@ impl BedrockClient {
             });
         }
     }
+}
+
+/// Whether the client pays for a recipe of the recipe book out of the inventory. The server crafts
+/// only what lies in the grid, so it would take those items for nothing.
+fn crafts_from_outside_the_grid(
+    screen_handler: &dyn ScreenHandler,
+    actions: &[ItemStackRequestAction],
+) -> bool {
+    has_crafting_grid(screen_handler)
+        && actions
+            .iter()
+            .any(|action| matches!(action, ItemStackRequestAction::CraftRecipeAuto { .. }))
+        && actions.iter().any(|action| {
+            matches!(action, ItemStackRequestAction::Consume { source, .. }
+                if !is_menu_ingredient(screen_handler, source))
+        })
 }
 
 /// Whether an equipment or beacon payment slot is unavailable on the open screen.
@@ -1175,6 +1224,10 @@ pub(crate) fn map_bedrock_container_slot(
         .as_any()
         .downcast_ref::<MountScreenHandler>()
         .and_then(|mount| mount.bedrock_equip_slot);
+    // A lectern has no slots of the player, and its book is taken in another way.
+    if screen_handler.get_behaviour().slots.len() < PlayerInventory::MAIN_SIZE {
+        return None;
+    }
     let is_player_screen = screen_handler.window_type().is_none() && mount_equip_slot.is_none();
     let container_slots = screen_handler
         .get_behaviour()

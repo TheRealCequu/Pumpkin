@@ -186,10 +186,11 @@ async fn run(
                         if let Err(error) = internal_socket.send_to(packet, internal).await {
                             trace!(remote = %logged(remote), %internal, %error, "Failed to route inbound NetherNet ICE packet");
                         }
-                    } else if answers.check_packet() {
+                    } else {
                         let answer = handle_unroutable(
                             packet,
                             remote,
+                            &answers,
                             &public,
                             &server,
                             server_guid,
@@ -222,6 +223,7 @@ async fn run(
 async fn handle_unroutable(
     packet: &[u8],
     remote: SocketAddr,
+    answers: &PacketRateLimiter,
     public: &IceSocket,
     server: &Weak<Server>,
     server_guid: u64,
@@ -231,6 +233,9 @@ async fn handle_unroutable(
         trace!(remote = %logged(remote), length = packet.len(), "Dropped unroutable NetherNet ICE packet");
         return;
     };
+    if !answers.check_packet() {
+        return;
+    }
     match discovery_packet {
         DiscoveryPacket::Request => {
             if let Some(server) = server.upgrade()

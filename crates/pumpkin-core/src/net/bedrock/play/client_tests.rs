@@ -11,12 +11,15 @@ use pumpkin_data::{
     screen::WindowType,
 };
 use pumpkin_inventory::{
-    Inventory, SimpleInventory, crafter_screen_handler::CrafterScreenHandler,
+    Inventory, SimpleInventory,
+    crafter_screen_handler::CrafterScreenHandler,
     crafting::crafting_screen_handler::CraftingTableScreenHandler,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     generic_container_screen_handler::create_generic_9x3,
-    grindstone_screen_handler::GrindstoneScreenHandler, loom_screen_handler::LoomScreenHandler,
-    merchant::merchant_screen_handler::MerchantScreenHandler, screen_handler::ScreenHandler,
+    grindstone_screen_handler::GrindstoneScreenHandler,
+    loom_screen_handler::LoomScreenHandler,
+    merchant::merchant_screen_handler::MerchantScreenHandler,
+    screen_handler::{InventoryPlayer, ScreenHandler},
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
 use pumpkin_protocol::{
@@ -37,7 +40,7 @@ use pumpkin_protocol::{
         },
     },
     codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt, var_uint::VarUInt},
-    java::client::play::MerchantOffer,
+    java::client::play::{CSetCursorItem, MerchantOffer},
 };
 use pumpkin_util::{
     GameMode, Hand,
@@ -375,6 +378,107 @@ async fn the_items_of_a_plugin_menu_are_real() -> TestResult {
         assert!(items.get_stack(output).is_empty());
     }
     assert_eq!(game.count(&Item::DIAMOND), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_book_of_a_lectern_is_no_slot_of_the_player() -> TestResult {
+    let game = joined().await?;
+    let lectern = Arc::new(PluginInventory::new(1));
+    lectern.set_stack(0, ItemStack::new(1, &Item::WRITTEN_BOOK));
+    let inventory = game.player.inventory();
+    let menu = PluginScreenHandler::new(1, WindowType::Lectern, inventory, &lectern, true, true);
+    game.open(menu);
+
+    let source = slot(ContainerName::Inventory, 9);
+    game.request(vec![take(1, source, slot(ContainerName::Cursor, 0))]);
+
+    assert!(!lectern.get_stack(0).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_request_sends_the_cursor_and_the_inventory() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    inventory.set_stack(1, ItemStack::new(1, &Item::STONE));
+    let chest = Arc::new(SimpleInventory::new(27));
+    game.open(create_generic_9x3(1, inventory, chest, &*game.player));
+    test_packets(&game.client).await;
+
+    let cursor_slot = || slot(ContainerName::Cursor, 0);
+    game.request(vec![
+        take(1, slot(ContainerName::HotBar, 0), cursor_slot()),
+        take(1, cursor_slot(), slot(ContainerName::HotBar, 1)),
+    ]);
+
+    assert!(inventory.get_stack(0).is_empty());
+    let sent = test_packets(&game.client).await;
+    let menu = game.player.current_screen_handler.lock().unwrap().clone();
+    let cursor = menu
+        .lock()
+        .unwrap()
+        .get_behaviour()
+        .cursor_stack
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(cursor.item.id == Item::DIAMOND.id);
+    let packet = ItemStackSerializer::from(cursor);
+    game.player
+        .enqueue_cursor_packet(&CSetCursorItem::new(&packet));
+    assert!(sent.contains(&test_packets(&game.client).await[0]));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_request_leaves_over_comes_in_normal_stacks() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    for index in 0..36 {
+        inventory.set_stack(index, ItemStack::new(64, &Item::STONE));
+    }
+    let menu = game.player.player_screen_handler.clone();
+    menu.lock().unwrap().get_behaviour().slots[1].set_stack(ItemStack::new(64, &Item::OAK_LOG));
+    menu.lock().unwrap().send_content_updates();
+
+    game.request(vec![ItemStackRequestAction::CraftRecipe {
+        recipe_id: VarUInt(0),
+        repetitions: 64,
+    }]);
+
+    let entities = game.player.world().entities.load();
+    let counts: Vec<u8> = entities
+        .iter()
+        .filter_map(|entity| entity.get_item_entity())
+        .map(|item| item.get_item_stack().lock().unwrap().item_count)
+        .collect();
+    assert_eq!(counts, [64; 4]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recipe_book_takes_nothing_for_nothing() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let menu = game.player.player_screen_handler.clone();
+    menu.lock().unwrap().get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::OAK_LOG));
+    menu.lock().unwrap().send_content_updates();
+
+    game.request(vec![
+        ItemStackRequestAction::CraftRecipeAuto {
+            recipe_id: VarUInt(0),
+            repetitions: 1,
+        },
+        ItemStackRequestAction::Consume {
+            count: 1,
+            source: slot(ContainerName::HotBar, 0),
+        },
+    ]);
+
+    assert_eq!(game.count(&Item::DIAMOND), 1);
     Ok(())
 }
 
