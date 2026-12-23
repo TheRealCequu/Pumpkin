@@ -37,7 +37,7 @@ use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::read_world_gen_settings;
+use pumpkin_world::world_info::data_files::{has_world_gen_settings, read_world_gen_settings};
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
@@ -363,7 +363,7 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) if read_world_gen_settings(&world_path).is_none() => {
+            Err(WorldInfoError::InfoNotFound) if !has_world_gen_settings(&world_path) => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -967,6 +967,9 @@ impl Server {
             Ok(info) => info,
             Err(WorldInfoError::InfoNotFound) => {
                 let Some(settings) = read_world_gen_settings(path) else {
+                    if has_world_gen_settings(path) {
+                        return Err(format!("the saved seed in {} is damaged", path.display()));
+                    }
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
@@ -2883,6 +2886,21 @@ mod worldgen_tests {
 
         first.shutdown().await;
         test_support::server(&folder).await?.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_damaged_seed_is_not_replaced() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let seed = folder.path().join("data/minecraft/world_gen_settings.dat");
+        std::fs::create_dir_all(seed.parent().ok_or("no folder")?)?;
+        std::fs::write(&seed, b"cut off")?;
+        assert!(
+            crate::entity::ai::test_support::server(&folder)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&seed)?, b"cut off");
         Ok(())
     }
 

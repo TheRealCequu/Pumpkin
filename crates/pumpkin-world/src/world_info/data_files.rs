@@ -440,6 +440,12 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
 }
 
 #[must_use]
+/// Whether the world has a file for its seed, even a damaged one.
+pub fn has_world_gen_settings(level_folder: &Path) -> bool {
+    find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
+}
+
+#[must_use]
 pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
     // Support world generation settings locations used by 26.x worlds.
     let paths = [
