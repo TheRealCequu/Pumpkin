@@ -258,29 +258,49 @@ pub async fn run(
     }
 }
 
+/// The error if a packet could not be sent. Other errors end the session.
+fn lost_connection(result: Result<(), String>) -> Result<Option<String>, String> {
+    match result {
+        Err(err) if err.starts_with("Failed to") => Ok(Some(err)),
+        other => other.map(|()| None),
+    }
+}
+
 impl Session {
     async fn play(&mut self, mut reader: Reader, requests: &mut Requests) -> Result<(), String> {
         let mut client_ticks = interval(CLIENT_TICK);
         client_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // Whoever is thrown out may notice it at its own next packet, before it reads why.
+        let mut closed: Option<String> = None;
         loop {
             // Reading a packet can't be cancelled half way, so the same read goes on.
             let mut read = pin!(reader.get_raw_packet());
             let packet = loop {
-                tokio::select! {
+                let sent = tokio::select! {
                     packet = &mut read => break packet,
-                    _ = client_ticks.tick() => self.client_tick().await?,
-                    request = requests.recv() => match request {
+                    _ = client_ticks.tick(), if closed.is_none() => self.client_tick().await,
+                    request = requests.recv(), if closed.is_none() => match request {
                         Some((id, Action::Leave)) => {
                             self.output.answer(id, Ok(Value::Null));
                             return Ok(());
                         }
-                        Some((id, action)) => self.act(id, action).await?,
+                        Some((id, action)) => self.act(id, action).await,
                         None => return Ok(()),
                     },
+                };
+                closed = lost_connection(sent)?;
+            };
+            let handled = match packet {
+                Ok(packet) if closed.is_none() => self.handle(&packet).await,
+                Ok(packet) if packet.id == CPlayDisconnect::to_id(CURRENT_MC_VERSION) => {
+                    return Err(kick_reason(&packet.payload));
+                }
+                Ok(_) => continue,
+                Err(err) => {
+                    return Err(closed.unwrap_or_else(|| format!("Connection lost: {err}")));
                 }
             };
-            self.handle(&packet.map_err(|err| format!("Connection lost: {err}"))?)
-                .await?;
+            closed = lost_connection(handled)?;
         }
     }
 

@@ -43,7 +43,7 @@ PACK = {"pack": {"description": "Flat world of the plugin tests", "min_format": 
 PHYNIX_CONFIG = """
 seed = "{seed}"
 default_gamemode = "Survival"
-allow_nether = false
+allow_nether = true
 allow_end = false
 spawn_protection = 0
 max_players = 100
@@ -85,6 +85,7 @@ server-port={port}
 simulation-distance={view}
 spawn-protection=0
 view-distance={view}
+white-list=false
 """
 
 # What must never be in the log. The bridge swallows some errors, so a clean log alone proves nothing.
