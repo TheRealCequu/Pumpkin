@@ -112,6 +112,30 @@ pub trait Slot: Send + Sync {
         self.mark_dirty();
     }
 
+    /// Runs `update` on the stack of this slot and writes it back when it returns `true`. Other
+    /// players and hoppers cannot get in between.
+    ///
+    /// The inventory stays locked meanwhile, so `update` must not touch it in another way.
+    fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        let changed = self.get_inventory().update_stack(self.get_index(), update);
+        if changed {
+            self.mark_dirty();
+        }
+        changed
+    }
+
+    /// Puts `stack` in place of `expected`. Returns `false` and changes nothing when somebody
+    /// else changed the slot since it was read.
+    fn replace_stack(&self, expected: &ItemStack, stack: &ItemStack) -> bool {
+        self.update_stack(&mut |current| {
+            let unchanged = current.are_equal(expected);
+            if unchanged {
+                *current = stack.clone();
+            }
+            unchanged
+        })
+    }
+
     /// Marks this slot as changed.
     ///
     /// Must be implemented by concrete types.
@@ -174,9 +198,13 @@ pub trait Slot: Send + Sync {
         if stack.is_empty() {
             None
         } else {
-            if self.get_cloned_stack().is_empty() {
-                self.set_stack_prev(ItemStack::EMPTY.clone(), stack.clone());
-            }
+            self.update_stack(&mut |rest| {
+                let emptied = rest.is_empty();
+                if emptied {
+                    rest.clear();
+                }
+                emptied
+            });
 
             Some(stack)
         }
@@ -210,20 +238,24 @@ pub trait Slot: Send + Sync {
     /// Returns any leftover items.
     fn insert_stack_count(&self, mut stack: ItemStack, count: u8) -> ItemStack {
         if !stack.is_empty() && self.can_insert(&stack) {
-            let mut stack_self = self.get_stack();
-            let min_count = count
-                .min(stack.item_count)
-                .min(self.get_max_item_count_for_stack(&stack) - stack_self.item_count);
-
-            if min_count != 0 {
+            let max_count = self.get_max_item_count_for_stack(&stack);
+            self.update_stack(&mut |stack_self| {
+                let min_count = count
+                    .min(stack.item_count)
+                    .min(max_count.saturating_sub(stack_self.item_count));
+                if min_count == 0 {
+                    return false;
+                }
                 if stack_self.is_empty() {
-                    self.set_stack(stack.split(min_count));
-                } else if stack.are_items_and_components_equal(&stack_self) {
+                    *stack_self = stack.split(min_count);
+                } else if stack.are_items_and_components_equal(stack_self) {
                     stack.decrement(min_count);
                     stack_self.increment(min_count);
-                    self.set_stack(stack_self);
+                } else {
+                    return false;
                 }
-            }
+                true
+            });
         }
         if stack.is_empty() {
             ItemStack::EMPTY.clone()

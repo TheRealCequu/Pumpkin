@@ -3142,6 +3142,7 @@ dependencies = [
 name = "pumpkin-config"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
+ "pumpkin-macros",
  "pumpkin-util",
  "rand 0.10.5",
  "serde",
@@ -4957,6 +4958,7 @@ dependencies = [
  "foldhash",
  "serde",
  "toml-spanner-macros",
+ "zmij",
 ]
 
 [[package]]

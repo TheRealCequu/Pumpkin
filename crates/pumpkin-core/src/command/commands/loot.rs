@@ -33,6 +33,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::entity::EntityBase;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::loot::LootContextParameters;
 
 const DESCRIPTION: &str =
@@ -541,6 +542,7 @@ impl CommandExecutor for LootExecutor {
                     pos.y.floor() as i32,
                     pos.z.floor() as i32,
                 );
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 for stack in &drops {
                     world.drop_stack(&block_pos, stack.clone());
                 }

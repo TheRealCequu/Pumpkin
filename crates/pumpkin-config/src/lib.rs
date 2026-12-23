@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
 use std::path::PathBuf;
-use std::{fs, num::NonZero, path::Path};
+use std::{fs, path::Path};
 use tracing::{debug, warn};
 
 /// Fun and experimental configuration options.

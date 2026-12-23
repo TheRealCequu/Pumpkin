@@ -1914,7 +1914,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let world =
-            server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END);
+            server.create_world("arena".into(), pumpkin_data::dimension::Dimension::THE_END)?;
         let mutex = world.dragon_fight.as_ref().ok_or("missing fight")?;
         let update = ArenaUpdate::begin(
             mutex,

@@ -1,8 +1,10 @@
 use std::fs;
+use std::path::Path;
 
 use tempfile::TempDir;
 
 use super::*;
+use crate::LoadConfiguration;
 
 /// A running server without the server.
 struct Running {
@@ -399,33 +401,33 @@ fn power_over_the_machine_needs_the_console_and_secrets_stay_secret() {
     let secret = "networking.proxy.velocity.secret";
     let mut seen = format!("{:?} {:?}", settings.all(), settings.suggest(secret));
     seen += &format!("{:?}", settings.search("velocity"));
-    let changed = change(&console(), secret, "swordfish").unwrap();
+    let changed = change(&console(), secret, "xyzzyplugh").unwrap();
     assert!(changed[0].is_change());
     seen += &format!("{changed:?}");
-    seen += &format!("{:?}", change(&console(), secret, "sword\u{7}fish"));
+    seen += &format!("{:?}", change(&console(), secret, "xyzzy\u{7}plugh"));
     assert!(
         running
             .source()
-            .contains("secret = \"swordfish\" # from Tom")
+            .contains("secret = \"xyzzyplugh\" # from Tom")
     );
     for broken in [
-        "swordfish",
-        "\"swordfish",
-        "[\"swordfish\"]",
-        "\"\"\"\nswordfish",
-        "\"sword\"fish",
+        "xyzzyplugh",
+        "\"xyzzyplugh",
+        "[\"xyzzyplugh\"]",
+        "\"\"\"\nxyzzyplugh",
+        "\"xyzzy\"plugh",
     ] {
-        let source = running.source().replace("\"swordfish\"", broken);
+        let source = running.source().replace("\"xyzzyplugh\"", broken);
         fs::write(&running.file.path, &source).unwrap();
         seen += &change(&console(), "tps", "10").unwrap_err();
         let (_, _, diagnostics) =
             crate::parse_configuration::<PumpkinConfig>(&source, Path::new("phynix.toml"));
         assert!(!diagnostics.is_empty());
         seen += &diagnostics.join("");
-        fs::write(&running.file.path, source.replace(broken, "\"swordfish\"")).unwrap();
+        fs::write(&running.file.path, source.replace(broken, "\"xyzzyplugh\"")).unwrap();
     }
     assert!(
-        !seen.contains("hunter2") && !seen.contains("fish"),
+        !seen.contains("hunter2") && !seen.contains("plugh"),
         "{seen}"
     );
 }

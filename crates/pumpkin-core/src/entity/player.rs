@@ -600,6 +600,21 @@ const fn bedrock_mount_slot(
     }
 }
 
+/// Whether the menu shows the items of a block entity, instead of slots of its own.
+const fn shows_block_entity(window_type: WindowType) -> bool {
+    !matches!(
+        window_type,
+        WindowType::Anvil
+            | WindowType::CartographyTable
+            | WindowType::Crafting
+            | WindowType::Enchantment
+            | WindowType::Grindstone
+            | WindowType::Loom
+            | WindowType::Smithing
+            | WindowType::Stonecutter
+    )
+}
+
 fn bedrock_container_type(window_type: Option<WindowType>, block: Option<&'static Block>) -> u8 {
     match window_type {
         Some(WindowType::Crafting) => 1,
@@ -3885,7 +3900,7 @@ impl Player {
                             for chunk in foreign {
                                 // Its region sent block changes while the chunk was on its way,
                                 // and the client may have dropped them.
-                                if chunk.flushed() {
+                                if chunk.flushed(&world) {
                                     sender.enqueue_chunk(chunk.pos);
                                 }
                             }
@@ -8356,6 +8371,9 @@ impl Player {
         let mut screen_handler = screen_handler_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !screen_handler.can_use(self.as_ref()) {
+            return;
+        }
 
         if let Some(anvil_handler) = screen_handler
             .as_any_mut()
@@ -8414,6 +8432,7 @@ impl Player {
             &self.inventory,
             self,
         ) {
+            let block_entity = block_pos.and_then(|pos| world.get_live_block_entity(&pos));
             let (sync_id, window_type) = {
                 let mut screen_handler_temp = screen_handler
                     .lock()
@@ -8422,6 +8441,17 @@ impl Player {
                     screen_handler_temp.on_closed(self);
                     return None;
                 };
+                if let Some(pos) = block_pos {
+                    if block_entity.is_none() && shows_block_entity(window_type) {
+                        // Somebody just broke the container
+                        screen_handler_temp.on_closed(self);
+                        return None;
+                    }
+                    screen_handler_temp
+                        .get_behaviour_mut()
+                        .validity_checks
+                        .push(block::still_valid_check(&world, pos, block_entity));
+                }
                 (screen_handler_temp.sync_id(), window_type)
             };
 
@@ -8989,7 +9019,9 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if i32::from(screen_handler.sync_id()) != packet.window_id.0
+                || !screen_handler.can_use(self)
+            {
                 return;
             }
 
@@ -9028,7 +9060,9 @@ impl Player {
             let mut screen_handler = current_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+            if i32::from(screen_handler.sync_id()) != packet.window_id.0
+                || !screen_handler.can_use(self)
+            {
                 return;
             }
             screen_handler.on_button_click(self, packet.button_id.0);

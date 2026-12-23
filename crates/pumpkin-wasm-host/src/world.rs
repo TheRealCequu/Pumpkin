@@ -727,15 +727,16 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         location: WitWorldSpawnLocation,
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
-        let current_info = world_ref.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
-        new_info.spawn_x = location.pos.x;
-        new_info.spawn_y = location.pos.y;
-        new_info.spawn_z = location.pos.z;
-        new_info.spawn_yaw = location.yaw;
-        new_info.spawn_pitch = location.pitch;
-        world_ref.level_info.store(Arc::new(new_info));
+        world_ref.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
+            new_info.spawn_x = location.pos.x;
+            new_info.spawn_y = location.pos.y;
+            new_info.spawn_z = location.pos.z;
+            new_info.spawn_yaw = location.yaw;
+            new_info.spawn_pitch = location.pitch;
+            new_info
+        });
         Ok(())
     }
 
@@ -1750,7 +1751,10 @@ async fn spawn_entity_with_rotation(
 ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
     entity.get_entity().set_rotation(yaw, pitch);
     let spawned = Arc::clone(&entity);
-    let registered = run_blocking(accessor, move || world.spawn_entity(spawned)).await?;
+    let registered = run_blocking(accessor, move || {
+        pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned))
+    })
+    .await?;
     if !registered {
         return Ok(None);
     }
@@ -1974,7 +1978,10 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         );
         size_cube_mob(&entity, &world);
         let spawned_entity = Arc::clone(&entity);
-        run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
+        run_blocking(accessor, move || {
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned_entity))
+        })
+        .await?;
         accessor.add_res(entity)
     }
 
@@ -2245,7 +2252,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             ));
         let spawned = Arc::clone(&item_entity);
         run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned));
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2275,7 +2282,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             Arc::new(pumpkin_core::entity::item::ItemEntity::new(entity, stack));
         let spawned = Arc::clone(&item_entity);
         run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+            pumpkin_core::world::World::without_item_limit(|| world.spawn_entity(spawned));
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2291,7 +2298,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         run_blocking(accessor, move || {
-            world.drop_stack(&internal_pos, stack);
+            pumpkin_core::world::World::without_item_limit(|| {
+                world.drop_stack(&internal_pos, stack);
+            });
         })
         .await
     }

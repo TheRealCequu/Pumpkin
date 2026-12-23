@@ -17,7 +17,7 @@ mod value;
 
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
@@ -25,7 +25,7 @@ use toml::{Table, Value};
 use tracing::info;
 
 use crate::{
-    AdvancedConfiguration, BasicConfiguration, Live, LoadConfiguration, PumpkinConfig,
+    AdvancedConfiguration, BasicConfiguration, Live, PumpkinConfig,
     TelemetryConfig,
 };
 use describe::Node;
@@ -225,8 +225,8 @@ impl SettingsFile {
     pub fn open(path: PathBuf, start_options: Vec<(&'static str, &'static str)>) -> Self {
         let seen = fs::read_to_string(&path)
             .ok()
-            .and_then(|source| file::read(&source).ok())
-            .and_then(|config| tree_of(&config).ok())
+            .and_then(|source| written(&source).ok())
+            .map(|(_, values)| values)
             .unwrap_or_default();
         Self {
             path,
@@ -255,17 +255,29 @@ impl SettingsFile {
 
     /// Reads the file. A mistake in it is an error, because a change must not be based on
     /// something the owner didn't mean.
-    fn read(&self) -> Result<(String, PumpkinConfig), SettingsError> {
+    fn read(&self) -> Result<(String, PumpkinConfig, Table), SettingsError> {
         let source = fs::read_to_string(&self.path)
             .map_err(|error| format!("{} can't be read: {error}.", self.name()))?;
-        let config = file::read(&source).map_err(|mistake| {
+        let (config, values) = written(&source).map_err(|mistake| {
             format!(
                 "There is a mistake in {}, please correct it first. It is in {mistake}.",
                 self.name()
             )
         })?;
-        Ok((source, config))
+        Ok((source, config, values))
     }
+}
+
+/// What the text of the file says, with the defaults for what is missing in it. Without a default
+/// that is another one each time: the server has rolled one of its own, and nobody has said
+/// anything else.
+fn written(source: &str) -> Result<(PumpkinConfig, Table), String> {
+    let config = file::read(source)?;
+    let mut values = tree_of(&config).map_err(|error| error.to_string())?;
+    for path in file::missing(source, &DEFAULTS.1)? {
+        tree::set(&mut values, path, None);
+    }
+    Ok((config, values))
 }
 
 /// The settings of a running server.
@@ -480,8 +492,7 @@ impl Settings<'_> {
 
         let mut seen = file.lock();
         let (before, new) = loop {
-            let (source, written) = file.read()?;
-            let before = tree_of(&written).map_err(|error| error.to_string())?;
+            let (source, _, before) = file.read()?;
             let edits = plan(&before, changes, &nodes)?;
             let text = file::edit(&source, &edits)?;
             let new = check_result(&text, &before, &edits, &nodes, changes)?;
@@ -533,18 +544,19 @@ impl Settings<'_> {
                 .into());
         };
         let mut seen = file.lock();
-        let (_, config) = file.read()?;
+        let (_, config, new) = file.read()?;
         config
             .check()
             .map_err(|problem| format!("{} can't be used: {problem}", file.name()))?;
-        let new = tree_of(&config).map_err(|error| error.to_string())?;
         let running = self.running();
         let trees = [&running, &new];
         let nodes: Vec<_> = Node::root()
             .settings(&trees)
             .into_iter()
             .filter(|node| {
+                let rolled = is_random(node) && tree::get(&new, &node.path).is_none();
                 file.start_option(&node.path()).is_none()
+                    && !rolled
                     && !same(tree::get(&running, &node.path), tree::get(&new, &node.path))
             })
             .collect();
@@ -666,7 +678,10 @@ impl Values<'_> {
             // An empty one is from a file that couldn't be read.
             .filter(|values| !values.is_empty() && start_option.is_none())
             .map(|values| tree::get(values, &node.path))
-            .filter(|written| !same(running, *written))
+            .filter(|written| {
+                let rolled = is_random(node) && written.is_none();
+                !rolled && !same(running, *written)
+            })
             .map(|written| Shown::of(node, written));
         View {
             value: Shown::of(node, running),
@@ -823,7 +838,24 @@ fn check_result(
     nodes: &[Node],
     changes: &[Change],
 ) -> Result<Table, SettingsError> {
-    let config = file::read(text).map_err(|mistake| {
+    // The reader of the file words it for a whole file, `check` for the one setting.
+    let mut wanted = before.clone();
+    for edit in edits {
+        tree::set(&mut wanted, &edit.path, edit.value.clone());
+    }
+    if let Ok(config) = Value::Table(wanted).try_into::<PumpkinConfig>() {
+        config.check()?;
+        let used = tree_of(&config).map_err(|error| error.to_string())?;
+        let unused = |edit: &&Edit| edit.value.is_some() && tree::get(&used, &edit.path).is_none();
+        if let Some(edit) = edits.iter().find(unused) {
+            return Err(format!(
+                "{} isn't used with the other settings as they are.",
+                path::join(&edit.path)
+            )
+            .into());
+        }
+    }
+    let (config, after) = written(text).map_err(|mistake| {
         // The value is the mistake, everything else was fine before.
         match (nodes, changes) {
             ([node], [change]) if matches!(node.kind(), Kind::Text(Some(_))) => value::refuse(
@@ -837,16 +869,6 @@ fn check_result(
         }
     })?;
     config.check()?;
-    let after = tree_of(&config).map_err(|error| error.to_string())?;
-    for edit in edits {
-        if edit.value.is_some() && tree::get(&after, &edit.path).is_none() {
-            return Err(format!(
-                "{} isn't used with the other settings as they are.",
-                path::join(&edit.path)
-            )
-            .into());
-        }
-    }
     let strange = tree::differences(before, &after).into_iter().find(|path| {
         !edits.iter().any(|edit| {
             // Another choice can bring settings along that stand beside it.

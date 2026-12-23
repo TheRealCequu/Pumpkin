@@ -139,6 +139,16 @@ pub fn edit(source: &str, edits: &[Edit]) -> Result<String, String> {
     String::from_utf8(changed).map_err(|error| error.to_string())
 }
 
+/// Those of the settings that the text doesn't have.
+pub fn missing<'p>(source: &str, paths: &'p [Vec<String>]) -> Result<Vec<&'p Vec<String>>, String> {
+    let arena = Arena::new();
+    let document = toml_spanner::parse(source, &arena).map_err(|error| explain(source, &error))?;
+    Ok(paths
+        .iter()
+        .filter(|path| find(document.table(), path).is_none())
+        .collect())
+}
+
 fn find<'a>(table: &'a Table<'a>, path: &[String]) -> Option<&'a Item<'a>> {
     let mut table = Some(table);
     let mut found = None;

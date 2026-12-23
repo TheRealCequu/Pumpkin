@@ -1,6 +1,6 @@
 use std::str;
 
-use crate::settings::{Describe, Effect, Field, Shape};
+use crate::settings::{Describe, Effect, Field, Shape, choice};
 use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,6 @@ impl Describe for ChunkConfig {
     fn shape() -> Shape {
         #[derive(Deserialize)]
         #[serde(rename_all = "lowercase")]
-        #[expect(dead_code, reason = "only their names count")]
         enum Format {
             Anvil,
             Linear,

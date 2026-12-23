@@ -534,3 +534,43 @@ async fn broken_emitter_does_not_restore_phantom_light_from_queued_emission() {
 
     assert_eq!(engine.get_block_light_level(&level, &pos), Some(0));
 }
+
+/// With region threading the regions queue changes while the server tick drains.
+#[tokio::test]
+async fn a_position_that_changes_again_during_a_pass_is_checked_again() {
+    let (level, _dir) = level_with(&[(0, 0), (8, 0)]);
+    let chunk_at = |x| {
+        level
+            .loaded_chunks
+            .get(&Vector2::new(x, 0))
+            .expect("loaded")
+            .clone()
+    };
+    let (chunk, far_chunk) = (chunk_at(0), chunk_at(8));
+    let engine = DynamicLightEngine::new();
+    let pos = BlockPos::new(8, SURFACE + 2, 8);
+    let glowstone = Block::GLOWSTONE.default_state;
+    place(&engine, &level, pos, glowstone.id);
+
+    chunk.set_block_absolute_y(8, pos.0.y, 8, Block::AIR.default_state.id);
+    engine.update_lighting_at(pos);
+    engine.update_lighting_at(BlockPos::new(8 * 16, SURFACE + 2, 8));
+    std::thread::scope(|scope| {
+        // Holds up the pass at its second position.
+        let blocks = far_chunk.section.block_sections.write();
+        let pass = scope.spawn(|| engine.drain_queued(&level));
+        while engine.get_block_light_level(&level, &pos) != Some(0) {
+            assert!(!pass.is_finished());
+            std::thread::yield_now();
+        }
+        chunk.set_block_absolute_y(8, pos.0.y, 8, glowstone.id);
+        engine.update_lighting_at(pos);
+        drop(blocks);
+    });
+    settle(&engine, &level);
+
+    assert_eq!(
+        engine.get_block_light_level(&level, &pos),
+        Some(glowstone.luminance)
+    );
+}

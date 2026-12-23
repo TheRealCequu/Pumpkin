@@ -90,13 +90,15 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
+            if !world.spawn_entity(painting) {
+                return BlockActionResult::Fail;
+            }
             world.play_sound(
                 Sound::EntityPaintingPlace,
                 SoundCategory::Blocks,
                 &spawn_pos,
             );
             world.emit_game_event(GameEvent::EntityPlace.name(), spawn_pos);
-            world.spawn_entity(painting);
         } else {
             if !world.is_in_build_limit(target_pos) {
                 return BlockActionResult::Fail;
@@ -140,10 +142,11 @@ impl ItemBehaviour for HangingEntityItem {
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));
             frame.set_facing(face);
             let sound = frame.get_place_sound();
-            let frame_arc = Arc::new(frame);
+            if !world.spawn_entity(Arc::new(frame)) {
+                return BlockActionResult::Fail;
+            }
             world.play_sound(sound, SoundCategory::Blocks, &frame_pos);
             world.emit_game_event(GameEvent::EntityPlace.name(), frame_pos);
-            world.spawn_entity(frame_arc);
         }
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

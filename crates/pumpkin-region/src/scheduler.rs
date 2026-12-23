@@ -21,7 +21,7 @@ use std::{
 };
 
 /// How many ticks a handle may be behind before the missed ones are skipped.
-const MAX_CATCH_UP_TICKS: u32 = 20;
+pub const MAX_CATCH_UP_TICKS: u32 = 20;
 /// How far back [`TickHandle::stats`] can look.
 const STATS_WINDOW: Duration = Duration::from_secs(60);
 /// Upper bound for the kept samples, reached only when ticks run faster than 20 per second.

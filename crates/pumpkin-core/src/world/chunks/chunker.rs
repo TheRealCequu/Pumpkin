@@ -17,23 +17,43 @@ use crate::{
     },
     net::ClientPlatform,
     server::Server,
+    world::World,
 };
 
+/// The view distances a player can have.
+#[derive(Clone, Copy)]
+pub struct ViewDistanceLimits {
+    min: NonZero<u8>,
+    java: NonZero<u8>,
+    bedrock: NonZero<u8>,
+}
+
+impl ViewDistanceLimits {
+    #[must_use]
+    pub fn of(world: &World) -> Self {
+        let min = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
+        let (java, bedrock) = world.server.upgrade().map_or((min, min), |server| {
+            let networking = &server.advanced_config.networking;
+            (
+                networking.java.view_distance,
+                networking.bedrock.view_distance,
+            )
+        });
+        Self { min, java, bedrock }
+    }
+
+    pub fn view_distance(self, player: &Player) -> NonZero<u8> {
+        let max = match player.client.as_ref() {
+            ClientPlatform::Java(_) => self.java,
+            ClientPlatform::Bedrock(_) => self.bedrock,
+            ClientPlatform::SimulatedPlayer(_) => self.min,
+        };
+        player.config.load().view_distance.clamp(self.min, max)
+    }
+}
+
 pub fn get_view_distance(player: &Player) -> NonZero<u8> {
-    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
-    let Some(server) = player.world().server.upgrade() else {
-        return fallback;
-    };
-    let max_view_distance = match player.client.as_ref() {
-        ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
-        ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
-        ClientPlatform::SimulatedPlayer(_) => fallback,
-    };
-    player
-        .config
-        .load()
-        .view_distance
-        .clamp(fallback, max_view_distance)
+    ViewDistanceLimits::of(&player.world()).view_distance(player)
 }
 
 // Checks if the target chunk is within Chebyshev distance (L_infinity) of the center chunk.

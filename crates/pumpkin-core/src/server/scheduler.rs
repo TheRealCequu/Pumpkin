@@ -116,6 +116,10 @@ impl ScheduledFunctionQueue {
                 }
             }
         }
+        if to_run.is_empty() {
+            return;
+        }
+        let _pause = server.pause_regions();
         for event in to_run {
             let _ = crate::data::datapack::DatapackManager::execute_function_from_console(
                 server,

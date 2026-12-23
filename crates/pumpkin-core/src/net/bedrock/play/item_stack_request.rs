@@ -6,6 +6,7 @@ use pumpkin_inventory::{
     anvil::anvil_screen_handler::AnvilScreenHandler, beacon_screen_handler::BeaconScreenHandler,
     cartography_table_screen_handler::CartographyTableScreenHandler,
     grindstone_screen_handler::GrindstoneScreenHandler, loom_screen_handler::LoomScreenHandler,
+    player::player_screen_handler::PlayerScreenHandler,
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
@@ -81,6 +82,7 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+            let can_use = screen_handler.can_use(player.as_ref());
             let mut responses = Vec::with_capacity(packet.requests.len());
 
             for mut request in packet.requests {
@@ -89,10 +91,11 @@ impl BedrockClient {
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
-                if request
-                    .actions
-                    .iter()
-                    .any(|action| touches_unroutable_slot(&*screen_handler, action))
+                if !can_use
+                    || request
+                        .actions
+                        .iter()
+                        .any(|action| touches_unroutable_slot(&*screen_handler, action))
                 {
                     tracing::debug!("Item stack request targets a slot outside the open screen");
                     result = 1;
@@ -175,11 +178,12 @@ impl BedrockClient {
                             }
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
-                                let mut dest_stack = get_slot_stack(
+                                let old_dest_stack = get_slot_stack(
                                     &*screen_handler,
                                     &destination,
                                     created_item.as_ref(),
                                 );
+                                let mut dest_stack = old_dest_stack.clone();
                                 if dest_stack.is_empty() {
                                     dest_stack = source_stack.copy_with_count(count);
                                 } else if dest_stack.are_items_and_components_equal(&source_stack) {
@@ -235,12 +239,17 @@ impl BedrockClient {
                                         break;
                                     }
 
-                                    update_slot_stack(
+                                    if !put_into_slot(
                                         player,
                                         handler,
                                         &destination,
-                                        dest_stack.clone(),
-                                    );
+                                        &old_dest_stack,
+                                        &dest_stack,
+                                        count,
+                                    ) {
+                                        result = 1;
+                                        break;
+                                    }
                                     for (container_name, slot_id, screen_slot) in [
                                         (ContainerName::Trade2Ingredient1, 4, 0),
                                         (ContainerName::Trade2Ingredient2, 5, 1),
@@ -275,7 +284,7 @@ impl BedrockClient {
 
                                 if let Some(out_slot) =
                                     get_output_screen_slot(&*screen_handler, &source)
-                                    && !crafting_inputs_consumed
+                                    && !is_created(&source, created_item.as_ref())
                                 {
                                     let slot =
                                         screen_handler.get_behaviour().slots[out_slot].clone();
@@ -290,34 +299,32 @@ impl BedrockClient {
                                     );
                                 }
 
+                                let old_source_stack = source_stack.clone();
                                 source_stack.decrement(count);
-                                if source.container_name.container_name
-                                    == ContainerName::CreatedOutput
-                                    && let Some(ref mut stack) = created_item
-                                {
-                                    stack.decrement(count);
-                                    if stack.is_empty() {
-                                        created_item = None;
-                                    }
-                                }
                                 let source_stack = if source_stack.is_empty() {
                                     ItemStack::EMPTY.clone()
                                 } else {
                                     source_stack
                                 };
 
-                                update_slot_stack(
+                                if !update_source_stack(
                                     player,
                                     &mut *screen_handler,
                                     &source,
-                                    source_stack.clone(),
-                                );
-                                update_slot_stack(
+                                    &mut created_item,
+                                    &old_source_stack,
+                                    &source_stack,
+                                ) || !put_into_slot(
                                     player,
                                     &mut *screen_handler,
                                     &destination,
-                                    dest_stack.clone(),
-                                );
+                                    &old_dest_stack,
+                                    &dest_stack,
+                                    count,
+                                ) {
+                                    result = 1;
+                                    break;
+                                }
 
                                 record_update(
                                     &mut updates,
@@ -353,8 +360,15 @@ impl BedrockClient {
                                 break;
                             }
 
-                            update_slot_stack(player, &mut *screen_handler, &slot1, stack2.clone());
-                            update_slot_stack(player, &mut *screen_handler, &slot2, stack1.clone());
+                            if !swap_slot_stacks(
+                                player,
+                                &mut *screen_handler,
+                                (&slot1, &stack1),
+                                (&slot2, &stack2),
+                            ) {
+                                result = 1;
+                                break;
+                            }
 
                             record_update(
                                 &mut updates,
@@ -382,7 +396,7 @@ impl BedrockClient {
                             }
                             if let Some(out_slot) =
                                 get_output_screen_slot(&*screen_handler, &source)
-                                && !crafting_inputs_consumed
+                                && !is_created(&source, created_item.as_ref())
                             {
                                 let slot = screen_handler.get_behaviour().slots[out_slot].clone();
                                 if !slot.can_take_items(player.as_ref()) {
@@ -397,9 +411,7 @@ impl BedrockClient {
                             }
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
-                                let dropped_stack = source_stack.copy_with_count(count);
-                                player.drop_item(dropped_stack);
-
+                                let old_source_stack = source_stack.clone();
                                 source_stack.decrement(count);
                                 let source_stack = if source_stack.is_empty() {
                                     ItemStack::EMPTY.clone()
@@ -407,12 +419,18 @@ impl BedrockClient {
                                     source_stack
                                 };
 
-                                update_slot_stack(
+                                if !update_source_stack(
                                     player,
                                     &mut *screen_handler,
                                     &source,
-                                    source_stack.clone(),
-                                );
+                                    &mut created_item,
+                                    &old_source_stack,
+                                    &source_stack,
+                                ) {
+                                    result = 1;
+                                    break;
+                                }
+                                player.drop_item(old_source_stack.copy_with_count(count));
 
                                 record_update(
                                     &mut updates,
@@ -464,6 +482,7 @@ impl BedrockClient {
                             }
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
+                                let old_source_stack = source_stack.clone();
                                 source_stack.decrement(count);
                                 let source_stack = if source_stack.is_empty() {
                                     ItemStack::EMPTY.clone()
@@ -471,12 +490,17 @@ impl BedrockClient {
                                     source_stack
                                 };
 
-                                update_slot_stack(
+                                if !update_source_stack(
                                     player,
                                     &mut *screen_handler,
                                     &source,
-                                    source_stack.clone(),
-                                );
+                                    &mut created_item,
+                                    &old_source_stack,
+                                    &source_stack,
+                                ) {
+                                    result = 1;
+                                    break;
+                                }
 
                                 record_update(
                                     &mut updates,
@@ -660,6 +684,10 @@ impl BedrockClient {
                             }
 
                             if repetitions > 0 {
+                                if !has_crafting_grid(&*screen_handler) {
+                                    result = 1;
+                                    break;
+                                }
                                 screen_handler.update_to_client();
 
                                 let is_player = screen_handler.window_type().is_none();
@@ -1023,7 +1051,7 @@ pub(crate) fn map_bedrock_container_slot(
         }
     }
 
-    match container_name {
+    let screen_slot = match container_name {
         ContainerName::HotBar => {
             if is_player_screen {
                 Some(36 + slot_id as usize)
@@ -1270,7 +1298,8 @@ pub(crate) fn map_bedrock_container_slot(
         )
         .then_some(2),
         _ => ((slot_id as usize) < container_slots).then_some(slot_id as usize),
-    }
+    };
+    screen_slot.filter(|slot| *slot < screen_handler.get_behaviour().slots.len())
 }
 
 pub(crate) struct SlotUpdate {
@@ -1337,39 +1366,142 @@ fn get_slot_stack(
     )
 }
 
-#[allow(clippy::unreachable)]
+/// Changes a slot that held `old_stack`. Returns `false` and changes nothing when somebody else
+/// changed it since.
 fn update_slot_stack(
     player: &Player,
     screen_handler: &mut dyn ScreenHandler,
-    slot_info: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo,
-    new_stack: ItemStack,
-) {
-    if slot_info.container_name.container_name == ContainerName::Cursor {
+    slot_info: &ItemStackRequestSlotInfo,
+    old_stack: &ItemStack,
+    new_stack: &ItemStack,
+) -> bool {
+    let container_name = slot_info.container_name.container_name;
+    if container_name == ContainerName::Cursor {
         let mut cursor_lock = screen_handler
             .get_behaviour()
             .cursor_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *cursor_lock = new_stack;
-        return;
-    }
-    if let Some(screen_slot) = map_bedrock_container_slot(
-        screen_handler,
-        slot_info.container_name.container_name,
-        slot_info.slot_id,
-    ) {
-        let is_player_screen = screen_handler.window_type().is_none();
-        if is_player_screen {
-            let current_stack =
-                screen_handler.get_behaviour().slots[screen_slot].get_cloned_stack();
-            if !current_stack.are_items_and_components_equal(&new_stack) {
-                player.sync_screen_slot_equipment(screen_slot, &new_stack);
-            }
+        // The same request can name the cursor as source and destination
+        let unchanged = cursor_lock.are_equal(old_stack);
+        if unchanged {
+            *cursor_lock = new_stack.clone();
         }
-
-        screen_handler.get_behaviour().slots[screen_slot].set_stack(new_stack.clone());
-        screen_handler.set_received_stack(screen_slot, new_stack);
+        return unchanged;
     }
+    let Some(screen_slot) =
+        map_bedrock_container_slot(screen_handler, container_name, slot_info.slot_id)
+    else {
+        return true;
+    };
+    let slot = screen_handler.get_behaviour().slots[screen_slot].clone();
+    // The other outputs belong to this menu alone, and `on_take_item` refilled them already.
+    let is_private_output = get_output_screen_slot(screen_handler, slot_info).is_some()
+        && !has_shared_output(screen_handler);
+    if screen_handler.window_type().is_none()
+        && !slot
+            .get_cloned_stack()
+            .are_items_and_components_equal(new_stack)
+    {
+        player.sync_screen_slot_equipment(screen_slot, new_stack);
+    }
+    if is_private_output {
+        slot.set_stack(new_stack.clone());
+    } else if !slot.replace_stack(old_stack, new_stack) {
+        return false;
+    }
+    screen_handler.set_received_stack(screen_slot, new_stack.clone());
+    true
+}
+
+/// Whether the output of the menu lies in a block, where others can take it too.
+fn has_shared_output(screen_handler: &dyn ScreenHandler) -> bool {
+    matches!(
+        screen_handler.window_type(),
+        Some(
+            WindowType::Furnace
+                | WindowType::BlastFurnace
+                | WindowType::Smoker
+                | WindowType::BrewingStand
+        )
+    )
+}
+
+/// Whether slot 0 is a crafting result. In other menus it holds an item that exists already.
+fn has_crafting_grid(screen_handler: &dyn ScreenHandler) -> bool {
+    screen_handler.window_type() == Some(WindowType::Crafting)
+        || screen_handler.as_any().is::<PlayerScreenHandler>()
+}
+
+/// Whether `source` is what the request itself created. The ingredients of that are gone already.
+fn is_created(source: &ItemStackRequestSlotInfo, created_item: Option<&ItemStack>) -> bool {
+    created_item.is_some() && source.container_name.container_name == ContainerName::CreatedOutput
+}
+
+/// [`update_slot_stack`] for a slot that gives items away. What a request created lies in no slot
+/// yet, it leaves `created_item`.
+fn update_source_stack(
+    player: &Player,
+    screen_handler: &mut dyn ScreenHandler,
+    source: &ItemStackRequestSlotInfo,
+    created_item: &mut Option<ItemStack>,
+    old_stack: &ItemStack,
+    new_stack: &ItemStack,
+) -> bool {
+    if is_created(source, created_item.as_ref()) {
+        *created_item = (!new_stack.is_empty()).then(|| new_stack.clone());
+        if has_shared_output(screen_handler) {
+            return true;
+        }
+    }
+    update_slot_stack(player, screen_handler, source, old_stack, new_stack)
+}
+
+/// [`update_slot_stack`] for `count` items that already left their slot. The player gets them if
+/// they can't go into this one.
+fn put_into_slot(
+    player: &Player,
+    screen_handler: &mut dyn ScreenHandler,
+    slot_info: &ItemStackRequestSlotInfo,
+    old_stack: &ItemStack,
+    new_stack: &ItemStack,
+    count: u8,
+) -> bool {
+    let placed = update_slot_stack(player, screen_handler, slot_info, old_stack, new_stack);
+    if !placed {
+        player
+            .inventory()
+            .offer_or_drop_stack(new_stack.copy_with_count(count), player);
+    }
+    placed
+}
+
+fn swap_slot_stacks<'a>(
+    player: &Player,
+    screen_handler: &mut dyn ScreenHandler,
+    first: (&'a ItemStackRequestSlotInfo, &'a ItemStack),
+    second: (&'a ItemStackRequestSlotInfo, &'a ItemStack),
+) -> bool {
+    // The first slot is empty for a moment, which would restart a furnace.
+    let ((slot1, stack1), (slot2, stack2)) =
+        if second.0.container_name.container_name == ContainerName::Cursor {
+            (second, first)
+        } else {
+            (first, second)
+        };
+    if !update_slot_stack(player, screen_handler, slot1, stack1, ItemStack::EMPTY) {
+        return false;
+    }
+    let swapped = update_slot_stack(player, screen_handler, slot2, stack2, stack1);
+    let back = if swapped { stack2 } else { stack1 };
+    put_into_slot(
+        player,
+        screen_handler,
+        slot1,
+        ItemStack::EMPTY,
+        back,
+        back.item_count,
+    ) && swapped
 }
 
 fn get_output_screen_slot(
@@ -1802,6 +1934,197 @@ mod tests {
         record_update(&mut updates, container, 0, ItemStack::EMPTY);
         assert_eq!(updates[0].count, 0);
         assert_eq!(updates[0].stack_id, VarInt(0));
+    }
+
+    const fn slot(container_name: ContainerName, slot_id: u8) -> ItemStackRequestSlotInfo {
+        ItemStackRequestSlotInfo {
+            container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot_id,
+            stack_id: 0,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slot_that_somebody_else_changed_stays_as_it_is()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Bedrock")?;
+        let inventory = player.inventory();
+        let container = Arc::new(SimpleInventory::new(27));
+        let mut menu = create_generic_9x3(1, inventory, container.clone(), player.as_ref());
+        let (chest, hotbar) = (
+            slot(ContainerName::LevelEntity, 0),
+            slot(ContainerName::HotBar, 0),
+        );
+
+        let diamonds = ItemStack::new(3, &Item::DIAMOND);
+        let emerald = ItemStack::new(1, &Item::EMERALD);
+        container.set_stack(0, diamonds.clone());
+        inventory.set_stack(0, emerald.clone());
+        let read = get_slot_stack(&menu, &chest, None);
+        assert!(read.are_equal(&diamonds));
+        // Another player takes the diamonds
+        container.set_stack(0, ItemStack::EMPTY.clone());
+
+        assert!(!update_slot_stack(
+            &player,
+            &mut menu,
+            &chest,
+            &read,
+            ItemStack::EMPTY
+        ));
+        let (first, second) = ((&chest, &read), (&hotbar, &emerald));
+        assert!(!swap_slot_stacks(&player, &mut menu, first, second));
+        assert!(!swap_slot_stacks(&player, &mut menu, second, first));
+        assert!(container.is_empty());
+        assert!(inventory.get_stack(0).are_equal(&emerald));
+        assert_eq!(inventory.count_item(&Item::DIAMOND), 0);
+
+        // An item on its way there is not lost
+        let one_more = diamonds.copy_with_count(4);
+        assert!(!put_into_slot(
+            &player, &mut menu, &chest, &read, &one_more, 1
+        ));
+        assert!(container.is_empty());
+        assert_eq!(inventory.count_item(&Item::DIAMOND), 1);
+
+        container.set_stack(0, diamonds.clone());
+        assert!(swap_slot_stacks(&player, &mut menu, first, second));
+        assert!(container.get_stack(0).are_equal(&emerald));
+        assert!(inventory.get_stack(0).are_equal(&diamonds));
+
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
+            items: vec![(0, diamonds.clone())],
+        });
+        container.set_stack(0, shulker.clone());
+        let (first, second) = ((&chest, &shulker), (&hotbar, &diamonds));
+        assert!(swap_slot_stacks(&player, &mut menu, first, second));
+        assert!(container.get_stack(0).are_equal(&diamonds));
+        assert!(inventory.get_stack(0).are_equal(&shulker));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_output_is_handed_out_once() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
+        use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Output")?;
+        let inventory = player.inventory();
+        let output = slot(ContainerName::CreatedOutput, 50);
+        let iron = ItemStack::new(8, &Item::IRON_INGOT);
+
+        // The output of a furnace is there for everybody
+        let furnace = Arc::new(FurnaceBlockEntity::new(BlockPos::ZERO));
+        let mut menu = FurnaceLikeScreenHandler::new(
+            1,
+            inventory,
+            furnace.clone(),
+            &furnace.clone().to_property_delegate().unwrap(),
+            furnace.clone().to_experience_container().unwrap(),
+            WindowType::Furnace,
+        );
+        furnace.set_stack(2, iron.clone());
+        let read = get_slot_stack(&menu, &output, None);
+        assert!(read.are_equal(&iron));
+        furnace.set_stack(2, ItemStack::EMPTY.clone());
+        let mut created = None;
+        let taken = |menu: &mut FurnaceLikeScreenHandler,
+                     created: &mut Option<ItemStack>,
+                     old: &ItemStack| {
+            update_source_stack(&player, menu, &output, created, old, ItemStack::EMPTY)
+        };
+        assert!(!taken(&mut menu, &mut created, &read));
+
+        // It isn't what the creative inventory made
+        furnace.set_stack(2, iron.clone());
+        let planks = ItemStack::new(4, &Item::OAK_PLANKS);
+        created = Some(planks.clone());
+        assert!(taken(&mut menu, &mut created, &planks));
+        assert!(created.is_none());
+        assert!(furnace.get_stack(2).are_equal(&iron));
+
+        // Only a crafting grid makes something out of nothing
+        let chest = create_generic_9x3(
+            1,
+            inventory,
+            Arc::new(SimpleInventory::new(27)),
+            player.as_ref(),
+        );
+        assert!(!has_crafting_grid(&chest));
+        assert!(!has_crafting_grid(&menu));
+        let mut table = CraftingTableScreenHandler::new(1, inventory, None);
+        assert!(has_crafting_grid(&table));
+        assert!(has_crafting_grid(
+            &*player.player_screen_handler.lock().unwrap()
+        ));
+
+        // A drop uses up the crafted stack like a take
+        created = Some(planks.clone());
+        let rest = planks.copy_with_count(1);
+        assert!(update_source_stack(
+            &player,
+            &mut table,
+            &output,
+            &mut created,
+            &planks,
+            &rest
+        ));
+        assert!(created.as_ref().is_some_and(|stack| stack.are_equal(&rest)));
+
+        // Any other output still costs its ingredients
+        let preview = slot(ContainerName::CraftingOutputPreview, 0);
+        assert!(is_created(&output, created.as_ref()));
+        assert!(!is_created(&output, None));
+        assert!(!is_created(&preview, created.as_ref()));
+
+        // The cursor under two slot ids is still one cursor
+        let cursor = [0, 1].map(|id| slot(ContainerName::Cursor, id));
+        *table.get_behaviour().cursor_stack.lock().unwrap() = iron.clone();
+        let doubled = iron.copy_with_count(16);
+        assert!(update_slot_stack(
+            &player,
+            &mut table,
+            &cursor[0],
+            &iron,
+            ItemStack::EMPTY
+        ));
+        assert!(!put_into_slot(
+            &player, &mut table, &cursor[1], &iron, &doubled, 8
+        ));
+        assert!(get_slot_stack(&table, &cursor[0], None).is_empty());
+        assert_eq!(inventory.count_item(&Item::IRON_INGOT), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn slots_outside_the_screen_are_not_mapped() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let menu = CraftingTableScreenHandler::new(1, &inventory, None);
+        let last = menu.get_behaviour().slots.len() - 1;
+        let map = |id| map_bedrock_container_slot(&menu, ContainerName::HotBar, id);
+        assert_eq!(map(8), Some(last));
+        assert_eq!(map(9), None);
+        assert_eq!(map(u8::MAX), None);
     }
 
     #[tokio::test]

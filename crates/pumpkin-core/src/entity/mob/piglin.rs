@@ -36,6 +36,7 @@ use crate::entity::{
     },
 };
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 const SPEED_MODIFIER_BABY_ID: &str = "minecraft:baby";
 const SPEED_MODIFIER_BABY: f64 = 0.2;
@@ -361,6 +362,7 @@ impl PiglinEntity {
     }
 
     fn finish_conversion(&self) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         PiglinAi::cancel_admiring(self);
         self.spawn_inventory_drops();
         abstract_piglin::finish_zombification(self);

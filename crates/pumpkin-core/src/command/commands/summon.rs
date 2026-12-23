@@ -17,6 +17,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::mob::spawn::finalize_spawn;
 use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 const DESCRIPTION: &str = "Spawns an entity at position.";
 const PERMISSION: &str = "minecraft:command.summon";
@@ -92,9 +93,11 @@ impl CommandExecutor for SummonExecutor {
                 None,
             );
         }
+        let exempt = ExemptionScope::enter(Exemption::Items);
         for entity in entities {
             world.spawn_entity(entity);
         }
+        drop(exempt);
 
         context.source.send_feedback(
             TextComponent::translate_cross(

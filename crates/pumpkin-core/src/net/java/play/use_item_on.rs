@@ -232,6 +232,10 @@ impl JavaClient {
         }
 
         sync_used_hand_item(player, hand, slot_index, &before, &item);
+        if matches!(item_result, BlockActionResult::Fail) {
+            // The client already used up the item, whatever the server refused.
+            player.sync_hand_slot(slot_index, inventory.get_stack(slot_index));
+        }
 
         Ok(())
     }
@@ -558,6 +562,72 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_item_frame_or_painting_stays_in_the_hand()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::clientbound::play::SET_PLAYER_INVENTORY;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.performance.entities.limits.global = 0;
+        })
+        .await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Decorator")?;
+        let wall = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(wall.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(&wall, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.teleport(Vector3::new(8.5, 64.0, 5.5), None, None, player.world());
+        let client = player.client.java().ok_or("missing Java client")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet = SUseItemOn {
+            hand: VarInt(0),
+            position: wall,
+            face: VarInt(BlockDirection::North.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 0.5, 0.0),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+
+        for (marker, item) in [(1, &Item::ITEM_FRAME), (2, &Item::PAINTING)] {
+            player.inventory().set_stack(0, ItemStack::new(2, item));
+            assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+            test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker,
+            )
+            .await?;
+
+            client.handle_use_item_on(&player, &packet, &server)?;
+
+            assert!(world.entities.load().is_empty());
+            assert_eq!(player.inventory().get_stack(0).item_count, 2);
+            assert!(client.try_send_packet(&CKeepAlive::new(marker + 10)));
+            let answer = test_support::read_java_packets_through_marker(
+                &mut decoder,
+                CURRENT_MC_VERSION,
+                marker + 10,
+            )
+            .await?;
+            assert!(
+                answer
+                    .iter()
+                    .any(|packet| packet.id == SET_PLAYER_INVENTORY.0),
+                "the client still sees one {} less",
+                item.registry_key
+            );
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_placement_resends_clicked_and_neighbour_block()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -580,7 +650,7 @@ mod tests {
             server.create_world(
                 "other-world".into(),
                 pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
-            ),
+            )?,
         ));
         server
             .plugin_manager

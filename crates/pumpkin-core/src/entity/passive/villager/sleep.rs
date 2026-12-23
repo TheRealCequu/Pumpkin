@@ -73,14 +73,7 @@ impl VillagerEntity {
 
     pub fn wake_up(&self) {
         self.stop_sleeping();
-        let time = self
-            .get_entity()
-            .world
-            .load()
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age;
+        let time = self.get_entity().world.load().get_world_age();
         self.mob_entity
             .with_brain(self, |brain| brain.set(types::LAST_WOKEN, time));
     }

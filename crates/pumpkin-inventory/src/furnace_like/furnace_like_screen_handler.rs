@@ -157,59 +157,29 @@ impl ScreenHandler for FurnaceLikeScreenHandler {
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut clicked = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
+        let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
+            return ItemStack::EMPTY.clone();
+        };
 
-        if let Some(slot) = slot {
-            if !slot.has_stack() {
-                return clicked;
-            }
+        let moved = self.move_from_slot(&slot, |handler, stack| match slot_index {
+            0 | 1 => handler.insert_item(stack, 3, 39, false),
+            2 => handler.insert_item(stack, 3, 39, true),
+            _ if handler.can_smelt(stack) => handler.insert_item(stack, 0, 1, false),
+            _ if handler.is_fuel(stack) => handler.insert_item(stack, 1, 2, false),
+            3..30 => handler.insert_item(stack, 30, 39, false),
+            30..39 => handler.insert_item(stack, 3, 30, false),
+            _ => false,
+        });
+        let Some((clicked, stack)) = moved else {
+            return ItemStack::EMPTY.clone();
+        };
 
-            let mut stack = slot.get_stack();
-            clicked = stack.clone();
-
-            if slot_index == 2 {
-                if !self.insert_item(&mut stack, 3, 39, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                slot.on_quick_move_crafted(stack.clone(), clicked.clone());
-            } else if slot_index != 1 && slot_index != 0 {
-                if self.can_smelt(&stack) {
-                    if !self.insert_item(&mut stack, 0, 1, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if self.is_fuel(&stack) {
-                    if !self.insert_item(&mut stack, 1, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (3..30).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 30, 39, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (30..39).contains(&slot_index)
-                    && !self.insert_item(&mut stack, 3, 30, false)
-                {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if !self.insert_item(&mut stack, 3, 39, false) {
-                return ItemStack::EMPTY.clone();
-            }
-
-            if stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(stack.clone());
-            }
-
-            if stack.item_count == clicked.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            let mut taken_stack = clicked.clone();
-            taken_stack.set_count(clicked.item_count - stack.item_count);
-            slot.on_take_item(player, &taken_stack);
+        if slot_index == 2 {
+            slot.on_quick_move_crafted(stack.clone(), clicked.clone());
         }
+        let mut taken_stack = clicked.clone();
+        taken_stack.set_count(clicked.item_count - stack.item_count);
+        slot.on_take_item(player, &taken_stack);
 
         clicked
     }

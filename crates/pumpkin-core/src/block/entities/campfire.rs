@@ -2,6 +2,7 @@ use super::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::entity::EntityType;
@@ -331,6 +332,7 @@ impl CampfireBlockEntity {
             f64::from(position.0.z) + 0.5 + rng().random_range(-0.35..0.35),
         );
         let entity = Entity::new(world.clone(), spawn_position, &EntityType::ITEM);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         world.spawn_entity(Arc::new(ItemEntity::new(entity, stack)));
     }
 }

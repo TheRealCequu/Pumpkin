@@ -51,6 +51,7 @@ use crate::command::node::{
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
+use crate::world::World;
 use crate::world::scoreboard::Scoreboard;
 use crate::world::stopwatches::Stopwatches;
 use pumpkin_data::translation;
@@ -117,17 +118,13 @@ fn execute_in_modifier(context: &CommandContext) -> crate::command::node::Redire
         &ERROR_INVALID_DIMENSION,
     )?;
     let dimension_name = dimension_key.identifier.to_string();
-    let server = context.server();
-    let worlds = server.worlds.load();
-    let target_world = worlds
-        .iter()
-        .find(|w| w.dimension.minecraft_name == dimension_name);
+    let target_world = context.server().loaded_world_named(&dimension_name);
 
     target_world.map_or_else(
         || Err(ERROR_INVALID_DIMENSION.create_without_context(TextComponent::text(dimension_name))),
         |target_world| {
             let mut source = context.source.as_ref().clone();
-            source.world = Some(target_world.clone());
+            source.world = Some(target_world);
             Ok(vec![Arc::new(source)])
         },
     )
@@ -954,7 +951,7 @@ fn execute_summon_modifier(
         EntitySpawnReason::Command,
         None,
     );
-    context.source.world().spawn_entity(entity.clone());
+    World::without_item_limit(|| context.source.world().spawn_entity(entity.clone()));
     let mut source = context.source.as_ref().clone();
     source.entity = Some(entity);
     Ok(vec![Arc::new(source)])

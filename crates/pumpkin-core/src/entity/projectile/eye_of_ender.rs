@@ -2,6 +2,7 @@ use crate::entity::item::ItemEntity;
 use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use core::f64;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
@@ -160,6 +161,7 @@ impl EntityBase for EyeOfEnder {
                 let world = entity.world.load();
                 let entity = Entity::new(world.clone(), new_pos, &EntityType::ITEM);
                 let item_entity = Arc::new(ItemEntity::new(entity, item_stack));
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 world.spawn_entity(item_entity);
             } else {
                 entity.world.load().sync_world_event(

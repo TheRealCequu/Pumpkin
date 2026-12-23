@@ -105,84 +105,45 @@ impl ScreenHandler for MountScreenHandler {
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut clicked = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
+        let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
+            return ItemStack::EMPTY.clone();
+        };
 
-        if let Some(slot) = slot {
-            if !slot.has_stack() {
-                return clicked;
-            }
+        let mount_container_size = self.mount_inventory.size();
+        let player_container_start = 2 + mount_container_size as i32;
+        let player_hotbar_start = player_container_start + 27;
+        let player_hotbar_end = player_hotbar_start + 9;
+        let total_slots = self.get_behaviour().slots.len() as i32;
 
-            let mut stack = slot.get_stack();
-            clicked = stack.clone();
-
-            let mount_container_size = self.mount_inventory.size();
-            let player_container_start = 2 + mount_container_size as i32;
-            let total_slots = self.get_behaviour().slots.len() as i32;
-
+        let mut stays_with_player = false;
+        let moved = self.move_from_slot(&slot, |handler, stack| {
+            let accepts = |handler: &Self, index: usize, stack: &ItemStack| {
+                let slot = &handler.get_behaviour().slots[index];
+                slot.can_insert(stack) && !slot.has_stack()
+            };
             if slot_index < player_container_start {
-                if !self.insert_item(&mut stack, player_container_start, total_slots, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[1].can_insert(&stack)
-                && !self.get_behaviour().slots[1].has_stack()
+                handler.insert_item(stack, player_container_start, total_slots, true)
+            } else if accepts(handler, 1, stack) {
+                handler.insert_item(stack, 1, 2, false)
+            } else if accepts(handler, 0, stack) {
+                handler.insert_item(stack, 0, 1, false)
+            } else if mount_container_size > 0
+                && handler.insert_item(stack, 2, player_container_start, false)
             {
-                if !self.insert_item(&mut stack, 1, 2, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[0].can_insert(&stack)
-                && !self.get_behaviour().slots[0].has_stack()
-            {
-                if !self.insert_item(&mut stack, 0, 1, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if mount_container_size == 0
-                || !self.insert_item(&mut stack, 2, player_container_start, false)
-            {
-                let player_container_end = player_container_start + 27;
-                let player_hotbar_start = player_container_end;
-                let player_hotbar_end = player_hotbar_start + 9;
-
-                if (player_hotbar_start..player_hotbar_end).contains(&slot_index) {
-                    if !self.insert_item(
-                        &mut stack,
-                        player_container_start,
-                        player_container_end,
-                        false,
-                    ) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (player_container_start..player_container_end).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, player_hotbar_start, player_hotbar_end, false)
-                    {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(
-                    &mut stack,
-                    player_hotbar_start,
-                    player_container_end,
-                    false,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                // Vanilla moved its live stack already; ours is a copy, so write it back.
-                if stack.is_empty() {
-                    slot.set_stack(ItemStack::EMPTY.clone());
-                } else {
-                    slot.set_stack(stack);
-                }
-                return ItemStack::EMPTY.clone();
-            }
-
-            if stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
+                true
             } else {
-                slot.set_stack(stack);
+                stays_with_player = true;
+                if (player_hotbar_start..player_hotbar_end).contains(&slot_index) {
+                    handler.insert_item(stack, player_container_start, player_hotbar_start, false)
+                } else {
+                    handler.insert_item(stack, player_hotbar_start, player_hotbar_end, false)
+                }
             }
+        });
+        match moved {
+            Some((clicked, _)) if !stays_with_player => clicked,
+            _ => ItemStack::EMPTY.clone(),
         }
-
-        clicked
     }
 }
 
