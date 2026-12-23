@@ -175,7 +175,7 @@ impl JavaEvent for PlayerArmorStandManipulateEvent {
                 events::PlayerArmorStandManipulateEvent {
                     player_uuid: Some(self.player.gameprofile.id.into()),
                     armor_stand: Some(by_id(self.armor_stand_id)?),
-                    slot: self.equipment_slot.to_name().to_owned(),
+                    slot: self.equipment_slot.to_name().clone().into_owned(),
                     off_hand: off_hand(self.hand),
                     player_item: Some(itemstack::to_java(&self.player_item)),
                     armor_stand_item: Some(itemstack::to_java(&self.armor_stand_item)),
