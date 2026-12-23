@@ -179,7 +179,7 @@ def thread_commands(t):
     t.equal("and does its work", "minecraft:stone", bot.wait_block(x, y, z, "minecraft:stone"))
 
 
-@test(alone=True, tty=True, only="phynix", broken={"the second line isn't there": "both lines are run"})
+@test(plugins=None, alone=True, tty=True, only="phynix", broken={"the second line isn't there": "both lines are run"})
 def terminal_lines(t):
     """Two lines that arrive in a terminal at once, as when somebody pastes them."""
     since = t.server.mark()
@@ -188,3 +188,22 @@ def terminal_lines(t):
     t.server.process.wait_line(r"\] second-line", 5, since)
     ran = [word for word in ("first", "second") if any(f"] {word}-line" in line for line in t.server.said(since))]
     t.equal("both lines are run", ["first", "second"], ran)
+
+
+@test(plugins=None, alone=True, tty=True, only="phynix", broken={"nobody types": "commands were typed meanwhile"})
+def terminal_busy(t):
+    """Lines are typed into a terminal while many threads write into it."""
+    places = t.at(), t.far(), t.at(3), t.far(3)
+    bots = [t.bot(f"Chat{number}", at=place, op=True) for number, place in enumerate(places)]
+    typed = 0
+    for _ in range(20):
+        requests = [bot.bots.request(bot.name, "command", text="say busy") for bot in bots for _ in range(10)]
+        for _ in range(0 if t.broken_by("nobody types") else 3):
+            t.server.process.send("list")
+            typed += 1
+        for request in requests:
+            bots[0].bots.answer(request, 20)
+        if not bots[0].alive():
+            break
+    t.at_least("commands were typed meanwhile", 3, typed)
+    t.equal("the server still ticks", [bot.name for bot in bots], [bot.name for bot in bots if bot.alive()])

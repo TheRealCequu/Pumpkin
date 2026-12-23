@@ -119,7 +119,7 @@ mod tests {
         // 15 bits without a palette, four in a long: the block at x=1, y=1, z=0 is 0x1234.
         sections.extend([0, 1, 0, 0, 15]);
         sections.extend(vec![0; 64 * 8]);
-        sections.extend((0x1234_u64 << 15).to_be_bytes());
+        sections.extend((0x1234u64 << 15).to_be_bytes());
         sections.extend(vec![0; (1024 - 65) * 8]);
         sections.extend([0, 1]);
         // Only block 9.

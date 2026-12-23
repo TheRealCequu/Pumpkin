@@ -26,7 +26,7 @@ use pumpkin_protocol::{
         },
     },
     packet::MultiVersionJavaPacket,
-    ser::{NetworkReadExt, NetworkReadSliceExt},
+    ser::NetworkReadExt,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use serde::Deserialize;
@@ -37,7 +37,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 
-use crate::view::{View, block_text};
+use crate::view::{View, block_text, read_text};
 
 const CLIENT_TICK: Duration = Duration::from_millis(50);
 /// Vanilla walking speed of 4.317 m/s in blocks per tick.
@@ -535,26 +535,31 @@ impl Session {
         Ok(())
     }
 
+    async fn walk_on(&mut self) -> Result<bool, String> {
+        let Some((request, to)) = self.walk else {
+            return Ok(false);
+        };
+        let way = [to[0] - self.position.x, to[1] - self.position.z];
+        let distance = way[0].hypot(way[1]);
+        if distance <= WALK_SPEED {
+            self.position.x = to[0];
+            self.position.z = to[1];
+            self.walk = None;
+            self.send(&SPlayerInput { input: 0 }).await?;
+            self.output.answer(request, Ok(json!({"arrived": true})));
+        } else {
+            self.position.x += way[0] / distance * WALK_SPEED;
+            self.position.z += way[1] / distance * WALK_SPEED;
+        }
+        Ok(true)
+    }
+
     /// The packets of vanilla `LocalPlayer.sendPosition` and `Minecraft.tick`.
     async fn client_tick(&mut self) -> Result<(), String> {
         self.ticks += 1;
-        let mut moved = self.fall();
-        if let Some((request, to)) = self.walk {
-            let way = [to[0] - self.position.x, to[1] - self.position.z];
-            let distance = way[0].hypot(way[1]);
-            if distance <= WALK_SPEED {
-                self.position.x = to[0];
-                self.position.z = to[1];
-                self.walk = None;
-                self.send(&SPlayerInput { input: 0 }).await?;
-                self.output.answer(request, Ok(json!({"arrived": true})));
-            } else {
-                self.position.x += way[0] / distance * WALK_SPEED;
-                self.position.z += way[1] / distance * WALK_SPEED;
-            }
-            moved = true;
-        }
-        if moved || self.ticks - self.last_position_tick >= POSITION_REMINDER_INTERVAL {
+        let fell = self.fall();
+        let walked = self.walk_on().await?;
+        if fell || walked || self.ticks - self.last_position_tick >= POSITION_REMINDER_INTERVAL {
             self.send_position(false).await?;
         }
         if self
@@ -685,7 +690,7 @@ impl Session {
                 for _ in 0..payload.get_var_int().map_err(malformed)?.0 {
                     texts.push(payload.get_str().map_err(malformed)?);
                     if payload.get_bool().map_err(malformed)? {
-                        payload.get_component(version).map_err(malformed)?;
+                        read_text(&mut payload).map_err(malformed)?;
                     }
                 }
                 if let Some(waiting) = self.completions.remove(&id) {

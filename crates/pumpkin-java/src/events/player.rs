@@ -3,19 +3,16 @@
 use pumpkin_core::plugin::player::async_player_pre_login::AsyncPlayerPreLoginEvent;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 
-use super::{JavaEvent, Lane, listen};
+use super::{Connection, JavaEvent, Lane, listen};
 use crate::{
     calls::message,
     proto::patchbukkit::events::{self, Event, event::Data},
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.player.AsyncPlayerPreLoginEvent" => listen::<AsyncPlayerPreLoginEvent>(),
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[(
+    "org.bukkit.event.player.AsyncPlayerPreLoginEvent",
+    listen::<AsyncPlayerPreLoginEvent>,
+)];
 
 impl JavaEvent for AsyncPlayerPreLoginEvent {
     fn to_java(&self) -> Option<Event> {
