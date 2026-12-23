@@ -28,7 +28,8 @@ use crate::{AdvancedConfiguration, BasicConfiguration, Live, PumpkinConfig, Tele
 use describe::Node;
 pub use describe::{Choice, Describe, Effect, Field, Shape, choice};
 use file::Edit;
-pub(crate) use file::{fill_in, holds_secret, write};
+pub use file::up_to_secret;
+pub(crate) use file::{fill_in, holds_secret, place, write};
 pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
@@ -181,7 +182,7 @@ impl Change {
 }
 
 /// What has become of a change.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changed {
     /// The path of the setting.
     pub path: String,
@@ -210,8 +211,10 @@ pub struct SettingsFile {
     path: PathBuf,
     /// Settings that the start command decided, and the option that did it.
     start_options: Vec<(&'static str, &'static str)>,
-    /// What the file said when it was read or written the last time. Whoever changes something
-    /// holds the lock until the change is in the file, in use and in the log.
+    /// Whoever changes something holds this until the change is in the file, in use and in the log.
+    changing: Mutex<()>,
+    /// What the file said when it was read or written the last time. The disk can be slow, so
+    /// nobody writes the file while they hold this.
     seen: Mutex<Table>,
 }
 
@@ -228,11 +231,16 @@ impl SettingsFile {
         Self {
             path,
             start_options,
+            changing: Mutex::new(()),
             seen: Mutex::new(seen),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Table> {
+    fn begin_change(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Table> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -487,7 +495,7 @@ impl Settings<'_> {
             .map(|change| self.allow(who, change))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let mut seen = file.lock();
+        let changing = file.begin_change();
         let (before, new) = loop {
             let (source, _, before) = file.read()?;
             let edits = plan(&before, changes, &nodes)?;
@@ -516,10 +524,10 @@ impl Settings<'_> {
                 result(file, node, old, &new)
             })
             .collect();
-        *seen = new;
+        *file.seen() = new;
         react(&paths(&nodes));
         log(who, &changed);
-        drop(seen);
+        drop(changing);
         Ok(changed)
     }
 
@@ -540,7 +548,7 @@ impl Settings<'_> {
                 .to_string()
                 .into());
         };
-        let mut seen = file.lock();
+        let changing = file.begin_change();
         let (_, config, new) = file.read()?;
         config
             .check()
@@ -557,7 +565,14 @@ impl Settings<'_> {
                     && !same(tree::get(&running, &node.path), tree::get(&new, &node.path))
             })
             .collect();
+        for node in &nodes {
+            if let Some(value) = tree::get(&new, &node.path) {
+                value::check(node, value)
+                    .map_err(|problem| format!("{} can't be used: {problem}", file.name()))?;
+            }
+        }
         self.store(self.merge(&new, &nodes)?);
+        let seen = std::mem::replace(&mut *file.seen(), new.clone());
         // What waits for a restart is only news once.
         let news: Vec<_> = nodes
             .iter()
@@ -569,10 +584,9 @@ impl Settings<'_> {
             })
             .map(|(changed, _)| changed)
             .collect();
-        *seen = new;
         react(&paths(&nodes));
         log(who, &news);
-        drop(seen);
+        drop(changing);
         Ok(news)
     }
 
@@ -633,7 +647,7 @@ impl Settings<'_> {
     fn values(&self) -> Values<'_> {
         Values {
             running: self.running(),
-            written: self.file.map(|file| file.lock().clone()),
+            written: self.file.map(|file| file.seen().clone()),
             file: self.file,
         }
     }
@@ -729,6 +743,14 @@ fn default_of(node: &Node) -> Option<Value> {
     tree::get(&tree_of(&config).ok()?, &node.path).cloned()
 }
 
+/// Whether the value of this setting is a secret. None if there is no such setting.
+#[must_use]
+pub fn is_secret(path: &str) -> Option<bool> {
+    Node::find(path)
+        .filter(Node::is_setting)
+        .map(|node| node.secret)
+}
+
 fn find(path: &str) -> Result<Node, SettingsError> {
     if let Some(node) = Node::find(path) {
         return Ok(node);
@@ -741,11 +763,16 @@ fn find(path: &str) -> Result<Node, SettingsError> {
         .take(3)
         .map(Node::path)
         .collect();
-    let mut message = format!("There is no setting {}.", value::escape(path));
-    if !similar.is_empty() {
-        message += &format!(" Do you mean {}?", similar.join(" or "));
+    let path = value::escape(up_to_secret(path).unwrap_or(path));
+    Err(if similar.is_empty() {
+        format!("There is no setting {path}. /phynix config search finds settings by a word.")
+    } else {
+        format!(
+            "There is no setting {path}. Do you mean {}?",
+            similar.join(" or ")
+        )
     }
-    Err(message.into())
+    .into())
 }
 
 /// Turns the changes into new values for the file. Each one builds on those before it.
@@ -787,7 +814,7 @@ fn new_value(values: &Table, change: &Change, node: &Node) -> Result<Edit, Setti
             }
             path.push(name.clone());
             let Some(Shape::Section(_)) = node.child(name).map(|entry| entry.shape) else {
-                return Err(format!("{} needs a value too.", path::join(&path)).into());
+                return Err(format!("{} needs a name and a value.", node.path()).into());
             };
             Some(
                 tree::get(values, &path)
@@ -874,14 +901,13 @@ fn check_result(
                     && (tree::get(before, path).is_none() || tree::get(&after, path).is_none()))
         })
     });
-    match strange {
-        Some(path) => Err(format!(
+    strange.map_or(Ok(after), |path| {
+        Err(format!(
             "This would change {} too, because of how the file is written. Please change it there.",
             path::join(&path)
         )
-        .into()),
-        None => Ok(after),
-    }
+        .into())
+    })
 }
 
 fn result(file: &SettingsFile, node: &Node, old: &Table, new: &Table) -> Changed {

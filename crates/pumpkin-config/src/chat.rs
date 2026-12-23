@@ -36,12 +36,12 @@ pub struct AntiSpamConfig {
     /// Whether anti-spam protection is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// A player is kicked when their spam points go above this. Each message adds message_cost
-    /// points, and decay_per_tick points go away every tick.
+    /// A player is kicked when their spam points go above this. Each message adds `message_cost`
+    /// points, and `decay_per_tick` points go away every tick.
     #[toml(default = Self::default().spam_threshold)]
     #[setting(range = 20..)]
     pub spam_threshold: u32,
-    /// The same as spam_threshold, in seconds and only for chat messages. It is used instead if it
+    /// The same as `spam_threshold`, in seconds and only for chat messages. It is used instead if it
     /// is set.
     #[serde(
         alias = "chat-spam-threshold-seconds",
@@ -50,7 +50,7 @@ pub struct AntiSpamConfig {
     #[toml(default = Self::default().chat_spam_threshold_seconds, alias = "chat-spam-threshold-seconds")]
     #[setting(range = 1..)]
     pub chat_spam_threshold_seconds: Option<u32>,
-    /// The same as spam_threshold, in seconds and only for commands. It is used instead if it is
+    /// The same as `spam_threshold`, in seconds and only for commands. It is used instead if it is
     /// set.
     #[serde(
         alias = "command-spam-threshold-seconds",

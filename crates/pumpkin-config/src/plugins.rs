@@ -99,7 +99,7 @@ pub struct PluginOverride {
     /// Override whether this plugin is allowed to run if unsigned.
     #[toml(default = Self::default().allow_unsigned)]
     pub allow_unsigned: Option<bool>,
-    /// Most memory this plugin may use, in megabytes, instead of plugins.max_memory_mb.
+    /// Most memory this plugin may use, in megabytes, instead of `plugins.max_memory_mb`.
     #[toml(default = Self::default().max_memory_mb)]
     #[setting(range = 16..)]
     pub max_memory_mb: Option<u64>,

@@ -117,9 +117,7 @@ impl fmt::Display for Effect {
             Self::Now => formatter.write_str("active now"),
             Self::Next(whom) => write!(formatter, "active now for {whom}"),
             Self::Restart => formatter.write_str("active after a restart"),
-            Self::NewWorld => {
-                formatter.write_str("only for a world that is created after a restart")
-            }
+            Self::NewWorld => formatter.write_str("only for a new main world"),
         }
     }
 }
@@ -290,6 +288,7 @@ fn flat_fields(fields: &'static [Field], visit: &mut impl FnMut(&'static Field))
 }
 
 /// A [`Shape::Choice`] with the names serde reads for `T`, and a description for each.
+#[must_use]
 pub fn choice<T: for<'de> Deserialize<'de>>(descriptions: &[&'static str]) -> Shape {
     Shape::Choice(
         names::<T>()
@@ -391,7 +390,7 @@ impl<T: Describe> Describe for Vec<T> {
     }
 }
 
-impl<T: Describe> Describe for HashMap<String, T> {
+impl<T: Describe, S> Describe for HashMap<String, T, S> {
     const IS_SECTION: bool = false;
 
     fn shape() -> Shape {

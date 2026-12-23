@@ -3,7 +3,9 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use toml::Value;
 use toml_spanner::{Arena, Array, Formatting, Item, Key, Table, TableStyle};
@@ -12,6 +14,8 @@ use super::describe::{Describe, Node, Shape};
 use super::tree;
 use super::value::escape;
 use crate::PumpkinConfig;
+
+const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// Reads the text like the start of the server does, but any mistake in it is an error.
 pub fn read(source: &str) -> Result<PumpkinConfig, String> {
@@ -32,9 +36,7 @@ pub fn read(source: &str) -> Result<PumpkinConfig, String> {
 fn explain(source: &str, error: &toml_spanner::Error) -> String {
     let offset = source.floor_char_boundary(error.span().range().start.min(source.len()));
     let line = source[..offset].matches('\n').count() + 1;
-    let setting = error
-        .path()
-        .map_or_else(String::new, |path| format!(" ({path})"));
+    let setting = place(source, error).map_or_else(String::new, |path| format!(" ({path})"));
     if holds_secret(source, error) {
         return format!("line {line}{setting}: the value can't be read");
     }
@@ -42,11 +44,8 @@ fn explain(source: &str, error: &toml_spanner::Error) -> String {
     format!("line {line}{setting}: {message}")
 }
 
-/// Whether the line with the mistake, or the message about it, could give a secret away.
-///
-/// A broken file doesn't always say which setting a line belongs to, so the name of a secret
-/// anywhere near is enough.
-pub fn holds_secret(source: &str, error: &toml_spanner::Error) -> bool {
+/// The names of all settings that are secret.
+static SECRETS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
     fn collect(shape: &Shape, names: &mut Vec<&'static str>) {
         match shape {
             Shape::Section(fields) => {
@@ -65,7 +64,39 @@ pub fn holds_secret(source: &str, error: &toml_spanner::Error) -> bool {
     }
     let mut names = Vec::new();
     collect(&PumpkinConfig::shape(), &mut names);
-    let secret = |text: &str| names.iter().any(|name| text.contains(name));
+    names
+});
+
+/// What somebody typed up to the name of the first secret in it, if something comes after that.
+#[must_use]
+pub fn up_to_secret(text: &str) -> Option<&str> {
+    let lowercase = text.to_ascii_lowercase();
+    let end = SECRETS
+        .iter()
+        .filter_map(|name| lowercase.find(name).map(|start| start + name.len()))
+        .min()?;
+    (!text[end..].trim().is_empty()).then(|| &text[..end])
+}
+
+/// The setting or section with the mistake. If a secret is near, names that are in no setting are
+/// left out: they can be a password that stands in the wrong place.
+pub fn place(source: &str, error: &toml_spanner::Error) -> Option<String> {
+    let mut path = error.path()?.to_string();
+    if !holds_secret(source, error) {
+        return Some(path);
+    }
+    while Node::find(&path).is_none() {
+        path.truncate(path.rfind(['.', '['])?);
+    }
+    (!path.is_empty()).then_some(path)
+}
+
+/// Whether the line with the mistake, or the message about it, could give a secret away.
+///
+/// A broken file doesn't always say which setting a line belongs to, so the name of a secret
+/// anywhere near is enough.
+pub fn holds_secret(source: &str, error: &toml_spanner::Error) -> bool {
+    let secret = |text: &str| SECRETS.iter().any(|name| text.contains(name));
 
     if error.path().is_some_and(|path| secret(&path.to_string())) {
         return true;
@@ -78,6 +109,14 @@ pub fn holds_secret(source: &str, error: &toml_spanner::Error) -> bool {
     // Up to the line with the name of the setting, a text can have several lines, and on to the
     // head of its section.
     let mut before = source[..end].lines().rev();
+    // A line that is no setting can be anything, also a password without its name.
+    if source[..end]
+        .lines()
+        .next_back()
+        .is_some_and(|line| !line.contains('=') && !is_head(line))
+    {
+        return true;
+    }
     before
         .by_ref()
         .find(|line| secret(line) || line.contains('=') || is_head(line))
@@ -100,6 +139,10 @@ pub struct Edit {
 
 /// Returns the text with the changes, and everything else as it was.
 pub fn edit(source: &str, edits: &[Edit]) -> Result<String, String> {
+    // The mark that some editors put at the start would cost the first comment.
+    if let Some(source) = source.strip_prefix(BYTE_ORDER_MARK) {
+        return edit(source, edits).map(|text| format!("{BYTE_ORDER_MARK}{text}"));
+    }
     let mut structural = Vec::new();
     let mut text = source.to_string();
     {
@@ -108,6 +151,13 @@ pub fn edit(source: &str, edits: &[Edit]) -> Result<String, String> {
             toml_spanner::parse(source, &arena).map_err(|error| explain(source, &error))?;
         let mut replaced = Vec::new();
         for edit in edits {
+            if let Some(Value::Array(values)) = &edit.value
+                && let Some(item) = find(document.table(), &edit.path)
+                && let Some(change) = edit_lines(source, item, values)
+            {
+                replaced.push(change);
+                continue;
+            }
             let item = edit
                 .value
                 .as_ref()
@@ -137,6 +187,51 @@ pub fn edit(source: &str, edits: &[Edit]) -> Result<String, String> {
     }
     let changed = Formatting::preserved_from(&document).format_table_to_bytes(table, &arena);
     String::from_utf8(changed).map_err(|error| error.to_string())
+}
+
+/// The change of a list that has one value in each line, if it is one value more at the end or one
+/// less. Every other line stays as it is, with its comment.
+fn edit_lines(source: &str, list: &Item<'_>, new: &[Value]) -> Option<(Range<usize>, String)> {
+    let spans: Vec<_> = list
+        .as_array()?
+        .iter()
+        .map(|item| item.span().range())
+        .collect();
+    let old = spans
+        .iter()
+        .map(|span| {
+            let value =
+                toml::from_str::<toml::Table>(&format!("value = {}", &source[span.clone()]));
+            value.ok()?.remove("value")
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // The text around a value in its line, and the line with its end.
+    let line = |span: &Range<usize>| {
+        let start = source[..span.start].rfind('\n')? + 1;
+        let end = span.end + source[span.end..].find('\n')? + 1;
+        let (indent, rest) = (&source[start..span.start], source[span.end..end].trim());
+        let after = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        let alone = indent.trim().is_empty() && (after.is_empty() || after.starts_with('#'));
+        alone.then_some((start..end, indent, rest))
+    };
+    if let Some((added, before)) = new.split_last()
+        && before == old
+    {
+        let last = spans.last()?;
+        let (range, indent, rest) = line(last)?;
+        let comma = if rest.starts_with(',') { "" } else { "," };
+        let rest = &source[last.end..range.end];
+        return Some((
+            last.end..range.end,
+            format!("{comma}{rest}{indent}{added},\n"),
+        ));
+    }
+    let removed = (0..old.len()).find(|index| {
+        old.len() == new.len() + 1
+            && old[..*index] == new[..*index]
+            && old[index + 1..] == new[*index..]
+    })?;
+    line(&spans[removed]).map(|(range, ..)| (range, String::new()))
 }
 
 /// Those of the settings that the text doesn't have.
@@ -295,10 +390,17 @@ fn write_beside(path: &Path, temporary: &Path, text: &str) -> io::Result<()> {
     {
         // It holds passwords, nobody else may read it before it has the permissions of the old one.
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+        options.mode(0o600)
+    };
     let mut file = options.open(temporary)?;
     file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        // A server that runs as root must not take the file away from its owner. Others can't.
+        use std::os::unix::fs::MetadataExt;
+        let old = fs::metadata(path)?;
+        let _ = std::os::unix::fs::fchown(&file, Some(old.uid()), Some(old.gid()));
+    }
     file.set_permissions(fs::metadata(path)?.permissions())?;
     file.sync_all()?;
     drop(file);

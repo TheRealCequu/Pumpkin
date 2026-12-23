@@ -257,7 +257,7 @@ fn nonsense_is_refused_and_changes_nothing() {
         (
             "networking.java.modt",
             "Hi",
-            "There is no setting networking.java.modt.",
+            "There is no setting networking.java.modt. /phynix config search finds settings by a word.",
         ),
         (
             "motd",
@@ -306,6 +306,13 @@ fn nonsense_is_refused_and_changes_nothing() {
         "{error}"
     );
     assert_eq!(running.source(), broken);
+
+    // A password in the wrong place is still a password.
+    let password = FILE.replace("[pvp]", "[networking.management]\n\"hunter2\"\n[pvp]");
+    assert_ne!(password, FILE);
+    fs::write(&running.file.path, &password).unwrap();
+    let error = running.set("pvp.enabled", to("false")).unwrap_err();
+    assert!(!error.contains("hunter2"), "{error}");
 }
 
 #[test]
@@ -481,6 +488,45 @@ fn names_of_the_owner_come_and_go() {
         "{}",
         running.source()
     );
+}
+
+#[test]
+fn a_list_keeps_the_comments_between_its_values() {
+    let source = "\u{feff}# Mine\n[performance.entities.limits]\nexempt_items = [\n  \"minecraft:a\", # first\n  # sheep too\n  \"minecraft:b\" # last\n]\n";
+    let running = Running::start(source);
+    let list = "performance.entities.limits.exempt_items";
+    running
+        .set(list, To::With("minecraft:c".to_string()))
+        .unwrap();
+    let longer = source.replace("b\" # last\n", "b\", # last\n  \"minecraft:c\",\n");
+    assert_eq!(running.source(), longer);
+    running
+        .set(list, To::Without("minecraft:a".to_string()))
+        .unwrap();
+    assert_eq!(
+        running.source(),
+        longer.replace("  \"minecraft:a\", # first\n", "")
+    );
+}
+
+#[test]
+fn a_reload_refuses_what_a_change_refuses() {
+    let running = Running::start(FILE);
+    let edited = running
+        .source()
+        .replace("'Hello'", "'Bye'")
+        .replace("tps = 20.0", "tps = 0.0");
+    fs::write(&running.file.path, edited).unwrap();
+    let error = running
+        .settings()
+        .reload(&operator(), |_| {})
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "phynix.toml can't be used: tps takes a number from 1 to 100, not \"0.0\"."
+    );
+    assert_eq!(running.advanced.networking.java.motd, "Hello");
 }
 
 #[test]

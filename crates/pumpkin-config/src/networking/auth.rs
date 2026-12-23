@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct AuthenticationConfig {
-    /// Has no effect yet. Whether accounts are checked is up to online_mode.
+    /// Has no effect yet. Whether accounts are checked is up to `online_mode`.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Optional custom authentication URL.

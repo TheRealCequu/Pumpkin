@@ -171,7 +171,7 @@ pub struct BedrockConfig {
     #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub view_distance: NonZero<u8>,
     /// Only a hint for the game of Bedrock players. How far the world really runs is up to
-    /// networking.java.simulation_distance.
+    /// `networking.java.simulation_distance`.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
     #[setting(range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub simulation_distance: NonZero<u8>,

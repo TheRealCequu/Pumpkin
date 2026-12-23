@@ -19,7 +19,7 @@ pub struct JavaConfig {
     #[toml(default = Self::default().address, with = toml_spanner::helper::parse_string)]
     #[setting(restart, console)]
     pub address: SocketAddr,
-    /// Encrypts the connection. Needed for online_mode.
+    /// Encrypts the connection. Needed for `online_mode`.
     #[toml(default = Self::default().encryption)]
     pub encryption: bool,
     /// Only lets players with a bought Minecraft account in. Changing it gives every player a new

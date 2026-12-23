@@ -287,6 +287,25 @@ fn parse_kind(node: &Node, kind: &Kind, text: &str) -> Result<Value, String> {
     value.ok_or_else(|| refuse(node, Some(text)))
 }
 
+/// Checks a value that somebody wrote into the file.
+pub fn check(node: &Node, value: &Value) -> Result<(), String> {
+    fn fits(kind: &Kind, value: &Value) -> bool {
+        match (kind, value) {
+            (Kind::Integer(low, high), Value::Integer(number)) => (low..=high).contains(&number),
+            (Kind::Number(low, high), Value::Float(number)) => (low..=high).contains(&number),
+            (Kind::List(kind), Value::Array(values)) => {
+                values.iter().all(|value| fits(kind, value))
+            }
+            _ => true,
+        }
+    }
+    if fits(&node.kind(), value) {
+        Ok(())
+    } else {
+        Err(refuse(node, Some(&value.to_string())))
+    }
+}
+
 /// Says what the setting takes. It repeats the text, unless the setting is a secret.
 pub fn refuse(node: &Node, text: Option<&str>) -> String {
     let (path, kind) = (node.path(), node.kind());

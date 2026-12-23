@@ -121,6 +121,9 @@ impl<'de> FromToml<'de> for PumpkinConfig {
     }
 }
 
+/// zlib panics above it.
+const MAX_COMPRESSION_LEVEL: u32 = 9;
+
 /// Largest chunk view accepted for Java and Bedrock players.
 pub const MAX_VIEW_DISTANCE: u8 = 64;
 
@@ -160,6 +163,11 @@ impl PumpkinConfig {
                     "networking.{name}.view_distance must be from 2 to {MAX_VIEW_DISTANCE}."
                 ));
             }
+        }
+        if networking.java.compression.info.level > MAX_COMPRESSION_LEVEL {
+            return Err(format!(
+                "networking.java.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}."
+            ));
         }
         if networking.java.online_mode && !networking.java.encryption {
             return Err(
@@ -303,7 +311,7 @@ pub struct BasicConfiguration {
     #[setting(restart, console)]
     pub default_level_name: String,
     /// Makes Java players sign their chat messages, so that they can be reported to Microsoft.
-    /// Needs online_mode.
+    /// Needs `online_mode`.
     #[toml(default = Self::default().allow_chat_reports)]
     #[setting(restart)]
     pub allow_chat_reports: bool,
@@ -444,15 +452,13 @@ pub trait LoadConfiguration {
                     || path.display().to_string(),
                     |f| f.to_string_lossy().into_owned(),
                 );
-                let written =
-                    merged_config
-                        .fill_in(&file_content)
-                        .and_then(|filled| match filled {
-                            Some(text) => settings::write(&path, &text)
-                                .map(|()| true)
-                                .map_err(|error| error.to_string()),
-                            None => Ok(false),
-                        });
+                let written = merged_config.fill_in(&file_content).and_then(|filled| {
+                    filled.map_or(Ok(false), |text| {
+                        settings::write(&path, &text)
+                            .map(|()| true)
+                            .map_err(|error| error.to_string())
+                    })
+                });
                 match written {
                     Ok(true) => println!(
                         "{file_name} changed because values were missing. The missing values were filled with default values."
@@ -572,7 +578,7 @@ fn missing_values(values: &toml::Value, item: &Item<'_>) -> bool {
 }
 
 fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -> String {
-    let setting = error.path().map_or_else(
+    let setting = settings::place(source, error).map_or_else(
         || "configuration".to_string(),
         |field| format!("setting `{field}`"),
     );

@@ -32,7 +32,7 @@ pub struct ProxyConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct HAProxyConfig {
-    /// Accepts players through HAProxy. Nobody can join without it then.
+    /// Accepts players through `HAProxy`. Nobody can join without it then.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
 }
@@ -43,7 +43,7 @@ pub struct HAProxyConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct BungeeCordConfig {
-    /// Accepts players through BungeeCord. Set the secret too, or anybody can join under any name.
+    /// Accepts players through `BungeeCord`. Set the secret too, or anybody can join under any name.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Shared secret for authenticating connections from the `BungeeCord`
@@ -77,7 +77,7 @@ pub struct VelocityConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct VineConfig {
-    /// Accepts players through Vine. Set public_key or the secret too, or nobody can join.
+    /// Accepts players through Vine. Set `public_key` or the secret too, or nobody can join.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Ed25519 public key (64 hex characters) of the Vine proxy.
