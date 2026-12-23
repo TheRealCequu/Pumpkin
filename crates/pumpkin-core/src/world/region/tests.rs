@@ -365,7 +365,7 @@ async fn the_region_of_the_end_platform_builds_it() -> TestResult {
     let overworld = test_support::world(&folders[0]);
     let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
     let spawn = EndPortal::END_SPAWN_POINT;
-    split_by_hand(&end, &[Vector2::new(6, -1), Vector2::new(6, 0)]);
+    split_by_hand(&end, &EndPortal::platform_chunks());
     end.set_block_state(
         &spawn,
         Block::STONE.default_state.id,
@@ -396,6 +396,48 @@ async fn the_region_of_the_end_platform_builds_it() -> TestResult {
 
     overworld.drain_pending_portal_teleports(&overworld.regions.root);
     assert!(end.get_entity_by_uuid(id).is_some());
+    overworld.level.shutdown().await;
+    end.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_traveller_waits_for_the_chunks_of_the_end_platform() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
+    let spawn = EndPortal::END_SPAWN_POINT;
+    let platform = EndPortal::platform_chunks();
+    split_by_hand(&end, &[]);
+    end.regions.update_active(&platform, &[]);
+    let start = Vector3::new(0.5, 64.0, 0.5);
+    let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+    assert!(overworld.add_entity_silent(cow.clone()));
+    let owner = end.region_at(spawn.chunk_position());
+    let arrives = || {
+        let _scope = RegionScope::enter(&end, &owner);
+        end.drain_pending_portal_teleports(&owner);
+        let back = |mail: &mut Mailbox| !mail.portal_teleports.is_empty();
+        overworld.regions.root.take(back)
+    };
+
+    Entity::complete_portal_teleport(
+        &overworld,
+        &cow,
+        TeleportCause::EndPortal,
+        TeleportTransition::absolute(end.clone(), spawn.to_f64(), None, None),
+        false,
+    );
+    // The chunks unloaded after the lookup of the destination.
+    assert!(end.level.is_chunk_retained(&spawn.chunk_position()));
+    assert!(!arrives());
+
+    for chunk in platform {
+        end.level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    assert!(arrives());
+    assert_eq!(end.get_block(&spawn.add(0, -2, 0)), &Block::OBSIDIAN);
     overworld.level.shutdown().await;
     end.level.shutdown().await;
     Ok(())

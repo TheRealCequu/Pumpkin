@@ -1481,17 +1481,23 @@ impl World {
                 entity_id,
                 transition,
             } = arrival;
-            if !self.owns(region, spawn_chunk) {
+            let loaded = portal::end::EndPortal::platform_chunks()
+                .iter()
+                .all(|chunk| self.level.is_chunk_loaded(chunk));
+            // An unloaded chunk would swallow the platform. The ticket brings it back.
+            let waits = !loaded && self.has_portal_ticket(spawn_chunk);
+            if waits || !self.owns(region, spawn_chunk) {
                 self.queue_end_arrival(source_world, entity_id, transition);
                 continue;
             }
-            let ready = source_world
-                .get_entity_by_id(entity_id)
-                .is_some_and(|entity| {
-                    entity
-                        .get_entity()
-                        .prepare_end_platform(self, transition.position)
-                });
+            let ready = loaded
+                && source_world
+                    .get_entity_by_id(entity_id)
+                    .is_some_and(|entity| {
+                        entity
+                            .get_entity()
+                            .prepare_end_platform(self, transition.position)
+                    });
             if ready {
                 source_world.queue_portal_teleport(
                     entity_id,

@@ -12,7 +12,7 @@ use crate::{
     server::Server,
     world::{
         Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo, end::EndPortal},
     },
 };
 use arc_swap::ArcSwap;
@@ -4339,7 +4339,7 @@ impl Entity {
 
     pub(crate) fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
         // A plugin can protect part of the platform without blocking the landing.
-        crate::world::portal::end::EndPortal::create_platform(world)
+        EndPortal::create_platform(world)
             || world.no_block_collision(
                 self.current_bounding_box(position, &self.entity_dimension.load()),
             )
@@ -4392,6 +4392,8 @@ impl Entity {
             && !on_platform
         {
             if dest_world.regions.regionizer().is_some() {
+                // The chunks must not unload before the region there gets to the platform.
+                dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
                 dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
                 return;
             }
