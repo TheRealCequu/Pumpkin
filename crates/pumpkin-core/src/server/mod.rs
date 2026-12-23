@@ -2716,7 +2716,9 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD)?;
+            let world = server
+                .create_world("arena".to_owned(), Dimension::OVERWORLD)
+                .unwrap();
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
