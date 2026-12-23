@@ -3567,6 +3567,86 @@ fn a_save_writes_containers_without_waiting() -> Result<(), Box<dyn std::error::
     Ok(result?)
 }
 
+/// Every region locks the time to start its tick.
+#[tokio::test]
+async fn the_time_is_free_while_the_world_looks_for_chunks_to_unload()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world as test_world;
+    use std::time::{Duration, Instant};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    world.level_time.lock().map_err(|_| "poisoned")?.world_age = 99;
+    let free = std::thread::scope(|scope| {
+        // The search needs these.
+        let active = world.active_chunks.write();
+        scope.spawn(|| world.tick_environment());
+        let ticked = || {
+            let time = world.level_time.try_lock();
+            time.is_ok_and(|time| time.world_age == 100)
+        };
+        let start = Instant::now();
+        while !ticked() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let free = ticked();
+        drop(active);
+        free
+    });
+    assert!(free);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// The unload only looks at the entities near the chunk, but a passenger can sit further away.
+#[tokio::test]
+async fn a_passenger_across_the_border_unloads_with_its_vehicle()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{ai::test_support::world as test_world, r#type::from_type};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    // The border of a region section
+    let rider_position = Vector3::new(128.3, 64.0, 8.5);
+    let [cart, rider, far] = [
+        (&EntityType::MINECART, Vector3::new(127.7, 64.0, 8.5)),
+        (&EntityType::COW, rider_position),
+        (&EntityType::COW, Vector3::new(1000.5, 64.0, 8.5)),
+    ]
+    .map(|(kind, position)| {
+        let entity = from_type(kind, position, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(entity.clone()));
+        entity
+    });
+    let vehicle = cart.get_entity();
+    assert!(vehicle.add_passenger_forced(cart.clone(), rider.clone()));
+    rider.get_entity().set_pos(rider_position);
+    let chunk = vehicle.chunk_pos.load();
+    assert_ne!(rider.get_entity().chunk_pos.load(), chunk);
+
+    world.remove_entities_in_chunks([chunk]).await;
+    let left: Vec<_> = world
+        .entities
+        .load()
+        .iter()
+        .map(|entity| entity.get_entity().entity_id)
+        .collect();
+    assert_eq!(left, [far.get_entity().entity_id]);
+    let records = world.level.get_entity_chunk(chunk).await;
+    let records = records
+        .data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(records.len(), 1);
+    let passengers = records[0].get_list("Passengers");
+    assert_eq!(passengers.map(<[_]>::len), Some(1));
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn chest_items_persist_on_autosave_when_only_chest_modified()
 -> Result<(), Box<dyn std::error::Error>> {

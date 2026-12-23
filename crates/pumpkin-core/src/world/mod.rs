@@ -3638,7 +3638,7 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let time_of_day = {
+        let (time_of_day, clean_up) = {
             let mut level_time = self
                 .level_time
                 .lock()
@@ -3648,26 +3648,27 @@ impl World {
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.
             level_time.tick(advance_time);
-
-            if level_time.world_age % 100 == 0 {
-                self.level.should_unload.store(true, Relaxed);
-                let mut cleaned_chunks = self.entity_chunks_to_clean();
-                if !cleaned_chunks.is_empty() {
-                    let world_clone = self.clone();
-                    if let Some(server) = self.server.upgrade() {
-                        server.spawn_task(async move {
-                            world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-                            if !cleaned_chunks.is_empty() {
-                                world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                                world_clone.level.clean_entity_chunks(&cleaned_chunks);
-                            }
-                        });
-                    }
-                }
-                self.level.level_channel.notify();
-            }
-            level_time.time_of_day
+            (level_time.time_of_day, level_time.world_age % 100 == 0)
         };
+
+        // Every region locks the time when its tick starts, so this runs without that lock.
+        if clean_up {
+            self.level.should_unload.store(true, Relaxed);
+            let mut cleaned_chunks = self.entity_chunks_to_clean();
+            if !cleaned_chunks.is_empty() {
+                let world_clone = self.clone();
+                if let Some(server) = self.server.upgrade() {
+                    server.spawn_task(async move {
+                        world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
+                        if !cleaned_chunks.is_empty() {
+                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
+                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                        }
+                    });
+                }
+            }
+            self.level.level_channel.notify();
+        }
 
         let should_reset_weather = {
             let mut weather = self
@@ -7570,8 +7571,10 @@ impl World {
         chunks.retain(|pos| !self.retain_ticking_entities(*pos, &active));
         // Worldgen can spawn mobs before their entity chunk has ever been loaded.
         let mut missing = FxHashSet::default();
-        for entity in self.entities.load().iter() {
-            let pos = saved_chunk_pos(entity.as_ref());
+        for pos in self
+            .entities
+            .occupied_chunks(|section| self.regions.is_fully_active(section))
+        {
             if !active.contains(&pos)
                 && !self.level.is_chunk_loaded(&pos)
                 && self.level.get_entity_chunk_sync(&pos).is_none()
@@ -7653,8 +7656,21 @@ impl World {
 
     /// Takes the entities that are saved in these chunks out of the world.
     fn take_entities_saved_in(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
+        let saved_there =
+            |entity: &Arc<dyn EntityBase>| chunks.contains(&saved_chunk_pos(entity.as_ref()));
+        let sections: Vec<_> = chunks
+            .iter()
+            .map(|pos| pumpkin_region::section_of(pos.x, pos.y))
+            .collect();
+        // A passenger is saved with its vehicle, but can sit across the border of the sections.
         self.entities
-            .remove_where(|entity| chunks.contains(&saved_chunk_pos(entity)))
+            .in_sections(&sections)
+            .iter()
+            .filter(|entity| saved_there(entity))
+            .flat_map(self_and_passengers)
+            .filter(saved_there)
+            .filter_map(|entity| self.entities.remove(entity.get_entity().entity_id))
+            .collect()
     }
 
     pub(crate) fn set_block_breaking(

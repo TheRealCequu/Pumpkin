@@ -367,6 +367,14 @@ impl WorldRegions {
         regionizer.update_tickets([], active);
     }
 
+    /// Whether every chunk of the section is active. Only known with region threading.
+    #[must_use]
+    pub fn is_fully_active(&self, section: Section) -> bool {
+        self.active
+            .get(&section)
+            .is_some_and(|chunks| *chunks == u64::MAX)
+    }
+
     /// Applies changes of the world's active chunks.
     pub fn update_active(&self, added: &[Vector2<i32>], removed: &[Vector2<i32>]) {
         let Some(regionizer) = self.regionizer() else {
