@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketEncoder;
@@ -39,6 +41,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.ServerStatsCounter;
 import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ClientDebugInfo;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.PlayerList;
@@ -69,6 +72,8 @@ import patchbukkit.player.ProfileProperty;
  */
 public final class ShadowPlayers {
 
+    private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
+
     /** Flags of Entity.DATA_SHARED_FLAGS_ID. */
     private static final int SNEAKING = 1;
     private static final int SPRINTING = 3;
@@ -82,6 +87,8 @@ public final class ShadowPlayers {
     private static final VarHandle GAME_MODE = field(ServerPlayerGameMode.class, "gameModeForPlayer", GameType.class);
     private static final VarHandle PREVIOUS_GAME_MODE = field(ServerPlayerGameMode.class, "previousGameModeForPlayer", GameType.class);
     private static final VarHandle RESPAWN_CONFIG = field(ServerPlayer.class, "respawnConfig", ServerPlayer.RespawnConfig.class);
+    private static final VarHandle BRAND = field(ClientDebugInfo.class, "brand", String.class);
+    private static final VarHandle DISCONNECTED = field(ServerPlayer.class, "disconnected", boolean.class);
     private static final VarHandle PLAYED_BEFORE = field(CraftPlayer.class, "hasPlayedBefore", boolean.class);
     private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
     private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
@@ -156,8 +163,9 @@ public final class ShadowPlayers {
     public static void leave(UUID id) {
         ServerPlayer player = ONLINE.get(id);
         if (player == null) return;
-        storeData(player);
+        tryStoreData(player);
         ONLINE.remove(id);
+        DISCONNECTED.set(player, true);
         DedicatedServer server = HeadlessPaperServer.get();
         PlayerList list = server.getPlayerList();
         CraftPlayer bukkit = player.getBukkitEntity();
@@ -188,7 +196,11 @@ public final class ShadowPlayers {
     /** Keeps the lists of the worlds right, and forgets who never joined. */
     public static void tick() {
         for (ServerPlayer player : ONLINE.values()) {
-            if (refresh(player)) storeData(player);
+            try {
+                if (refresh(player)) tryStoreData(player);
+            } catch (RuntimeException e) {
+                LOGGER.log(Level.WARNING, "The state of " + player.getScoreboardName() + " could not be read", e);
+            }
         }
         for (Map.Entry<UUID, ServerPlayer> entry : LOGGING_IN.entrySet()) {
             if (!refresh(entry.getValue()) && LOGGING_IN.remove(entry.getKey(), entry.getValue())) discard(entry.getValue());
@@ -201,6 +213,19 @@ public final class ShadowPlayers {
             return NbtIo.read(new DataInputStream(data.newInput()));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Data that the server refuses must not keep a player from leaving. The log says it once per change. */
+    private static void tryStoreData(ServerPlayer player) {
+        PatchBukkitVirtualChannel channel = channel(player);
+        CompoundTag data = player.getBukkitEntity().getPersistentDataContainer().toTagCompound();
+        if (data.equals(channel.refused)) return;
+        try {
+            storeData(player);
+        } catch (RuntimeException e) {
+            channel.refused = data.copy();
+            LOGGER.log(Level.WARNING, "The persistent data of " + player.getScoreboardName() + " is not saved", e);
         }
     }
 
@@ -418,7 +443,8 @@ public final class ShadowPlayers {
 
         player.fauxSleeping = state.getSleepingIgnored();
         LATENCY.set(player.connection, state.getPing());
-        if (state.hasBrand()) player.connection.debugInfo().setBrand(state.getBrand());
+        // A client may send another one, setBrand allows that only once.
+        if (state.hasBrand()) BRAND.set(player.connection.debugInfo(), state.getBrand());
         ClientInformation options = options(state.getOptions());
         if (!options.equals(player.clientInformation())) player.updateOptionsNoEvents(options);
         RESPAWN_CONFIG.set(player, state.hasRespawnPoint() ? respawnConfig(state) : null);
