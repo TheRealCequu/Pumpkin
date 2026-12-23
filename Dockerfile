@@ -4,9 +4,12 @@ ARG TARGETARCH
 ARG TARGETVARIANT
 ARG PHYNIX_TAG=latest
 ARG USE_X64_V3=auto
+# For Bukkit, Spigot, Paper and Folia plugins. Without it the image is about 200 MB smaller.
+ARG JAVA=true
 
 RUN apt-get -o Acquire::Retries=3 update && \
-    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl ca-certificates netcat-openbsd && \
+    DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl ca-certificates netcat-openbsd \
+        $([ "${JAVA}" = "true" ] && echo openjdk-25-jre-headless) && \
     case "${TARGETARCH}" in \
         "amd64") \
             if [ "${TARGETVARIANT}" = "v3" ] || [ "${USE_X64_V3}" = "true" ]; then \

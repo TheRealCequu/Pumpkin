@@ -301,6 +301,11 @@ public final class ServerBridge {
         }
     }
 
+    /** The server stops after the job that asked for it. */
+    public static void pushShutdownToPumpkin() {
+        ServerCalls.shutdownServer(EmptyRequest.getDefaultInstance());
+    }
+
     public static final class SavePlayers {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
         public static boolean onEnter() {
@@ -312,7 +317,7 @@ public final class ServerBridge {
     public static final class Shutdown {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
         public static boolean onEnter() {
-            ServerCalls.shutdownServer(EmptyRequest.getDefaultInstance());
+            pushShutdownToPumpkin();
             return true;
         }
     }

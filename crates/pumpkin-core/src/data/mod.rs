@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 
 const DATA_FOLDER: &str = "data/";
 
@@ -42,21 +42,21 @@ pub struct VanillaData {
 }
 
 impl VanillaData {
-    #[must_use]
-    pub fn load() -> Self {
-        Self {
-            banned_ip_list: RwLock::new(banned_ip::BannedIpList::load()),
-            banned_player_list: RwLock::new(banned_player::BannedPlayerList::load()),
-            operator_config: RwLock::new(op::OperatorConfig::load()),
+    /// Fails if a list is there but unreadable: without its bans a server would be open to those
+    /// who were locked out.
+    pub fn load() -> Result<Self, String> {
+        Ok(Self {
+            banned_ip_list: RwLock::new(banned_ip::BannedIpList::load()?),
+            banned_player_list: RwLock::new(banned_player::BannedPlayerList::load()?),
+            operator_config: RwLock::new(op::OperatorConfig::load()?),
             user_cache: RwLock::new(usercache::UserCache::load()),
-            whitelist_config: RwLock::new(whitelist::WhitelistConfig::load()),
-        }
+            whitelist_config: RwLock::new(whitelist::WhitelistConfig::load()?),
+        })
     }
 }
 
 pub trait LoadJSONConfiguration {
-    #[must_use]
-    fn load() -> Self
+    fn load() -> Result<Self, String>
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
@@ -69,28 +69,11 @@ pub trait LoadJSONConfiguration {
         }
         let path = data_dir.join(Self::get_path());
 
-        let config = if path.exists() {
-            let file_content = match fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(err) => {
-                    error!(
-                        "Couldn't read configuration file at {}: {err}",
-                        path.display()
-                    );
-                    return Self::default();
-                }
-            };
-
-            match serde_json::from_str(&file_content) {
-                Ok(c) => c,
-                Err(err) => {
-                    error!(
-                        "Couldn't parse data config at {}. Reason: {err}. Falling back to default.",
-                        path.display()
-                    );
-                    Self::default()
-                }
-            }
+        let config = if path.symlink_metadata().is_ok() {
+            fs::read_to_string(&path)
+                .map_err(|err| err.to_string())
+                .and_then(|content| serde_json::from_str(&content).map_err(|err| err.to_string()))
+                .map_err(|err| format!("Can't read the list {}: {err}", path.display()))?
         } else {
             let content = Self::default();
 
@@ -102,7 +85,7 @@ pub trait LoadJSONConfiguration {
         };
 
         config.validate();
-        config
+        Ok(config)
     }
 
     fn get_path() -> &'static Path;
@@ -135,7 +118,13 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
             }
         };
 
-        if let Err(err) = std::fs::write(&path, content) {
+        // A full disk must not leave half a list, a server doesn't start with one.
+        // The rename keeps a link to a shared list, but a file that is mounted can't be replaced.
+        let path = fs::canonicalize(&path).unwrap_or(path);
+        let temporary = path.with_extension("json.tmp");
+        if let Err(err) = fs::write(&temporary, content).and_then(|()| {
+            fs::rename(&temporary, &path).or_else(|_| fs::copy(&temporary, &path).map(drop))
+        }) {
             warn!(
                 "Couldn't write operator config to {}. Reason: {err}",
                 path.display()

@@ -889,6 +889,7 @@ impl PluginManager {
 
         let start_time = std::time::Instant::now();
 
+        crate::console_output::flush();
         println!(
             "\n{} \"{}\" ({}) requests the following permissions:",
             "Plugin".bold(),

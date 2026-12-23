@@ -73,6 +73,7 @@ pub mod login;
 pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
+use crate::command::commands::phynix;
 use crate::net::logged;
 use crate::{
     entity::player::Player,
@@ -253,6 +254,13 @@ pub struct BedrockClient {
     incoming_game_packet_recv: Mutex<Option<Receiver<RawPacket>>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
+}
+
+/// Whether a packet is a command with a password, which plugins must not see.
+pub(crate) fn has_secret(packet: &RawPacket) -> bool {
+    packet.id == SCommandRequest::PACKET_ID
+        && SCommandRequest::read(&mut &packet.payload[..])
+            .is_ok_and(|request| phynix::hide_secret(&request.command) != *request.command)
 }
 
 impl BedrockClient {
@@ -1752,6 +1760,7 @@ impl BedrockClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        sent_by: crate::command::context::command_source::Origin,
     ) -> Result<(), Error> {
         let payload = &packet.payload[..];
         let reader = &mut &payload[..];
@@ -1824,7 +1833,9 @@ impl BedrockClient {
                 let player_c = player.clone();
                 let server_c = server.clone();
                 server.run_player_command(player, async move {
-                    client.handle_chat_command(&player_c, &server_c, req).await;
+                    client
+                        .handle_chat_command(&player_c, &server_c, req, sent_by)
+                        .await;
                 });
             }
             SSetLocalPlayerAsInitialized::PACKET_ID => {

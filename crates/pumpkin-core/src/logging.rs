@@ -1,5 +1,4 @@
 #![allow(clippy::print_stderr)]
-#![allow(clippy::print_stdout)]
 
 use flate2::write::GzEncoder;
 use pumpkin_util::text::{
@@ -130,57 +129,17 @@ pub struct ReadlineLogWrapper {
     readline: std::sync::Mutex<Option<Editor<PumpkinCommandCompleter, FileHistory>>>,
 }
 
-pub struct ConsoleWriter {
-    printer: Option<Box<dyn rustyline::ExternalPrinter + Send>>,
-    buffer: Vec<u8>,
-}
-
-impl ConsoleWriter {
-    #[must_use]
-    pub fn new(printer: Option<Box<dyn rustyline::ExternalPrinter + Send>>) -> Self {
-        Self {
-            printer,
-            buffer: Vec::new(),
-        }
-    }
-}
+pub struct ConsoleWriter;
 
 impl Write for ConsoleWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(ref mut printer) = self.printer {
-            self.buffer.extend_from_slice(buf);
-            // An entry can have more than one line, and all of them get the same color.
-            if let Some(pos) = self.buffer.iter().rposition(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-                let msg = String::from_utf8_lossy(&line_bytes);
-                if printer.print(paint_line(&msg).into_owned()).is_err() {
-                    let mut stdout = io::stdout().lock();
-                    let _ = stdout.write_all(line_bytes.as_slice());
-                    let _ = stdout.flush();
-                }
-            }
-        } else {
-            let line = String::from_utf8_lossy(buf);
-            io::stdout().write_all(paint_line(&line).as_bytes())?;
-        }
+        let line = String::from_utf8_lossy(buf);
+        crate::console_output::print(paint_line(&line).into_owned());
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if let Some(ref mut printer) = self.printer {
-            if !self.buffer.is_empty() {
-                let buffer = std::mem::take(&mut self.buffer);
-                let msg = String::from_utf8_lossy(&buffer).into_owned();
-                if printer.print(msg).is_err() {
-                    let mut stdout = io::stdout().lock();
-                    let _ = stdout.write_all(buffer.as_slice());
-                    let _ = stdout.flush();
-                }
-            }
-            Ok(())
-        } else {
-            io::stdout().flush()
-        }
+        Ok(())
     }
 }
 

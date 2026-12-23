@@ -717,6 +717,7 @@ mod view_tests {
                 acknowledged: &[],
                 checksum: 0,
             },
+            crate::command::context::command_source::Origin::Typed,
         )
         .await;
         sender.set_tab_list_latency(42);

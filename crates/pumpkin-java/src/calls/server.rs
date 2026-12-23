@@ -30,6 +30,13 @@ use crate::{
     },
 };
 
+/// `Bukkit.shutdown()`, `System.exit()` and `/restart` of a plugin. The server stops as with
+/// `/stop`, after the job that asked for it.
+pub fn shutdown_server(_: common::EmptyRequest) -> CallResult<()> {
+    crate::server()?.stop();
+    Ok(())
+}
+
 pub fn get_server_info(_: common::EmptyRequest) -> CallResult<server::ServerInfoResponse> {
     let server = crate::server()?;
     let basic = &server.basic_config;
@@ -137,11 +144,6 @@ pub fn change_ticks(
         Change::StopSprinting(()) => ticks.stop_sprinting(server),
     };
     Ok(server::ChangeTicksResponse { result })
-}
-
-pub fn shutdown_server(_: common::EmptyRequest) -> CallResult<()> {
-    crate::server()?.stop();
-    Ok(())
 }
 
 pub fn save_players(_: common::EmptyRequest) -> CallResult<()> {

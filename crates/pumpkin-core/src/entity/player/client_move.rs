@@ -13,6 +13,7 @@ use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
+use tracing::debug;
 
 use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
@@ -27,6 +28,11 @@ use crate::world::chunker;
 
 use super::Player;
 use super::statistics::StatisticCategory;
+
+/// Vanilla `handlePlayerPositionChange`: squared blocks per move beyond the speed the server
+/// gave the player.
+const MOVED_TOO_QUICKLY_THRESHOLD_SQ: f64 = 100.0;
+const MOVED_TOO_QUICKLY_GLIDING_THRESHOLD_SQ: f64 = 300.0;
 
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
@@ -247,6 +253,14 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
+        if let Some(pos) = target
+            && self.moved_too_quickly(pos - last_pos)
+        {
+            debug!("{} moved too quickly!", self.gameprofile.name);
+            self.reject_client_move();
+            return ClientMoveOutcome::Rejected;
+        }
+
         if (target.is_some_and(|pos| pos != last_pos) || self.look_changed(requested))
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
         {
@@ -377,6 +391,27 @@ impl Player {
         self.progress_motion(delta);
 
         ClientMoveOutcome::Applied
+    }
+
+    /// Vanilla measures from the start of the tick and allows more for each packet. Here every
+    /// packet is measured on its own, so a client that catches up after a lag isn't sent back.
+    fn moved_too_quickly(&self, delta: Vector3<f64>) -> bool {
+        let entity = self.get_entity();
+        let gliding = entity.is_fall_flying();
+        let level_info = self.world().level_info.load_full();
+        let rules = &level_info.game_rules;
+        if self.is_changing_dimension.load(Ordering::Relaxed)
+            || !rules.player_movement_check
+            || gliding && !rules.elytra_movement_check
+        {
+            return false;
+        }
+        let threshold = if gliding {
+            MOVED_TOO_QUICKLY_GLIDING_THRESHOLD_SQ
+        } else {
+            MOVED_TOO_QUICKLY_THRESHOLD_SQ
+        };
+        delta.length_squared() - entity.velocity.load().length_squared() > threshold
     }
 
     /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a
