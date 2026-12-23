@@ -256,6 +256,24 @@ record WorldProbe(Probe probe, List<String> arrived) {
             return 1;
         });
         changes(actions);
+        // Counts how often a block changes meanwhile. With another block to set first.
+        actions.put("watch-block", call -> {
+            if (call.has(5)) {
+                call.block(5).setBlockData(Bukkit.createBlockData(call.word(9)));
+            }
+            int changes = 0;
+            String before = call.block(0).getBlockData().getAsString();
+            long end = System.nanoTime() + call.number(4) * 1_000_000L;
+            while (System.nanoTime() < end) {
+                Thread.sleep(1);
+                String now = call.block(0).getBlockData().getAsString();
+                if (!now.equals(before)) {
+                    changes++;
+                    before = now;
+                }
+            }
+            return changes;
+        });
         actions.put("highest", call -> call.world(0).getHighestBlockYAt(call.number(1), call.number(2)));
         actions.put("chunk-loaded", call -> call.world(0).isChunkLoaded(call.number(1), call.number(2)));
         actions.put("unload-chunk", call -> call.world(0).unloadChunk(call.number(1), call.number(2)));

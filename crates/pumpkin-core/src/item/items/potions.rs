@@ -10,6 +10,7 @@ use crate::entity::projectile::{
 };
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::data_component_impl::PotionContentsImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -99,6 +100,7 @@ fn try_convert_to_mud(
         item.decrement(1);
         let was_added = player.inventory.insert_stack_anywhere(&mut glass_bottle);
         if !was_added && !glass_bottle.is_empty() {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(&player.position().to_block_pos(), glass_bottle);
         }
     }

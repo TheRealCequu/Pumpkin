@@ -13,6 +13,7 @@ use crate::block::{
     BlockBehaviour, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
     blocks::plant::PlantBlockBase,
 };
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct TallPlantBlock;
 
@@ -150,6 +151,7 @@ impl BlockBehaviour for TallPlantBlock {
             BlockId::SUNFLOWER | BlockId::LILAC | BlockId::PEONY | BlockId::ROSE_BUSH
         ) && let Some(item) = Item::from_id(args.block.item_id)
         {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             args.world
                 .drop_stack(args.position, ItemStack::new(1, item));
         }

@@ -287,6 +287,7 @@ x25519-dalek = { version = "3.0", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["std"] }
 rustc-hash = { version = "2.1.4", default-features = false, features = ["std"] }
 rustyline = { version = "19.0.0", default-features = false, features = [
+    "buffer-redux", # Without it, lines that arrive together are lost after the first.
     "with-file-history",
 ] }
 zrip = { version = "0.8.35", default-features = false, features = [
@@ -314,6 +315,7 @@ toml-spanner = { version = "1.0.3", default-features = false, features = [
     "derive",
     "from-toml",
     "serde",
+    "to-toml",
 ] }
 toml = { version = "1.2", default-features = false, features = [
     "parse",

@@ -5,7 +5,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::{TextComponent, flame::SPARK};
 use rustc_hash::FxHashMap;
 
-use super::tps::{region_line, stats_text};
+use super::tps::{region_line, region_name, stats_text};
 use crate::command::argument_builder::{ArgumentBuilder, command, literal};
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -31,10 +31,7 @@ impl CommandExecutor for CurrentExecutor {
         let target = f64::from(server.tick_rate_manager.tickrate());
         let budget = 1000.0 / target;
 
-        let mut message = TextComponent::text("Region ")
-            .add_child(value(region.id.to_string(), SPARK))
-            .add_child(TextComponent::text(" in "))
-            .add_child(value(world.get_world_name(), SPARK))
+        let mut message = region_name(server, &world, region.id)
             .add_child(TextComponent::text("\n  "))
             .add_child(stats_text(
                 &server.tick_stats(&world, &region, WINDOW),
@@ -114,7 +111,9 @@ impl CommandExecutor for AllExecutor {
             TextComponent::text("Regions: ").add_child(value(regions.len().to_string(), SPARK)),
         );
         for region in regions.iter().take(MAX_REGIONS) {
-            context.source.send_message(region_line(region, target));
+            context
+                .source
+                .send_message(region_line(server, region, target));
         }
         Ok(regions.len() as i32)
     }

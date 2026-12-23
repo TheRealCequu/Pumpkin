@@ -1,5 +1,6 @@
 use management::ManagementServerConfig;
 use proxy::ProxyConfig;
+use pumpkin_macros::Settings;
 use query::QueryConfig;
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +37,7 @@ pub use book_size::BookSizeConfig;
 ///
 /// Covers authentication, query, management protocol, proxying, packet compression,
 /// and LAN broadcast behaviour.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct NetworkingConfig {
@@ -48,6 +49,7 @@ pub struct NetworkingConfig {
     pub management: ManagementServerConfig,
     /// Proxy-related networking settings.
     #[toml(default = Self::default().proxy)]
+    #[setting(console)]
     pub proxy: ProxyConfig,
     /// LAN broadcast settings.
     #[toml(default = Self::default().lan_broadcast)]

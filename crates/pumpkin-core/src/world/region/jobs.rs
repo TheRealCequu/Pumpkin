@@ -61,6 +61,17 @@ impl Drop for Reserved<'_> {
     }
 }
 
+/// Who else works on the tick of a region.
+#[derive(Clone, Copy)]
+enum Helpers<'a> {
+    /// Every thread of the pool, on which the server tick runs without region threading.
+    All,
+    /// The threads of the pool that no other region uses.
+    Idle(&'a SimulationPool),
+    /// Nobody: all of a whole world happens on its own thread.
+    None,
+}
+
 /// Runs the parts of a region's tick, on several threads where that pays off.
 ///
 /// With region threading, the thread that ticks the region works through the parts itself and only
@@ -68,17 +79,26 @@ impl Drop for Reserved<'_> {
 pub struct RegionJobs<'a> {
     world: &'a World,
     pub region: &'a Arc<RegionState>,
-    /// `None` without region threading: the server tick runs on the pool already.
-    pool: Option<&'a SimulationPool>,
+    helpers: Helpers<'a>,
+    /// Whether [`Self::each`] and [`Self::batches`] do everything on this thread.
+    in_order: bool,
 }
 
 impl<'a> RegionJobs<'a> {
     pub fn new(world: &'a World, server: &'a Server, region: &'a Arc<RegionState>) -> Self {
-        let threaded = world.regions.regionizer().is_some();
+        let in_order = server.ticks_in_order();
+        let helpers = if world.regions.is_whole() {
+            Helpers::None
+        } else if in_order || world.regions.regionizer().is_some() {
+            Helpers::Idle(&server.simulation_pool)
+        } else {
+            Helpers::All
+        };
         Self {
             world,
             region,
-            pool: threaded.then_some(&*server.simulation_pool),
+            helpers,
+            in_order,
         }
     }
 
@@ -87,21 +107,42 @@ impl<'a> RegionJobs<'a> {
         Self {
             world,
             region: &world.regions.root,
-            pool: None,
+            helpers: Helpers::All,
+            in_order: false,
         }
     }
 
     /// Whether it pays to look for work that can run at the same time. A region with time to
     /// spare only takes it from the others.
     pub fn pays_to_plan(&self) -> bool {
-        self.pool.is_none() || self.region.average_tick() > BUSY_TICK
+        match self.helpers {
+            _ if self.in_order => false,
+            Helpers::All => true,
+            Helpers::Idle(_) => self.region.average_tick() > BUSY_TICK,
+            Helpers::None => false,
+        }
     }
 
     /// Calls `work` with every number below `count`, the low ones first.
     pub fn each(&self, count: usize, work: impl Fn(usize) + Sync) {
-        let Some(pool) = self.pool else {
-            (0..count).into_par_iter().with_max_len(1).for_each(&work);
-            return;
+        if self.in_order {
+            (0..count).for_each(work);
+        } else {
+            self.spread(count, work);
+        }
+    }
+
+    fn spread(&self, count: usize, work: impl Fn(usize) + Sync) {
+        let pool = match self.helpers {
+            Helpers::All => {
+                (0..count).into_par_iter().with_max_len(1).for_each(&work);
+                return;
+            }
+            Helpers::Idle(pool) => pool,
+            Helpers::None => {
+                (0..count).for_each(work);
+                return;
+            }
         };
         let next = AtomicUsize::new(0);
         let work_through = || {
@@ -140,7 +181,7 @@ impl<'a> RegionJobs<'a> {
         parallel_from: usize,
         work: impl Fn(&'items [T]) + Sync,
     ) {
-        if self.pool.is_some() && items.len() < parallel_from {
+        if !matches!(self.helpers, Helpers::All) && items.len() < parallel_from {
             work(items);
             return;
         }
@@ -150,7 +191,7 @@ impl<'a> RegionJobs<'a> {
         });
     }
 
-    /// The results of `work` for all `items`, in their order.
+    /// The results of `work` for all `items`, in their order. `work` must not fire events.
     pub fn map<T: Sync, R: Send>(
         &self,
         items: &[T],
@@ -161,7 +202,7 @@ impl<'a> RegionJobs<'a> {
             return items.iter().map(work).collect();
         }
         let batches = Mutex::new(Vec::with_capacity(items.len().div_ceil(batch)));
-        self.each(items.len().div_ceil(batch), |index| {
+        self.spread(items.len().div_ceil(batch), |index| {
             let start = index * batch;
             let results: Vec<_> = items[start..items.len().min(start + batch)]
                 .iter()
@@ -204,7 +245,8 @@ mod tests {
         let jobs = |region: usize| RegionJobs {
             world: &world,
             region: &regions[region],
-            pool: Some(&pool),
+            helpers: Helpers::Idle(&pool),
+            in_order: false,
         };
         let squares = |region: usize| {
             jobs(region).map(&[1, 2, 3, 4, 5], 2, |number| {

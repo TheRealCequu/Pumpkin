@@ -13,7 +13,7 @@ impl JavaClient {
         player_action: &SPlayerAction,
         server: &Server,
     ) {
-        if !player.has_client_loaded() {
+        if !player.can_act() {
             return;
         }
         player.update_last_action_time();

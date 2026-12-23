@@ -132,6 +132,42 @@ impl PlayerInventory {
         }
     }
 
+    /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
+    pub fn replace_stack_in_hand(
+        &self,
+        hand: Hand,
+        expected: &ItemStack,
+        stack: ItemStack,
+    ) -> bool {
+        match hand {
+            Hand::Right => {
+                let selected = self.get_selected_slot() as usize;
+                let mut inv = self
+                    .main_inventory
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !inv[selected].are_equal(expected) {
+                    return false;
+                }
+                inv[selected] = stack;
+            }
+            Hand::Left => {
+                let Some(slot) = self.equipment_slots.get(&Self::OFF_HAND_SLOT) else {
+                    return false;
+                };
+                let mut equipment = self
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !equipment.get(slot).are_equal(expected) {
+                    return false;
+                }
+                equipment.put(slot, stack);
+            }
+        }
+        true
+    }
+
     /// Gets the item in the specified hand.
     ///
     /// # Arguments

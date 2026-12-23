@@ -715,6 +715,9 @@ impl Level {
             }
         }
 
+        // Nothing loads the chunks any more that somebody still waits for.
+        self.chunk_listener.cancel_all();
+
         self.tasks.wait().await;
         self.chunk_system_tasks.wait().await;
 
@@ -1273,6 +1276,10 @@ impl Level {
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
+        // Checked after adding it: `shutdown` either cancels this one or is seen here.
+        if self.shut_down_chunk_system.load(Ordering::Relaxed) {
+            return None;
+        }
 
         {
             let mut lock = self
