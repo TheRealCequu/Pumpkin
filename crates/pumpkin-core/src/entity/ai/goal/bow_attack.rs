@@ -290,6 +290,7 @@ impl Goal for BowAttackGoal {
         self.stop_drawing(mob);
     }
 
+    #[expect(clippy::too_many_lines)]
     fn tick(&mut self, mob: &dyn Mob) {
         let Some(target) = mob.get_mob_entity().get_target() else {
             return;

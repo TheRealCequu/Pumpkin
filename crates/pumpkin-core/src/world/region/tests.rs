@@ -206,11 +206,11 @@ async fn no_mail_gets_lost_or_doubled() -> TestResult {
                 let mut random = SmallRng::seed_from_u64(thread as u64);
                 for id in thread * PER_THREAD..(thread + 1) * PER_THREAD {
                     let chunk = Vector2::new(random.random_range(0..200), 0);
-                    let mut post = |mail: &mut Mailbox| mail.mounts.push((id, Uuid::nil()));
+                    let post = |mail: &mut Mailbox| mail.mounts.push((id, Uuid::nil()));
                     // A slow poster, whose region can merge before the mail arrives.
                     let owner = world.region_at(chunk);
                     std::thread::yield_now();
-                    if !owner.try_post(&mut post) {
+                    if !owner.try_post(post) {
                         world.post(chunk, post);
                     }
                 }

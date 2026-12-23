@@ -45,6 +45,7 @@ impl Throttle {
     /// Right above `start` a few skip every second tick, and more do as the load grows, so
     /// there is no jump that would lower the load below `start` again. `curve` shapes the way
     /// from there to `max_skip`.
+    #[must_use]
     pub fn new(
         load: f64,
         (start, max): (f64, f64),
@@ -63,6 +64,7 @@ impl Throttle {
 
     /// Whether the one with this `id` sits out the tick. Its turns are spaced evenly, and the
     /// turns of different ids are spread over the ticks.
+    #[must_use]
     pub fn skips(self, id: u64) -> bool {
         // Golden ratio hashing: neighbouring ids land far apart.
         const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;

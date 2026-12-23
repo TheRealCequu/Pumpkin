@@ -367,11 +367,13 @@ impl DispenserBlock {
         let shoot_config = Self::shoot_config(item);
         for &kind in kinds {
             let offered = item.clone();
-            let mut result = Self::execute(kind, ctx, dispenser, item);
-            if ctx.spawn_refused.take() {
+            let result = Self::execute(kind, ctx, dispenser, item);
+            let result = if ctx.spawn_refused.take() {
                 *item = offered;
-                result = DispenseResult::StoppingFailure;
-            }
+                DispenseResult::StoppingFailure
+            } else {
+                result
+            };
             if result == DispenseResult::Failure {
                 continue;
             }

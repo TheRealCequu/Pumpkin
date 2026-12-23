@@ -415,6 +415,7 @@ impl EntityBase for ShulkerBulletEntity {
         self.destroy();
     }
 
+    #[expect(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
         let world = entity.world.load();

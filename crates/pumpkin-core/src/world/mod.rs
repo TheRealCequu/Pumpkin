@@ -1191,6 +1191,7 @@ impl World {
         region.view().active_chunks.clone()
     }
 
+    #[expect(clippy::rc_buffer, reason = "most calls share an existing list")]
     pub(crate) fn players_of(&self, region: &RegionState) -> Arc<Vec<Arc<Player>>> {
         let players = self.players.load_full();
         if self.regions.regionizer().is_none() {
@@ -1201,6 +1202,7 @@ impl World {
     }
 
     /// The entities of a region in tick order, without players.
+    #[expect(clippy::rc_buffer, reason = "most calls share an existing list")]
     pub(crate) fn entities_of(&self, region: &RegionState) -> Arc<Vec<Arc<dyn EntityBase>>> {
         if self.regions.regionizer().is_none() {
             return self.entities.load_full();
@@ -1967,10 +1969,7 @@ impl World {
         let mut to_reschedule = Vec::new();
         // Events queued by an event run in this same pass. The lock is only held to pop, so
         // handlers can queue new events.
-        loop {
-            let Some(event) = region.take(|mail| mail.block_events.pop_front()) else {
-                break;
-            };
+        while let Some(event) = region.take(|mail| mail.block_events.pop_front()) {
             let chunk_pos = event.pos.chunk_position();
             // Vanilla `shouldTickBlocksAt`: the same range as scheduled ticks.
             if !self.ticks_blocks_in(chunk_pos, &active_chunks)

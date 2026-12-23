@@ -113,10 +113,7 @@ impl CommandExecutor for SelfToEntityExecutor {
             TextComponent::translate_cross(
                 translation::java::COMMANDS_TELEPORT_SUCCESS_ENTITY_SINGLE,
                 translation::bedrock::COMMANDS_TP_SUCCESSVICTIM,
-                [
-                    entity.get_display_name(),
-                    destination.get_display_name(),
-                ],
+                [entity.get_display_name(), destination.get_display_name()],
             ),
             true,
         );

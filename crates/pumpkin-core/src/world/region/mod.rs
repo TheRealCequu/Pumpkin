@@ -17,10 +17,10 @@
 mod phase;
 #[cfg(test)]
 mod tests;
-pub(crate) mod threads;
+pub mod threads;
 mod watchdog;
 
-pub(crate) use phase::{Phase, PhaseTimer};
+pub use phase::{Phase, PhaseTimer};
 
 use std::{
     cell::RefCell,
@@ -52,11 +52,11 @@ use crate::{
 };
 
 /// Id of the root region and of the level's own tick clock.
-pub(crate) const ROOT_REGION: u64 = 0;
+pub const ROOT_REGION: u64 = 0;
 
 /// Things that wait for the next tick of the region that owns their position.
 #[derive(Default)]
-pub(crate) struct Mailbox {
+pub struct Mailbox {
     /// Vanilla's `ObjectLinkedOpenHashSet<BlockEventData>`: FIFO, and an event equal to one
     /// still waiting is not queued twice.
     pub block_events: RingSet<BlockEvent, FxBuildHasher>,
@@ -85,7 +85,7 @@ impl Mailbox {
 
 /// What a region owns, as of the start of its last tick.
 #[derive(Default)]
-pub(crate) struct RegionView {
+pub struct RegionView {
     /// `None` for the root region, which owns what no other region does.
     pub sections: Option<Arc<FxHashSet<Section>>>,
     pub active_chunks: Arc<FxHashSet<Vector2<i32>>>,
@@ -93,7 +93,7 @@ pub(crate) struct RegionView {
 
 /// Buffers and schedules that only the region's own tick uses.
 #[derive(Default)]
-pub(crate) struct TickState {
+pub struct TickState {
     pub tick_data: pumpkin_world::level::TickData,
     pub block_tick_budget: super::load::BlockTickBudget,
     pub spawning_chunks: Vec<(Vector2<i32>, Arc<ChunkData>)>,
@@ -102,7 +102,7 @@ pub(crate) struct TickState {
     pub viewers: FxHashSet<i32>,
 }
 
-pub(crate) struct RegionState {
+pub struct RegionState {
     pub id: u64,
     view: ArcSwap<RegionView>,
     /// `Region::revision` of the last view.
@@ -257,9 +257,9 @@ impl RegionState {
 }
 
 /// The region data the regionizer stores. An `Arc`, so other threads can keep using it.
-pub(crate) struct RegionCell(pub Arc<RegionState>);
+pub struct RegionCell(pub Arc<RegionState>);
 
-pub(crate) type WorldRegion = Region<RegionCell>;
+pub type WorldRegion = Region<RegionCell>;
 
 impl RegionData for RegionCell {
     fn merge(&self, from: &Self) {
@@ -294,7 +294,7 @@ impl RegionData for RegionCell {
 }
 
 /// The regions of one world.
-pub(crate) struct WorldRegions {
+pub struct WorldRegions {
     pub root: Arc<RegionState>,
     /// Set once region threading runs for this world.
     threaded: OnceLock<Regionizer<RegionCell>>,
@@ -447,7 +447,7 @@ thread_local! {
 }
 
 /// Marks this thread as working for a region until it is dropped.
-pub(crate) struct RegionScope(Option<CurrentRegion>);
+pub struct RegionScope(Option<CurrentRegion>);
 
 impl RegionScope {
     pub fn enter(world: &World, state: &Arc<RegionState>) -> Self {
@@ -467,7 +467,7 @@ impl Drop for RegionScope {
 }
 
 /// A chunk of another region on its way to a player.
-pub(crate) struct ForeignChunk {
+pub struct ForeignChunk {
     pub pos: Vector2<i32>,
     region: Arc<RegionState>,
     flushes: u64,
@@ -482,7 +482,7 @@ impl ForeignChunk {
 }
 
 /// Runs the parts of a region's tick, on the simulation pool where that pays off.
-pub(crate) struct RegionJobs<'a> {
+pub struct RegionJobs<'a> {
     world: &'a World,
     pub region: &'a Arc<RegionState>,
     /// `None` without region threading: the server tick runs on the pool already.
@@ -500,7 +500,7 @@ impl<'a> RegionJobs<'a> {
     }
 
     #[cfg(test)]
-    pub fn without_server(world: &'a World) -> Self {
+    pub const fn without_server(world: &'a World) -> Self {
         Self {
             world,
             region: &world.regions.root,
@@ -551,14 +551,13 @@ impl World {
     /// Takes the world from the region threads and waits for their ticks. The root region ticks
     /// everything from then on.
     pub(crate) async fn stop_regions(&self) {
-        {
-            // Changes of the active chunks happen under this lock.
-            let _tracker = self
-                .active_chunk_tracker
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.regions.close();
-        }
+        // Changes of the active chunks happen under this lock.
+        let tracker = self
+            .active_chunk_tracker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.regions.close();
+        drop(tracker);
         while self
             .regions
             .regionizer()

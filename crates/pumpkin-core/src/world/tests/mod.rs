@@ -2076,6 +2076,7 @@ async fn observer_pulse_survives_a_save_and_reload_mid_tick()
 }
 
 #[tokio::test]
+#[expect(clippy::too_many_lines)]
 async fn reloaded_heart_retry_runs_without_another_neighbor_update()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support::load_entities;
@@ -3317,7 +3318,7 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
     world.level.get_or_fetch_chunk(chunk, |_| ()).await;
     world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
     world.spawn_entity_non_save(CowEntity::new(entity));
-    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    let end = server.try_create_world_with_seed("arena".into(), Dimension::THE_END, None)?;
     end.dragon_fight
         .as_ref()
         .ok_or("missing fight")?
@@ -3344,6 +3345,46 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
     let records = world.level.get_entity_chunk(chunk).await;
     let mobs = world.activate_entity_chunk(&records).unwrap_or_default();
     assert!(mobs.iter().any(|mob| mob.get_entity().entity_uuid == uuid));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mob_that_left_its_chunk_does_not_come_back_with_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let entity = Entity::new(
+        world.clone(),
+        Vector3::new(8.5, 64.0, 8.5),
+        &EntityType::COW,
+    );
+    let (old, new) = (entity.chunk_pos.load(), Vector2::new(20, 0));
+    world.activate_entity_chunk(&world.level.get_entity_chunk(old).await);
+    world.spawn_entity_non_save(CowEntity::new(entity));
+    world.save().await?;
+
+    // Every world reads what the one before it saved, as after a crash.
+    let world = test_world(&folder);
+    let loaded = world.activate_entity_chunk(&world.level.get_entity_chunk(old).await);
+    world.activate_entity_chunk(&world.level.get_entity_chunk(new).await);
+    let loaded = loaded.ok_or("already active")?;
+    assert_eq!(loaded.len(), 1);
+    loaded[0]
+        .get_entity()
+        .set_pos(Vector3::new(328.5, 64.0, 8.5));
+    world.save().await?;
+
+    let world = test_world(&folder);
+    for (chunk, mobs) in [(old, 0), (new, 1)] {
+        let loaded = world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+        assert_eq!(loaded.ok_or("already active")?.len(), mobs, "{chunk:?}");
+    }
     Ok(())
 }
 

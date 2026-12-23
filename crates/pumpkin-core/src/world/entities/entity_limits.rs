@@ -122,7 +122,7 @@ const fn is_within(chunk: Vector2<i32>, center: Vector2<i32>, radius: i32) -> bo
 
 /// Numbers the groups of areas with at most `merge_distance` chunks between them.
 fn group_areas(centers: &[Vector2<i32>], radius: i32, merge_distance: i32) -> (Vec<Area>, usize) {
-    fn root(parents: &[usize], mut index: usize) -> usize {
+    const fn root(parents: &[usize], mut index: usize) -> usize {
         while parents[index] != index {
             index = parents[index];
         }
@@ -663,11 +663,10 @@ mod tests {
         let own_drop = item(&Item::DIRT);
         own_drop.set_thrower(Uuid::new_v4());
         assert!(world.admits_spawn(&own_drop));
-        {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            assert!(world.admits_spawn(&dirt));
-            assert!(!world.admits_spawn(another_cow.as_ref()));
-        }
+        let exempt = ExemptionScope::enter(Exemption::Items);
+        assert!(world.admits_spawn(&dirt));
+        assert!(!world.admits_spawn(another_cow.as_ref()));
+        drop(exempt);
         assert!(!world.admits_spawn(&dirt));
         Ok(())
     }
