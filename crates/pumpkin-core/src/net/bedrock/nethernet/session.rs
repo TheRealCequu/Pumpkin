@@ -19,6 +19,7 @@ use webrtc::{
 };
 
 use super::{ice_router::Registration, limits::Slot};
+use crate::net::logged;
 
 const RELIABLE_CHANNEL: &str = "ReliableDataChannel";
 const UNRELIABLE_CHANNEL: &str = "UnreliableDataChannel";
@@ -204,14 +205,14 @@ impl NetherNetSession {
                         if let Err(error) = session.receive_segment(bit, msg.data.into()).await {
                             warn!(
                                 "Invalid NetherNet message from {}: {error}",
-                                session.address
+                                logged(session.address)
                             );
                             break;
                         }
                     }
                     DataChannelEvent::OnClose => break,
                     DataChannelEvent::OnError => {
-                        warn!(address = %session.address, "Failed to read NetherNet data channel");
+                        warn!(address = %logged(session.address), "Failed to read NetherNet data channel");
                         break;
                     }
                     _ => {}
@@ -228,7 +229,7 @@ impl NetherNetSession {
         if open == 3 && !self.accepted.swap(true, Ordering::AcqRel) {
             debug!(
                 "Accepted Bedrock NetherNet connection from {}",
-                self.address
+                logged(self.address)
             );
             let accepted = tokio::select! {
                 () = self.closed.cancelled() => return,

@@ -8,6 +8,7 @@ impl BedrockClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: SCommandRequest<'_>,
+        sent_by: Origin,
     ) {
         player.update_last_action_time();
         if player.check_chat_spam(server, crate::entity::player::SpamType::Command) {
@@ -28,7 +29,7 @@ impl BedrockClient {
             'after: {
                 let shown_command = event.command;
                 let (command, origin) = if shown_command == shown {
-                    (typed, Origin::Typed)
+                    (typed, sent_by)
                 } else {
                     // A plugin has made something else of it.
                     (shown_command.as_str(), Origin::Program)
@@ -45,7 +46,7 @@ impl BedrockClient {
                     info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
-                        shown_command
+                        crate::net::hide_addresses(&shown_command)
                     );
                 }
             }

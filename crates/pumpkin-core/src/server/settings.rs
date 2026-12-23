@@ -14,6 +14,7 @@ use pumpkin_config::settings::{Actor, Change, Changed, Settings, SettingsError, 
 use super::Server;
 use crate::command::commands::whitelist::kick_non_whitelisted_players;
 use crate::command::set_broadcast_console_to_ops;
+use crate::net::set_hidden_in_log;
 
 /// Takes a new value over from the settings.
 type Follow = fn(&Server);
@@ -24,6 +25,8 @@ type Follow = fn(&Server);
 /// Something runs once per change, even if several of its settings have changed. It runs too if a
 /// setting gets the value it had, because `/whitelist`, `/tick rate`, `/defaultgamemode` and the
 /// management interface change the copy alone.
+///
+/// The next change waits for these, so none of them may fire an event.
 const FOLLOWERS: &[(&[&str], Follow)] = &[
     (&["tps"], |server| {
         server
@@ -43,13 +46,11 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
     (&["white_list"], |server| {
         let on = server.basic_config.white_list;
         server.white_list.store(on, Ordering::Relaxed);
-        kick_non_whitelisted_players(server);
     }),
     (&["enforce_whitelist"], |server| {
         let on = server.basic_config.enforce_whitelist;
         let management = &server.management_hub.settings;
         management.enforce_allowlist.store(on, Ordering::Relaxed);
-        kick_non_whitelisted_players(server);
     }),
     (
         &[
@@ -75,6 +76,9 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
     ),
     (&["commands.broadcast_console_to_ops"], |server| {
         set_broadcast_console_to_ops(server.advanced_config.commands.broadcast_console_to_ops);
+    }),
+    (&["scrub_ips"], |server| {
+        set_hidden_in_log(server.basic_config.scrub_ips);
     }),
     // Players ask the management interface's copy, since that one can change it too.
     (&["allow_flight"], |server| {
@@ -172,8 +176,11 @@ impl Server {
         who: &Actor,
         changes: &[Change],
     ) -> Result<Vec<Changed>, SettingsError> {
-        self.settings()
-            .change(who, changes, |paths| self.follow_settings(paths))
+        let changed = self
+            .settings()
+            .change(who, changes, |paths| self.follow_settings(paths))?;
+        self.fire_events_of(&changed);
+        Ok(changed)
     }
 
     /// Takes over what somebody has changed in the file. It doesn't belong into a tick either.
@@ -181,8 +188,23 @@ impl Server {
     /// # Errors
     /// If there is a mistake in the file. Nothing has changed then.
     pub fn reload_settings(&self, who: &Actor) -> Result<Vec<Changed>, SettingsError> {
-        self.settings()
-            .reload(who, |paths| self.follow_settings(paths))
+        let changed = self
+            .settings()
+            .reload(who, |paths| self.follow_settings(paths))?;
+        self.fire_events_of(&changed);
+        Ok(changed)
+    }
+
+    /// What plugins hear of. A follower must not do that: a listener can change settings itself,
+    /// and that waits until all followers are done.
+    fn fire_events_of(&self, changed: &[Changed]) {
+        let whitelist = ["white_list", "enforce_whitelist"];
+        if changed
+            .iter()
+            .any(|change| whitelist.contains(&change.path.as_str()))
+        {
+            kick_non_whitelisted_players(self);
+        }
     }
 
     /// What a command has set in place of a setting until the server restarts, if it did:
@@ -229,16 +251,23 @@ mod tests {
     use crate::entity::ai::test_support::{
         java_sound_recipient, read_java_packets_through_marker, server,
     };
+    use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
+    use crate::plugin::api::events::player::player_kick::PlayerKickEvent;
+    use crate::plugin::{EventPriority, EventRwHandler};
+    use crate::server::Server;
     use pumpkin_config::settings::{Actor, Change, To};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_data::{damage::DamageType, entity::EntityType};
     use pumpkin_protocol::{
         MultiVersionJavaPacket,
         java::{
-            client::play::{CKeepAlive, CSetChunkCacheRadius, CSetSimulationDistance},
+            client::play::{CKeepAlive, CSetChunkCacheRadius, CSetSimulationDistance, CSwingArm},
             packet_decoder::TCPNetworkDecoder,
+            server::play::SAttack,
         },
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, Hand};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -349,6 +378,124 @@ mod tests {
             assert_eq!(sent.len(), 1, "packet {id}");
             assert_eq!(sent[0].payload.as_ref(), [distance]);
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_pvp_players_only_hurt_mobs() -> TestResult {
+        const MARKER: i64 = 1;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (attacker, _peer) = java_sound_recipient(&server, &world, "attacker")?;
+        let (victim, peer) = java_sound_recipient(&server, &world, "victim")?;
+        for player in [&attacker, &victim] {
+            player.set_client_loaded(true);
+        }
+        let new_entity = |kind| Entity::new(world.clone(), attacker.position(), kind);
+        let cow = CowEntity::new(new_entity(&EntityType::COW));
+        world.spawn_entity_non_save(cow.clone());
+        let health = |entity: &dyn EntityBase| {
+            entity
+                .get_living_entity()
+                .map(|living| living.health.load())
+        };
+        let attack = |target: &dyn EntityBase| -> TestResult {
+            let packet = SAttack {
+                entity_id: target.get_entity().entity_id.into(),
+            };
+            let client = attacker.client.java().ok_or("no Java client")?;
+            client.handle_attack(&attacker, &packet, &server);
+            Ok(())
+        };
+
+        server.change_settings(
+            &console(),
+            &[set("pvp.enabled", "false"), set("pvp.swing", "false")],
+        )?;
+        let (cow_before, before) = (health(cow.as_ref()), health(victim.as_ref()));
+        attack(cow.as_ref())?;
+        attack(victim.as_ref())?;
+        let arrow = new_entity(&EntityType::ARROW);
+        let shot = || {
+            let (arrow, shooter) = (
+                Some(&arrow as &dyn EntityBase),
+                Some(attacker.as_ref() as _),
+            );
+            victim.damage_with_context(
+                victim.as_ref(),
+                2.0,
+                DamageType::ARROW,
+                None,
+                arrow,
+                shooter,
+            )
+        };
+        assert!(!shot());
+        attacker.swing_hand(Hand::Right, false);
+        assert!(health(cow.as_ref()) < cow_before);
+        assert_eq!(health(victim.as_ref()), before);
+
+        let client = victim.client.java().ok_or("no Java client")?;
+        client.try_send_packet(&CKeepAlive::new(MARKER));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, MARKER).await?;
+        let swing = CSwingArm::to_id(CURRENT_MC_VERSION);
+        assert!(packets.iter().all(|packet| packet.id != swing));
+
+        server.change_settings(&console(), &[set("pvp.enabled", "true")])?;
+        assert!(shot());
+        assert!(health(victim.as_ref()) < before);
+        Ok(())
+    }
+
+    /// Turns the whitelist off again, like a plugin could.
+    struct Forgiving;
+
+    impl EventRwHandler<PlayerKickEvent> for Forgiving {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerKickEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.cancelled = server
+                    .change_settings(&console(), &[set("white_list", "false")])
+                    .is_ok();
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_plugin_can_change_settings_while_somebody_is_kicked() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let _player = java_sound_recipient(&server, &world, "stranger")?;
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(Forgiving), EventPriority::Normal, None);
+
+        // Its own thread, because one that hangs would keep the runtime from ending.
+        let (done, changing) = tokio::sync::oneshot::channel();
+        std::thread::spawn({
+            let server = server.clone();
+            move || {
+                let on = [set("enforce_whitelist", "true"), set("white_list", "true")];
+                let _ = done.send(server.change_settings(&console(), &on).is_ok());
+            }
+        });
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(10), changing).await??;
+        assert!(changed);
+        assert!(!server.basic_config.white_list);
         Ok(())
     }
 }

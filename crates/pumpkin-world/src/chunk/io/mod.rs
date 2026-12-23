@@ -1,7 +1,14 @@
-use std::{error, fs::File, path::Path, time::Duration};
+use std::{
+    error,
+    fs::File,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use pumpkin_util::math::vector2::Vector2;
+use tracing::error;
 
 use super::{ChunkReadingError, ChunkWritingError};
 use crate::level::LevelFolder;
@@ -90,6 +97,15 @@ where
         folder: &'a LevelFolder,
         coord: Vector2<i32>,
     ) -> impl Future<Output = bool> + Send + 'a;
+}
+
+/// Whether something of a world or a player could not be written since a stopping server cleared it.
+pub static WRITE_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Logs what could not be written, and keeps a stopping server from saying that all is saved.
+pub fn write_failed(message: std::fmt::Arguments<'_>) {
+    error!("{message}");
+    WRITE_FAILED.store(true, Ordering::Release);
 }
 
 /// One open region file (32x32 chunks) of a storage format.

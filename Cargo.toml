@@ -314,6 +314,7 @@ toml-spanner = { version = "1.0.3", default-features = false, features = [
     "serde",
     "to-toml",
 ] }
+yaml-rust2 = { version = "0.13", default-features = false }
 toml = { version = "1.2", default-features = false, features = [
     "parse",
     "display",

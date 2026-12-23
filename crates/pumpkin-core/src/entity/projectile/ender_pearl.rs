@@ -151,18 +151,15 @@ pub(crate) struct PearlLanding {
 impl PearlLanding {
     /// Teleports the owner now, or leaves it to the region that ticks the owner.
     fn reach(self, owner: &Arc<dyn EntityBase>) {
-        if self.world.regions.regionizer().is_none() {
+        let entity = owner.get_entity();
+        let owner_world = entity.world.load_full();
+        if !self.world.regions.is_threaded() && !owner_world.regions.is_threaded() {
             self.teleport(owner);
             return;
         }
-        let entity = owner.get_entity();
-        let owner_world = entity.world.load_full();
         // The claim keeps the owner's packets and ticks out until he is moved and hurt.
         let claim = entity.claim_tick().filter(|_| {
-            Arc::ptr_eq(&owner_world, &self.world)
-                && self
-                    .world
-                    .owns(&self.world.current_region(), entity.chunk_pos.load())
+            Arc::ptr_eq(&owner_world, &self.world) && owner_world.is_ours(entity.chunk_pos.load())
         });
         if claim.is_some() {
             self.teleport(owner);
@@ -289,8 +286,8 @@ fn after_owner_teleport(owner: &dyn EntityBase) {
 fn hurt_owner(owner: &dyn EntityBase, in_tick: bool) {
     let entity = owner.get_entity();
     let world = entity.world.load();
-    let is_here = || in_tick && world.owns(&world.current_region(), entity.chunk_pos.load());
-    if world.regions.regionizer().is_none() || is_here() {
+    let is_here = || in_tick && world.is_ours(entity.chunk_pos.load());
+    if !world.regions.is_threaded() || is_here() {
         owner.damage(owner, DAMAGE, DamageType::ENDER_PEARL);
     } else {
         let damage = RemoteEffect::Damage {

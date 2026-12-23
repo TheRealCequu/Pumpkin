@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use bytes::Bytes;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket,
@@ -12,13 +12,14 @@ use pumpkin_protocol::{
     },
     packet::MultiVersionJavaPacket,
 };
-use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_util::{math::vector3::Vector3, version::JavaMinecraftVersion};
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
 use super::*;
 use crate::{
     data::VanillaData,
+    entity::ai::test_support::server_with,
     net::{ClientPlatform, PacketRateLimiter, PlayerConfig, java::JavaClient},
 };
 
@@ -222,6 +223,37 @@ async fn current_clients_get_the_key_exchange() -> TestResult {
     Ok(())
 }
 
+/// The skin of a player behind a proxy, whose profile comes with the handshake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_textures_players_join_without_a_skin() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |config| {
+        config.networking.proxy.enabled = true;
+        config.networking.proxy.bungeecord.enabled = true;
+        config.networking.java.authentication.textures.enabled = false;
+    })
+    .await?;
+    let (mut connection, _client) = login_connection(&server, CURRENT_MC_VERSION);
+    let properties = r#"[{"name":"textures","value":"e30="},{"name":"rank","value":"1"}]"#;
+    connection.server_address = format!("host\0203.0.113.7\0{}\0{properties}", Uuid::from_u128(1));
+
+    let start = SLoginStart {
+        name: "Steve".into(),
+        uuid: Uuid::from_u128(1),
+    };
+    let start = serverbound(&start, CURRENT_MC_VERSION)?;
+    assert!(connection.handle_packet(&server, &start).await?.is_none());
+
+    let profile = connection.gameprofile.as_ref().ok_or("no profile")?;
+    let properties = profile.properties.load();
+    let names: Vec<_> = properties
+        .iter()
+        .map(|property| property.name.as_ref())
+        .collect();
+    assert_eq!(names, ["rank"]);
+    Ok(())
+}
+
 /// The end of the configuration of `profile`, after which their data is loaded.
 fn configured_connection(server: &Arc<Server>, profile: &GameProfile) -> PendingConnection {
     let (mut connection, _) = login_connection(server, CURRENT_MC_VERSION);
@@ -286,5 +318,50 @@ async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+/// Their coordinates only count in the world they left in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn players_come_back_to_the_world_they_left() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    let main = server.worlds.load()[0].clone();
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let profile = GameProfile {
+        id: Uuid::from_u128(1),
+        name: "Steve".into(),
+        properties: ArcSwap::default(),
+        profile_actions: None,
+    };
+    let join = || {
+        let connection = configured_connection(&server, &profile);
+        let client = JavaClient::from_pending(connection, profile.clone(), PlayerConfig::default());
+        server
+            .add_player(
+                Arc::new(ClientPlatform::Java(client)),
+                profile.clone(),
+                None,
+            )
+            .ok_or("the server did not admit the player")
+    };
+    let place = Vector3::new(100.5, 70.0, -30.5);
+
+    let (player, _) = join()?;
+    for world in [&main, &arena] {
+        player.living_entity.entity.set_pos(place);
+        player.living_entity.entity.world.store(world.clone());
+        server
+            .player_data_storage
+            .extract_data_and_save_player(&player)?;
+        let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+        assert!(Arc::ptr_eq(&joined, world));
+        assert!(data.ok_or("no data")?.get_list("Pos").is_some());
+    }
+
+    server.unload_world("arena").await?;
+    let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+    assert!(Arc::ptr_eq(&joined, &main));
+    assert!(data.ok_or("no data")?.get_list("Pos").is_none());
     Ok(())
 }

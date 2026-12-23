@@ -73,6 +73,8 @@ pub mod login;
 pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
+use crate::command::commands::phynix;
+use crate::net::logged;
 use crate::{
     entity::player::Player,
     net::{
@@ -272,6 +274,13 @@ pub struct BedrockClient {
     pub packet_limiter: PacketRateLimiter,
     /// Limits the bytes that the batches of the client unpack to.
     unpacked_limiter: PacketRateLimiter,
+}
+
+/// Whether a packet is a command with a password, which plugins must not see.
+pub(crate) fn has_secret(packet: &RawPacket) -> bool {
+    packet.id == SCommandRequest::PACKET_ID
+        && SCommandRequest::read(&mut &packet.payload[..])
+            .is_ok_and(|request| phynix::hide_secret(&request.command) != *request.command)
 }
 
 impl BedrockClient {
@@ -539,7 +548,7 @@ impl BedrockClient {
         let Some((packet_id, payload)) = split_raw_packet(data) else {
             warn!(
                 "Dropping malformed outgoing Bedrock packet for {}",
-                self.address
+                logged(self.address)
             );
             return true;
         };
@@ -558,7 +567,7 @@ impl BedrockClient {
         if let Err(error) = encode_res {
             error!(
                 "Failed to encode Bedrock packet {packet_id} for {}: {error}",
-                self.address
+                logged(self.address)
             );
             return true;
         }
@@ -568,7 +577,7 @@ impl BedrockClient {
         if let Err(error) = self.session.send(Bytes::copy_from_slice(data)).await {
             warn!(
                 "Failed to send NetherNet packet to {}: {error}",
-                self.address
+                logged(self.address)
             );
             return false;
         }
@@ -591,7 +600,7 @@ impl BedrockClient {
 
     async fn tick_connection(&self) -> bool {
         if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
-            debug!("Bedrock client {} timed out", self.address);
+            debug!("Bedrock client {} timed out", logged(self.address));
             self.close().await;
             return false;
         }
@@ -625,7 +634,7 @@ impl BedrockClient {
         if let Err(error) = self.process_batch(server, batch).await {
             error!(
                 "Failed to handle NetherNet payload for {}: {error}",
-                self.address
+                logged(self.address)
             );
             self.kick(DisconnectReason::BadPacket, error.to_string())
                 .await;
@@ -661,7 +670,11 @@ impl BedrockClient {
     }
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
             .serialize_packet(&packet)
@@ -682,7 +695,11 @@ impl BedrockClient {
     }
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
             .await;
     }
@@ -695,7 +712,11 @@ impl BedrockClient {
         filtered_message: String,
         send_packet: bool,
     ) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         if send_packet {
             self.send_disconnect_and_close(CDisconnect {
                 reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
@@ -1027,7 +1048,9 @@ impl BedrockClient {
             if !self.is_closed() {
                 warn!(
                     "Bedrock client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
-                    self.address, new_bytes, MAX_PENDING_BYTES
+                    logged(self.address),
+                    new_bytes,
+                    MAX_PENDING_BYTES
                 );
                 self.close_token.cancel();
             }
@@ -1421,7 +1444,7 @@ impl BedrockClient {
             if !self.packet_limiter.check_packet() {
                 warn!(
                     "Bedrock client {} exceeded packet rate limit (rate: {}/s)",
-                    self.address,
+                    logged(self.address),
                     self.packet_limiter.max_rate()
                 );
                 self.kick(
@@ -1476,7 +1499,9 @@ impl BedrockClient {
         let Some(sub_client) = sub_client else {
             debug!(
                 "Ignoring Bedrock game packet {} for inactive sub-client {:?} from {}",
-                packet.id, sub_client_id, self.address
+                packet.id,
+                sub_client_id,
+                logged(self.address)
             );
             return;
         };
@@ -1485,7 +1510,7 @@ impl BedrockClient {
             warn!(
                 "Bedrock sub-client {:?} on {} exceeded packet rate limit (rate: {}/s)",
                 sub_client_id,
-                self.address,
+                logged(self.address),
                 sub_client.packet_limiter.max_rate()
             );
             sub_client
@@ -1513,7 +1538,8 @@ impl BedrockClient {
             Err(TrySendError::Full(_)) => {
                 warn!(
                     "Bedrock sub-client {:?} on {} overflowed incoming packet queue",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
                 sub_client
                     .kick(
@@ -1525,7 +1551,8 @@ impl BedrockClient {
             Err(TrySendError::Closed(_)) => {
                 debug!(
                     "Sub-client {:?} incoming packet channel closed for {}",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
             }
         }
@@ -1558,7 +1585,8 @@ impl BedrockClient {
         if self.player.load().is_none() {
             debug!(
                 "Rejecting early SubClientLogin ({:?}) from {} before primary player joined",
-                sub_client_id, self.address
+                sub_client_id,
+                logged(self.address)
             );
             self.send_sub_client_rejection(
                 sub_client_id,
@@ -1579,7 +1607,8 @@ impl BedrockClient {
             {
                 debug!(
                     "Ignoring duplicate SubClientLogin for active slot {:?} from {}",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
                 return;
             }
@@ -1811,6 +1840,7 @@ impl BedrockClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &RawPacket,
+        sent_by: crate::command::context::command_source::Origin,
     ) -> Result<(), Error> {
         let payload = &packet.payload[..];
         let reader = &mut &payload[..];
@@ -1883,7 +1913,9 @@ impl BedrockClient {
                 let player_c = player.clone();
                 let server_c = server.clone();
                 server.run_player_command(player, async move {
-                    client.handle_chat_command(&player_c, &server_c, req).await;
+                    client
+                        .handle_chat_command(&player_c, &server_c, req, sent_by)
+                        .await;
                 });
             }
             SSetLocalPlayerAsInitialized::PACKET_ID => {

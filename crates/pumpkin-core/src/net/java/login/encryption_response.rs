@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::net::logged;
 use pumpkin_util::version::JavaMinecraftVersion;
 use tracing::warn;
 
@@ -93,7 +94,7 @@ impl PendingConnection {
             Err(error) => {
                 debug!(
                     "Rejecting encryption response from '{}': {error}",
-                    self.address
+                    logged(self.address)
                 );
                 // The same for every error, like vanilla: the client must not learn how its
                 // data decrypted.
@@ -169,7 +170,10 @@ impl PendingConnection {
         if let Some(online_player) = &server.session(profile.id).filter(is_open) {
             debug!(
                 "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (username '{}')",
-                &self.address, &profile.name, &profile.id, &online_player.gameprofile.name
+                logged(self.address),
+                &profile.name,
+                &profile.id,
+                &online_player.gameprofile.name
             );
             self.kick(TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_DUPLICATE_LOGIN,
@@ -183,7 +187,10 @@ impl PendingConnection {
         if let Some(online_player) = &server.get_player_by_name(&profile.name).filter(is_open) {
             debug!(
                 "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', username '{}')",
-                &self.address, &profile.name, &profile.id, &online_player.gameprofile.name
+                logged(self.address),
+                &profile.name,
+                &profile.id,
+                &online_player.gameprofile.name
             );
             self.kick(TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_DUPLICATE_LOGIN,
@@ -215,6 +222,21 @@ impl PendingConnection {
         if pre_login_event.cancelled {
             self.kick(pre_login_event.kick_message).await;
             return Some(PacketHandlerResult::Stop);
+        }
+
+        let textures = &server
+            .advanced_config
+            .networking
+            .java
+            .authentication
+            .textures;
+        if !textures.enabled {
+            // The profile of a proxy has them too. The player gets the one that is kept here.
+            for profile in std::iter::once(profile).chain(&self.gameprofile) {
+                let mut properties = (**profile.properties.load()).clone();
+                properties.retain(|property| property.name.as_ref() != "textures");
+                profile.properties.store(Arc::new(properties));
+            }
         }
 
         let version = self.version.load();
@@ -268,43 +290,11 @@ impl PendingConnection {
         )
         .await?;
 
-        if let Some(actions) = &profile.profile_actions {
-            if server
-                .advanced_config
-                .networking
-                .java
-                .authentication
-                .player_profile
-                .allow_banned_players
-            {
-                for allowed in &server
-                    .advanced_config
-                    .networking
-                    .java
-                    .authentication
-                    .player_profile
-                    .allowed_actions
-                {
-                    if !actions.contains(allowed) {
-                        return Err(AuthError::DisallowedAction);
-                    }
-                }
-                if !actions.is_empty() {
-                    return Err(AuthError::Banned);
-                }
-            } else if !actions.is_empty() {
-                return Err(AuthError::Banned);
-            }
+        let config = &server.advanced_config.networking.java.authentication;
+        if !authentication::is_profile_allowed(&profile, &config.player_profile) {
+            return Err(AuthError::Banned);
         }
-        authentication::retain_valid_textures(
-            &mut profile,
-            &server
-                .advanced_config
-                .networking
-                .java
-                .authentication
-                .textures,
-        );
+        authentication::retain_valid_textures(&mut profile, &config.textures);
         Ok(profile)
     }
 }
