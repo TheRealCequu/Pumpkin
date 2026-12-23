@@ -341,16 +341,63 @@ impl RegionHooks<RegionCell> for RootInherits {
     }
 }
 
+/// A world with regions that only tick by hand.
+fn unscheduled_world(folder: &tempfile::TempDir) -> Arc<World> {
+    let world = test_support::world(folder);
+    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
+    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
+    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
+    assert!(world.regions.threaded.set(regionizer).is_ok());
+    world
+}
+
+/// The new owner may have sent changes of the chunk, which the old one didn't count.
+#[tokio::test]
+async fn a_chunk_that_changes_its_region_on_the_way_is_sent_again() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = unscheduled_world(&folder);
+    let regionizer = world.regions.regionizer().ok_or("no regions")?;
+    let owner = || regionizer.region_at(0, 0).ok_or("no owner");
+    let viewer = RegionState::new(u64::MAX, 0, 0);
+    let on_the_way = || {
+        let chunk = PreparedChunk {
+            position: Vector2::new(0, 0),
+            chunk: ChunkData::empty_sync(0, 0),
+        };
+        let foreign = world.foreign_flushes(&viewer, &[chunk]).pop();
+        foreign.ok_or("not foreign")
+    };
+
+    world.regions.update_active(&chunks([0, 40, 56, 72]), &[]);
+    let small = owner()?;
+    assert!(regionizer.try_start_tick(&small));
+    let bridge = chunks((8..40).step_by(8));
+    world.regions.update_active(&bridge, &[]);
+    let chunk = on_the_way()?;
+    assert!(!chunk.flushed(&world));
+    regionizer.finish_tick(&small);
+    assert!(!small.is_alive());
+    assert!(chunk.flushed(&world), "merged");
+
+    world.regions.update_active(&[], &bridge);
+    let large = owner()?;
+    let chunk = on_the_way()?;
+    assert!(!chunk.flushed(&world));
+    for _ in 0..RegionizerConfig::default().split_interval {
+        assert!(regionizer.try_start_tick(&large));
+        regionizer.finish_tick(&large);
+    }
+    assert_ne!(owner()?.id, large.id);
+    assert!(chunk.flushed(&world), "split");
+    Ok(())
+}
+
 /// Every piece of mail ends in exactly one mailbox, whatever happens to the regions meanwhile.
 #[tokio::test]
 async fn no_mail_gets_lost_or_doubled() -> TestResult {
     const PER_THREAD: i32 = 20_000;
     let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
-    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
-    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
-    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
-    assert!(world.regions.threaded.set(regionizer).is_ok());
+    let world = unscheduled_world(&folder);
 
     let posted = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
