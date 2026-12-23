@@ -81,6 +81,12 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// separate from configuration disables so loading the plugin again can
     /// make its commands available without overriding server configuration.
     inactive_plugin_commands: FxHashSet<String>,
+
+    /// The names that plugins took over, with the command that had the name before.
+    taken_over: FxHashMap<String, Option<CommandNodeId>>,
+
+    /// Commands that plugins can neither add to nor replace nor turn off.
+    protected: FxHashSet<String>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -104,7 +110,71 @@ impl<S: CommandSource> CommandDispatcher<S> {
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
             inactive_plugin_commands: FxHashSet::default(),
+            taken_over: FxHashMap::default(),
+            protected: FxHashSet::default(),
         }
+    }
+
+    /// Keeps a command and all its aliases as they are, whatever plugins register from now on.
+    pub fn protect(&mut self, name: &str) {
+        let primary = self.primary_command_name(name);
+        self.protected.extend(self.tree_alias_names(&primary));
+        self.protected.insert(primary);
+    }
+
+    /// Whether plugins have to leave this command alone.
+    #[must_use]
+    pub fn is_protected(&self, name: &str) -> bool {
+        Self::contains_command_name(&self.protected, name)
+    }
+
+    /// Lets a plugin have a name, even one of the server. [`Self::give_back`] ends that.
+    /// Returns `false` for a protected name.
+    pub fn take_over(&mut self, command: impl Into<CommandDetachedNode<S>>) -> bool {
+        let node = command.into();
+        let name = node.meta.literal.to_string();
+        if self.is_protected(&name) {
+            return false;
+        }
+        let (_, before) = self.tree.replace_in_root(node);
+        self.taken_over.entry(name).or_insert(before);
+        true
+    }
+
+    /// Takes a name from the plugin that took it over. The command that had it before is back.
+    pub fn give_back(&mut self, name: &str) {
+        if let Some(before) = self.taken_over.remove(name) {
+            self.tree.set_root_child(name, before);
+        }
+    }
+
+    /// Whether this name leads to a command from [`Self::take_over`].
+    #[must_use]
+    pub fn is_taken_over(&self, name: &str) -> bool {
+        self.taken_over.contains_key(name)
+    }
+
+    /// The names that [`Self::take_over`] gave away.
+    pub fn taken_over(&self) -> impl Iterator<Item = &str> {
+        self.taken_over.keys().map(String::as_str)
+    }
+
+    /// Adds another name for a command. Nothing happens if the name is in use.
+    pub fn alias(&mut self, name: String, command: CommandNodeId) {
+        if self.has_command(&name) {
+            return;
+        }
+        let node = &self.tree[command];
+        let mut alias = CommandArgumentBuilder::new(name, node.meta.description.clone())
+            .overwrite_requirements(node.owned.requirements.clone());
+        if let Some(executor) = &node.owned.command {
+            alias = alias.executes_arc(executor.clone());
+        }
+        // An alias of an alias has to lead to the command itself.
+        let target = node
+            .redirect
+            .unwrap_or_else(|| Redirection::Local(command.into()));
+        self.tree.add_child_to_root(alias.redirect(target).build());
     }
 
     fn normalize_command_name(name: &str) -> String {
@@ -121,6 +191,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
     /// Makes a plugin command unavailable until it is registered again.
     fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
+        if self.is_protected(name.as_ref()) {
+            return;
+        }
         self.inactive_plugin_commands
             .insert(Self::normalize_command_name(name.as_ref()));
     }
@@ -140,6 +213,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .tree
             .get_root_children()
             .into_iter()
+            .chain(self.taken_over.values().copied().flatten())
             .filter_map(|node_id| {
                 let metadata = &self.tree[node_id].meta;
                 (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
@@ -154,6 +228,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Returns `true` if a command is disabled or its plugin is inactive.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
+        // The configuration turns off the command of the server, not that of a plugin.
+        if self.is_taken_over(name) {
+            return false;
+        }
         Self::contains_command_name(&self.disabled, name)
             || Self::contains_command_name(&self.inactive_plugin_commands, name)
     }
@@ -254,11 +332,28 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// unregister a command. This is due to redirection to
     /// potentially unregistered (freed) nodes.
     pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        let mut node = command_node.into();
+        let node = command_node.into();
         let name = Self::normalize_command_name(&node.meta.literal);
-        node.meta.literal = name.clone().into();
-        node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
+        if self.is_protected(&name)
+            && let Some(protected) = self.tree.get(&name)
+        {
+            return protected;
+        }
+        let Some(before) = self.taken_over.get(&name).copied() else {
+            return self.register_untaken(node, &name);
+        };
+        // The plugin that took the name keeps it. The new command waits for `give_back`.
+        let current = self.tree.set_root_child(&name, before);
+        let node = self.register_untaken(node, &name);
+        let before = self.tree.set_root_child(&name, current);
+        self.taken_over.insert(name, before);
+        node
+    }
+
+    fn register_untaken(&mut self, mut node: CommandDetachedNode<S>, name: &str) -> CommandNodeId {
+        node.meta.literal = name.to_owned().into();
+        name.clone_into(&mut node.meta.literal_lowercase);
+        self.reactivate_plugin_command(name);
         let main_node_id = self.tree.add_child_to_root(node);
 
         // For double-slash or slash-prefixed commands (e.g. //set or /set),
@@ -553,6 +648,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         error: CommandSyntaxError,
         command: &str,
     ) {
+        // The command itself told why it failed.
+        if error.is_reported() {
+            return;
+        }
         source.send_error(error.message.color(Color::Named(NamedColor::Red)));
 
         if let Some(context) = error.context {
@@ -1016,6 +1115,55 @@ mod test {
             assert_eq!(java["translate"], "command.unknown.command");
             assert_eq!(java["with"][0]["text"], "x");
             assert_eq!(error.context.expect("error context").input, input);
+        }
+    }
+
+    /// A command that returns this number.
+    fn numbered(name: &'static str, number: i32) -> CommandArgumentBuilder {
+        CommandArgumentBuilder::new(name, "numbered").executes(move |_: &CommandContext| Ok(number))
+    }
+
+    #[test]
+    fn a_plugin_takes_a_name_and_gives_it_back() {
+        let source = DummySource::dummy();
+        let mut dispatcher = CommandDispatcher::new();
+        let own = dispatcher.register(numbered("give", 1).build());
+        dispatcher.alias("minecraft:give".to_owned(), own);
+        let mut run =
+            |dispatcher: &mut CommandDispatcher, name| dispatcher.execute_input(name, &source);
+
+        assert!(dispatcher.take_over(numbered("give", 2).build()));
+        assert!(dispatcher.take_over(numbered("GIVE", 3).build()));
+        assert_eq!(run(&mut dispatcher, "give"), Ok(2));
+        assert_eq!(run(&mut dispatcher, "GIVE"), Ok(3));
+        assert_eq!(run(&mut dispatcher, "minecraft:give"), Ok(1));
+        dispatcher.give_back("give");
+        assert_eq!(run(&mut dispatcher, "give"), Ok(1));
+
+        assert!(dispatcher.take_over(numbered("new", 4).build()));
+        dispatcher.give_back("new");
+        assert!(run(&mut dispatcher, "new").is_err());
+
+        assert!(dispatcher.take_over(numbered("Late", 5).build()));
+        assert_eq!(run(&mut dispatcher, "Late"), Ok(5));
+        assert!(dispatcher.take_over(numbered("late", 6).build()));
+        dispatcher.register(numbered("late", 7).build());
+        assert_eq!(run(&mut dispatcher, "late"), Ok(6));
+        dispatcher.give_back("late");
+        assert_eq!(run(&mut dispatcher, "late"), Ok(7));
+    }
+
+    #[test]
+    fn plugins_leave_a_protected_command_alone() {
+        let source = DummySource::dummy();
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register_with_aliases(numbered("phynix", 1), &["version"]);
+        dispatcher.protect("phynix");
+        for name in ["phynix", "version"] {
+            assert!(!dispatcher.take_over(numbered(name, 2).build()));
+            dispatcher.register(numbered(name, 3).build());
+            dispatcher.deactivate_plugin_command(name);
+            assert_eq!(dispatcher.execute_input(name, &source), Ok(1), "{name}");
         }
     }
 
