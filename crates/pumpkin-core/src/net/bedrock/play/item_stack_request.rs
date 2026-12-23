@@ -1396,10 +1396,7 @@ fn update_slot_stack(
     let slot = screen_handler.get_behaviour().slots[screen_slot].clone();
     // The other outputs belong to this menu alone, and `on_take_item` refilled them already.
     let is_private_output = get_output_screen_slot(screen_handler, slot_info).is_some()
-        && !matches!(
-            container_name,
-            ContainerName::FurnaceResult | ContainerName::BrewingStandResult
-        );
+        && !has_shared_output(screen_handler);
     if screen_handler.window_type().is_none()
         && !slot
             .get_cloned_stack()
@@ -1414,6 +1411,19 @@ fn update_slot_stack(
     }
     screen_handler.set_received_stack(screen_slot, new_stack.clone());
     true
+}
+
+/// Whether the output of the menu lies in a block, where others can take it too.
+fn has_shared_output(screen_handler: &dyn ScreenHandler) -> bool {
+    matches!(
+        screen_handler.window_type(),
+        Some(
+            WindowType::Furnace
+                | WindowType::BlastFurnace
+                | WindowType::Smoker
+                | WindowType::BrewingStand
+        )
+    )
 }
 
 /// Whether slot 0 is a crafting result. In other menus it holds an item that exists already.
@@ -1439,6 +1449,9 @@ fn update_source_stack(
 ) -> bool {
     if is_created(source, created_item.as_ref()) {
         *created_item = (!new_stack.is_empty()).then(|| new_stack.clone());
+        if has_shared_output(screen_handler) {
+            return true;
+        }
     }
     update_slot_stack(player, screen_handler, source, old_stack, new_stack)
 }
@@ -2002,8 +2015,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_output_is_handed_out_once() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::{BlockEntity, furnace::FurnaceBlockEntity};
         use crate::entity::ai::test_support;
         use pumpkin_data::dimension::Dimension;
+        use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
         use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
 
         let folder = tempfile::tempdir()?;
@@ -2014,7 +2029,35 @@ mod tests {
         let output = slot(ContainerName::CreatedOutput, 50);
         let iron = ItemStack::new(8, &Item::IRON_INGOT);
 
+        // The output of a furnace is there for everybody
+        let furnace = Arc::new(FurnaceBlockEntity::new(BlockPos::ZERO));
+        let mut menu = FurnaceLikeScreenHandler::new(
+            1,
+            inventory,
+            furnace.clone(),
+            &furnace.clone().to_property_delegate().unwrap(),
+            furnace.clone().to_experience_container().unwrap(),
+            WindowType::Furnace,
+        );
+        furnace.set_stack(2, iron.clone());
+        let read = get_slot_stack(&menu, &output, None);
+        assert!(read.are_equal(&iron));
+        furnace.set_stack(2, ItemStack::EMPTY.clone());
+        let mut created = None;
+        let taken = |menu: &mut FurnaceLikeScreenHandler,
+                     created: &mut Option<ItemStack>,
+                     old: &ItemStack| {
+            update_source_stack(&player, menu, &output, created, old, ItemStack::EMPTY)
+        };
+        assert!(!taken(&mut menu, &mut created, &read));
+
+        // It isn't what the creative inventory made
+        furnace.set_stack(2, iron.clone());
         let planks = ItemStack::new(4, &Item::OAK_PLANKS);
+        created = Some(planks.clone());
+        assert!(taken(&mut menu, &mut created, &planks));
+        assert!(created.is_none());
+        assert!(furnace.get_stack(2).are_equal(&iron));
 
         // Only a crafting grid makes something out of nothing
         let chest = create_generic_9x3(
@@ -2024,6 +2067,7 @@ mod tests {
             player.as_ref(),
         );
         assert!(!has_crafting_grid(&chest));
+        assert!(!has_crafting_grid(&menu));
         let mut table = CraftingTableScreenHandler::new(1, inventory, None);
         assert!(has_crafting_grid(&table));
         assert!(has_crafting_grid(
@@ -2031,7 +2075,7 @@ mod tests {
         ));
 
         // A drop uses up the crafted stack like a take
-        let mut created = Some(planks.clone());
+        created = Some(planks.clone());
         let rest = planks.copy_with_count(1);
         assert!(update_source_stack(
             &player,
