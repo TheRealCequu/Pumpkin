@@ -666,6 +666,37 @@ pub trait ScreenHandler: Send + Sync {
         false
     }
 
+    /// Lets `insert` move the stack of `slot` into other slots. Returns the stack before and
+    /// after, or `None` if nothing moved.
+    ///
+    /// The inventory of the slot stays locked meanwhile, so that nobody else moves the same
+    /// items. `insert` must not reach into it, except into the inventory of the player.
+    fn move_from_slot(
+        &mut self,
+        slot: &Arc<dyn Slot>,
+        mut insert: impl FnMut(&mut Self, &mut ItemStack) -> bool,
+    ) -> Option<(ItemStack, ItemStack)>
+    where
+        Self: Sized,
+    {
+        let mut moved = None;
+        slot.update_stack(&mut |stack| {
+            if stack.is_empty() {
+                return false;
+            }
+            let before = stack.clone();
+            if !insert(self, stack) {
+                return false;
+            }
+            if stack.is_empty() {
+                stack.clear();
+            }
+            moved = Some((before, stack.clone()));
+            true
+        });
+        moved
+    }
+
     /// Inserts an item into a range of slots.
     ///
     /// First tries to stack with existing items, then fills empty slots.
@@ -691,26 +722,25 @@ pub trait ScreenHandler: Send + Sync {
                     current_index < end_index
                 })
             {
-                let slot = self.get_behaviour().slots[current_index as usize].clone();
-                let mut slot_stack = slot.get_stack();
+                let behaviour = self.get_behaviour();
+                let slot = &behaviour.slots[current_index as usize];
 
-                if self.get_behaviour().can_put_in_slot(current_index as usize)
-                    && !slot_stack.is_empty()
-                    && slot_stack.are_items_and_components_equal(stack)
-                {
-                    let combined_count = slot_stack.item_count + stack.item_count;
-                    let max_slot_count = slot.get_max_item_count_for_stack(&slot_stack);
-                    if combined_count <= max_slot_count {
-                        stack.set_count(0);
-                        slot_stack.set_count(combined_count);
-                        slot.set_stack(slot_stack);
-                        success = true;
-                    } else if slot_stack.item_count < max_slot_count {
-                        stack.decrement(max_slot_count - slot_stack.item_count);
-                        slot_stack.set_count(max_slot_count);
-                        slot.set_stack(slot_stack);
-                        success = true;
-                    }
+                if behaviour.can_put_in_slot(current_index as usize) {
+                    let max_slot_count = slot.get_max_item_count_for_stack(stack);
+                    success |= slot.update_stack(&mut |slot_stack| {
+                        let count = stack
+                            .item_count
+                            .min(max_slot_count.saturating_sub(slot_stack.item_count));
+                        if count == 0
+                            || slot_stack.is_empty()
+                            || !slot_stack.are_items_and_components_equal(stack)
+                        {
+                            return false;
+                        }
+                        stack.decrement(count);
+                        slot_stack.increment(count);
+                        true
+                    });
                 }
 
                 if from_last {
@@ -733,18 +763,21 @@ pub trait ScreenHandler: Send + Sync {
             } else {
                 current_index < end_index
             } {
-                let slot = self.get_behaviour().slots[current_index as usize].clone();
-                let slot_stack = slot.get_stack();
+                let behaviour = self.get_behaviour();
+                let slot = &behaviour.slots[current_index as usize];
 
-                if self.get_behaviour().can_put_in_slot(current_index as usize)
-                    && slot_stack.is_empty()
-                    && slot.can_insert(stack)
-                {
+                if behaviour.can_put_in_slot(current_index as usize) && slot.can_insert(stack) {
                     let max_count = slot.get_max_item_count_for_stack(stack);
-                    slot.set_stack(stack.split(max_count.min(stack.item_count)));
-                    slot.mark_dirty();
-                    success = true;
-                    break;
+                    if slot.update_stack(&mut |slot_stack| {
+                        let empty = slot_stack.is_empty();
+                        if empty {
+                            *slot_stack = stack.split(max_count);
+                        }
+                        empty
+                    }) {
+                        success = true;
+                        break;
+                    }
                 }
 
                 if from_last {
@@ -767,20 +800,7 @@ pub trait ScreenHandler: Send + Sync {
         if slot_index >= slots.len() {
             return;
         }
-        let slot = slots[slot_index].clone();
-        let mut stack = slot.get_stack();
-        if stack
-            .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-            .is_none()
-        {
-            return;
-        }
-        if let Some(bundle) =
-            stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-        {
-            bundle.toggle_selected_item(selected_item_index);
-            slot.get_inventory().set_stack(slot.get_index(), stack);
-        }
+        toggle_selected_bundle_item(&slots[slot_index], selected_item_index);
     }
 
     /// Handles a slot click event.
@@ -852,8 +872,7 @@ pub trait ScreenHandler: Send + Sync {
                     cursor_stack.get_max_stack_size() - cursor_stack.item_count,
                     player,
                 );
-                to_pick_up -= taken_stack.item_count;
-                cursor_stack.increment(taken_stack.item_count);
+                to_pick_up -= add_to_cursor(&mut cursor_stack, taken_stack, player);
             }
         } else if action_type == SlotActionType::QuickCraft {
             let drag_type = button & 3;
@@ -904,13 +923,10 @@ pub trait ScreenHandler: Send + Sync {
                     let Some(slot) = behaviour.slots.get(*slot_index as usize).cloned() else {
                         continue;
                     };
-                    let stack = slot.get_stack();
-
                     if behaviour.can_put_in_slot(*slot_index as usize)
-                        && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
                         && slot.can_insert(&cursor_stack)
                     {
-                        let mut inserting_count = match drag_button {
+                        let wanted_count = match drag_button {
                             0 => (initial_count as usize)
                                 .checked_div(slots_count)
                                 .map_or(0, |c| c as u8),
@@ -921,19 +937,27 @@ pub trait ScreenHandler: Send + Sync {
                             }
                             _ => 0,
                         };
-                        inserting_count = inserting_count
-                            .min(
-                                slot.get_max_item_count_for_stack(&cursor_stack)
-                                    .saturating_sub(stack.item_count),
-                            )
-                            .min(cursor_stack.item_count);
-                        if inserting_count > 0 {
-                            let mut new_stack = stack;
-                            if new_stack.is_empty() {
-                                new_stack = cursor_stack.copy_with_count(0);
+                        let max_count = slot.get_max_item_count_for_stack(&cursor_stack);
+                        let mut inserting_count = 0;
+                        slot.update_stack(&mut |stack| {
+                            if !stack.is_empty()
+                                && !stack.are_items_and_components_equal(&cursor_stack)
+                            {
+                                return false;
                             }
-                            new_stack.increment(inserting_count);
-                            slot.set_stack(new_stack);
+                            inserting_count = wanted_count
+                                .min(max_count.saturating_sub(stack.item_count))
+                                .min(cursor_stack.item_count);
+                            if inserting_count == 0 {
+                                return false;
+                            }
+                            if stack.is_empty() {
+                                *stack = cursor_stack.copy_with_count(0);
+                            }
+                            stack.increment(inserting_count);
+                            true
+                        });
+                        if inserting_count > 0 {
                             if drag_button != 2 {
                                 cursor_stack.decrement(inserting_count);
                             }
@@ -1105,6 +1129,8 @@ pub trait ScreenHandler: Send + Sync {
                                     && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                                 {
                                     bundle.try_insert(&mut taken);
+                                    // Another player changed the slot meanwhile
+                                    player.get_inventory().offer_or_drop_stack(taken, player);
                                 }
                             }
                         }
@@ -1142,41 +1168,46 @@ pub trait ScreenHandler: Send + Sync {
                                     != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
                             })
                         {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                                bundle.toggle_selected_item(
-                                    pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                                );
-                                slot.get_inventory()
-                                    .set_stack(slot.get_index(), inner_slot_stack);
-                            }
+                            toggle_selected_bundle_item(
+                                &slot,
+                                pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                            );
                         }
                     } else if click_type == MouseClick::Left && !cursor_stack.is_empty() {
                         if can_put
                             && slot.allow_modification(player)
                             && slot.can_insert(&cursor_stack)
                         {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && bundle.try_insert(&mut cursor_stack)
-                            {
-                                if cursor_stack.item_count == 0 {
-                                    *cursor_stack = ItemStack::EMPTY.clone();
+                            slot.update_stack(&mut |stack| {
+                                let mut filled = stack.clone();
+                                let inserted = filled
+                                    .get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                    .is_some_and(|bundle| bundle.try_insert(&mut cursor_stack));
+                                if inserted {
+                                    *stack = filled;
                                 }
-                                slot.set_stack(inner_slot_stack);
+                                inserted
+                            });
+                            if cursor_stack.item_count == 0 {
+                                *cursor_stack = ItemStack::EMPTY.clone();
                             }
                         }
                         slot.mark_dirty();
                         return;
                     } else if click_type == MouseClick::Right && cursor_stack.is_empty() {
                         if can_grab && slot.allow_modification(player) {
-                            let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && let Some(extracted) = bundle.try_extract()
-                            {
+                            slot.update_stack(&mut |stack| {
+                                let mut rest = stack.clone();
+                                let extracted = rest
+                                    .get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                    .and_then(pumpkin_data::data_component_impl::BundleContentsImpl::try_extract);
+                                let Some(extracted) = extracted else {
+                                    return false;
+                                };
                                 *cursor_stack = extracted;
-                                slot.set_stack(inner_slot_stack);
-                            }
+                                *stack = rest;
+                                true
+                            });
                         }
                         slot.mark_dirty();
                         return;
@@ -1187,14 +1218,10 @@ pub trait ScreenHandler: Send + Sync {
                                 != pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX
                         })
                     {
-                        let mut inner_slot_stack = slot.get_stack();
-                        if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                            bundle.toggle_selected_item(
-                                pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                            );
-                            slot.get_inventory()
-                                .set_stack(slot.get_index(), inner_slot_stack);
-                        }
+                        toggle_selected_bundle_item(
+                            &slot,
+                            pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                        );
                     }
                 }
 
@@ -1302,10 +1329,9 @@ pub trait ScreenHandler: Send + Sync {
                                 slot.insert_stack_count(cursor_stack.clone(), insert_count);
                         } else if cursor_stack.item_count
                             <= slot.get_max_item_count_for_stack(&cursor_stack)
+                            && slot.replace_stack(&slot_stack, &cursor_stack)
                         {
-                            let old_cursor_stack = cursor_stack.clone();
                             *cursor_stack = slot_stack;
-                            slot.set_stack(old_cursor_stack);
                         }
                     } else if can_grab
                         && ItemStack::are_items_and_components_equal(&slot_stack, &cursor_stack)
@@ -1319,7 +1345,7 @@ pub trait ScreenHandler: Send + Sync {
                         );
 
                         if let Some(taken) = taken {
-                            cursor_stack.increment(taken.item_count);
+                            add_to_cursor(&mut cursor_stack, taken.clone(), player);
                             slot.on_take_item(player, &taken);
                         }
                     }
@@ -1341,9 +1367,11 @@ pub trait ScreenHandler: Send + Sync {
 
             if !button_stack.is_empty() || !source_stack.is_empty() {
                 if button_stack.is_empty() {
-                    if can_grab && source_slot.can_take_items(player) {
+                    if can_grab
+                        && source_slot.can_take_items(player)
+                        && source_slot.replace_stack(&source_stack, ItemStack::EMPTY)
+                    {
                         player_inventory.set_stack(button as usize, source_stack.clone());
-                        source_slot.set_stack(ItemStack::EMPTY.clone());
                         source_slot.on_take_item(player, &source_stack);
                     }
                 } else if can_put
@@ -1351,12 +1379,12 @@ pub trait ScreenHandler: Send + Sync {
                     && source_slot.can_insert(&button_stack)
                 {
                     let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
-                    if button_stack.item_count > max_count {
-                        source_slot.set_stack(button_stack.split(max_count));
+                    let moved = button_stack.split(max_count);
+                    if source_slot.replace_stack(&source_stack, &moved) {
+                        if button_stack.is_empty() {
+                            button_stack.clear();
+                        }
                         player_inventory.set_stack(button as usize, button_stack);
-                    } else {
-                        player_inventory.set_stack(button as usize, ItemStack::EMPTY.clone());
-                        source_slot.set_stack(button_stack);
                     }
                 } else if can_grab
                     && can_put
@@ -1364,8 +1392,11 @@ pub trait ScreenHandler: Send + Sync {
                     && source_slot.can_insert(&button_stack)
                 {
                     let max_count = source_slot.get_max_item_count_for_stack(&button_stack);
-                    if button_stack.item_count > max_count {
-                        source_slot.set_stack(button_stack.split(max_count));
+                    let moved = button_stack.split(max_count);
+                    if !source_slot.replace_stack(&source_stack, &moved) {
+                        return;
+                    }
+                    if !button_stack.is_empty() {
                         player_inventory.set_stack(button as usize, button_stack);
                         source_slot.on_take_item(player, &source_stack);
 
@@ -1376,13 +1407,36 @@ pub trait ScreenHandler: Send + Sync {
                         }
                     } else {
                         player_inventory.set_stack(button as usize, source_stack.clone());
-                        source_slot.set_stack(button_stack);
                         source_slot.on_take_item(player, &source_stack);
                     }
                 }
             }
         }
     }
+}
+
+/// Adds a stack that was taken from a slot to the cursor and returns how much that was. If
+/// another player put something else into the slot meanwhile, it goes to the inventory instead.
+fn add_to_cursor(cursor: &mut ItemStack, taken: ItemStack, player: &dyn InventoryPlayer) -> u8 {
+    if !taken.are_items_and_components_equal(cursor) {
+        player.get_inventory().offer_or_drop_stack(taken, player);
+        return 0;
+    }
+    cursor.increment(taken.item_count);
+    taken.item_count
+}
+
+fn toggle_selected_bundle_item(slot: &Arc<dyn Slot>, item_index: i32) {
+    slot.get_inventory()
+        .update_stack(slot.get_index(), &mut |stack| {
+            let bundle = stack
+                .get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>();
+            let is_bundle = bundle.is_some();
+            if let Some(bundle) = bundle {
+                bundle.toggle_selected_item(item_index);
+            }
+            is_bundle
+        });
 }
 
 pub trait ScreenHandlerListener: Send + Sync {

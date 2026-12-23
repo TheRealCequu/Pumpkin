@@ -122,45 +122,21 @@ impl ScreenHandler for GUIScreenHandler {
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
+        let container_slots = i32::from(self.rows * self.columns);
+        let player_slots_end = self.get_behaviour().slots.len() as i32;
 
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-            let container_slots = i32::from(self.rows * self.columns);
-
+        self.move_from_slot(&slot, |handler, stack| {
             if slot_index < container_slots {
                 // From container to player
-                if !self.get_behaviour().allow_grab_items {
-                    return ItemStack::EMPTY.clone();
-                }
-                if !self.insert_item(
-                    &mut slot_stack,
-                    container_slots,
-                    self.get_behaviour().slots.len() as i32,
-                    true,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
+                handler.get_behaviour().allow_grab_items
+                    && handler.insert_item(stack, container_slots, player_slots_end, true)
             } else {
                 // From player to container
-                if !self.get_behaviour().allow_put_items {
-                    return ItemStack::EMPTY.clone();
-                }
-                if !self.insert_item(&mut slot_stack, 0, container_slots, false) {
-                    // Move from player area to inventory (start)
-                    return ItemStack::EMPTY.clone();
-                }
+                handler.get_behaviour().allow_put_items
+                    && handler.insert_item(stack, 0, container_slots, false)
             }
-
-            if slot_stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(slot_stack);
-            }
-        }
-
-        stack_left
+        })
+        .map_or_else(|| ItemStack::EMPTY.clone(), |(before, _)| before)
     }
 }
