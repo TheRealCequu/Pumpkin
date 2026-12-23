@@ -589,7 +589,7 @@ impl Session {
                 .await?;
             }
             Action::Close => {
-                let window = self.view.window.take().map_or(0, |window| window.id);
+                let window = self.view.close_window().map_or(0, |window| window.id);
                 self.send(&SCloseContainer {
                     window_id: VarInt(window),
                 })

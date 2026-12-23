@@ -20,6 +20,9 @@ message Place {
     // What a minecart, boat, villager or horse carries.
     patchbukkit.common.UUID entity = 4;
     BlockPlace block = 5;
+    ScreenPlace screen = 6;
+    // One that a plugin made. The server has it from the first time a player opens it.
+    PluginPlace plugin = 7;
   }
 }
 
@@ -28,6 +31,21 @@ message BlockPlace {
   int32 x = 2;
   int32 y = 3;
   int32 z = 4;
+}
+
+// What only a screen has: its cursor, a crafting grid, the slots of an anvil.
+message ScreenPlace {
+  patchbukkit.common.UUID player = 1;
+  // 0 is the inventory of the player itself.
+  uint32 window = 2;
+  // The slots of the screen that the mirror has, in this order. -1 is the cursor.
+  repeated sint32 slots = 3;
+}
+
+message PluginPlace {
+  // Different for each one.
+  uint64 id = 1;
+  uint32 size = 2;
 }
 
 message Slot {
@@ -59,9 +77,55 @@ message ForgetRequest {
   repeated uint64 mirrors = 1;
 }
 
+message OpenScreenRequest {
+  patchbukkit.common.UUID player = 1;
+  // As JSON.
+  string title = 2;
+  oneof screen {
+    SlotsScreen slots = 3;
+    BlockScreen block = 4;
+    // A horse or something like it.
+    patchbukkit.common.UUID mount = 5;
+  }
+}
+
+// A screen of slots that do nothing but hold items.
+message SlotsScreen {
+  // The number of Minecraft's menu type.
+  uint32 window_type = 1;
+  // The slots above the inventory of the player.
+  repeated ScreenSlot slots = 2;
+}
+
+message ScreenSlot {
+  uint64 mirror = 1;
+  uint32 slot = 2;
+  // For results. Nobody can put anything in.
+  bool take_only = 3;
+}
+
+// The screen that a block opens, also where there is no such block.
+message BlockScreen {
+  string block = 1;
+  BlockPlace place = 2;
+}
+
+message OpenScreenResponse {
+  bool opened = 1;
+}
+
+message CloseScreenRequest {
+  patchbukkit.common.UUID player = 1;
+  // The name of Bukkit's InventoryCloseEvent.Reason.
+  string reason = 2;
+}
+
 service InventoryCalls {
   // Writes what plugins changed and tells what the server changed.
   rpc Exchange(ExchangeRequest) returns (ExchangeResponse);
   rpc Forget(ForgetRequest) returns (google.protobuf.Empty);
   rpc UpdateInventory(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  // Fires the events of the server, for all plugins.
+  rpc OpenScreen(OpenScreenRequest) returns (OpenScreenResponse);
+  rpc CloseScreen(CloseScreenRequest) returns (google.protobuf.Empty);
 }

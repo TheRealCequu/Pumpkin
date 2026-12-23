@@ -29,6 +29,7 @@ pub mod nbt;
 pub mod player;
 pub mod plugin_data;
 pub mod scheduler;
+pub mod screen;
 pub mod server;
 pub mod world;
 

@@ -3,6 +3,7 @@ package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
 import "patchbukkit/events/block_events.proto";
+import "patchbukkit/events/inventory_events.proto";
 import "patchbukkit/itemstack.proto";
 import "patchbukkit/entity.proto";
 
@@ -58,18 +59,19 @@ message PlayerFishEvent {
 
 message InventoryCloseEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  Window window = 2;
+  // The name of Bukkit's InventoryCloseEvent.Reason.
+  string reason = 3;
 }
 
 message InventoryClickEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string click_type = 2;
+  Window window = 2;
+  // These three are as in the packet of the client.
   int32 slot = 3;
-  int32 raw_slot = 4;
-  string clicked_item_name = 5;
-  int32 clicked_item_count = 6;
-  string cursor_name = 7;
-  int32 cursor_count = 8;
-  int32 hotbar_button = 9;
+  int32 button = 4;
+  // The number of Minecraft's ContainerInput.
+  uint32 mode = 5;
 }
 
 message PlayerItemHeldEvent {

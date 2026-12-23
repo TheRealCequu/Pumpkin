@@ -2,6 +2,8 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/inventory.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -71,12 +73,29 @@ message HopperInventorySearchEvent {
 message InventoryCreativeEvent {
   patchbukkit.common.UUID player_uuid = 1;
   int32 slot = 2;
-  string item_id = 3;
-  uint32 item_count = 4;
+  // The plugins may change it.
+  patchbukkit.itemstack.ItemStack item = 3;
 }
 
 message InventoryDragEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  Window window = 2;
+  bool single_items = 3;
+  patchbukkit.itemstack.ItemStack old_cursor = 4;
+  // What stays on the cursor. The plugins may change it.
+  patchbukkit.itemstack.ItemStack cursor = 5;
+  // The slots of the window with what they hold afterwards.
+  repeated patchbukkit.inventory.Slot slots = 6;
+}
+
+// What the client has open.
+message Window {
+  // 0 is the inventory of the player itself.
+  uint32 id = 1;
+  // The number of Minecraft's menu type. Not there for a horse and for id 0.
+  optional uint32 type = 2;
+  // Of the block that it belongs to.
+  patchbukkit.inventory.BlockPlace place = 3;
 }
 
 message InventoryInteractEvent {
@@ -96,6 +115,9 @@ message InventoryMoveItemEvent {
 
 message InventoryOpenEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  Window window = 2;
+  // As JSON. The plugins may change it.
+  string title = 3;
 }
 
 message InventoryPickupItemEvent {

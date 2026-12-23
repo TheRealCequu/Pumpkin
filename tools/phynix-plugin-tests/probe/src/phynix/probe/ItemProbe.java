@@ -121,8 +121,13 @@ final class ItemProbe implements Listener {
     }
 
     private static Inventory inventory(String name) {
+        return inventory(name, Map.of());
+    }
+
+    static Inventory inventory(String name, Map<String, Inventory> menus) {
         String[] parts = name.split(":");
         return switch (parts[0]) {
+            case "menu" -> menus.get(parts[1]);
             case "player" -> Bukkit.getPlayerExact(parts[1]).getInventory();
             case "ender" -> Bukkit.getPlayerExact(parts[1]).getEnderChest();
             case "block" -> ((Container) Bukkit.getWorld(parts[1])
@@ -133,7 +138,7 @@ final class ItemProbe implements Listener {
     }
 
     /** What is in the slots that are not empty. */
-    private static Map<Integer, String> slots(Inventory inventory) {
+    static Map<Integer, String> slots(Inventory inventory) {
         Map<Integer, String> slots = new TreeMap<>();
         for (int slot = 0; slot < inventory.getSize(); slot++) {
             ItemStack stack = inventory.getItem(slot);

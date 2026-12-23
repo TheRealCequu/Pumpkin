@@ -1,6 +1,7 @@
 package org.patchbukkit.inventory;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import net.minecraft.world.item.ItemStack;
@@ -52,6 +53,21 @@ final class Mirror {
         this.selection = selection;
         live = new ItemStack[size];
         known = new ItemStack[size];
+        Arrays.fill(live, ItemStack.EMPTY);
+        Arrays.fill(known, ItemStack.EMPTY);
+    }
+
+    /** For an inventory that only Java had so far. Its items go to the server with the first message. */
+    synchronized void start(List<ItemStack> items) {
+        for (int slot = 0; slot < live.length; slot++) {
+            live[slot] = items.get(slot);
+        }
+    }
+
+    /** The server takes the items away from here. */
+    synchronized void finish() {
+        flush();
+        gone = true;
         Arrays.fill(live, ItemStack.EMPTY);
         Arrays.fill(known, ItemStack.EMPTY);
     }

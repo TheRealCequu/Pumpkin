@@ -1,5 +1,6 @@
 package org.patchbukkit.inventory;
 
+import io.papermc.paper.inventory.PaperInventoryCustomHolderContainer;
 import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -14,6 +15,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.NonNullList;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEquipment;
@@ -132,7 +134,7 @@ public final class Mirrors {
         }
     }
 
-    private static Mirror create(Place place, int size, Mirror.Selection selection) {
+    static Mirror create(Place place, int size, Mirror.Selection selection) {
         long id = NEXT_ID.incrementAndGet();
         Mirror mirror = new Mirror(id, place, size, selection);
         WeakReference<Mirror> kept = new WeakReference<>(mirror);
@@ -165,6 +167,37 @@ public final class Mirrors {
         SimpleContainer chest = player.getEnderChestInventory();
         Mirror chestMirror = create(Place.newBuilder().setEnderChest(id).build(), chest.getContainerSize(), null);
         write(CONTAINER_ITEMS, chest, new MirrorList(chestMirror, chest.getContainerSize()));
+        Screens.attach(player, player.inventoryMenu);
+    }
+
+    /** The list that a container of Minecraft or Bukkit keeps its items in, or {@code null}. */
+    @SuppressWarnings("unchecked")
+    static List<ItemStack> items(Container container) {
+        if (container instanceof Inventory inventory) return inventory.getNonEquipmentItems();
+        if (container instanceof BaseContainerBlockEntity entity) return entity.getContents();
+        if (container instanceof PaperInventoryCustomHolderContainer holder) return items((Container) read(HOLDER_DELEGATE, holder));
+        Field items = itemsField(container);
+        return items == null ? null : (List<ItemStack>) read(items, container);
+    }
+
+    static void setItems(Container container, MirrorList items) {
+        switch (container) {
+            case BaseContainerBlockEntity entity -> SetItems.set(entity, items);
+            case PaperInventoryCustomHolderContainer holder -> setItems((Container) read(HOLDER_DELEGATE, holder), items);
+            default -> write(itemsField(container), container, items);
+        }
+    }
+
+    private static Field itemsField(Container container) {
+        for (Class<?> in = container.getClass(); in != null; in = in.getSuperclass()) {
+            for (Field field : in.getDeclaredFields()) {
+                if (field.getType() == NonNullList.class && (field.getName().equals("items") || field.getName().equals("itemStacks"))) {
+                    field.setAccessible(true);
+                    return field;
+                }
+            }
+        }
+        return null;
     }
 
     /** For an entity that the server has too. */
@@ -244,6 +277,7 @@ public final class Mirrors {
         if (inventory.getNonEquipmentItems() instanceof MirrorList items) items.mirror().refresh();
     }
 
+    private static final Field HOLDER_DELEGATE = field(PaperInventoryCustomHolderContainer.class, "delegate");
     private static final Field SELECTED = field(Inventory.class, "selected");
     private static final Field INVENTORY_ITEMS = field(Inventory.class, "items");
     private static final Field EQUIPMENT_ITEMS = field(EntityEquipment.class, "items");
@@ -271,7 +305,7 @@ public final class Mirrors {
         }
     }
 
-    private static Class<?> declaring(Class<?> type, String name) {
+    static Class<?> declaring(Class<?> type, String name) {
         for (Class<?> in = type; in != null; in = in.getSuperclass()) {
             for (Field field : in.getDeclaredFields()) {
                 if (field.getName().equals(name)) return in;
@@ -280,7 +314,7 @@ public final class Mirrors {
         throw new IllegalStateException(type + " has no field " + name);
     }
 
-    private static Field field(Class<?> type, String name) {
+    static Field field(Class<?> type, String name) {
         try {
             Field field = type.getDeclaredField(name);
             field.setAccessible(true);
@@ -290,7 +324,7 @@ public final class Mirrors {
         }
     }
 
-    private static Object read(Field field, Object object) {
+    static Object read(Field field, Object object) {
         try {
             return field.get(object);
         } catch (IllegalAccessException e) {
@@ -298,7 +332,7 @@ public final class Mirrors {
         }
     }
 
-    private static void write(Field field, Object object, Object value) {
+    static void write(Field field, Object object, Object value) {
         try {
             field.set(object, value);
         } catch (IllegalAccessException e) {

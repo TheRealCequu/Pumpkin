@@ -57,6 +57,7 @@ import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.inventory.Screens;
 import patchbukkit.player.ClientOptions;
 import patchbukkit.player.PlayerAbilities;
 import patchbukkit.player.PlayerCalls;
@@ -164,6 +165,7 @@ public final class ShadowPlayers {
     public static void leave(UUID id) {
         ServerPlayer player = ONLINE.get(id);
         if (player == null) return;
+        Screens.leave(player);
         storeData(player);
         ONLINE.remove(id);
         player.valid = false;

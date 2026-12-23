@@ -189,6 +189,12 @@ impl View {
             .and_then(BlockStateId::new)
     }
 
+    /// What is on the cursor belongs to the window.
+    pub fn close_window(&mut self) -> Option<Window> {
+        self.cursor = Value::Null;
+        self.window.take()
+    }
+
     /// The next click says that the cursor will be empty. The server only sends what differs.
     pub fn expect_empty_cursor(&mut self) {
         self.cursor = Value::Null;
@@ -244,7 +250,7 @@ impl View {
         }
         self.dimension = dimension;
         self.entities.clear();
-        self.window = None;
+        self.close_window();
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each packet")]
@@ -426,7 +432,7 @@ impl View {
                 });
             }
             id if id == CCloseContainer::to_id(*version) => {
-                self.window = None;
+                self.close_window();
                 events(json!({"event": "window_closed"}));
             }
             id if id == CSetContainerContent::to_id(*version) => self.read_contents(read)?,
