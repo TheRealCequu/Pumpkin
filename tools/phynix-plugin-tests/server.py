@@ -206,9 +206,8 @@ class Server:
         ready = r"Done \(" if self.is_paper else "Server is now running"
         if not self.process.wait_line(ready, seconds):
             return False
-        if self.is_paper:
-            # The bots can't read how this server moves mobs.
-            self.process.send("gamerule minecraft:spawn_mobs false")
+        # Nobody comes at night to kill the bots, and they can't read how the other server moves mobs.
+        self.process.send("gamerule minecraft:spawn_mobs false")
         self._learn_prefix()
         if self.kind == "bridge":
             loaded = self.process.wait_line("initialization complete|Failed to initialize JVM", seconds)
