@@ -8,7 +8,10 @@ use pumpkin_protocol::{
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
 use crate::{
-    entity::{EntityBase, player::Player},
+    entity::{
+        EntityBase,
+        player::{HeldChunkTickets, Player},
+    },
     net::ClientPlatform,
 };
 
@@ -113,32 +116,26 @@ pub fn update_position(player: &Arc<Player>) {
         pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
     });
 
-    {
-        let mut lock = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(view) = new_view_level {
-            lock.add_ticket(new_chunk_center, view);
-        }
-        if let Some(sim) = new_sim_level {
-            lock.add_ticket(new_chunk_center, sim);
-        }
-
-        if let Some((held_center, held_view, held_sim)) =
-            held_tickets.replace((new_chunk_center, new_view_level, new_sim_level))
-        {
-            if let Some(view) = held_view {
-                lock.remove_ticket(held_center, view);
-            }
-            if let Some(sim) = held_sim {
-                lock.remove_ticket(held_center, sim);
-            }
-        }
-        lock.send_change();
+    let new_tickets = HeldChunkTickets {
+        level: level.clone(),
+        center: new_chunk_center,
+        ticket_levels: [new_view_level, new_sim_level],
     };
+    let mut loading = level
+        .chunk_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    new_tickets.add_to(&mut loading);
+    let mut old_tickets = held_tickets.replace(new_tickets);
+    if let Some(old_tickets) = old_tickets.take_if(|old| Arc::ptr_eq(&old.level, level)) {
+        old_tickets.remove_from(&mut loading);
+    }
+    loading.send_change();
+    drop(loading);
     drop(held_tickets);
+    if let Some(tickets_in_another_world) = old_tickets {
+        tickets_in_another_world.release();
+    }
 
     {
         let mut sender = player

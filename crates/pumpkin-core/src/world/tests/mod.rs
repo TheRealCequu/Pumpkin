@@ -3505,6 +3505,41 @@ async fn chest_items_persist_on_autosave_when_only_chest_modified()
 }
 
 #[tokio::test]
+async fn giving_tickets_back_does_not_lock_out_an_update_of_the_position()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::time::Duration;
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+    let (player, _peer) =
+        crate::entity::ai::test_support::java_sound_recipient(&server, &world, "ticket_tester")?;
+    super::chunker::update_position(&player);
+    let center = player.living_entity.entity.chunk_pos.load();
+    let has_ticket = || {
+        let loading = world.level.chunk_loading.lock();
+        loading.is_ok_and(|loading| loading.ticket.contains_key(&center))
+    };
+    assert!(has_ticket());
+
+    // An update of the position holds this lock when it takes the chunk loading.
+    let held = player.held_chunk_tickets.lock();
+    let leave = std::thread::spawn({
+        let (player, level) = (player.clone(), world.level.clone());
+        move || player.clean_up_chunk_tickets(&level)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    wait_until(Duration::from_secs(2), || {
+        world.level.chunk_loading.try_lock().is_ok()
+    })
+    .await?;
+    drop(held);
+    leave.join().map_err(|_| "the clean-up panicked")?;
+    assert!(!has_ticket());
+    Ok(())
+}
+
+#[tokio::test]
 async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::block::entities::chest::ChestBlockEntity;

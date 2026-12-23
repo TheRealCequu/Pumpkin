@@ -54,6 +54,7 @@ use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::chunk_system::ChunkLoading;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -360,6 +361,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::{Difficulty, GameMode, Hand};
 use pumpkin_world::biome;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+use pumpkin_world::level::Level;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block;
@@ -648,8 +650,40 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and levels of the view and simulation tickets a player holds.
-pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+/// The view and simulation tickets a player holds in a level.
+pub struct HeldChunkTickets {
+    pub level: Arc<Level>,
+    pub center: Vector2<i32>,
+    pub ticket_levels: [Option<i8>; 2],
+}
+
+impl HeldChunkTickets {
+    pub fn add_to(&self, loading: &mut ChunkLoading) {
+        for level in self.ticket_levels.into_iter().flatten() {
+            loading.add_ticket(self.center, level);
+        }
+    }
+
+    pub fn remove_from(&self, loading: &mut ChunkLoading) {
+        for level in self.ticket_levels.into_iter().flatten() {
+            loading.remove_ticket(self.center, level);
+        }
+    }
+
+    /// Gives the tickets back and lets the level unload what nobody else needs.
+    pub fn release(self) {
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.remove_from(&mut loading);
+        loading.send_change();
+        drop(loading);
+        self.level.should_unload.store(true, Ordering::Relaxed);
+        self.level.level_channel.notify();
+    }
+}
 
 /// The result of queueing a player transfer.
 pub struct PendingTransfer {
@@ -1786,27 +1820,18 @@ impl Player {
             .add_passenger(vehicle.clone(), self.clone());
     }
 
-    pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
-        let mut lock = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Gives back the tickets the player holds in `level`.
+    pub fn clean_up_chunk_tickets(&self, level: &Arc<Level>) {
+        // Not locked any more when `release` locks the chunk loading: `chunker::update_position`
+        // locks them the other way round.
         let held = self
             .held_chunk_tickets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((center, view_level, sim_level)) = held {
-            if let Some(view) = view_level {
-                lock.remove_ticket(center, view);
-            }
-            if let Some(sim) = sim_level {
-                lock.remove_ticket(center, sim);
-            }
+            .take_if(|held| Arc::ptr_eq(&held.level, level));
+        if let Some(held) = held {
+            held.release();
         }
-        lock.send_change();
-        level.should_unload.store(true, Ordering::Relaxed);
-        level.level_channel.notify();
     }
 
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
@@ -1815,7 +1840,7 @@ impl Player {
 
     pub fn change_world_chunks(
         &self,
-        old_level: &Arc<pumpkin_world::level::Level>,
+        old_level: &Arc<Level>,
         new_world: &Arc<crate::world::World>,
     ) {
         self.clean_up_chunk_tickets(old_level);
