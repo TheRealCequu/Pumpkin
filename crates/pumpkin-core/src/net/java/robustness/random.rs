@@ -377,6 +377,7 @@ impl Input {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for every kind of field")]
     fn field(&mut self, field: char, out: &mut Vec<u8>) {
         match field {
             'v' => {
@@ -656,6 +657,7 @@ fn report(tried: &str) {
 }
 
 /// Sends packets that no client would send, and ticks the world they leave behind.
+#[expect(clippy::too_many_lines, reason = "one loop over the state of a player")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn random_play_packets_do_no_harm() -> TestResult {
     watch_panics();
@@ -872,8 +874,7 @@ async fn random_commands_do_no_harm() -> TestResult {
                 }
             };
             run(&text, true);
-            let positions: Vec<_> = text.char_indices().map(|(at, _)| at).collect();
-            for at in positions.into_iter().chain([text.len()]) {
+            for at in text.char_indices().map(|(at, _)| at).chain([text.len()]) {
                 let mut broken = text.clone();
                 broken.insert_str(
                     at,
