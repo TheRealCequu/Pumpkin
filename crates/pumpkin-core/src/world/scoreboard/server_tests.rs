@@ -1,9 +1,9 @@
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-use pumpkin_data::{packet::CURRENT_MC_VERSION, translation};
+use pumpkin_data::{entity::EntityType, packet::CURRENT_MC_VERSION, translation};
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::{ConnectionState, RawPacket, java::packet_decoder::TCPNetworkDecoder};
@@ -19,7 +19,9 @@ use super::*;
 use crate::command::CommandSender;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::data::VanillaData;
-use crate::entity::player::CustomScoreboard;
+use crate::entity::{
+    Entity, EntityBase, ai::test_support, passive::cow::CowEntity, player::CustomScoreboard,
+};
 use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
@@ -55,11 +57,8 @@ async fn shutdown(server: &Server) {
     }
 }
 
-fn scoreboard(world: &World) -> MutexGuard<'_, Scoreboard> {
-    world
-        .scoreboard
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn scoreboard(world: &World) -> ScoreboardGuard<'_> {
+    world.scoreboard.lock_ignore_poison()
 }
 
 /// Runs a command as the console from `world`, like `/execute in` does.
@@ -528,4 +527,58 @@ async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
     );
     shutdown(&server).await;
     Ok(())
+}
+
+/// The mobs of all regions ask, also while one region tells every player about a change.
+#[tokio::test]
+async fn entities_get_their_team_while_the_scoreboard_is_locked() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world(&folder);
+    let [member, stranger] = [(); 2].map(|()| {
+        CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::default(),
+            &EntityType::COW,
+        ))
+    });
+    scoreboard(&world).add_team(&NoTarget, team("herd", &[&member.get_scoreboard_name()]));
+
+    let locked = scoreboard(&world);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let region =
+        std::thread::spawn(move || sender.send([member, stranger].map(|cow| cow.get_team_name())));
+    let teams = receiver.recv_timeout(Duration::from_secs(10));
+    drop(locked);
+    region.join().map_err(|_| "the region panicked")??;
+    assert_eq!(teams?, [Some("herd".to_string()), None]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn every_change_of_a_team_reaches_its_members() {
+    let shared = SharedScoreboard::default();
+    let board = || shared.lock_ignore_poison();
+    let team_of_alex = || {
+        shared
+            .player_team("alex")
+            .map(|team| (team.name.clone(), team.color))
+    };
+    let red = |color| Some(("red".to_string(), color));
+
+    board().add_team(&NoTarget, team("red", &["alex"]));
+    assert_eq!(team_of_alex(), red(NamedColor::White));
+    let mut recolored = team("red", &["alex"]);
+    recolored.color = NamedColor::Red;
+    board().update_team(&NoTarget, recolored);
+    assert_eq!(team_of_alex(), red(NamedColor::Red));
+    board().remove_player_from_team(&NoTarget, "red", "alex");
+    assert_eq!(team_of_alex(), None);
+    board().add_player_to_team(&NoTarget, "red", "alex".to_string());
+    assert_eq!(team_of_alex(), red(NamedColor::Red));
+    board().clear_team_players(&NoTarget, "red");
+    assert_eq!(team_of_alex(), None);
+    board().add_player_to_team(&NoTarget, "red", "alex".to_string());
+    board().remove_team(&NoTarget, "red");
+    assert_eq!(team_of_alex(), None);
 }

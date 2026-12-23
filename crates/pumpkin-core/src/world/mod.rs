@@ -189,7 +189,7 @@ use pumpkin_world::{
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
 use rand::seq::{IndexedRandom, SliceRandom};
 use rand::{RngExt, rng};
-use scoreboard::Scoreboard;
+use scoreboard::SharedScoreboard;
 use time::LevelTime;
 
 pub mod block_placer;
@@ -403,7 +403,7 @@ pub struct World {
     pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
     /// returns the server's.
-    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub scoreboard: Arc<SharedScoreboard>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -2950,8 +2950,21 @@ impl World {
         self: &Arc<Self>,
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<Arc<dyn BlockEntity>> {
+        let throttle = self.throttle(|config| {
+            let config = &config.block_entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        });
         let mut block_entities =
-            Self::active_block_entities(&self.ticking_block_entities, active_chunks);
+            Self::active_block_entities(&self.ticking_block_entities, active_chunks, |entity| {
+                !throttle.is_some_and(|throttle| {
+                    throttle.skips(entity.get_position().as_long().cast_unsigned())
+                        && load::may_skip_block_entity_tick(entity)
+                })
+            });
         let in_ring =
             |chunk| !active_chunks.contains(&chunk) && self.ticks_blocks_in(chunk, active_chunks);
         block_entities.extend(
@@ -2969,19 +2982,6 @@ impl World {
                     last = Some((chunk, self.level.is_chunk_loaded(&chunk)));
                 }
                 last.is_some_and(|(_, loaded)| loaded)
-            });
-        }
-        if let Some(throttle) = self.throttle(|config| {
-            let config = &config.block_entities.tick_throttling;
-            config.enabled.then_some((
-                (config.start_threshold, config.max_threshold),
-                config.max_skip_interval,
-                config.curve,
-            ))
-        }) {
-            block_entities.retain(|entity| {
-                !load::may_skip_block_entity_tick(entity.as_ref())
-                    || !throttle.skips(entity.get_position().as_long().cast_unsigned())
             });
         }
         // Moving pistons must see saved entities before their first collision pass.
@@ -3365,10 +3365,7 @@ impl World {
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_block_entities(Self::active_block_entities(
-            &self.block_entities,
-            &active_chunks,
-        ));
+        self.flush_block_entities(&active_chunks);
         if region.is_root() && self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -3522,7 +3519,7 @@ impl World {
             .navigation_change_sequence
             .fetch_add(1, Ordering::AcqRel)
             + 1;
-        for entity in self.entities.navigating_mobs() {
+        for entity in self.entities.navigating_near(position) {
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity()
                     .on_navigation_block_changed(*position, self.uuid, sequence);
@@ -3886,9 +3883,16 @@ impl World {
         let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
+        // Read once instead of per chunk, as all regions of the world share these locks.
+        let (raining, thundering) = (self.is_raining(), self.is_thundering());
+        let border = *self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
         for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+            self.tick_chunk_weather(chunk_pos, random_tick_speed, raining, thundering);
         }
 
         // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.
@@ -3903,7 +3907,7 @@ impl World {
         }
         for (pos, chunk) in spawning_chunks.iter() {
             chunk.inhabited_time.fetch_add(1, Relaxed);
-            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state);
+            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state, &border, thundering);
         }
         spawning_chunks.clear();
         region.put_tick_state(tick);
@@ -4395,32 +4399,27 @@ impl World {
         chunk: &Arc<ChunkData>,
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
+        border: &Worldborder,
+        thundering: bool,
     ) {
-        if spawn_list.is_empty()
-            || !self
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_chunk(chunk_pos.x, chunk_pos.y)
-        {
+        if spawn_list.is_empty() || !border.contains_chunk(chunk_pos.x, chunk_pos.y) {
             return;
         }
-        spawn_for_chunk(
-            self,
-            chunk_pos,
-            chunk,
-            spawn_state,
-            spawn_list,
-            self.is_thundering(),
-        );
+        spawn_for_chunk(self, chunk_pos, chunk, spawn_state, spawn_list, thundering);
     }
 
-    fn tick_chunk_weather(self: &Arc<Self>, chunk_pos: Vector2<i32>, random_tick_speed: i64) {
+    fn tick_chunk_weather(
+        self: &Arc<Self>,
+        chunk_pos: Vector2<i32>,
+        random_tick_speed: i64,
+        raining: bool,
+        thundering: bool,
+    ) {
         if !self.level.is_chunk_loaded(&chunk_pos) {
             return;
         }
         let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
+        if raining && thundering && rand_gen.random_range(0..100_000) == 0 {
             self.tick_thunder(chunk_pos);
         }
         let samples = random_tick_speed.max(0);
@@ -4431,12 +4430,12 @@ impl World {
                 let rand_val = rand_gen.random::<i32>() >> 2;
                 let random_pos =
                     BlockPos::new(min_x + (rand_val & 15), 0, min_z + ((rand_val >> 8) & 15));
-                self.tick_precipitation(random_pos);
+                self.tick_precipitation(random_pos, raining);
             }
         }
     }
 
-    pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos) {
+    pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos, raining: bool) {
         let top_pos = BlockPos::new(
             pos.0.x,
             self.get_heightmap_height(MotionBlocking, pos.0.x, pos.0.z) + 1,
@@ -4449,7 +4448,7 @@ impl World {
             crate::block::fluid::form_from_fluid(self, &below_pos, &Block::WATER, &Block::ICE);
         }
 
-        if !self.is_raining() {
+        if !raining {
             return;
         }
 
@@ -9364,18 +9363,22 @@ impl World {
     fn active_block_entities(
         entities: &DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
         active_chunks: &FxHashSet<Vector2<i32>>,
+        wanted: impl Fn(&dyn BlockEntity) -> bool,
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut snapshot = Vec::new();
+        let mut collect = |chunk: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>| {
+            snapshot.extend(chunk.values().filter(|be| wanted(be.as_ref())).cloned());
+        };
         if entities.len() < active_chunks.len() {
             for chunk in entities {
                 if active_chunks.contains(chunk.key()) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(&chunk);
                 }
             }
         } else {
             for pos in active_chunks {
                 if let Some(chunk) = entities.get(pos) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(&chunk);
                 }
             }
         }
@@ -9383,19 +9386,33 @@ impl World {
     }
 
     /// Sends output-signal updates and persists dirty block entities changed this tick.
-    fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
-        // A comparator callback can dirty another entity during this pass.
-        for be in &entities {
-            // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
-            if !be.is_comparator_dirty() {
-                continue;
+    fn flush_block_entities(self: &Arc<Self>, active_chunks: &FxHashSet<Vector2<i32>>) {
+        let changed = || {
+            Self::active_block_entities(&self.block_entities, active_chunks, |be| {
+                be.is_comparator_dirty() || be.is_dirty()
+            })
+        };
+        let mut entities = changed();
+        let mut updated = FxHashSet::default();
+        loop {
+            let updated_before = updated.len();
+            for be in &entities {
+                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
+                if !be.is_comparator_dirty() || !updated.insert(be.get_position()) {
+                    continue;
+                }
+                be.clear_comparator_dirty();
+                let pos = be.get_position();
+                // The chunk may have unloaded since the entity was collected.
+                if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
+                    self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                }
             }
-            be.clear_comparator_dirty();
-            let pos = be.get_position();
-            // The chunk may have unloaded since the entity was collected.
-            if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+            if updated.len() == updated_before {
+                break;
             }
+            // A comparator callback can change more block entities.
+            entities = changed();
         }
         entities.retain(|be| be.is_dirty());
         for group in entities

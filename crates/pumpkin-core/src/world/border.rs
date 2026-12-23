@@ -10,6 +10,7 @@ use crate::net::java::JavaClient;
 
 use super::World;
 
+#[derive(Clone, Copy)]
 pub struct Worldborder {
     pub center_x: f64,
     pub center_z: f64,

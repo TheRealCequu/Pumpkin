@@ -545,7 +545,7 @@ impl MobEntity {
                 .world
                 .load()
                 .entities
-                .clear_navigating(entity.entity_id);
+                .set_navigating(entity.entity_id, false);
         }
     }
 

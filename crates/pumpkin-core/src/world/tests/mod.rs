@@ -846,7 +846,7 @@ async fn comparator_callback_updates_and_saves_a_second_chest_in_the_same_flush(
         None,
     );
     first.mark_dirty();
-    world.flush_block_entities(vec![first, second.clone()]);
+    world.flush_block_entities(&std::iter::once(chunk_pos).collect());
 
     assert_eq!(second.get_stack(0).item_count, 5);
     let saved = chunk
@@ -2453,6 +2453,45 @@ fn game_rules_registry() {
     }
 }
 
+/// All regions of a world visit their chunks at the same time.
+#[tokio::test]
+async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::{border::Worldborder, spawner::natural_spawner::SpawnState};
+    use pumpkin_data::entity::MobCategory;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk_pos = Vector2::new(0, 0);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+
+    let locked = (world.weather.lock(), world.worldborder.lock());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let region = {
+        let world = world.clone();
+        std::thread::spawn(move || {
+            world.tick_chunk_weather(chunk_pos, 1000, true, false);
+            world.tick_spawning_chunk(
+                chunk_pos,
+                &chunk,
+                &vec![&MobCategory::MONSTER],
+                &Arc::new(SpawnState::empty()),
+                &Worldborder::new(1000.0, 1000.0, 16.0, 0, 5, 15),
+                true,
+            );
+            sender.send(())
+        })
+    };
+    let ticked = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    drop(locked);
+    region.join().map_err(|_| "the region panicked")??;
+    ticked?;
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn listener_collision_changes_in_ticking_chunks_invalidate_nearby_routes()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -2614,7 +2653,7 @@ async fn block_changes_reach_a_route_started_with_the_rider()
         );
     };
     place(&Block::STONE);
-    assert!(world.entities.navigating_mobs().is_empty());
+    assert!(world.entities.navigating_near(&near).is_empty());
 
     let target = BlockPos::new(8, 64, 0);
     let mut route = Path::new(
