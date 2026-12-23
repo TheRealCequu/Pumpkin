@@ -1,5 +1,14 @@
 package org.patchbukkit.network;
 
+import com.google.protobuf.ByteString;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
+import patchbukkit.player.ChangePlayerRequest;
 import com.google.common.collect.HashMultimap;
 import com.google.common.collect.Multimap;
 import com.google.common.net.InetAddresses;
@@ -26,6 +35,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.ServerStatsCounter;
 import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
@@ -74,6 +84,8 @@ public final class ShadowPlayers {
     private static final VarHandle PREVIOUS_GAME_MODE = field(ServerPlayerGameMode.class, "previousGameModeForPlayer", GameType.class);
     private static final VarHandle RESPAWN_CONFIG = field(ServerPlayer.class, "respawnConfig", ServerPlayer.RespawnConfig.class);
     private static final VarHandle PLAYED_BEFORE = field(CraftPlayer.class, "hasPlayedBefore", boolean.class);
+    private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
+    private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
 
     /** Between the login event and the join event. */
     private static final Map<UUID, ServerPlayer> LOGGING_IN = new ConcurrentHashMap<>();
@@ -143,9 +155,11 @@ public final class ShadowPlayers {
 
     /** After the quit event. Plugins can still read what was true last. */
     public static void leave(UUID id) {
-        ServerPlayer player = ONLINE.remove(id);
+        ServerPlayer player = ONLINE.get(id);
         if (player == null) return;
         Screens.leave(player);
+        storeData(player);
+        ONLINE.remove(id);
         DedicatedServer server = HeadlessPaperServer.get();
         PlayerList list = server.getPlayerList();
         CraftPlayer bukkit = player.getBukkitEntity();
@@ -155,6 +169,7 @@ public final class ShadowPlayers {
         list.getPlayers().remove(player);
         ((Map<?, ?>) PLAYERS_BY_NAME.get(list)).remove(nameKey(player), player);
         ((Map<?, ?>) PLAYERS_BY_ID.get(list)).remove(id, player);
+        for (ServerPlayer other : list.getPlayers()) other.getBukkitEntity().onEntityRemove(player);
         server.getCustomBossEvents().onPlayerDisconnect(player);
         server.server.getScoreboardManager().removePlayer(bukkit);
         discard(player);
@@ -175,10 +190,44 @@ public final class ShadowPlayers {
 
     /** Keeps the lists of the worlds right, and forgets who never joined. */
     public static void tick() {
-        for (ServerPlayer player : ONLINE.values()) refresh(player);
+        for (ServerPlayer player : ONLINE.values()) {
+            if (refresh(player)) storeData(player);
+        }
         for (Map.Entry<UUID, ServerPlayer> entry : LOGGING_IN.entrySet()) {
             if (!refresh(entry.getValue()) && LOGGING_IN.remove(entry.getKey(), entry.getValue())) discard(entry.getValue());
         }
+    }
+
+    private static CompoundTag readData(ByteString data) {
+        if (data.isEmpty()) return new CompoundTag();
+        try {
+            return NbtIo.read(new DataInputStream(data.newInput()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Gives the server what plugins changed in the persistent data of the player. */
+    public static void storeData(ServerPlayer player) {
+        PatchBukkitVirtualChannel channel = channel(player);
+        CompoundTag data = player.getBukkitEntity().getPersistentDataContainer().toTagCompound();
+        if (data.equals(channel.data)) return;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try {
+            NbtIo.write(data, new DataOutputStream(bytes));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        PlayerCalls.changePlayer(ChangePlayerRequest.newBuilder()
+            .setUuid(BridgeUtils.convertUuid(player.getUUID()))
+            .setPersistentData(ByteString.copyFrom(bytes.toByteArray()))
+            .build());
+        channel.data = data.copy();
+    }
+
+    /** @param before what the player has while it is being made */
+    public static ServerStatsCounter statistics(ServerPlayer player, ServerStatsCounter before) {
+        return player.connection == null ? before : channel(player).statistics;
     }
 
     private static String nameKey(ServerPlayer player) {
@@ -199,10 +248,16 @@ public final class ShadowPlayers {
         ServerPlayer player = new ServerPlayer(server, level(state), gameProfile, options(state.getOptions()));
         player.setId(profile.getEntityId());
         Mirrors.attach(player);
-        PLAYED_BEFORE.set(player.getBukkitEntity(), profile.getPlayedBefore());
+        CraftPlayer bukkit = player.getBukkitEntity();
+        PLAYED_BEFORE.set(bukkit, profile.getPlayedBefore());
+        FIRST_PLAYED.set(bukkit, profile.getFirstPlayed());
+        LAST_PLAYED.set(bukkit, profile.getLastPlayed());
 
         InetSocketAddress address = new InetSocketAddress(InetAddresses.forString(profile.getAddress()), profile.getPort());
         PatchBukkitVirtualChannel channel = new PatchBukkitVirtualChannel(id, profile.getJava());
+        channel.data = readData(profile.getPersistentData());
+        channel.statistics = new ShadowStatistics(server, id);
+        bukkit.getPersistentDataContainer().putAll(channel.data);
         channel.setRemoteAddress(address);
         channel.pipeline().replace("encoder", "encoder", new PacketEncoder<>(
             GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(server.registryAccess()))));
@@ -358,6 +413,7 @@ public final class ShadowPlayers {
             player.clearSleepingPos();
         }
 
+        player.fauxSleeping = state.getSleepingIgnored();
         LATENCY.set(player.connection, state.getPing());
         if (state.hasBrand()) player.connection.debugInfo().setBrand(state.getBrand());
         ClientInformation options = options(state.getOptions());

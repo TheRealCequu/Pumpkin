@@ -205,12 +205,38 @@ impl ToFromWasmEvent for PlayerDeathEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.player = consume_player(state, &data.player);
+        self.death_message = consume_text_component(state, &data.death_message);
+        self.dropped_exp = data.dropped_exp;
+        // The guest has one answer for the items and the levels, like the game rule.
+        if data.keep_inventory != self.keep_inventory {
+            self.keep_inventory = data.keep_inventory;
+            self.keep_level = data.keep_inventory;
+            if data.keep_inventory {
+                self.drops.clear();
+            }
+        }
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
             death_message: consume_text_component(state, &data.death_message),
             dropped_exp: data.dropped_exp,
             keep_inventory: data.keep_inventory,
+            drops: Vec::new(),
+            kept_items: Vec::new(),
+            keep_level: data.keep_inventory,
+            new_level: 0,
+            new_exp: 0,
+            show_message: true,
+            play_sound: true,
+            damage_type: pumpkin_data::damage::DamageType::GENERIC,
+            direct_entity: None,
+            causing_entity: None,
+            revive_health: 20.0,
             cancelled: data.cancelled,
         }
     }
@@ -1303,6 +1329,8 @@ impl ToFromWasmEvent for FoodLevelChangeEvent {
         Self {
             entity_id: data.entity_id,
             food_level: data.food_level,
+            item: None,
+            player: None,
             cancelled: data.cancelled,
         }
     }

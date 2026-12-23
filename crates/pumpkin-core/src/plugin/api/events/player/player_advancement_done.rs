@@ -1,4 +1,5 @@
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 
 use super::PlayerEvent;
@@ -13,14 +14,22 @@ pub struct PlayerAdvancementDoneEvent {
 
     /// The advancement identifier.
     pub advancement_id: String,
+
+    /// What everybody reads, or `None` if the advancement is not announced.
+    pub message: Option<TextComponent>,
 }
 
 impl PlayerAdvancementDoneEvent {
     #[must_use]
-    pub const fn new(player: Arc<Player>, advancement_id: String) -> Self {
+    pub const fn new(
+        player: Arc<Player>,
+        advancement_id: String,
+        message: Option<TextComponent>,
+    ) -> Self {
         Self {
             player,
             advancement_id,
+            message,
             cancelled: false,
         }
     }

@@ -16,6 +16,7 @@ import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
@@ -34,6 +35,22 @@ public final class Convert {
 
     public static Player player(patchbukkit.common.UUID id) {
         return ShadowPlayers.get(BridgeUtils.convertUuid(id));
+    }
+
+    public static patchbukkit.common.Location location(Location location) {
+        return patchbukkit.common.Location.newBuilder()
+            .setWorld(patchbukkit.common.World.newBuilder().setUuid(BridgeUtils.convertUuid(location.getWorld().getUID())))
+            .setPosition(patchbukkit.common.Vec3.newBuilder().setX(location.getX()).setY(location.getY()).setZ(location.getZ()))
+            .setYaw(location.getYaw())
+            .setPitch(location.getPitch())
+            .build();
+    }
+
+    public static Location location(patchbukkit.common.Location location) {
+        return new Location(
+            world(location.getWorld().getUuid()),
+            location.getPosition().getX(), location.getPosition().getY(), location.getPosition().getZ(),
+            location.getYaw(), location.getPitch());
     }
 
     public static Component text(String json) {

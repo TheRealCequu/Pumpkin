@@ -33,6 +33,9 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     private boolean encrypted = false;
     /** Guards the state that {@link ShadowPlayers} copies. */
     final java.util.concurrent.locks.ReentrantLock state = new java.util.concurrent.locks.ReentrantLock();
+    /** The persistent data of the player as the server has it. Only the main thread uses it. */
+    net.minecraft.nbt.CompoundTag data;
+    ShadowStatistics statistics;
     /** Whether the client reads the packets of Java. */
     private final boolean readsJava;
     /** Players who are logging in get nothing. */

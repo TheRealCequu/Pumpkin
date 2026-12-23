@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::api::events::player::player_login::PlayerLoginEvent;
 
 impl PendingConnection {
     pub async fn handle_login_start(
@@ -18,8 +19,8 @@ impl PendingConnection {
         }
         self.login_started = true;
 
-        let max_players = server.advanced_config.networking.java.max_players;
-        if max_players > 0 && server.get_player_count() >= max_players as usize {
+        // A plugin may let the player in all the same, but only once it knows who it is.
+        if server.is_full_for_java() && !server.plugin_manager.has_handlers::<PlayerLoginEvent>() {
             self.kick(TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
                 translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,

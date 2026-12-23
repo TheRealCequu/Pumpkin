@@ -26,6 +26,7 @@ pub mod location;
 pub mod log;
 pub mod message;
 pub mod player;
+pub mod plugin_data;
 pub mod scheduler;
 pub mod screen;
 pub mod server;

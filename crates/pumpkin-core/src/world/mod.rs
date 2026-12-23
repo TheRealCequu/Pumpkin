@@ -6455,9 +6455,16 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
-        if !keep_inventory {
-            player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
+        match player.after_death.take() {
+            Some(after) if !after.keep_level => {
+                player.set_experience(after.level, 0.0, 0);
+                player.add_experience_points(after.exp);
+            }
+            None if !keep_inventory => {
+                player.set_experience(0, 0.0, 0);
+                player.inventory.clear();
+            }
+            _ => {}
         }
 
         player.get_entity().set_pos(position);
@@ -7379,6 +7386,40 @@ impl World {
         removed_player
     }
 
+    /// Tells `viewer` alone that `player` is there.
+    pub(crate) fn add_to_player_list_of(
+        server: &Server,
+        viewer: &Arc<Player>,
+        player: &Arc<Player>,
+    ) {
+        match viewer.client.as_ref() {
+            ClientPlatform::Java(client) => Self::enqueue_java_player_list_snapshot(
+                server,
+                client,
+                std::slice::from_ref(player),
+                server.basic_config.allow_chat_reports,
+            ),
+            ClientPlatform::Bedrock(_) => {
+                Self::send_bedrock_tab_list_visibility(server, player, std::iter::once(viewer));
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
+    pub(crate) fn remove_from_player_list_of(viewer: &Player, player: &Player) {
+        match viewer.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CRemovePlayerInfo::new(&[player.gameprofile.id]));
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Ok(data) = client.serialize_packet(&player.bedrock_player_list_removal()) {
+                    client.try_enqueue_packet_data(data);
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
     fn enqueue_java_player_list_snapshot(
         server: &Server,
         client: &JavaClient,
@@ -7511,6 +7552,9 @@ impl World {
         let bedrock = player.bedrock_player_list_removal();
         if let Some(server) = server {
             let recipients = server.player_list();
+            for recipient in &recipients {
+                recipient.forget_hidden(&ids[0]);
+            }
             if recipients
                 .iter()
                 .any(|recipient| recipient.gameprofile.id == ids[0])

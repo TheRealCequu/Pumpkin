@@ -17,13 +17,14 @@ use pumpkin_protocol::{
     java::client::{
         config::CRegistryData,
         play::{
-            CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
-            CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin, CMultiBlockUpdate,
-            COpenScreen, CPlayerAbilities, CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities,
-            CRemovePlayerInfo, CRespawn, CSetContainerContent, CSetContainerSlot, CSetCursorItem,
-            CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity,
-            CSubtitle, CSystemChatMessage, CTabList, CTeleportEntity, CTitleText, CUnloadChunk,
-            CUpdateEntityPos, CUpdateEntityPosRot, PlayerInfoFlags,
+            CAcknowledgeBlockChange, CActionBar, CAddResourcePack, CBlockUpdate, CChunkData,
+            CCloseContainer, CCustomPayload, CDisguisedChatMessage, CEntityPositionSync,
+            CGameEvent, CLogin, CMultiBlockUpdate, COpenScreen, CPlayerAbilities,
+            CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn,
+            CSetContainerContent, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+            CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage,
+            CTabList, CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos,
+            CUpdateEntityPosRot, CUpdateObjectives, PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -382,6 +383,17 @@ impl View {
                     events(json!({"event": "death"}));
                 }
                 self.health = health.health;
+            }
+            id if id == CCustomPayload::to_id(*version) => {
+                let channel = read.get_str_bounded(256)?;
+                let text = String::from_utf8_lossy(read).into_owned();
+                events(json!({"event": "payload", "channel": channel, "text": text}));
+            }
+            id if id == CAddResourcePack::to_id(*version) => {
+                events(json!({"event": "pack", "pack": read.get_uuid()?.to_string()}));
+            }
+            id if id == CUpdateObjectives::to_id(*version) => {
+                events(json!({"event": "objective", "name": read.get_str_bounded(256)?}));
             }
             id if id == CSetExperience::to_id(*version) => {
                 self.level = CSetExperience::read(read, version)?.level.0;

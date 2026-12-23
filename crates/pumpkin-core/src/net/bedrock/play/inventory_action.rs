@@ -529,6 +529,7 @@ impl BedrockClient {
                     action,
                     None,
                     player.get_entity().is_sneaking(),
+                    pumpkin_util::Hand::Right,
                 );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled || event.target.get_entity().is_removed() {

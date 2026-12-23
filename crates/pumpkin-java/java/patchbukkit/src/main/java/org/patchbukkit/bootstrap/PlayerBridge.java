@@ -1,5 +1,13 @@
 package org.patchbukkit.bootstrap;
 
+import com.mojang.authlib.properties.Property;
+import net.minecraft.world.entity.Entity;
+import org.bukkit.event.player.PlayerShowEntityEvent;
+import patchbukkit.player.ListName;
+import patchbukkit.player.PlayerTime;
+import patchbukkit.player.ProfileProperty;
+import patchbukkit.player.RespawnPoint;
+import patchbukkit.player.Skin;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
 import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
@@ -18,6 +26,7 @@ import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.OutgoingChatMessage;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.ServerStatsCounter;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.player.Abilities;
@@ -37,8 +46,6 @@ import org.patchbukkit.network.PatchBukkitVirtualChannel;
 import org.patchbukkit.network.ShadowChat;
 import org.patchbukkit.network.ShadowPlayers;
 import org.spigotmc.AsyncCatcher;
-import patchbukkit.common.Vec3;
-import patchbukkit.common.World;
 import patchbukkit.player.ChangePlayerRequest;
 import patchbukkit.player.Experience;
 import patchbukkit.player.Food;
@@ -64,6 +71,9 @@ public final class PlayerBridge {
     private PlayerBridge() {}
 
     public static void patch() {
+        BridgePatcher.register(ServerPlayer.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(Statistics.class).on(named("getStats")))
+        );
         BridgePatcher.register(CraftEntity.class, "PlayerBridge", builder -> builder
             .visit(Advice.to(Fresh.class).on(namedOneOf("getWorld", "getLocation")))
             .visit(Advice.to(TeleportAsync.class).on(named("teleportAsync")))
@@ -78,7 +88,8 @@ public final class PlayerBridge {
                     "getHealth", "getGameMode", "getPreviousGameMode", "getExp", "getLevel", "getTotalExperience",
                     "calculateTotalExperiencePoints", "getExperiencePointsNeededForNextLevel", "getAllowFlight", "isFlying",
                     "getFlySpeed", "getWalkSpeed", "isSneaking", "isSprinting", "getPing", "getClientViewDistance", "locale",
-                    "getLocale", "getClientOption", "getClientBrandName", "getRespawnLocation", "isAllowingServerListings"
+                    "getLocale", "getClientOption", "getClientBrandName", "getRespawnLocation", "isAllowingServerListings",
+                    "isSleepingIgnored"
                 )
             ))
             .visit(Advice.to(IsOp.class).on(named("isOp")))
@@ -92,6 +103,17 @@ public final class PlayerBridge {
             .visit(Advice.to(SetSneaking.class).on(named("setSneaking")))
             .visit(Advice.to(SetSprinting.class).on(named("setSprinting")))
             .visit(Advice.to(Teleport.class).on(named("teleport0")))
+            .visit(Advice.to(Hide.class).on(named("unregisterEntity")))
+            .visit(Advice.to(Show.class).on(named("trackAndShowEntity").and(takesArguments(2))))
+            .visit(Advice.to(SetListName.class).on(named("playerListName").and(takesArguments(1))))
+            .visit(Advice.to(SetListOrder.class).on(named("setPlayerListOrder")))
+            .visit(Advice.to(SetTime.class).on(named("setPlayerTime")))
+            .visit(Advice.to(SetSleepingIgnored.class).on(named("setSleepingIgnored")))
+            .visit(Advice.to(SetRespawnLocation.class).on(named("setRespawnLocation").and(takesArguments(2))))
+            .visit(Advice.to(SetProfile.class).on(named("setPlayerProfile")))
+            .visit(Advice.to(RefreshPlayer.class).on(named("refreshPlayer")))
+            .visit(Advice.to(SaveData.class).on(named("saveData")))
+            .visit(Advice.to(Skip.class).on(named("loadData")))
         );
         BridgePatcher.register(ServerPlayer.class, "PlayerBridge", builder -> builder
             .visit(Advice.to(SendChat.class).on(named("sendChatMessage").and(takesArguments(4))))
@@ -169,6 +191,13 @@ public final class PlayerBridge {
             .setExhaustion(food.exhaustionLevel));
         endChange(player);
         if (failed == null) send(player, change);
+    }
+
+    public static final class Statistics {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This ServerPlayer player, @Advice.Return(readOnly = false) ServerStatsCounter statistics) {
+            statistics = ShadowPlayers.statistics(player, statistics);
+        }
     }
 
     public static final class ChangeAbilities {
@@ -271,6 +300,164 @@ public final class PlayerBridge {
         return true;
     }
 
+    /** Nothing in the body is right here. */
+    public static final class Skip {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter() {
+            return true;
+        }
+    }
+
+    public static final class Hide {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player, @Advice.Argument(0) Entity entity) {
+            return hide(player, entity);
+        }
+    }
+
+    public static boolean hide(CraftPlayer player, Entity entity) {
+        send(player, change(player).setHideEntity(BridgeUtils.convertUuid(entity.getUUID())));
+        return true;
+    }
+
+    public static final class Show {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player, @Advice.Argument(0) org.bukkit.entity.Entity entity) {
+            return show(player, entity);
+        }
+    }
+
+    public static boolean show(CraftPlayer player, org.bukkit.entity.Entity entity) {
+        send(player, change(player).setShowEntity(BridgeUtils.convertUuid(entity.getUniqueId())));
+        Bukkit.getPluginManager().callEvent(new PlayerShowEntityEvent(player, entity));
+        return true;
+    }
+
+    /** The body keeps the value, the packets come from the server. */
+    public static final class SetListName {
+        @Advice.OnMethodEnter
+        public static void enter() {
+            PatchBukkitVirtualChannel.quiet();
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit(@Advice.This CraftPlayer player) {
+            endListName(player);
+        }
+    }
+
+    public static void endListName(CraftPlayer player) {
+        PatchBukkitVirtualChannel.loud();
+        Component name = player.getHandle().listName;
+        ListName.Builder change = ListName.newBuilder();
+        if (name != null) change.setName(Convert.json(PaperAdventure.asAdventure(name)));
+        send(player, change(player).setListName(change));
+    }
+
+    public static final class SetListOrder {
+        @Advice.OnMethodEnter
+        public static void enter() {
+            PatchBukkitVirtualChannel.quiet();
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit(@Advice.This CraftPlayer player, @Advice.Thrown Throwable failed) {
+            endListOrder(player, failed);
+        }
+    }
+
+    public static void endListOrder(CraftPlayer player, Throwable failed) {
+        PatchBukkitVirtualChannel.loud();
+        if (failed == null) send(player, change(player).setListOrder(player.getHandle().listOrder));
+    }
+
+    public static final class SetTime {
+        @Advice.OnMethodEnter
+        public static void enter() {
+            PatchBukkitVirtualChannel.quiet();
+        }
+
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit(@Advice.This CraftPlayer player, @Advice.Argument(0) long time, @Advice.Argument(1) boolean relative) {
+            endTime(player, time, relative);
+        }
+    }
+
+    public static void endTime(CraftPlayer player, long time, boolean relative) {
+        PatchBukkitVirtualChannel.loud();
+        PlayerTime.Builder change = PlayerTime.newBuilder().setRelative(relative);
+        if (time != 0 || !relative) change.setTime(time);
+        send(player, change(player).setTime(change));
+    }
+
+    public static final class SetSleepingIgnored {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player, @Advice.Argument(0) boolean ignored) {
+            return setSleepingIgnored(player, ignored);
+        }
+    }
+
+    public static boolean setSleepingIgnored(CraftPlayer player, boolean ignored) {
+        send(player, change(player).setSleepingIgnored(ignored));
+        return true;
+    }
+
+    public static final class SetRespawnLocation {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player, @Advice.Argument(0) Location location, @Advice.Argument(1) boolean forced) {
+            return setRespawnLocation(player, location, forced);
+        }
+    }
+
+    public static boolean setRespawnLocation(CraftPlayer player, Location location, boolean forced) {
+        RespawnPoint.Builder point = RespawnPoint.newBuilder().setForced(forced);
+        if (location != null) point.setLocation(Convert.location(location));
+        send(player, change(player).setRespawnPoint(point));
+        return true;
+    }
+
+    public static final class SetProfile {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This CraftPlayer player) {
+            endProfile(player);
+        }
+    }
+
+    public static void endProfile(CraftPlayer player) {
+        Skin.Builder skin = Skin.newBuilder();
+        for (Property property : player.getHandle().getGameProfile().properties().values()) {
+            ProfileProperty.Builder one = ProfileProperty.newBuilder().setName(property.name()).setValue(property.value());
+            if (property.signature() != null) one.setSignature(property.signature());
+            skin.addProperties(one);
+        }
+        send(player, change(player).setSkin(skin));
+    }
+
+    public static final class RefreshPlayer {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player) {
+            return refreshPlayer(player);
+        }
+    }
+
+    public static boolean refreshPlayer(CraftPlayer player) {
+        send(player, change(player).setReloadClient(true));
+        return true;
+    }
+
+    public static final class SaveData {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftPlayer player) {
+            return saveData(player);
+        }
+    }
+
+    /** The server writes the file, here it only has to know everything. */
+    public static boolean saveData(CraftPlayer player) {
+        ShadowPlayers.storeData(player.getHandle());
+        return true;
+    }
+
     public static final class Teleport {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
         public static boolean enter() {
@@ -293,11 +480,7 @@ public final class PlayerBridge {
         if (!player.isOnline()) return false;
         return PlayerCalls.teleportPlayer(TeleportPlayerRequest.newBuilder()
             .setUuid(BridgeUtils.convertUuid(player.getUniqueId()))
-            .setLocation(patchbukkit.common.Location.newBuilder()
-                .setWorld(World.newBuilder().setUuid(BridgeUtils.convertUuid(location.getWorld().getUID())))
-                .setPosition(Vec3.newBuilder().setX(location.getX()).setY(location.getY()).setZ(location.getZ()))
-                .setYaw(location.getYaw())
-                .setPitch(location.getPitch()))
+            .setLocation(Convert.location(location))
             .setCause(cause.name())
             .build()).getTeleported();
     }

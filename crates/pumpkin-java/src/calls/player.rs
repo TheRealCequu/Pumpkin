@@ -3,7 +3,12 @@
 //! Java keeps a player of its own for everybody who is online. It sends most packets itself
 //! (messages, titles, sounds, boss bars), these calls are for what the server has to know.
 
-use std::sync::Arc;
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "every call gets its message by value"
+)]
+
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_config::op::Op;
 use pumpkin_core::{
@@ -15,18 +20,19 @@ use pumpkin_core::{
     net::{ClientPlatform, DisconnectReason, chat::PlayerChatMessage},
     plugin::player::{player_chat::ChatDelivery, player_teleport::TeleportCause},
 };
-use pumpkin_data::world;
+use pumpkin_data::{statistic::StatisticCategory, world};
+use pumpkin_protocol::Property;
 use pumpkin_util::{
     Hand, PermissionLvl,
     gamemode::GameMode,
-    math::{experience, vector3::Vector3},
+    math::{experience, position::BlockPos, vector3::Vector3},
 };
 
-use super::message;
+use super::{message, plugin_data};
 use crate::{
     calls,
     host::{
-        access::{Access, claim_player, claim_world},
+        access::{Access, claim_entity, claim_player, claim_world},
         ffi::CallResult,
         lock,
     },
@@ -35,8 +41,8 @@ use crate::{
         player::{
             ChangePlayerRequest, ChangePlayerResponse, ClientOptions, Experience, Food,
             KickPlayerRequest, PlayerAbilities, PlayerProfile, PlayerState, ProfileProperty,
-            RespawnPoint, SendChatRequest, TeleportPlayerRequest, TeleportPlayerResponse,
-            change_player_request::Change,
+            RespawnPoint, SendChatRequest, Statistic, TeleportPlayerRequest,
+            TeleportPlayerResponse, change_player_request::Change,
         },
     },
 };
@@ -70,15 +76,14 @@ pub fn get_player_profile(id: common::Uuid) -> CallResult<PlayerProfile> {
         hostname,
         protocol_version,
         java: matches!(player.client.as_ref(), ClientPlatform::Java(_)),
-        played_before: player
-            .has_played_before
-            .load(std::sync::atomic::Ordering::Relaxed),
+        played_before: player.has_played_before.load(Relaxed),
+        first_played: player.first_played.load(Relaxed),
+        last_played: player.last_played.load(Relaxed),
+        persistent_data: plugin_data::write(&lock(&player.get_entity().custom_data)),
     })
 }
 
 pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
-    use std::sync::atomic::Ordering::Relaxed;
-
     let Ok(player) = claim_player(calls::id(Some(&id))?, Access::Read) else {
         return Ok(PlayerState::default());
     };
@@ -154,6 +159,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
             server_listing: options.server_listing,
         }),
         respawn_point: respawn_point(&player),
+        sleeping_ignored: player.sleeping_ignored.load(Relaxed),
     })
 }
 
@@ -187,6 +193,7 @@ pub const fn vector(vector: Vector3<f64>) -> common::Vec3 {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm for each change")]
 pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerResponse> {
     let player = claim_player(calls::id(request.uuid.as_ref())?, Access::Write)?;
     let changed = match request.change.ok_or("nothing to change")? {
@@ -240,8 +247,85 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
             player.set_health(health);
             true
         }
+        Change::HideEntity(id) => {
+            // It may be gone in the meantime.
+            claim_entity(calls::id(Some(&id))?, Access::Read)
+                .map(|entity| player.hide_entity(&entity))
+                .is_ok()
+        }
+        Change::ShowEntity(id) => {
+            // It may be gone in the meantime.
+            claim_entity(calls::id(Some(&id))?, Access::Read)
+                .map(|entity| player.show_entity(&entity))
+                .is_ok()
+        }
+        Change::ListName(change) => {
+            let name = change.name.as_deref().map(message::text).transpose()?;
+            player.set_tab_list_name(name);
+            true
+        }
+        Change::ListOrder(order) => {
+            player.set_tab_list_order(order);
+            true
+        }
+        Change::RespawnPoint(point) => set_respawn_point(&player, &point)?,
+        Change::SleepingIgnored(ignored) => {
+            player.sleeping_ignored.store(ignored, Relaxed);
+            player.world().update_sleeping_player_list();
+            true
+        }
+        Change::Time(change) => {
+            match change.time {
+                Some(time) => player.set_player_time(time.cast_unsigned(), change.relative),
+                None => player.reset_player_time(),
+            }
+            true
+        }
+        Change::PersistentData(data) => {
+            *lock(&player.get_entity().custom_data) = plugin_data::read(&data)?;
+            true
+        }
+        Change::Skin(skin) => {
+            let properties = skin.properties.into_iter().map(|property| Property {
+                name: property.name.into(),
+                value: property.value.into(),
+                signature: property.signature.map(Into::into),
+            });
+            player
+                .gameprofile
+                .properties
+                .store(Arc::new(properties.collect()));
+            player.refresh_profile();
+            true
+        }
+        Change::ReloadClient(_) => {
+            player.reload_client();
+            true
+        }
     };
     Ok(ChangePlayerResponse { changed })
+}
+
+fn set_respawn_point(player: &Player, point: &RespawnPoint) -> CallResult<bool> {
+    let Some(place) = &point.location else {
+        *lock(&player.respawn_point) = None;
+        return Ok(true);
+    };
+    let position = place.position.ok_or("the place has no position")?;
+    let world = place
+        .world
+        .as_ref()
+        .ok_or("the place has no world")?
+        .uuid
+        .as_ref();
+    let world = claim_world(calls::id(world)?, Access::Read)?;
+    Ok(player.set_respawn_point(
+        world.dimension.clone(),
+        BlockPos::floored(position.x, position.y, position.z),
+        place.yaw,
+        place.pitch,
+        point.forced,
+    ))
 }
 
 fn set_op(player: &Arc<Player>, op: bool) -> CallResult<()> {
@@ -370,4 +454,25 @@ pub fn send_chat(request: SendChatRequest) -> CallResult<()> {
     };
     PlayerChatMessage::system(String::new()).deliver(&recipient, &[delivery]);
     Ok(())
+}
+
+pub fn get_statistic(request: Statistic) -> CallResult<Statistic> {
+    let (player, category) = statistic(&request, Access::Read)?;
+    Ok(Statistic {
+        value: player.get_stat(category, request.id),
+        ..request
+    })
+}
+
+pub fn set_statistic(request: Statistic) -> CallResult<()> {
+    let (player, category) = statistic(&request, Access::Write)?;
+    player.set_stat(category, request.id, request.value);
+    Ok(())
+}
+
+fn statistic(request: &Statistic, access: Access) -> CallResult<(Arc<Player>, StatisticCategory)> {
+    let category = StatisticCategory::from_i32(request.category)
+        .ok_or_else(|| format!("There are no statistics number {}", request.category))?;
+    let player = claim_player(calls::id(request.player.as_ref())?, access)?;
+    Ok((Arc::clone(&player), category))
 }

@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::api::events::player::player_interact_event::UseDecision;
 use pumpkin_util::version::JavaMinecraftVersion;
 
 impl JavaClient {
@@ -22,50 +23,74 @@ impl JavaClient {
         }
         self.update_sequence(use_item.sequence.0);
 
-        let mut item_in_hand = inventory.get_stack_in_hand(hand);
-
-        let mut consume_event =
-            crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
-                player.clone(),
-                item_in_hand.item.registry_key.to_string(),
-            );
-        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
-        if consume_event.cancelled {
-            return;
-        }
-
-        crate::item::record_item_use(player, item_in_hand.item);
+        let item_in_hand = inventory.get_stack_in_hand(hand);
 
         let hit = player.world().clip(&pumpkin_world::clip::ClipContext::new(
             player.eye_position(),
             player.eye_position().add(
                 &(Vector3::rotation_vector(f64::from(use_item.pitch), f64::from(use_item.yaw))
-                    * 4.5),
+                    * player.block_interaction_range()),
             ),
             pumpkin_world::clip::ClipBlock::Outline,
             pumpkin_world::clip::ClipFluid::None,
         ));
 
-        let event = if hit.is_miss {
-            PlayerInteractEvent::new(
-                player,
-                InteractAction::RightClickAir,
-                &Block::AIR,
-                None,
-                None,
-                hand,
-            )
+        // A click on a block sends both packets, and listeners decide once about both.
+        let used_on = (!hit.is_miss)
+            .then(|| {
+                player
+                    .last_use_on
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
+            .flatten()
+            .filter(|used| {
+                used.position == hit.block_pos
+                    && used.hand == hand
+                    && used.item.are_items_and_components_equal(&item_in_hand)
+            });
+        let denied = if let Some(used) = used_on {
+            used.denies_item
         } else {
-            let hit_pos = hit.block_pos;
-            PlayerInteractEvent::new(
-                player,
-                InteractAction::RightClickBlock,
-                player.world().get_block(&hit_pos),
-                Some(hit_pos),
-                Some(hit.direction),
-                hand,
-            )
+            let mut event = if hit.is_miss {
+                PlayerInteractEvent::new(
+                    player,
+                    InteractAction::RightClickAir,
+                    &Block::AIR,
+                    None,
+                    None,
+                    hand,
+                )
+            } else {
+                PlayerInteractEvent::new(
+                    player,
+                    InteractAction::RightClickBlock,
+                    player.world().get_block(&hit.block_pos),
+                    Some(hit.block_pos),
+                    Some(hit.direction),
+                    hand,
+                )
+            };
+            // The block was not clicked, it is only behind the hand.
+            event.use_block = UseDecision::Deny;
+            server
+                .plugin_manager
+                .fire_blocking(server, event)
+                .denies_item()
         };
+        if denied {
+            player.living_entity.clear_active_hand();
+            player.sync_hand(hand);
+            return;
+        }
+
+        // The event may have changed the hand.
+        let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        if item_in_hand.is_empty() {
+            return;
+        }
+        crate::item::record_item_use(player, item_in_hand.item);
         let stack_for_use = item_in_hand.clone();
         let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
             (use_item.yaw, use_item.pitch)
@@ -74,15 +99,9 @@ impl JavaClient {
         };
         Self::prepare_hand_item_for_use(player, hand, &mut item_in_hand);
 
-        send_cancellable_blocking! {{
-            server;
-            event;
-            'after: {
-                server
-                    .item_registry
-                    .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
-            }
-        }}
+        server
+            .item_registry
+            .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
     }
 
     fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {

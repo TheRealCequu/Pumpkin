@@ -15,6 +15,16 @@ service PlayerCalls {
   rpc KickPlayer(KickPlayerRequest) returns (google.protobuf.Empty);
   rpc TeleportPlayer(TeleportPlayerRequest) returns (TeleportPlayerResponse);
   rpc SendChat(SendChatRequest) returns (google.protobuf.Empty);
+  rpc GetStatistic(Statistic) returns (Statistic);
+  rpc SetStatistic(Statistic) returns (google.protobuf.Empty);
+}
+
+// The numbers of the category and of what it counts are those of the registries.
+message Statistic {
+  patchbukkit.common.UUID player = 1;
+  int32 category = 2;
+  int32 id = 3;
+  int32 value = 4;
 }
 
 // What stays the same as long as a player is online.
@@ -30,6 +40,11 @@ message PlayerProfile {
   // Whether the client reads the packets of Java.
   bool java = 8;
   bool played_before = 9;
+  // In milliseconds since 1970.
+  int64 first_played = 10;
+  int64 last_played = 11;
+  // The persistent data of plugins, as a compound {"plugin:key": value}. Empty if there is none.
+  bytes persistent_data = 12;
 }
 
 message ProfileProperty {
@@ -61,6 +76,7 @@ message PlayerState {
   optional string brand = 18;
   ClientOptions options = 19;
   RespawnPoint respawn_point = 20;
+  bool sleeping_ignored = 21;
 }
 
 message Food {
@@ -113,7 +129,36 @@ message ChangePlayerRequest {
     bool sneaking = 7;
     bool sprinting = 8;
     float health = 9;
+    // The entity that this player does not see, or sees again.
+    patchbukkit.common.UUID hide_entity = 10;
+    patchbukkit.common.UUID show_entity = 11;
+    ListName list_name = 12;
+    int32 list_order = 13;
+    // Without a place, the player has none any more.
+    RespawnPoint respawn_point = 14;
+    bool sleeping_ignored = 15;
+    // Without a time, the player has the one of the world.
+    PlayerTime time = 16;
+    // Like PlayerProfile.persistent_data.
+    bytes persistent_data = 17;
+    Skin skin = 18;
+    // Makes the client build its own player anew.
+    bool reload_client = 19;
   }
+}
+
+message ListName {
+  // Without a name, the client shows the one of the player.
+  optional string name = 1;
+}
+
+message PlayerTime {
+  optional int64 time = 1;
+  bool relative = 2;
+}
+
+message Skin {
+  repeated ProfileProperty properties = 1;
 }
 
 message ChangePlayerResponse {
