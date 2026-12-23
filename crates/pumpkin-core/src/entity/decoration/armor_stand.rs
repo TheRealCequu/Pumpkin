@@ -628,10 +628,8 @@ impl EntityBase for ArmorStandEntity {
                 &crate::world::game_event::GameEventContext::new(cause, None),
             );
             self.last_hit_time.store(time, Ordering::Relaxed);
-        } else {
-            if self.break_and_drop(&hit, true) {
-                Self::spawn_break_particles(entity);
-            }
+        } else if self.break_and_drop(&hit, true) {
+            Self::spawn_break_particles(entity);
         }
 
         true

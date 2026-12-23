@@ -56,7 +56,6 @@ impl JavaClient {
                     if action != ActionType::Attack {
                         undo_refused_interaction(player, event.target.as_ref(), interact);
                     }
-                    return;
                 }
 
                 'after: {

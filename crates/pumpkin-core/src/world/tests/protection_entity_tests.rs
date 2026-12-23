@@ -174,7 +174,7 @@ async fn hanging_things_break_only_with_the_leave_of_the_plugins() -> TestResult
     put(&world, post, &Block::OAK_FENCE);
     let frame = frame_with(&world, &Item::AIR);
     let knot = LeashKnotEntity::create_knot(&world, post);
-    for hanging in [frame.clone() as Arc<dyn EntityBase>, knot] {
+    for hanging in [frame as Arc<dyn EntityBase>, knot] {
         refuse.store(true, Ordering::Relaxed);
         hit(hanging.as_ref(), arrow.as_ref(), player.as_ref());
         assert!(!hanging.get_entity().is_removed());
@@ -259,15 +259,14 @@ async fn the_item_of_a_frame_is_protected() -> TestResult {
         (held.item_count, frame.get_item().item),
         (1, &Item::EMERALD)
     );
-    use ItemFrameChangeAction::{Place, Remove, Rotate};
     assert_eq!(
         *seen.lock().unwrap(),
         [
-            (Remove, Item::DIAMOND.id),
-            (Rotate, Item::DIAMOND.id),
-            (Remove, Item::DIAMOND.id),
-            (Place, Item::EMERALD.id),
-            (Place, Item::EMERALD.id)
+            (ItemFrameChangeAction::Remove, Item::DIAMOND.id),
+            (ItemFrameChangeAction::Rotate, Item::DIAMOND.id),
+            (ItemFrameChangeAction::Remove, Item::DIAMOND.id),
+            (ItemFrameChangeAction::Place, Item::EMERALD.id),
+            (ItemFrameChangeAction::Place, Item::EMERALD.id)
         ]
     );
     Ok(())
@@ -486,7 +485,11 @@ async fn things_without_health_take_damage_only_with_the_leave_of_the_plugins() 
         event.cancelled = refused();
     });
     let (refuse_destroy, refused) = switch();
-    listen::<VehicleDestroyEvent>(&server, move |event| event.cancelled = refused());
+    let damage_refused = refuse_vehicle.clone();
+    listen::<VehicleDestroyEvent>(&server, move |event| {
+        assert!(!damage_refused.load(Ordering::Relaxed));
+        event.cancelled = refused();
+    });
 
     for (kind, answers) in [
         (&EntityType::END_CRYSTAL, vec![&refuse_damage]),
@@ -602,6 +605,7 @@ async fn nobody_stays_on_a_vehicle_that_is_gone() -> TestResult {
 /// What somebody does to the block at [`CENTER`], with the stack in the hand.
 type Deed<'a> = Box<dyn Fn(&Block, &mut ItemStack) + 'a>;
 
+#[expect(clippy::too_many_lines, reason = "one table for all the blocks")]
 #[tokio::test(flavor = "multi_thread")]
 async fn entities_and_players_change_blocks_only_with_the_leave_of_the_plugins() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -855,7 +859,7 @@ async fn a_refused_shot_costs_neither_arrow_nor_durability() -> TestResult {
     let (refuse, refused) = switch();
     listen::<EntityShootBowEvent>(&server, move |event| {
         assert!(event.projectile.is_some() && event.hand == Hand::Right);
-        assert!(event.ammunition.item == &Item::ARROW);
+        assert_eq!(event.ammunition.item, &Item::ARROW);
         event.cancelled = refused();
     });
     let inventory = player.inventory();
@@ -1017,7 +1021,9 @@ async fn a_refused_transformation_leaves_the_mob_as_it_was() -> TestResult {
     let (zap, villager_zap, transform) = (refused.clone(), refused.clone(), refused);
     listen::<PigZapEvent>(&server, move |event| event.cancelled = zap());
     listen::<EntityZapEvent>(&server, move |event| event.cancelled = villager_zap());
-    listen::<EntityTransformEvent>(&server, move |event| event.cancelled = transform());
+    listen::<EntityTransformEvent>(&server, move |event| {
+        event.cancelled = transform() && event.transform_reason != "LIGHTNING";
+    });
 
     let at = CENTER.to_f64();
     let bolt = LightningBoltEntity::new(bare(&world, &EntityType::LIGHTNING_BOLT, at));

@@ -838,14 +838,10 @@ impl<'a> Explosion<'a> {
             if pushed {
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
-                    entity.fire_knockback_events(
-                        knockback_power,
-                        knockback,
-                        self.indirect_source()
-                            .or(self.source)
-                            .map(EntityBase::get_entity),
-                        KnockbackCause::Explosion,
-                    )
+                    let by = self.indirect_source().or(self.source);
+                    let by = by.map(EntityBase::get_entity);
+                    let cause = KnockbackCause::Explosion;
+                    entity.fire_knockback_events(knockback_power, knockback, by, cause)
                 } else {
                     Some(knockback)
                 };

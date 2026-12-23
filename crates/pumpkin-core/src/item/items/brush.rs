@@ -156,20 +156,20 @@ impl ItemBehaviour for BrushItem {
 
         let current_state_id = world.get_block_state_id(&location);
         let mut props = SuspiciousSandLikeProperties::from_state_id(current_state_id);
-        let complete = props.dusted >= 3;
-        let next_stage_id = if complete && is_sand {
-            Block::SAND.default_state.id
-        } else if complete {
-            Block::GRAVEL.default_state.id
-        } else {
+        let buried = props.dusted < 3;
+        let next_stage_id = if buried {
             props.dusted += 1;
             props.to_state_id(block)
+        } else if is_sand {
+            Block::SAND.default_state.id
+        } else {
+            Block::GRAVEL.default_state.id
         };
         if !world.entity_may_change_block(player.get_entity(), &location, next_stage_id) {
             return BlockActionResult::Fail;
         }
 
-        if !complete {
+        if buried {
             world.set_block_state(&location, next_stage_id, BlockFlags::NOTIFY_ALL);
 
             world.play_sound(

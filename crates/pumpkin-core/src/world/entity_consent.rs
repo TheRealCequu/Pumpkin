@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// Damage that is about to be dealt.
-pub(crate) struct Hit<'a> {
+pub struct Hit<'a> {
     pub amount: f32,
     pub damage_type: DamageType,
     pub position: Option<Vector3<f64>>,
