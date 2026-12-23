@@ -28,6 +28,7 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct TridentEntity {
     pub entity: Entity,
@@ -295,6 +296,7 @@ impl TridentEntity {
         let owner_entity = owner.get_entity();
         if !owner_entity.is_alive() || owner.is_spectator() {
             if self.pickup.load() == ArrowPickup::Allowed {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 entity.spawn_at_location(self.item());
             }
             entity.remove();

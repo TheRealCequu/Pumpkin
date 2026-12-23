@@ -998,8 +998,8 @@ impl Server {
     /// Saves a world and takes it off the server.
     ///
     /// Returns before that is done if a region of the world does not end its tick, as that tick
-    /// can wait for the plugin call this runs in. The world cannot be found or entered any more
-    /// then, and creating it again fails until it is gone.
+    /// can wait for the plugin call this runs in, or if another call is at it already. The world
+    /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let world_to_unload = self
             .get_world_by_name(name)
@@ -1012,13 +1012,17 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let player_count =
-            world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
-        if player_count > 0 {
-            return Err(format!(
+        let check_empty = || {
+            let player_count = world_to_unload.players.load().len()
+                + world_to_unload.players_in_credits.load().len();
+            if player_count == 0 {
+                return Ok(());
+            }
+            Err(format!(
                 "Cannot unload world '{name}': {player_count} players are still in this world"
-            ));
-        }
+            ))
+        };
+        check_empty()?;
 
         // A live unload can be requested from inside an arena callback. Leave
         // the world usable if the final snapshot cannot be taken yet.
@@ -1026,13 +1030,21 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            // Another call for the same world ends it.
+            return Ok(());
+        }
+        // Somebody can have entered during the save.
+        if let Err(err) = check_empty() {
+            world_to_unload.unloading.store(false, Ordering::Release);
+            return Err(err);
+        }
         let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
             .await
             .is_ok();
-        // Another call for the same world can have started the task below already.
-        if stopped && !world_to_unload.is_unloading() {
+        if stopped {
             self.finish_unload(&world_to_unload).await;
-        } else if !world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+        } else {
             let server = self.clone();
             self.spawn_task(async move {
                 world_to_unload.stop_regions().await;
@@ -1044,11 +1056,9 @@ impl Server {
 
     /// Saves and closes a world whose regions have stopped.
     async fn finish_unload(&self, world: &Arc<World>) {
-        // The last region ticks came after the first save. What they moved between an entity and
-        // a block would be in the files twice or not at all.
-        if world.regions.regionizer().is_some()
-            && let Err(err) = world.save_for_shutdown().await
-        {
+        // The last ticks came after the first save. What they moved between an entity and a block
+        // would be in the files twice or not at all.
+        if let Err(err) = world.save_for_shutdown().await {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;

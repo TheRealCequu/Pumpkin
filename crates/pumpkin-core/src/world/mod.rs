@@ -439,7 +439,7 @@ pub struct World {
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub(crate) regions: region::WorldRegions,
-    /// `Server::unload_world` returned, but a region tick still holds the world up.
+    /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
     entity_limiter: entities::entity_limits::EntityLimiter,
     activation_limiter: redstone::activation_limit::ActivationLimiter,
@@ -1320,7 +1320,7 @@ impl World {
     }
 
     /// Whether the world is about to go. Nobody may enter it any more.
-    pub(crate) fn is_unloading(&self) -> bool {
+    pub fn is_unloading(&self) -> bool {
         self.unloading.load(Ordering::Acquire)
     }
 
@@ -1935,6 +1935,10 @@ impl World {
     }
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "every caller makes the value for this call"
+    )]
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         if let GameRuleValue::Int(val) = value
             && rule
@@ -2183,7 +2187,7 @@ impl World {
     /// Sends a message of the server in its colors.
     pub(crate) fn broadcast_server_message<'a>(
         message: &TextComponent,
-        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
+        players: &(impl Iterator<Item = &'a Arc<Player>> + Clone),
     ) {
         for (english, text) in [
             (false, message.clone().flame()),
@@ -2206,7 +2210,7 @@ impl World {
         players: impl Iterator<Item = &'a Arc<Player>> + Clone,
     ) {
         if message == original {
-            Self::broadcast_server_message(message, players);
+            Self::broadcast_server_message(message, &players);
         } else {
             for player in players {
                 player.send_text(message, false);
@@ -6083,7 +6087,7 @@ impl World {
                     let worlds = s.worlds.load();
                     worlds
                         .iter()
-                        .find(|w| w.dimension == respawn_dimension)
+                        .find(|w| w.dimension == respawn_dimension && !w.is_unloading())
                         .cloned()
                 },
             )
@@ -6929,6 +6933,11 @@ impl World {
             new_list.push(player.clone());
             new_list
         });
+        // `Server::unload_world` sets the flag before it looks for players, so one of both notices.
+        if self.is_unloading() {
+            Self::take_from_list(&self.players, player);
+            return Err("The world is being unloaded".to_owned());
+        }
         self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -7004,12 +7013,14 @@ impl World {
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+        let chunk = BlockPos::floored_v(position).chunk_position();
         let loaded = !matches!(player.client.as_ref(), ClientPlatform::Java(_))
-            || self
-                .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
-                .await
-                .is_some();
+            || tokio::select! {
+                biased;
+                chunk = self.level.try_get_or_fetch_chunk(chunk, |_| ()) => chunk.is_some(),
+                // The player leaves only after this, and a chunk can take long.
+                () = player.client.await_close_interrupt() => false,
+            };
         loaded && !self.is_unloading()
     }
 
