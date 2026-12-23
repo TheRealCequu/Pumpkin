@@ -1,0 +1,6 @@
+pumpkin-java is based on PatchBukkit, https://github.com/Pumpkin-MC/patchbukkit,
+by the PatchBukkit authors, commit 938f5ebd143d6ee89badbca3333f96071111be17.
+It is licensed under the GNU General Public License, version 3, see LICENSE.
+
+The bridge runs Paper, https://papermc.io, which every server downloads itself. Neither Paper
+nor code by Mojang is part of this repository.

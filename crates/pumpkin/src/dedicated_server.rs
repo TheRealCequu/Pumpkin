@@ -158,6 +158,9 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
+    #[cfg(feature = "java-plugins")]
+    let java_plugins = pumpkin_java::JavaPlugins::prepare(&exec_dir).await;
+
     let wasm_loader = Arc::new(WasmPluginLoader::new(
         config.advanced.plugins.verify_signatures,
     ));
@@ -175,6 +178,15 @@ pub async fn run(options: DedicatedServerOptions) {
     .await
     .unwrap_or_else(|error| fail(error.to_string()));
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+    #[cfg(feature = "java-plugins")]
+    let java_plugins = match java_plugins {
+        Some(plugins) => plugins.boot(&pumpkin_server.server).await,
+        None => None,
+    };
+    #[cfg(feature = "java-plugins")]
+    if let Some(plugins) = &java_plugins {
+        plugins.ready().await;
+    }
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
@@ -201,7 +213,15 @@ pub async fn run(options: DedicatedServerOptions) {
         time_elapsed.as_secs_f64()
     );
 
-    pumpkin_server.start().await;
+    pumpkin_server
+        .start_with(async || {
+            #[cfg(feature = "java-plugins")]
+            if let Some(plugins) = java_plugins {
+                plugins.disable_plugins().await;
+                plugins.stop();
+            }
+        })
+        .await;
 
     say(text("The server has stopped."));
 
