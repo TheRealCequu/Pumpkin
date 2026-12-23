@@ -2,6 +2,7 @@ use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -5762,8 +5763,8 @@ impl Entity {
         as_passenger: bool,
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
-            || self.entity_type == &EntityType::PLAYER
             || dest_world.is_unloading()
+            || self.entity_type == &EntityType::PLAYER
             || self.entity_type == &EntityType::ENDER_DRAGON
             || self.entity_type == &EntityType::FISHING_BOBBER
             || self.entity_type == &EntityType::LIGHTNING_BOLT
@@ -6287,6 +6288,7 @@ impl Entity {
             |holder| self.take_leash(Some(holder.get_entity().entity_id)),
         );
         if released && drop_lead {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         }
     }
@@ -6368,6 +6370,7 @@ impl Entity {
         if !self.take_leash(held_by) {
             return false;
         }
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
     }
@@ -6414,6 +6417,7 @@ impl Entity {
         if !removed {
             return false;
         }
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
         true
     }
@@ -6577,6 +6581,7 @@ impl Entity {
         if let Some(holder) = holder {
             self.attach_leash(&holder);
         } else if self.tick_count.load(Relaxed) > LEASH_RESTORE_TIMEOUT {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
             *self
                 .delayed_leash

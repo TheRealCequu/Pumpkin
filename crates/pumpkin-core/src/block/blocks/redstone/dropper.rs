@@ -196,6 +196,7 @@ impl BlockBehaviour for DropperBlock {
                         && let Some(leftover) =
                             HopperBlockEntity::put_back(dropper, slot_index, one_item)
                     {
+                        let _exempt = ExemptionScope::enter(Exemption::Items);
                         args.world.drop_stack(args.position, leftover);
                     }
                     return;

@@ -9,6 +9,7 @@ use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{BlockBehaviour, OnPlaceArgs, UseWithItemArgs};
 use crate::entity::EntityBase;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 #[pumpkin_block("minecraft:vault")]
@@ -125,6 +126,7 @@ impl BlockBehaviour for VaultBlock {
             })
             .unwrap_or_default();
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         for stack in loot_stacks {
             args.world.drop_stack(args.position, stack);
         }

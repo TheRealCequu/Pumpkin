@@ -25,6 +25,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_inventory::{Clearable, Inventory};
 
 const RECORD_ITEM_NBT_KEY: &str = "RecordItem";
@@ -426,6 +427,7 @@ impl JukeboxBlockEntity {
             )
         };
         let entity = Entity::new(world.clone(), item_pos, &EntityType::ITEM);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         world.spawn_entity(Arc::new(ItemEntity::new(entity, item_before_popping_out)));
         self.on_song_changed(world);
     }
