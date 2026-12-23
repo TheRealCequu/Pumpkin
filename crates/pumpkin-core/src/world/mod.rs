@@ -68,7 +68,6 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::Player,
-        projectile::ender_pearl::PearlEffect,
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -212,7 +211,9 @@ use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, TickState};
+use crate::world::region::{
+    Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, RemoteEffect, TickState,
+};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
@@ -1459,28 +1460,29 @@ impl World {
         });
     }
 
-    pub(crate) fn queue_pearl_effect(&self, owner: &Entity, effect: PearlEffect) {
-        let mut pending = Some((owner.entity_id, effect));
-        self.post(owner.chunk_pos.load(), |mail| {
-            mail.pearl_effects.extend(pending.take());
+    pub(crate) fn queue_remote_effect(&self, target: &Entity, effect: RemoteEffect) {
+        let mut pending = Some((target.entity_id, effect));
+        self.post(target.chunk_pos.load(), |mail| {
+            mail.remote_effects.extend(pending.take());
         });
     }
 
-    /// Call it before the packets, so an owner can't act between his teleport and the damage.
-    fn apply_pearl_effects(&self, region: &RegionState) {
-        for (owner_id, effect) in region.take(|mail| std::mem::take(&mut mail.pearl_effects)) {
-            let Some(owner) = self.get_entity_by_id(owner_id) else {
+    /// Call it before the packets, so the owner of a pearl can't act between his teleport and
+    /// the damage.
+    fn apply_remote_effects(&self, region: &RegionState) {
+        for (target_id, effect) in region.take(|mail| std::mem::take(&mut mail.remote_effects)) {
+            let Some(target) = self.get_entity_by_id(target_id) else {
                 continue;
             };
-            let entity = owner.get_entity();
+            let entity = target.get_entity();
             let claim = entity
                 .claim_tick()
                 .filter(|_| self.owns(region, entity.chunk_pos.load()));
             if claim.is_some() {
-                effect.apply(&owner);
+                effect.apply(&target);
             } else {
-                // Another region ticks the owner now, or still does.
-                self.queue_pearl_effect(entity, effect);
+                // Another region ticks the target now, or still does.
+                self.queue_remote_effect(entity, effect);
             }
         }
     }
@@ -1512,17 +1514,23 @@ impl World {
                 entity_id,
                 transition,
             } = arrival;
-            if !self.owns(region, spawn_chunk) {
+            let loaded = portal::end::EndPortal::platform_chunks()
+                .iter()
+                .all(|chunk| self.level.is_chunk_loaded(chunk));
+            // An unloaded chunk would swallow the platform. The ticket brings it back.
+            let waits = !loaded && self.has_portal_ticket(spawn_chunk);
+            if waits || !self.owns(region, spawn_chunk) {
                 self.queue_end_arrival(source_world, entity_id, transition);
                 continue;
             }
-            let ready = source_world
-                .get_entity_by_id(entity_id)
-                .is_some_and(|entity| {
-                    entity
-                        .get_entity()
-                        .prepare_end_platform(self, transition.position)
-                });
+            let ready = loaded
+                && source_world
+                    .get_entity_by_id(entity_id)
+                    .is_some_and(|entity| {
+                        entity
+                            .get_entity()
+                            .prepare_end_platform(self, transition.position)
+                    });
             if ready {
                 source_world.queue_portal_teleport(
                     entity_id,
@@ -3154,7 +3162,7 @@ impl World {
     /// Handles the packets that waited for this tick.
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
-        self.apply_pearl_effects(region);
+        self.apply_remote_effects(region);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {

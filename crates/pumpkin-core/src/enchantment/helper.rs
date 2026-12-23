@@ -8,6 +8,7 @@ use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
+use crate::world::region::RemoteEffect;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, EquipmentSlot, Operation};
 use pumpkin_data::enchantment::{
@@ -296,7 +297,15 @@ impl EnchantmentHelper {
                     .get_player_by_id(target.entity_id)
                     .map(|p| p as Arc<dyn EntityBase>)
                     .or_else(|| world.get_entity_by_id(target.entity_id));
-                if let Some(target_entity) = target_entity {
+                if !world.owns(&world.current_region(), target.chunk_pos.load()) {
+                    // The shooter of an arrow can be far away.
+                    let damage = RemoteEffect::Damage {
+                        amount: damage,
+                        damage_type,
+                        source: world.get_entity_by_id(holder.get_entity().entity_id),
+                    };
+                    world.queue_remote_effect(target, damage);
+                } else if let Some(target_entity) = target_entity {
                     target_entity.damage_with_context(
                         target_entity.as_ref(),
                         damage,

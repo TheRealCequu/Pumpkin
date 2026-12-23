@@ -5,7 +5,7 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::projectile::ProjectileHit;
-use crate::world::World;
+use crate::world::{World, region::RemoteEffect};
 use crate::{
     entity::{
         Entity, EntityBase, EntityType, Teleported, mob::endermite::EndermiteEntity,
@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 const GRAVITY: f64 = 0.03;
+const DAMAGE: f32 = 5.0;
 const PARTICLE_COUNT: i32 = 32;
 const ENDERMITE_SPAWN_CHANCE: f32 = 0.05;
 
@@ -140,13 +141,7 @@ impl EntityBase for EnderPearlEntity {
     }
 }
 
-/// What is left to do for the owner of a pearl that hit something.
-pub(crate) enum PearlEffect {
-    Teleport(PearlLanding),
-    /// The owner is there. Only the damage is missing.
-    Hurt,
-}
-
+/// Where a pearl hit something.
 pub(crate) struct PearlLanding {
     world: Arc<World>,
     position: Vector3<f64>,
@@ -172,11 +167,11 @@ impl PearlLanding {
         if claim.is_some() {
             self.teleport(owner);
         } else {
-            owner_world.queue_pearl_effect(entity, PearlEffect::Teleport(self));
+            owner_world.queue_remote_effect(entity, RemoteEffect::PearlLanding(self));
         }
     }
 
-    fn teleport(self, owner: &Arc<dyn EntityBase>) {
+    pub(crate) fn teleport(self, owner: &Arc<dyn EntityBase>) {
         let owner_entity = owner.get_entity();
         if !owner_entity.is_alive()
             || owner.get_living_entity().is_some_and(|living| {
@@ -219,16 +214,6 @@ impl PearlLanding {
             SoundCategory::Players,
             &self.position,
         );
-    }
-}
-
-impl PearlEffect {
-    /// Call it from the region that owns the owner, with the owner's claim.
-    pub(crate) fn apply(self, owner: &Arc<dyn EntityBase>) {
-        match self {
-            Self::Teleport(landing) => landing.teleport(owner),
-            Self::Hurt => hurt_owner(owner.as_ref(), true),
-        }
     }
 }
 
@@ -306,8 +291,13 @@ fn hurt_owner(owner: &dyn EntityBase, in_tick: bool) {
     let world = entity.world.load();
     let is_here = || in_tick && world.owns(&world.current_region(), entity.chunk_pos.load());
     if world.regions.regionizer().is_none() || is_here() {
-        owner.damage(owner, 5.0, DamageType::ENDER_PEARL);
+        owner.damage(owner, DAMAGE, DamageType::ENDER_PEARL);
     } else {
-        world.queue_pearl_effect(entity, PearlEffect::Hurt);
+        let damage = RemoteEffect::Damage {
+            amount: DAMAGE,
+            damage_type: DamageType::ENDER_PEARL,
+            source: None,
+        };
+        world.queue_remote_effect(entity, damage);
     }
 }
