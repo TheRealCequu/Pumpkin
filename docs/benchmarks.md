@@ -21,6 +21,58 @@ python3 tools/pumpkin-load-test/bench/report.py single-tick regions
 Compare with the same load: the entity limits refuse a part of the villagers, so turn them off with
 `--set performance.entities.limits.enabled=false`. Keep the machine idle otherwise.
 
+## Many players
+
+With `--players`, the bots stand in groups instead, which are 1024 blocks apart and so have a
+region each. A group starts on 48x48 blocks and walks around there. Several numbers after
+`--players` and `--groups` run one after the other:
+
+```bash
+B="python3 tools/pumpkin-load-test/bench/bench.py --bot-cores 1 --runs 3 --duration 60"
+$B --label phynix --players 1000 --groups 1 5 20 50 100 250
+$B --label phynix --players 100 250 500 --groups 20
+$B --label paper --paper ~/paper --players 1000 --groups 1 5 20 50 100 250
+$B --label paper --paper ~/paper --players 100 250 500 --groups 20
+python3 tools/pumpkin-load-test/bench/report.py --groups phynix paper
+```
+
+- `--paper` takes the directory of a Paper server that has been started there once and whose
+  `eula.txt` you have accepted. The runs only read from it.
+- `--bot-cores 1` keeps one core for the bots, the server gets the rest. Without it both compete
+  for all cores.
+- Every run is a JSON file in `target/bench/results`. `report.py` prints the tables, with
+  `--groups` also one line for every group.
+- The first run generates the world, a minute or more for every 25 groups. It is kept as a small
+  archive for the next ones. While a run lasts, the world takes 10 MB of disk per group on Paper
+  and half an MB on Phynix.
+- A run stops by itself when less than 1 GB of memory is free (`--min-free-memory`).
+
+"Limited by" says what kept a run below 20 TPS, or its numbers from being about the server:
+
+| Word | Meaning |
+| --- | --- |
+| `server` | the region threads or Paper's main thread, there were cores to spare |
+| `cores` | the server used all cores it had, more of them would help |
+| `bots` | the bot process did not get enough CPU, so the lag is partly its own |
+| `others` | other programs used more than a tenth of the machine |
+| `chunks` | some players did not have all chunks around them yet |
+
+Both servers get the same flat world without mobs and structures, the same seed, view and
+simulation distance, creative mode and compression threshold, and the players only walk. What is
+not equal:
+
+- Paper runs on a JVM that is warmed up for 30 seconds (`--warm-up`) and has 4 GB of heap
+  (`--java-args`), so its memory says little. The heap in use is in brackets.
+- The bots notice a tick by a request the server answers in it. That is a ping on Phynix and the
+  start of digging a block out of reach on Paper, which answers pings right away. Paper's ticks
+  less than 25 ms apart can look like one, so its TPS come from the world clock instead.
+- Phynix compresses at level 4, Paper at the default of its library.
+- Paper's connection throttle is off, because all bots have the same address, and so is the
+  profiler it always has running.
+- The locator bar is off, because Phynix doesn't have it. It is on by default on Paper, which then
+  goes through all other players for every step of each.
+- Paper does more for every player that Phynix doesn't do yet, and the other way around.
+
 ## Results
 
 TPS that the players see, mean of three runs of 35 seconds. 4 cores of a Xeon at 2.1 GHz for the
