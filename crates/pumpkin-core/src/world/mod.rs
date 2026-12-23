@@ -412,7 +412,7 @@ pub struct World {
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
-    pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
+    pub portal_poi: Arc<std::sync::Mutex<portal::PortalPoiStorage>>,
     portal_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, i64>>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
@@ -635,7 +635,7 @@ impl World {
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
-            portal_poi: std::sync::Mutex::new(portal_poi),
+            portal_poi: Arc::new(std::sync::Mutex::new(portal_poi)),
             portal_tickets: std::sync::Mutex::default(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
@@ -1317,17 +1317,18 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        // Save block POIs to disk.
-        let save_result = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .save_all();
-        if let Err(e) = save_result {
-            error!("Failed to save POI: {e}");
-        }
-
+        self.save_poi().await;
         self.level.shutdown().await;
+    }
+
+    async fn save_poi(&self) {
+        let portal_poi = self.portal_poi.clone();
+        let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
+        match tokio::task::spawn_blocking(save).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => error!("Failed to save POI: {e}"),
+            Err(e) => error!("Failed to save POI: {e}"),
+        }
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
@@ -10700,9 +10701,7 @@ impl World {
         let result = self.save_dimension_data().await;
 
         self.save_forced_chunks().await;
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
-            let _ = portal_poi.save_all();
-        }
+        self.save_poi().await;
 
         {
             let custom_data = self
