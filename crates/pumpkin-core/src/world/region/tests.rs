@@ -312,7 +312,9 @@ impl EventRoHandler<WorldUnloadEvent> for LateVisitor {
             &event.world,
             TeleportCause::Unknown,
         );
-        self.entered.store(entered.is_some(), Ordering::SeqCst);
+        let joined = test_support::java_sound_recipient(server, &event.world, "Late");
+        let entered = entered.is_some() || joined.is_ok();
+        self.entered.store(entered, Ordering::SeqCst);
         Box::pin(async {})
     }
 }

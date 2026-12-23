@@ -6934,6 +6934,11 @@ impl World {
             new_list.push(player.clone());
             new_list
         });
+        // `Server::unload_world` sets the flag before it looks for players, so one of both notices.
+        if self.is_unloading() {
+            Self::take_from_list(&self.players, player);
+            return Err("The world is being unloaded".to_owned());
+        }
         self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {

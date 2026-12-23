@@ -964,8 +964,8 @@ impl Server {
     /// Saves a world and takes it off the server.
     ///
     /// Returns before that is done if a region of the world does not end its tick, as that tick
-    /// can wait for the plugin call this runs in. The world cannot be found or entered any more
-    /// then, and creating it again fails until it is gone.
+    /// can wait for the plugin call this runs in, or if another call is at it already. The world
+    /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let world_to_unload = self
             .get_world_by_name(name)
@@ -1022,11 +1022,9 @@ impl Server {
 
     /// Saves and closes a world whose regions have stopped.
     async fn finish_unload(&self, world: &Arc<World>) {
-        // The last region ticks came after the first save. What they moved between an entity and
-        // a block would be in the files twice or not at all.
-        if world.regions.regionizer().is_some()
-            && let Err(err) = world.save_for_shutdown().await
-        {
+        // The last ticks came after the first save. What they moved between an entity and a block
+        // would be in the files twice or not at all.
+        if let Err(err) = world.save_for_shutdown().await {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;
