@@ -7,6 +7,7 @@
 
 use std::{
     fs,
+    io::Write,
     num::NonZero,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -57,7 +58,7 @@ const DISTURBANCE: f64 = 0.1;
 /// Measures how many players this machine keeps at full speed, then ends. The world, the players
 /// and the settings of your server are never touched.
 #[derive(Debug, Eq, Parser, PartialEq)]
-#[command(name = "phynix --benchmark")]
+#[command(name = "phynix --benchmark", bin_name = "phynix --benchmark")]
 pub struct BenchmarkOptions {
     #[arg(long, hide = true)]
     benchmark: bool,
@@ -177,24 +178,24 @@ struct Output {
 }
 
 impl Output {
-    #[expect(clippy::print_stdout, reason = "the output of the program")]
     fn say(self, kind: EventKind, message: TextComponent) {
         let message = match kind {
             EventKind::Refused | EventKind::Failed => message.embers(),
             EventKind::Progress | EventKind::Done => message.flame(),
         };
-        if self.events {
-            if let Ok(json) = serde_json::to_string(&Event {
+        let line = if self.events {
+            let event = Event {
                 kind,
                 text: message,
-            }) {
-                println!("{json}");
-            }
+            };
+            serde_json::to_string(&event).unwrap_or_default()
         } else if self.color {
-            println!("{}", message.to_pretty_console());
+            message.to_pretty_console()
         } else {
-            println!("{}", message.get_text());
-        }
+            message.get_text()
+        };
+        // Without a reader the numbers still get into their file.
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
 }
 
@@ -256,6 +257,7 @@ async fn benchmark(
     let memory = machine::memory();
     let reserve = reserve(memory);
     check_machine(base, memory, reserve)?;
+    let defaults = why_defaults(base, owner.as_ref());
     let folder = RunFolder::create(base).map_err(|error| folder_error(&error))?;
 
     let from_phynix_toml = owner.is_some();
@@ -296,6 +298,7 @@ async fn benchmark(
             options: &session,
             time: Duration::from_secs(options.time),
             session: None,
+            first: runs.is_empty(),
             steps: Vec::new(),
             output,
             stop: stop.clone(),
@@ -310,7 +313,8 @@ async fn benchmark(
     result.push(text(
         "Without plugins and without new land being generated: both can cost a lot on a real server.",
     ));
-    let notes = notes(&runs, &config, from_phynix_toml);
+    let mut notes = notes(&runs, &config);
+    notes.extend(defaults);
     let plain = |texts: &[TextComponent]| {
         texts
             .iter()
@@ -337,18 +341,15 @@ async fn benchmark(
     for sentence in result {
         output.say(EventKind::Done, sentence);
     }
-    match saved {
-        Ok(path) => output.say(
-            EventKind::Done,
-            text("All numbers and how they were measured: ").add_child(number(path.display())),
-        ),
-        Err(error) => output.say(
-            EventKind::Failed,
-            TextComponent::text(format!(
-                "The file with all numbers can't be written: {error}"
-            )),
-        ),
-    }
+    let path = saved.map_err(|error| {
+        failed(format!(
+            "The file with all numbers can't be written: {error}"
+        ))
+    })?;
+    output.say(
+        EventKind::Done,
+        text("All numbers and how they were measured: ").add_child(number(path.display())),
+    );
     Ok(())
 }
 
@@ -380,6 +381,20 @@ fn check_machine(base: &Path, memory: Memory, reserve: u64) -> Result<(), Abort>
         ));
     }
     Ok(())
+}
+
+/// A note when the settings are not the ones of the owner.
+fn why_defaults(base: &Path, owner: Option<&PumpkinConfig>) -> Option<TextComponent> {
+    let mut paths = [Some(PumpkinConfig::get_path()), PumpkinConfig::old_path()]
+        .into_iter()
+        .flatten();
+    owner.is_none().then(|| {
+        text(if paths.any(|path| base.join(path).exists()) {
+            "Your phynix.toml can't be read, so the default settings were used."
+        } else {
+            "There is no phynix.toml here, so the default settings were used."
+        })
+    })
 }
 
 fn check_speed(tps: f32) -> Result<(), Abort> {
@@ -473,6 +488,8 @@ struct Measurements<'a> {
     options: &'a SessionOptions<'a>,
     time: Duration,
     session: Option<Session<'a>>,
+    /// Whether no other spread was measured before.
+    first: bool,
     steps: Vec<Step>,
     output: Output,
     stop: watch::Receiver<bool>,
@@ -510,10 +527,12 @@ impl Measurements<'_> {
             Some(step) => Limit::of(step),
             None => Limit::NotReached,
         };
+        // Without a single finished measurement there is no result, not even zero.
+        let measured = self.steps.iter().any(Step::is_finished);
         Ok(Run {
             spread,
-            keeps: Some(keeps),
-            limit: Some(limit),
+            keeps: measured.then_some(keeps),
+            limit: measured.then_some(limit),
             steps: self.steps,
         })
     }
@@ -566,9 +585,12 @@ impl Measurements<'_> {
                     Failure::Memory => OUT_OF_MEMORY.to_owned(),
                     Failure::Hangs => "the test server did not answer any more".to_owned(),
                     Failure::Players(reason) => reason,
-                    // A crash may come from the load. Without players it is something else.
-                    Failure::Crashed(words) if self.steps.is_empty() => {
+                    // Nothing was measured yet that could get lost.
+                    Failure::NoStart(words) if self.first && self.steps.is_empty() => {
                         return Err(failed(format!("The test server did not start.\n{words}")));
+                    }
+                    Failure::NoStart(words) => {
+                        format!("the test server did not start\n{words}")
                     }
                     Failure::Crashed(words) => format!("the test server crashed\n{words}"),
                 };
@@ -602,16 +624,11 @@ impl Measurements<'_> {
 const OUT_OF_MEMORY: &str = "the memory was nearly full";
 
 /// What the reader has to know to judge the numbers.
-fn notes(runs: &[Run], config: &PumpkinConfig, from_phynix_toml: bool) -> Vec<TextComponent> {
+fn notes(runs: &[Run], config: &PumpkinConfig) -> Vec<TextComponent> {
     let mut notes = Vec::new();
     if cfg!(debug_assertions) {
         notes.push(text(
             "This is an unoptimized debug build, a release build is many times faster.",
-        ));
-    }
-    if !from_phynix_toml {
-        notes.push(text(
-            "There is no phynix.toml here, so the default settings were used.",
         ));
     }
     if config.advanced.performance.entities.tick_throttling.enabled {

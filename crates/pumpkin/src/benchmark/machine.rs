@@ -270,11 +270,15 @@ mod platform {
         // A process without a limit has an absurd one in version 1.
         const NO_LIMIT: u64 = 1 << 60;
         let files = [
-            ("memory.max", "memory.current", "inactive_file "),
+            (
+                "memory.max",
+                "memory.current",
+                ["inactive_file ", "active_file "],
+            ),
             (
                 "memory.limit_in_bytes",
                 "memory.usage_in_bytes",
-                "total_inactive_file ",
+                ["total_inactive_file ", "total_active_file "],
             ),
         ];
         let mut limits = Vec::new();
@@ -293,14 +297,13 @@ mod platform {
                 if limit >= NO_LIMIT {
                     continue;
                 }
-                // The kernel gives files that nobody used lately back first.
-                let cached = fs::read_to_string(group.join("memory.stat"))
-                    .ok()
-                    .and_then(|stat| {
-                        let line = stat.lines().find_map(|line| line.strip_prefix(cache))?;
-                        line.trim().parse().ok()
-                    })
-                    .unwrap_or(0);
+                // The kernel gives the memory of cached files back when somebody needs it.
+                let stat = fs::read_to_string(group.join("memory.stat")).unwrap_or_default();
+                let cached: u64 = stat
+                    .lines()
+                    .filter_map(|line| cache.iter().find_map(|name| line.strip_prefix(name)))
+                    .filter_map(|bytes| bytes.trim().parse::<u64>().ok())
+                    .sum();
                 limits.push((limit, limit.saturating_sub(used.saturating_sub(cached))));
             }
         }

@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     io::BufRead,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -61,7 +61,12 @@ pub enum Order {
 
 #[derive(Serialize, Deserialize)]
 pub enum Answer {
-    Ready { port: u16, tile_seconds: f64 },
+    /// Sign of life while the land is generated.
+    Starting,
+    Ready {
+        port: u16,
+        tile_seconds: f64,
+    },
     Failed(String),
     Report(ServerReport),
 }
@@ -104,9 +109,14 @@ fn answer(answer: &Answer) {
 
 /// Runs in the folder that [`RunFolder`] made. Ends with the process that started it.
 pub async fn run() {
+    let folder = std::env::current_dir().unwrap_or_default();
+    let Some(base) = RunFolder::around(&folder).and_then(Path::parent) else {
+        // Anywhere else it would play with the world of somebody.
+        let reason = "Only a benchmark can start its test server".to_owned();
+        return answer(&Answer::Failed(reason));
+    };
     machine::volunteer_for_out_of_memory();
-    let folder = std::env::current_dir().unwrap_or_else(|_| ".".into());
-    let orders = read_orders(&folder);
+    let orders = read_orders(base.to_path_buf());
     if let Err(error) = serve(&folder, orders).await {
         answer(&Answer::Failed(error));
     }
@@ -114,21 +124,15 @@ pub async fn run() {
 
 /// The end of stdin means that the benchmark is gone, however that happened. Then nobody needs
 /// the folder any more.
-fn read_orders(folder: &Path) -> mpsc::UnboundedReceiver<Order> {
+fn read_orders(base: PathBuf) -> mpsc::UnboundedReceiver<Order> {
     let (sender, receiver) = mpsc::unbounded_channel();
-    let base = folder
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(order) = serde_json::from_str(&line) {
                 let _ = sender.send(order);
             }
         }
-        if let Some(base) = base {
-            RunFolder::remove_leftovers(&base);
-        }
+        RunFolder::remove_soon(&base);
         std::process::exit(1);
     });
     receiver
@@ -215,6 +219,9 @@ async fn generate_tile(level: &Arc<Level>) -> Result<Vec<ChunkData>, String> {
                 .flatten()
                 .ok_or("The test server couldn't generate its land")?,
         );
+        if chunks.len().is_multiple_of(GENERATED_AT_ONCE) {
+            answer(&Answer::Starting);
+        }
     }
     chunks.sort_by_key(|chunk| tile_index(Vector2::new(chunk.x, chunk.z)));
     Ok(chunks)

@@ -108,6 +108,8 @@ pub fn parse_startup_command(
         return Ok(StartupCommand::BenchmarkServer);
     }
     if args.iter().any(|arg| arg == "--benchmark") {
+        // Panels add this to every start.
+        let args = args.into_iter().filter(|arg| arg != "nogui");
         let args = std::iter::once("phynix".to_string()).chain(args);
         return BenchmarkOptions::try_parse_from(args).map(StartupCommand::Benchmark);
     }

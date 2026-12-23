@@ -29,8 +29,8 @@ use super::{
 
 /// Longer than this without an answer means that the server hangs.
 const ANSWER_TIME: Duration = Duration::from_secs(30);
-/// Generating the land can take long on a small machine.
-const START_TIME: Duration = Duration::from_secs(600);
+/// The same while it starts, which has longer steps on a small machine.
+const START_TIME: Duration = Duration::from_secs(90);
 /// Players of whom nobody joins or gets chunks for this long are stuck.
 const PROGRESS_TIME: Duration = Duration::from_secs(30);
 /// Memory in bytes of a test server without players.
@@ -75,7 +75,9 @@ pub enum Failure {
     /// The memory was nearly gone, so the test server was ended.
     Memory,
     Hangs,
-    /// The test server ended or never started, with what it said last.
+    /// The test server never started, with the reason.
+    NoStart(String),
+    /// The test server ended, with what it said last.
     Crashed(String),
     /// The players could not join or lost their connection.
     Players(String),
@@ -140,14 +142,14 @@ impl<'a> Session<'a> {
                 let heights = heights.iter().copied().map(i16::from_le_bytes);
                 Ground::new(TILE_BLOCKS, heights.collect())
             })
-            .ok_or_else(|| Failure::Crashed("It wrote no land".to_owned()))?;
+            .ok_or_else(|| Failure::NoStart("It wrote no land".to_owned()))?;
         for command in PREPARE {
             server.command(command.to_owned()).await?;
         }
         let middle = TILE_BLOCKS / 2;
         let area = ground.area_around((middle, middle), options.spread.radius());
         if area.columns.len() < 100 {
-            return Err(Failure::Crashed("Its land is no place to walk".to_owned()));
+            return Err(Failure::NoStart("Its land is no place to walk".to_owned()));
         }
         let chests = match options.scenario {
             Scenario::Play => (options.spread.group() / PLAYERS_PER_CHEST).clamp(1, MAX_CHESTS),
@@ -429,7 +431,7 @@ impl<'a> Session<'a> {
 
 impl Server {
     async fn start(folder: &Path) -> Result<Self, Failure> {
-        let failed = |error: std::io::Error| Failure::Crashed(error.to_string());
+        let failed = |error: std::io::Error| Failure::NoStart(error.to_string());
         let mut command = Command::new(pumpkin_core::benchmark::own_binary());
         command
             .arg(super::SERVER_FLAG)
@@ -442,7 +444,7 @@ impl Server {
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command.spawn().map_err(failed)?;
-        let gone = || Failure::Crashed("It ended at once".to_owned());
+        let gone = || Failure::NoStart("It ended at once".to_owned());
         let stdin = child.stdin.take().ok_or_else(gone)?;
         let stdout = child.stdout.take().ok_or_else(gone)?;
         let stderr = child.stderr.take().ok_or_else(gone)?;
@@ -488,14 +490,17 @@ impl Server {
             last_lines,
             port: 0,
         };
-        match timeout(START_TIME, server.answers.recv()).await {
-            Ok(Some(Answer::Ready { port, .. })) => {
-                server.port = port;
-                Ok(server)
-            }
-            Ok(Some(Answer::Failed(error))) => Err(Failure::Crashed(error)),
-            Ok(_) => Err(Failure::Crashed(server.last_words())),
-            Err(_) => Err(Failure::Hangs),
+        loop {
+            return match timeout(START_TIME, server.answers.recv()).await {
+                Ok(Some(Answer::Starting)) => continue,
+                Ok(Some(Answer::Ready { port, .. })) => {
+                    server.port = port;
+                    Ok(server)
+                }
+                Ok(Some(Answer::Failed(error))) => Err(Failure::NoStart(error)),
+                Ok(_) => Err(Failure::NoStart(server.last_words())),
+                Err(_) => Err(Failure::Hangs),
+            };
         }
     }
 

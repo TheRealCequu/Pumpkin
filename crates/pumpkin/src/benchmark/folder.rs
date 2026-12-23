@@ -45,6 +45,26 @@ impl RunFolder {
         Ok(folder)
     }
 
+    /// The folder of a benchmark around the working directory of its test server.
+    #[must_use]
+    pub fn around(server: &Path) -> Option<&Path> {
+        let path = server.parent()?;
+        let ours = server.file_name()? == SERVER && path.file_name()? == FOLDER && is_ours(path);
+        ours.then_some(path)
+    }
+
+    /// Like [`Self::remove_leftovers`] when the benchmark is about to end, whose lock can live a
+    /// little longer than its other parts.
+    pub fn remove_soon(base: &Path) {
+        for _ in 0..100 {
+            Self::remove_leftovers(base);
+            if !base.join(FOLDER).exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// Removes what a killed benchmark left behind. A running one keeps its folder.
     pub fn remove_leftovers(base: &Path) {
         let path = base.join(FOLDER);

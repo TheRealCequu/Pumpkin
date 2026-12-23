@@ -299,6 +299,10 @@ impl Step {
         }
     }
 
+    pub const fn is_finished(&self) -> bool {
+        !matches!(self.verdict, Verdict::Broken(_))
+    }
+
     pub fn is_kept(&self) -> bool {
         self.verdict == Verdict::Kept
     }
@@ -471,11 +475,20 @@ pub fn summary(runs: &[Run], tps: f64) -> Vec<TextComponent> {
         }
     }
     for run in runs.iter().filter(|run| run.keeps.is_none()) {
-        let kept = run.steps.iter().filter(|step| step.is_kept()).count();
         let Some(step) = run.steps.first() else {
             continue;
         };
-        let start = if kept == run.steps.len() {
+        let finished: Vec<_> = run.steps.iter().filter(|step| step.is_finished()).collect();
+        if let (Verdict::Broken(reason), true) = (&step.verdict, finished.is_empty()) {
+            let reason = reason.lines().next().unwrap_or_default();
+            sentences.push(TextComponent::text(format!(
+                "Players {} could not be measured: {reason}.",
+                run.spread.words()
+            )));
+            continue;
+        }
+        let kept = finished.iter().filter(|step| step.is_kept()).count();
+        let start = if kept == finished.len() {
             "This server keeps "
         } else if kept == 0 {
             "This server does not keep "
