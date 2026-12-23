@@ -5,7 +5,7 @@ impl BedrockClient {
     #[expect(clippy::match_same_arms)]
     #[expect(clippy::too_many_lines)]
     pub fn handle_player_action(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &SPlayerAction,
@@ -229,9 +229,14 @@ impl BedrockClient {
                 if player.living_entity.dead.load(Ordering::Relaxed)
                     || player.living_entity.health.load() <= 0.0 =>
             {
+                if self.respawning.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let client = self.clone();
                 let player_c = player.clone();
                 player.spawn_task(async move {
                     player_c.world().respawn_player(&player_c, false).await;
+                    client.respawning.store(false, Ordering::Release);
                 });
             }
             // TODO

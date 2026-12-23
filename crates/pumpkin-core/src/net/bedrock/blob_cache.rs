@@ -60,6 +60,14 @@ impl BlobCache {
         self.evict();
     }
 
+    /// The blob for a miss, once per time that it was announced with a chunk.
+    pub fn answer(&mut self, hash: u64) -> Option<Bytes> {
+        let entry = self.blobs.get(&hash).filter(|entry| !entry.answered)?;
+        let blob = entry.blob.clone();
+        self.mark_answered(hash);
+        Some(blob)
+    }
+
     #[must_use]
     pub fn get(&self, hash: u64) -> Option<&Bytes> {
         self.blobs.get(&hash).map(|entry| &entry.blob)

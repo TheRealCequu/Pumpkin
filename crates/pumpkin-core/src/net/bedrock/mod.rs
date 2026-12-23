@@ -255,6 +255,12 @@ pub struct BedrockClient {
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     pub client_cache_supported: AtomicBool,
+    /// The resource packs are done and the player has entered the world.
+    pub(super) entered_world: AtomicBool,
+    /// Held while resource packs are read, so that each is read once.
+    pub(super) staging_packs: tokio::sync::Mutex<()>,
+    /// A respawn of the player is under way.
+    respawning: AtomicBool,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
@@ -317,6 +323,9 @@ impl BedrockClient {
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
+            entered_world: AtomicBool::new(false),
+            staging_packs: tokio::sync::Mutex::new(()),
+            respawning: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -382,6 +391,9 @@ impl BedrockClient {
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             client_cache_supported: AtomicBool::new(false),
+            entered_world: AtomicBool::new(false),
+            staging_packs: tokio::sync::Mutex::new(()),
+            respawning: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
@@ -1920,15 +1932,14 @@ impl BedrockClient {
             SEmote::PACKET_ID => {
                 self.handle_emote(player, SEmote::read_slice(reader)?);
             }
-            SEmoteList::PACKET_ID => {
-                self.handle_emote_list(player, &SEmoteList::read(reader)?);
-            }
             SModalFormResponse::PACKET_ID => {
                 let form_resp = SModalFormResponse::read(reader)?;
                 self.handle_modal_form_response(player, server, form_resp);
             }
             // Ignore for now; movement is client authoritative, so there is no prediction to sync
-            SLoadingScreen::PACKET_ID | SClientMovementPredictionSync::PACKET_ID => {}
+            SLoadingScreen::PACKET_ID
+            | SClientMovementPredictionSync::PACKET_ID
+            | SEmoteList::PACKET_ID => {}
             SBlockPickRequest::PACKET_ID => {
                 let packet = SBlockPickRequest::read(reader)?;
                 self.handle_block_pick_request(player, &packet);
@@ -1983,14 +1994,15 @@ impl BedrockClient {
             }
             let mut missing_blobs = Vec::with_capacity(packet.miss_hashes.len());
             for hash in packet.miss_hashes {
-                if let Some(blob) = cache.get(hash) {
+                if let Some(blob_data) = cache.answer(hash) {
                     missing_blobs.push(MissingBlobData {
                         blob_id: hash,
-                        blob_data: blob.clone(),
+                        blob_data,
                     });
-                    cache.mark_answered(hash);
                 } else {
-                    debug!("Client requested missing blob {hash:#x} not found in server cache");
+                    debug!(
+                        "Client requested blob {hash:#x} that is not in the cache or was sent already"
+                    );
                 }
             }
             missing_blobs

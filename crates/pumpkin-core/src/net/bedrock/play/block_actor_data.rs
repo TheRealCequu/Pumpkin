@@ -1,12 +1,14 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_protocol::bedrock::server::block_actor_data::SBlockActorData;
-use tracing::warn;
+
+/// The longest line that a Java client may send, too.
+const MAX_LINE_LENGTH: usize = 384;
 
 fn parse_bedrock_sign_lines(text: &str) -> [Box<str>; 4] {
     let mut lines = [Box::from(""), Box::from(""), Box::from(""), Box::from("")];
     for (i, line) in text.split('\n').take(4).enumerate() {
-        lines[i] = Box::from(line);
+        lines[i] = line.chars().take(MAX_LINE_LENGTH).collect();
     }
     lines
 }
@@ -74,7 +76,7 @@ impl BedrockClient {
             return;
         };
         if !sign_entity.may_update_text(&world, player) {
-            warn!(
+            debug!(
                 "Player {} just tried to change non-editable sign",
                 player.gameprofile.name
             );
@@ -122,5 +124,18 @@ impl BedrockClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         world.update_block_entity(&block_entity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_line_has_a_limit() {
+        let text = format!("{}\nshort", "é".repeat(100_000));
+        let lines = parse_bedrock_sign_lines(&text);
+        assert_eq!(lines[0].chars().count(), MAX_LINE_LENGTH);
+        assert_eq!(&*lines[1], "short");
     }
 }

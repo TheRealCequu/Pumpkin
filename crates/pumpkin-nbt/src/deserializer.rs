@@ -632,4 +632,20 @@ mod tests {
         assert_eq!(reader.get_i64_array(longs.len()).unwrap(), longs);
         assert_eq!(reader.get_u8().unwrap(), 123);
     }
+
+    #[test]
+    fn a_long_string_does_not_cut_off_what_follows() {
+        let mut tag = crate::compound::NbtCompound::new();
+        for key in ["a", "b", "c"] {
+            tag.put_string(key, key.repeat(70_000));
+            tag.put_int(&format!("{key}2"), 7);
+        }
+        let bytes = crate::Nbt::from(tag).write();
+        let mut reader = NbtReadHelperJava::new(Cursor::new(&bytes[..]));
+        let read = crate::Nbt::read(&mut reader).unwrap();
+        for key in ["a", "b", "c"] {
+            assert_eq!(read.get_string(key), Some(""));
+            assert_eq!(read.get_int(&format!("{key}2")), Some(7));
+        }
+    }
 }

@@ -8,6 +8,9 @@ use super::*;
 /// The longest player name in the packets of the Java Edition, in UTF-16 units.
 const MAX_NAME_LENGTH: usize = 16;
 
+/// Like the language in the settings of a Java client.
+const MAX_LOCALE_LENGTH: usize = 16;
+
 /// Builds the name a Bedrock player is known by on the server.
 ///
 /// Bedrock gamertags may contain spaces, which cannot be typed as a command argument,
@@ -178,7 +181,11 @@ impl BedrockClient {
         self.enqueue_client_packet(&packs_info).await;
 
         let new_config = PlayerConfig {
-            locale: client_data.language_code.clone(),
+            locale: client_data
+                .language_code
+                .chars()
+                .take(MAX_LOCALE_LENGTH)
+                .collect(),
             ..Default::default()
         };
 
@@ -206,7 +213,11 @@ impl BedrockClient {
         self.enqueue_client_packet(&CPlayStatus::LoginSuccess).await;
 
         let new_config = PlayerConfig {
-            locale: client_data.language_code.clone(),
+            locale: client_data
+                .language_code
+                .chars()
+                .take(MAX_LOCALE_LENGTH)
+                .collect(),
             ..Default::default()
         };
 

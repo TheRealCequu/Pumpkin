@@ -18,7 +18,7 @@ pub(crate) use session::MAX_FRAME_SIZE;
 pub use session::NetherNetSession;
 
 #[cfg(test)]
-pub(crate) use scoreboard_tests::{client_of, test_client, test_server};
+pub(crate) use scoreboard_tests::{client_of, test_client, test_player, test_server};
 
 #[cfg(test)]
 pub(crate) async fn test_packets(client: &super::BedrockClient) -> Vec<bytes::Bytes> {
@@ -140,6 +140,33 @@ mod scoreboard_tests {
             incoming,
         ));
         Ok(client_of(session, server))
+    }
+
+    /// A survival player with an empty inventory in the overworld.
+    pub async fn test_player(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<BedrockClient>, Arc<Player>), Box<dyn std::error::Error>> {
+        let world = server
+            .get_loaded_world(&pumpkin_data::dimension::Dimension::OVERWORLD)
+            .ok_or("missing world")?;
+        let client = test_client(server).await?;
+        let profile = GameProfile {
+            id: uuid::Uuid::new_v4(),
+            name: "Player".into(),
+            properties: arc_swap::ArcSwap::default(),
+            profile_actions: None,
+        };
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            profile,
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        player.set_client_loaded(true);
+        assert!(server.admit_player(&world, &player));
+        Ok((client, player))
     }
 
     pub fn client_of(session: Arc<NetherNetSession>, server: &Arc<Server>) -> Arc<BedrockClient> {
