@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
@@ -77,6 +78,7 @@ impl BlockEntity for CampfireBlockEntity {
         let items: [ItemStack; Self::SLOT_COUNT] = std::array::from_fn(|i| {
             self.items[i]
                 .lock()
+                .ignore_poison()
                 .map_or_else(|_| ItemStack::EMPTY.clone(), |g| g.clone())
         });
         Some(build_campfire_actor(self.position, &items))

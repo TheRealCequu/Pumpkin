@@ -286,6 +286,38 @@ async fn nobody_but_operators_and_the_console_gets_in() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_highest_operators_change_plugins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |config| {
+        config.commands.default_op_level = PermissionLvl::Four;
+    })
+    .await?;
+    let client = Client::join(&server, "Somebody")?;
+    let id = client.player.gameprofile.id;
+    server
+        .permission_manager
+        .set_permission(id, "pumpkin:command.plugin", true);
+    let subcommands = |source: &CommandSource| {
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.suggest("plugin ", source).len()
+    };
+    let console = CommandSender::Console.into_source(&server);
+    let all = subcommands(&console);
+    assert_eq!(all, 4);
+
+    // The others still see the list.
+    let typed = client.source(&server, Origin::Typed);
+    assert_eq!(subcommands(&typed), 1);
+    set_operator(&server, &client.player, Some(PermissionLvl::Three));
+    assert_eq!(subcommands(&typed), 1);
+    set_operator(&server, &client.player, Some(PermissionLvl::Four));
+    assert_eq!(subcommands(&typed), all);
+    assert_eq!(subcommands(&client.source(&server, Origin::Program)), 1);
+    assert_eq!(subcommands(&console.with_origin(Origin::Function)), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_function_does_not_run_it_for_the_operator_who_starts_it() -> TestResult {
     let folder = tempfile::tempdir()?;
     let functions = folder.path().join("datapacks/pack/data/test/function");

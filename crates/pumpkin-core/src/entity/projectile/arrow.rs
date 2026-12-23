@@ -1,4 +1,5 @@
 use crate::block::blocks::bubble_column;
+use crate::containment::IgnorePoison;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
@@ -198,12 +199,21 @@ impl ArrowEntity {
 
     #[must_use]
     pub fn get_weapon_item(&self) -> Option<ItemStack> {
-        self.weapon.read().ok().and_then(|w| w.clone())
+        self.weapon
+            .read()
+            .ignore_poison()
+            .ok()
+            .and_then(|w| w.clone())
     }
 
     /// Applies projectile-spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
     pub fn apply_on_projectile_spawned(&self, pickup_item_stack: &ItemStack) {
-        let weapon = self.weapon.read().ok().and_then(|w| w.clone());
+        let weapon = self
+            .weapon
+            .read()
+            .ignore_poison()
+            .ok()
+            .and_then(|w| w.clone());
         super::apply_on_projectile_spawned(
             self.get_entity(),
             pickup_item_stack,

@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,7 @@ impl SharedScoreboard {
         };
         self.board
             .lock()
+            .ignore_poison()
             .map(guard)
             .map_err(|error| PoisonError::new(guard(error.into_inner())))
     }

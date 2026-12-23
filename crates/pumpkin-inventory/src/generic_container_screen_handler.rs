@@ -420,7 +420,7 @@ mod tests {
     fn a_filled_shulker_box_can_be_exchanged() {
         let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
         shulker.set_data_component(ContainerImpl {
-            items: vec![(0, ItemStack::new(3, &Item::DIAMOND))],
+            items: vec![(0, ItemStack::new(3, &Item::DIAMOND))].into(),
         });
         let dirt = ItemStack::new(4, &Item::DIRT);
         let container = Arc::new(SimpleInventory::new(27));

@@ -67,4 +67,4 @@ A setting that your hosting panel passes as a start option wins over the file. T
 
 Before something that can't be undone, a question comes first. In the console, type the command again with `confirm` at the end.
 
-The older commands like `/tps`, `/plugin` and `/stop` still work.
+The older commands like `/tps`, `/plugin` and `/stop` still work. Loading and unloading plugins takes an operator of level 4 there too, because a plugin can do everything.

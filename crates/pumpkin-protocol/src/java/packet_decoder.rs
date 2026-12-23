@@ -1,7 +1,7 @@
 use std::io::Read;
 
 use aes::cipher::KeyIvInit;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::{
@@ -10,6 +10,9 @@ use crate::{
 };
 
 // decrypt -> decompress -> raw
+
+/// Buffers above this size are given back after use.
+const KEPT_BUFFER_SIZE: usize = 1 << 16;
 
 pub enum DecryptionReader<R: AsyncRead + Unpin> {
     Decrypt(Box<StreamDecryptor<R>>),
@@ -54,6 +57,7 @@ pub struct TCPNetworkDecoder<R: AsyncRead + Unpin> {
     compression: Option<CompressionThreshold>,
     payload_scratch: BytesMut,
     compressed_scratch: Vec<u8>,
+    max_packet_size: u64,
 }
 
 impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
@@ -63,6 +67,22 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
             compression: None,
             payload_scratch: BytesMut::new(),
             compressed_scratch: Vec::new(),
+            max_packet_size: MAX_PACKET_SIZE,
+        }
+    }
+
+    /// Refuses larger packets, also after decompression. At most [`MAX_PACKET_SIZE`].
+    pub const fn set_max_packet_size(&mut self, size: u64) {
+        self.max_packet_size = size;
+    }
+
+    /// One large packet must not cost its memory for as long as the connection lasts.
+    fn release_large_buffers(&mut self, payload: &Bytes) {
+        if payload.len() > KEPT_BUFFER_SIZE {
+            self.payload_scratch = BytesMut::new();
+        }
+        if self.compressed_scratch.capacity() > KEPT_BUFFER_SIZE {
+            self.compressed_scratch = Vec::new();
         }
     }
 
@@ -94,8 +114,14 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_lines)]
     pub async fn get_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
+        let packet = self.read_raw_packet().await?;
+        self.release_large_buffers(&packet.payload);
+        Ok(packet)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    async fn read_raw_packet(&mut self) -> Result<RawPacket, PacketDecodeError> {
         let reader = self
             .reader
             .as_mut()
@@ -110,7 +136,7 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
 
         let packet_len = packet_len.0 as u64;
 
-        if !(0..=MAX_PACKET_SIZE).contains(&packet_len) {
+        if packet_len > self.max_packet_size {
             Err(PacketDecodeError::OutOfBounds)?;
         }
 
@@ -121,7 +147,12 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
             let raw_packet_length = packet_len - decompressed_length.written_size() as u64;
             let decompressed_length = decompressed_length.0 as usize;
 
-            if !(0..=MAX_PACKET_DATA_SIZE).contains(&decompressed_length) {
+            let max_length = if self.max_packet_size < MAX_PACKET_SIZE {
+                self.max_packet_size as usize
+            } else {
+                MAX_PACKET_DATA_SIZE
+            };
+            if decompressed_length > max_length {
                 Err(PacketDecodeError::TooLong)?;
             }
 
@@ -276,6 +307,24 @@ mod tests {
             Cfb8Encryptor::<Aes128>::new_from_slices(key, iv).map_err(|_| "Invalid key/iv")?;
         encryptor.encrypt(data);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn buffers_of_large_packets_are_given_back() {
+        let large = build_packet(1, &vec![7; 1_000_000], true, None, None).expect("a packet");
+        let mut decoder = TCPNetworkDecoder::new(&large[..]);
+        decoder.set_compression(256);
+        decoder.get_raw_packet().await.expect("a packet");
+        assert!(decoder.payload_scratch.capacity() <= KEPT_BUFFER_SIZE);
+
+        let mut decoder = TCPNetworkDecoder::new(&large[..]);
+        decoder.set_compression(256);
+        decoder.set_max_packet_size(100_000);
+        assert!(large.len() < 100_000);
+        assert!(matches!(
+            decoder.get_raw_packet().await,
+            Err(PacketDecodeError::TooLong)
+        ));
     }
 
     /// Helper function to build a packet with optional compression and encryption

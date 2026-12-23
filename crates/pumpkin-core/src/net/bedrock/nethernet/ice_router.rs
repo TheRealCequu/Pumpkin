@@ -15,6 +15,7 @@ use super::discovery::{
     encode_message, encode_reliable_message,
 };
 use super::ice_socket::IceSocket;
+use crate::containment::{contain, contain_future};
 use crate::net::logged;
 use crate::server::Server;
 
@@ -145,7 +146,9 @@ async fn run(
             result = public.recv_from(&mut public_buffer) => match result {
                 Ok((length, remote)) => {
                     let packet = &public_buffer[..length];
-                    let route = stun_username(packet)
+                    let route = contain("a NetherNet ICE packet", || stun_username(packet))
+                        .ok()
+                        .flatten()
                         .and_then(|username| {
                             username
                                 .split(':')
@@ -161,15 +164,15 @@ async fn run(
                             trace!(remote = %logged(remote), %internal, %error, "Failed to route inbound NetherNet ICE packet");
                         }
                     } else {
-                        handle_unroutable(
+                        let answer = handle_unroutable(
                             packet,
                             remote,
                             &public,
                             &server,
                             server_guid,
                             advertisement_id,
-                        )
-                        .await;
+                        );
+                        let _ = contain_future("a NetherNet ICE packet", answer).await;
                     }
                 }
                 Err(error) => trace!(%error, "Failed to receive NetherNet ICE packet"),

@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 use tracing::{debug, error, info, warn};
 
 use crate::server::Server;
+use crate::{containment::contain_future, net::contained_request};
 
 use self::{
     auth::SecurityCheckResult,
@@ -82,7 +83,10 @@ impl ManagementServer {
             run_heartbeat_loop(heartbeat_server).await;
         });
 
-        let app = Router::new().route("/", get(ws_handler)).with_state(state);
+        let app = Router::new()
+            .route("/", get(ws_handler))
+            .layer(axum::middleware::from_fn(contained_request))
+            .with_state(state);
 
         if let Err(e) = axum::serve(
             listener,
@@ -147,7 +151,9 @@ async fn ws_handler(
         }
         SecurityCheckResult::Allowed { token_in_sec_ws } => {
             let server = state.server.clone();
-            let mut response = ws.on_upgrade(move |socket| handle_socket(socket, server));
+            let mut response = ws.on_upgrade(async move |socket| {
+                let _ = contain_future("a management client", handle_socket(socket, server)).await;
+            });
             if token_in_sec_ws {
                 response.headers_mut().insert(
                     HeaderName::from_static("sec-websocket-protocol"),

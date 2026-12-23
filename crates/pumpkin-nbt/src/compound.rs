@@ -79,7 +79,11 @@ impl NbtCompound {
         loop {
             let tag_id = match reader.get_u8() {
                 Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+                // Only the outermost compound may leave out its end. In a list, compounds that take
+                // no bytes would multiply what a client can make out of a few of them.
+                Err(Error::Incomplete(e)) if depth == 0 && e.kind() == ErrorKind::UnexpectedEof => {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
 
@@ -110,12 +114,17 @@ impl NbtCompound {
             return Err(Error::MaxDepthExceeded);
         }
 
+        reader.account(48)?;
         let mut compound = Self::new();
 
         loop {
             let tag_id = match reader.get_u8() {
                 Ok(id) => id,
-                Err(Error::Incomplete(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
+                // Only the outermost compound may leave out its end. In a list, compounds that take
+                // no bytes would multiply what a client can make out of a few of them.
+                Err(Error::Incomplete(e)) if depth == 0 && e.kind() == ErrorKind::UnexpectedEof => {
+                    break;
+                }
                 Err(e) => return Err(e),
             };
 
@@ -124,6 +133,7 @@ impl NbtCompound {
             }
 
             let name = reader.get_string()?;
+            reader.account(64 + 2 * name.len())?;
             let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1)?;
 
             compound.child_tags.insert(name.into(), tag);
@@ -493,6 +503,12 @@ impl Display for NbtTag {
 #[cfg(test)]
 mod tests {
     use super::NbtCompound;
+    use crate::{
+        Error, LIST_ID,
+        deserializer::{NbtReadHelper, NbtReadHelperJava},
+        tag::NbtTag,
+    };
+    use std::io::Cursor;
     use uuid::Uuid;
 
     #[test]
@@ -519,5 +535,36 @@ mod tests {
         let mut short = NbtCompound::new();
         short.put("UUID", crate::tag::NbtTag::IntArray(vec![1, 2, 3]));
         assert_eq!(short.get_uuid("UUID"), None);
+    }
+
+    #[test]
+    fn a_list_of_compounds_needs_their_bytes() {
+        // A compound with a list `a` of 512,000 compounds that never come.
+        let bytes = [0x0A, 9, 0, 1, b'a', 10, 0, 7, 0xD0, 0];
+        let read = |skip: bool| {
+            let mut reader = NbtReadHelperJava::new(Cursor::new(&bytes[..]));
+            if skip {
+                let id = reader.get_u8()?;
+                NbtTag::skip_data(&mut reader, id)
+            } else {
+                NbtTag::deserialize(&mut reader).map(|_| ())
+            }
+        };
+        assert!(read(false).is_err());
+        assert!(read(true).is_err());
+    }
+
+    #[test]
+    fn tags_of_a_client_have_a_quota() {
+        let mut list = vec![1];
+        list.extend(400_000i32.to_be_bytes());
+        list.resize(list.len() + 400_000, 0);
+        let read =
+            |mut reader: NbtReadHelperJava<_>| NbtTag::deserialize_data(&mut reader, LIST_ID);
+        assert!(read(NbtReadHelperJava::new(Cursor::new(&list[..]))).is_ok());
+        assert!(matches!(
+            read(NbtReadHelperJava::from_network(Cursor::new(&list[..]))),
+            Err(Error::QuotaExceeded)
+        ));
     }
 }

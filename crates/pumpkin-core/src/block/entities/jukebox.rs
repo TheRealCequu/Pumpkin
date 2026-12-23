@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -162,7 +163,7 @@ impl BlockEntity for JukeboxBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(record) = self.item.try_lock()
+        if let Ok(record) = self.item.try_lock().ignore_poison()
             && let Some(record_nbt) = record.to_nbt()
         {
             nbt.put(RECORD_ITEM_NBT_KEY, NbtTag::Compound(record_nbt));

@@ -285,7 +285,9 @@ impl PlayerInventory {
             *self_stack = stack.copy_with_count(0);
         }
 
-        let count_left = self_stack.get_max_stack_size() - self_stack.item_count;
+        let count_left = self_stack
+            .get_max_stack_size()
+            .saturating_sub(self_stack.item_count);
         let count_min = stack_count.min(count_left);
 
         if count_min != 0 {
@@ -522,8 +524,18 @@ impl PlayerInventory {
                 break;
             }
 
-            let items_fit =
-                stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
+            let present = self.get_stack(room_for_stack as usize);
+            // Air can have a count, too.
+            let present = if present.is_empty() {
+                0
+            } else {
+                present.item_count
+            };
+            let items_fit = stack.get_max_stack_size().saturating_sub(present);
+            if items_fit == 0 {
+                player.drop_item(stack, false);
+                break;
+            }
             if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
@@ -548,6 +560,8 @@ impl Clearable for PlayerInventory {
     }
 }
 
+// `update_stack` must not hold a lock here: `ScreenHandler::move_from_slot` moves stacks within this
+// inventory while it runs.
 impl Inventory for PlayerInventory {
     fn size(&self) -> usize {
         Self::MAIN_SIZE + self.equipment_slots.len()

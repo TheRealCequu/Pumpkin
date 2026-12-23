@@ -15,6 +15,7 @@ use rand::RngExt;
 use tokio::{net::UdpSocket, sync::RwLock, time};
 use tracing::{error, info};
 
+use crate::containment::contain_future;
 use crate::server::Server;
 
 pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
@@ -68,21 +69,23 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         buf.truncate(length);
 
         tokio::spawn(async move {
-            if let Err(err) = handle_packet(
+            let answer = handle_packet(
                 buf,
                 valid_challenge_tokens,
                 server,
                 socket,
                 addr,
                 query_addr,
-            )
-            .await
-            {
+            );
+            if let Ok(Err(err)) = contain_future("a query", answer).await {
                 error!("Interior 0 bytes found! Cannot encode query response! {err}");
             }
         });
     }
 }
+
+/// Until the next clean-up. Anybody can ask for one, with any sender address.
+const MAX_CHALLENGES: usize = 10_000;
 
 // Errors of packets that don't meet the format aren't returned since we won't handle them anyway
 // The only errors that are thrown are because of a null terminator in a CString
@@ -113,7 +116,10 @@ async fn handle_packet(
                         let _ = socket.send_to(encoded.as_slice(), addr).await;
                     }
 
-                    clients.write().await.insert(challenge_token, addr);
+                    let mut clients = clients.write().await;
+                    if clients.len() < MAX_CHALLENGES {
+                        clients.insert(challenge_token, addr);
+                    }
                 }
             }
             PacketType::Status => {

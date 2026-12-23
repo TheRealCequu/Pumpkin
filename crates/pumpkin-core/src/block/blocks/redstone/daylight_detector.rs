@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::{Block, game_event::GameEvent};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::{cos, position::BlockPos};
 use pumpkin_world::world::BlockFlags;
@@ -85,6 +85,10 @@ impl DaylightDetectorBlock {
 
     pub fn update_signal_strength(world: &Arc<World>, block_pos: &BlockPos) {
         let (block, state) = world.get_block_and_state(block_pos);
+        // A command on another thread can replace the block during the tick.
+        if block != &Block::DAYLIGHT_DETECTOR {
+            return;
+        }
         let mut props = DaylightDetectorProperties::from_state_id(state.id);
 
         let target = Self::calculate_signal_strength(
