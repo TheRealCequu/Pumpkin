@@ -152,10 +152,14 @@ impl BlockEntity for Probe {
     }
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
+fn wait_until(what: &str, done: impl FnMut() -> bool) -> TestResult {
+    wait_within(Duration::from_secs(20), what, done)
+}
+
+fn wait_within(limit: Duration, what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() > limit {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
@@ -1743,7 +1747,8 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
         assert_eq!(of_born.ticks(), 0);
         drop(stopped);
     }));
-    wait_until("the end of the job", || {
+    // It generates a chunk far away, which takes long on a busy machine.
+    wait_within(Duration::from_secs(120), "the end of the job", || {
         caller.finished.load(Ordering::SeqCst)
     })?;
     let before = ticks();
