@@ -1,11 +1,13 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for proxy support.
 ///
 /// Allows integration with proxy servers like Velocity and `BungeeCord`.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct ProxyConfig {
     /// Whether proxy support is enabled.
     #[toml(default = Self::default().enabled)]
@@ -25,21 +27,23 @@ pub struct ProxyConfig {
 }
 
 /// Configuration for `HAProxy` PROXY protocol integration.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct HAProxyConfig {
-    /// Whether `HAProxy` PROXY protocol (v1 and v2) support is enabled.
+    /// Accepts players through `HAProxy`. Nobody can join without it then.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
 }
 
 /// Configuration for `BungeeCord` proxy integration.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct BungeeCordConfig {
-    /// Whether `BungeeCord` support is enabled.
+    /// Accepts players through `BungeeCord`. Set the secret too, or anybody can join under any name.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Shared secret for authenticating connections from the `BungeeCord`
@@ -48,28 +52,32 @@ pub struct BungeeCordConfig {
     /// this secret, otherwise the connection is rejected. This also blocks
     /// players connecting directly instead of through the proxy.
     #[toml(default = Self::default().secret)]
+    #[setting(secret)]
     pub secret: String,
 }
 
 /// Configuration for Velocity proxy integration.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct VelocityConfig {
-    /// Whether Velocity support is enabled.
+    /// Accepts players through Velocity. Set the secret too, or nobody can join.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Shared secret for authenticating connections from the Velocity proxy.
     #[toml(default = Self::default().secret)]
+    #[setting(secret)]
     pub secret: String,
 }
 
 /// Configuration for Vine proxy integration with Ed25519 authentication and replay protection.
-#[derive(Deserialize, Serialize, Default, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct VineConfig {
-    /// Whether Vine support is enabled.
+    /// Accepts players through Vine. Set `public_key` or the secret too, or nobody can join.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Ed25519 public key (64 hex characters) of the Vine proxy.
@@ -79,5 +87,6 @@ pub struct VineConfig {
     /// Optional shared secret string. If provided and `public_key` is empty,
     /// the public key is automatically derived from this secret.
     #[toml(default = Self::default().secret)]
+    #[setting(secret)]
     pub secret: String,
 }

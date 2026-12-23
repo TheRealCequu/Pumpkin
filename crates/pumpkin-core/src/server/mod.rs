@@ -27,9 +27,10 @@ use crate::{
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_config::settings::SettingsFile;
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
 use pumpkin_data::{dimension::Dimension, translation};
-use pumpkin_region::Pause;
+use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
@@ -59,8 +60,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
+use std::task::{Context, Poll};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
@@ -79,6 +82,7 @@ pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
 pub mod session_key_exchange;
+mod settings;
 pub mod status;
 pub mod structure_editor;
 mod test_environment;
@@ -91,9 +95,38 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
-/// How long [`Server::unload_world`] waits for the region ticks of the world. One of them can wait
-/// for the plugin call that unloads it.
+/// How long [`Server::unload_world`] waits for the ticks of the world. One of them can wait for
+/// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
+/// How long [`Server::wait_for_unload`] waits at most.
+const UNLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// Work that goes on as a task of the server if its caller stops waiting for it.
+struct Unstoppable<F: Future<Output = ()> + Send + 'static> {
+    server: Arc<Server>,
+    work: Option<Pin<Box<F>>>,
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Future for Unstoppable<F> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if let Some(work) = &mut self.work {
+            std::task::ready!(work.as_mut().poll(context));
+            self.work = None;
+        }
+        Poll::Ready(())
+    }
+}
+
+impl<F: Future<Output = ()> + Send + 'static> Drop for Unstoppable<F> {
+    fn drop(&mut self) {
+        if let Some(work) = self.work.take() {
+            self.server.spawn_task(work);
+        }
+    }
+}
 
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
@@ -136,9 +169,11 @@ impl Drop for SessionClaim<'_> {
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
-    pub basic_config: BasicConfiguration,
-    pub advanced_config: AdvancedConfiguration,
-    pub telemetry_config: TelemetryConfig,
+    /// Read these where they are needed instead of keeping a copy, see [`settings`].
+    pub basic_config: Live<BasicConfiguration>,
+    pub advanced_config: Live<AdvancedConfiguration>,
+    pub telemetry_config: Live<TelemetryConfig>,
+    settings_file: std::sync::OnceLock<SettingsFile>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -238,6 +273,10 @@ pub struct Server {
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
+    /// Every tick passes through it, see [`Self::stop_others`].
+    pub gate: Arc<Gate>,
+    /// See [`Self::tick_in_order`].
+    ticks_in_order: AtomicBool,
     /// Set once [`Self::start_regions`] ran.
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
@@ -312,6 +351,7 @@ impl Server {
                 );
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                default_data.difficulty = basic_config.default_difficulty;
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
@@ -367,7 +407,6 @@ impl Server {
         let players_dir = world_path.join("players");
         let player_data_storage = ServerPlayerData::new(
             players_dir.join("data"),
-            Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
@@ -421,9 +460,10 @@ impl Server {
         );
 
         let server = Self {
-            basic_config,
-            advanced_config,
-            telemetry_config,
+            basic_config: basic_config.into(),
+            advanced_config: advanced_config.into(),
+            telemetry_config: telemetry_config.into(),
+            settings_file: std::sync::OnceLock::new(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
@@ -474,6 +514,8 @@ impl Server {
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
+            gate: Arc::default(),
+            ticks_in_order: AtomicBool::new(false),
             region_threads: std::sync::OnceLock::new(),
             status_bars: status::StatusBars::default(),
             autosaving: AtomicBool::new(false),
@@ -639,16 +681,15 @@ impl Server {
     }
 
     /// Runs the command of a player in the tick that handles the packet, as vanilla does.
-    /// `handle` sends `command` to the dispatcher.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, command: &str, handle: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        if command_queue::runs_outside_ticks(command) {
-            self.spawn_task(handle);
-        } else {
-            let _limits = ExemptionScope::suspend();
-            PluginManager::block_on_dispatch(self, std::pin::pin!(handle));
+    pub(crate) fn run_player_command(
+        self: &Arc<Self>,
+        player: &Player,
+        command: impl Future<Output = ()>,
+    ) {
+        let _limits = ExemptionScope::suspend();
+        let run = || PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
+            error!("A command of {} panicked", player.gameprofile.name);
         }
     }
 
@@ -949,11 +990,11 @@ impl Server {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
+        self.world_locks().push(lock);
         // Before the server tick sees the world, which must not tick a whole one.
         if let Some(threads) = self.region_threads.get() {
             threads.attach(&world);
         }
-        self.world_locks().push(lock);
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -970,7 +1011,7 @@ impl Server {
         if !needs_threads || self.region_threads.get().is_some() {
             return Ok(());
         }
-        let threads = Arc::new(RegionThreads::new(config)?);
+        let threads = Arc::new(RegionThreads::new(config, self.gate.clone())?);
         if threads.splits_worlds() {
             info!("Ticking regions on {} threads", threads.thread_count());
         }
@@ -998,8 +1039,36 @@ impl Server {
     ///
     /// Only for the server tick. A plugin call must not wait here: a running region tick can
     /// wait for that call.
-    pub(crate) fn pause_regions(&self) -> Option<Pause<'_>> {
-        self.region_threads.get()?.pause()
+    pub(crate) fn pause_regions(&self) -> Option<Pause> {
+        self.gate.pause()
+    }
+
+    /// Stops every tick except the one that waits for this thread, until the guard is dropped.
+    /// A thread that ticks wait for calls it before it changes something of another region.
+    ///
+    /// Works only with [`Self::tick_in_order`], and never wait for the end of the server with the
+    /// guard. The error names the ticks that did not stop in time. Nothing may be changed then.
+    pub fn stop_others(&self) -> Result<Stopped, String> {
+        self.gate.stop_others().map_err(|err| match err {
+            StopError::Taken => err.to_string(),
+            StopError::StillRunning(ticks) => {
+                let names = ticks.into_iter().map(|id| match self.region_threads() {
+                    Some(threads) if id != gate::SERVER_TICK => threads.describe(id),
+                    _ => "the server tick".to_owned(),
+                });
+                format!("still running: {}", names.collect::<Vec<_>>().join("; "))
+            }
+        })
+    }
+
+    /// From now on, everything in a tick that can fire an event happens on the thread of the tick
+    /// and in order. For plugins that know only one thread. Call it before the first tick.
+    pub fn tick_in_order(&self) {
+        self.ticks_in_order.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn ticks_in_order(&self) -> bool {
+        self.ticks_in_order.load(Ordering::Acquire)
     }
 
     /// Adds the ticks that the server tick dropped to the age of the split worlds. Their regions
@@ -1056,15 +1125,60 @@ impl Server {
             .then(|| Arc::clone(first))
     }
 
+    /// A name for people. The dimensions of the main world are called by the dimension alone.
+    #[must_use]
+    pub fn name_of_world(&self, world: &Arc<World>) -> String {
+        let short = world.get_world_name();
+        let dimension = world.dimension.minecraft_name;
+        if world.dimension == Dimension::OVERWORLD {
+            short.to_string()
+        } else if world.level.level_folder.root_folder == self.basic_config.get_world_path() {
+            dimension.to_string()
+        } else {
+            format!("{short} {}", dimension.trim_start_matches("minecraft:"))
+        }
+    }
+
+    /// The dimensions of a world that are saved, whether it is loaded or not. An error if no new
+    /// world can be called that either.
+    pub(crate) fn saved_dimensions(&self, name: &str) -> Result<Vec<Dimension>, String> {
+        let path = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            .ok_or_else(|| "A world can't be called that.".to_string())?;
+        let saved: Vec<_> = [
+            Dimension::OVERWORLD,
+            Dimension::THE_NETHER,
+            Dimension::THE_END,
+        ]
+        .into_iter()
+        .filter(|dimension| {
+            let folder = Level::dimension_folder(&path, dimension);
+            folder.join("region").is_dir()
+        })
+        .collect();
+        if saved.is_empty() && path.exists() {
+            return Err(format!("The folder {name} has something else in it."));
+        }
+        Ok(saved)
+    }
+
     /// Saves a world and takes it off the server.
     ///
-    /// Returns before that is done if a region of the world does not end its tick, as that tick
+    /// Returns before that is done if the world does not end its tick, as that tick
     /// can wait for the plugin call this runs in, or if another call is at it already. The world
     /// cannot be found or entered any more then, and creating it again fails until it is gone.
     pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
-        let world_to_unload = self
+        let world = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
+        self.unload(world).await
+    }
+
+    /// Like [`Self::unload_world`], for a world that another one shares its name with.
+    pub(crate) async fn unload(
+        self: &Arc<Self>,
+        world_to_unload: Arc<World>,
+    ) -> Result<(), String> {
+        let name = self.name_of_world(&world_to_unload);
         let worlds = self.worlds.load();
 
         if let Some(first_world) = worlds.first()
@@ -1100,22 +1214,52 @@ impl Server {
             world_to_unload.unloading.store(false, Ordering::Release);
             return Err(err);
         }
-        let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
-            .await
-            .is_ok();
-        if stopped {
-            self.finish_unload(&world_to_unload).await;
-        } else {
-            let server = self.clone();
-            self.spawn_task(async move {
-                world_to_unload.stop_regions().await;
-                server.finish_unload(&world_to_unload).await;
-            });
+        let stopped = Arc::new(AtomicBool::new(false));
+        // Runs here as long as it can, so that the unload handlers of a plugin that waits for this
+        // call count as part of the call.
+        let unload = Unstoppable {
+            server: self.clone(),
+            work: Some(Box::pin({
+                let (server, stopped) = (self.clone(), stopped.clone());
+                async move {
+                    world_to_unload.end_ticks().await;
+                    stopped.store(true, Ordering::Release);
+                    server.finish_unload(&world_to_unload).await;
+                }
+            })),
+        };
+        let hangs = async {
+            tokio::time::sleep(UNLOAD_GRACE).await;
+            if stopped.load(Ordering::Acquire) {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = unload => {}
+            () = hangs => {}
         }
         Ok(())
     }
 
-    /// Saves and closes a world whose regions have stopped.
+    /// Waits until a world that is being unloaded is gone, so that it can be created again. Gives
+    /// up after a while, as the caller can be what the world waits for.
+    pub async fn wait_for_unload(&self, name: &str, dimension: &Dimension) {
+        let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+        else {
+            return;
+        };
+        let gone = async {
+            while self
+                .find_world(&path, dimension)
+                .is_some_and(|world| world.is_unloading())
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let _ = tokio::time::timeout(UNLOAD_WAIT, gone).await;
+    }
+
+    /// Saves and closes a world that does not tick any more.
     async fn finish_unload(&self, world: &Arc<World>) {
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.
@@ -2117,7 +2261,7 @@ impl Server {
 
     /// Returns the maximum number of players allowed on the server.
     #[must_use]
-    pub const fn max_players(&self) -> u32 {
+    pub fn max_players(&self) -> u32 {
         self.advanced_config.networking.java.max_players
     }
 
@@ -2233,10 +2377,12 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        if self.splits_worlds() {
+        if self.splits_worlds() || self.ticks_in_order() {
             self.run_tick();
         } else {
-            self.simulation_pool.install(|| self.run_tick());
+            let tick = gate::current_tick();
+            self.simulation_pool
+                .install(|| tick.run(|| self.run_tick()));
         }
     }
 
@@ -2324,8 +2470,10 @@ impl Server {
         self.sync_game_time();
 
         let worlds = self.worlds_to_tick();
-        if self.splits_worlds() {
-            worlds.iter().for_each(|world| world.tick(self));
+        if self.splits_worlds() || self.ticks_in_order() {
+            for world in &worlds {
+                world.tick(self);
+            }
         } else {
             worlds.par_iter().for_each(|world| world.tick(self));
         }

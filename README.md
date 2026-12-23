@@ -83,6 +83,7 @@ started from.
 ## Documentation
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
+- [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
 - [Options for performance, PvP and fixes](docs/options.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else

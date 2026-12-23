@@ -31,7 +31,7 @@ impl CommandExecutor for CurrentExecutor {
         let target = f64::from(server.tick_rate_manager.tickrate());
         let budget = 1000.0 / target;
 
-        let mut message = region_name(&world, region.id)
+        let mut message = region_name(server, &world, region.id)
             .add_child(TextComponent::text("\n  "))
             .add_child(stats_text(
                 &server.tick_stats(&world, &region, WINDOW),
@@ -111,7 +111,9 @@ impl CommandExecutor for AllExecutor {
             TextComponent::text("Regions: ").add_child(value(regions.len().to_string(), SPARK)),
         );
         for region in regions.iter().take(MAX_REGIONS) {
-            context.source.send_message(region_line(region, target));
+            context
+                .source
+                .send_message(region_line(server, region, target));
         }
         Ok(regions.len() as i32)
     }

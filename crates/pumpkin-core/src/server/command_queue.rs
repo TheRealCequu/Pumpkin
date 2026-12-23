@@ -7,7 +7,11 @@ use tokio::{sync::oneshot, time::timeout};
 
 use super::Server;
 use crate::{
-    command::{CommandSender, context::command_source::CommandSource},
+    command::{
+        CommandSender,
+        commands::phynix::hide_secret,
+        context::command_source::{CommandSource, Origin},
+    },
     plugin::{PluginManager, server::server_command::ServerCommandEvent},
 };
 
@@ -81,7 +85,7 @@ impl ConsoleCommands {
     }
 
     pub async fn run(&mut self, command: String) {
-        let event = ServerCommandEvent::new(command.clone());
+        let event = ServerCommandEvent::new(hide_secret(&command));
         if self
             .server
             .plugin_manager
@@ -91,7 +95,9 @@ impl ConsoleCommands {
         {
             return;
         }
-        let source = CommandSender::Console.into_source(&self.server);
+        let source = CommandSender::Console
+            .into_source(&self.server)
+            .with_origin(Origin::Typed);
         if runs_outside_ticks(&command) {
             self.wait().await;
             self.server

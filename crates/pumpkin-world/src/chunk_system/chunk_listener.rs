@@ -80,6 +80,13 @@ impl ChunkListener {
             .retain(|(pos, _)| !blocked.contains(pos));
     }
 
+    pub(crate) fn cancel_all(&self) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
         {
             let mut single = self

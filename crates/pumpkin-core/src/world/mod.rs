@@ -450,6 +450,10 @@ pub struct World {
     pub(crate) regions: region::WorldRegions,
     /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
+    /// Held during a tick of the root region.
+    root_tick: std::sync::Mutex<()>,
+    /// The world does not tick any more.
+    ended: AtomicBool,
     entity_limiter: entities::entity_limits::EntityLimiter,
     activation_limiter: redstone::activation_limit::ActivationLimiter,
     /// The entity ticking chunks of the whole world.
@@ -667,6 +671,8 @@ impl World {
             dragon_fight,
             regions,
             unloading: AtomicBool::new(false),
+            root_tick: std::sync::Mutex::new(()),
+            ended: AtomicBool::new(false),
             entity_limiter: entities::entity_limits::EntityLimiter::default(),
             activation_limiter: redstone::activation_limit::ActivationLimiter::default(),
             active_chunks: RwLock::new(Arc::default()),
@@ -3137,7 +3143,25 @@ impl World {
     /// Ticks the root region, and with it everything that concerns the world as a whole.
     /// Without region threading that is the whole world.
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
-        self.tick_region(server, &self.regions.root);
+        let _tick = self
+            .root_tick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.ended.load(Ordering::Acquire) {
+            self.tick_region(server, &self.regions.root);
+        }
+    }
+
+    /// Waits for the last tick of all regions.
+    pub(crate) async fn end_ticks(&self) {
+        self.stop_regions().await;
+        self.ended.store(true, Ordering::Release);
+        while matches!(
+            self.root_tick.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     /// The tick of a region that runs on a region thread. `None` stands for a whole world, whose
@@ -3224,18 +3248,23 @@ impl World {
         if !region.is_root() && !lock_raids().raid_map.values().any(owned) {
             return;
         }
-        let _raids_tick = self
+        let raids_tick = self
             .raids_tick_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Raids of other regions stay visible while these tick.
         let mut raids = lock_raids().take(owned);
-        raids.tick(self);
+        let effects = raids.tick(self);
         let mut guard = lock_raids();
         if region.is_root() {
             guard.tick_counter += 1;
         }
         guard.raid_map.extend(raids.raid_map);
+        drop(guard);
+        drop(raids_tick);
+        for effect in effects {
+            effect.apply();
+        }
     }
 
     #[expect(clippy::too_many_lines)]
@@ -5564,6 +5593,12 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // The settings can change at any time, `chunker::follow_settings` tells the client then.
+        let distances = (
+            server.advanced_config.networking.java.view_distance,
+            server.advanced_config.networking.java.simulation_distance,
+        );
+        player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
             .send_packet(&CLogin::new(
@@ -5577,20 +5612,8 @@ impl World {
                     .max_players
                     .try_into()
                     .unwrap_or(u16::MAX.into()),
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .view_distance
-                    .get()
-                    .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
+                distances.0.get().into(),
+                distances.1.get().into(),
                 false,
                 true,
                 false,

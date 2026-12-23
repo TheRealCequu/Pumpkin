@@ -6,6 +6,7 @@
 use fun::FunConfig;
 
 use logging::LoggingConfig;
+use pumpkin_macros::Settings;
 use pumpkin_util::world_seed::Seed;
 use pumpkin_util::{Difficulty, GameMode, PermissionLvl, random};
 use recipe::RecipeConfig;
@@ -14,16 +15,17 @@ use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
 use std::path::PathBuf;
-use std::{fs, num::NonZero, path::Path};
+use std::{fs, path::Path};
 use tracing::{debug, warn};
 
 /// Fun and experimental configuration options.
 pub mod fun;
+mod live;
 /// Server logging configuration options.
 pub mod logging;
 /// Networking and protocol configuration options.
 pub mod networking;
-/// Entity limits, load dependent throttling and cheaper ticking.
+/// Entity limits, and what the server does less often when it is busy.
 pub mod performance;
 /// Plugin management configuration options.
 pub mod plugins;
@@ -34,9 +36,11 @@ pub mod region_threading;
 
 /// Resource pack configuration options.
 pub mod resource_pack;
+pub mod settings;
 
 pub use chat::{AntiSpamConfig, ChatConfig};
 pub use commands::{CommandOverride, CommandsConfig};
+pub use live::Live;
 pub use networking::auth::AuthenticationConfig;
 pub use networking::bedrock::BedrockConfig;
 pub use networking::book_size::BookSizeConfig;
@@ -86,7 +90,7 @@ use resource_pack::ResourcePackConfig;
 use world::LevelConfig;
 
 /// Root configuration container for the server settings.
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize, Default, Settings)]
 #[serde(default)]
 pub struct PumpkinConfig {
     /// Core basic configuration settings.
@@ -95,7 +99,7 @@ pub struct PumpkinConfig {
     /// Advanced and feature-specific configuration settings.
     #[serde(flatten)]
     pub advanced: AdvancedConfiguration,
-    /// Anonymous telemetry configuration settings.
+    /// What the server reports about itself.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
 }
@@ -117,6 +121,9 @@ impl<'de> FromToml<'de> for PumpkinConfig {
     }
 }
 
+/// zlib panics above it.
+const MAX_COMPRESSION_LEVEL: u32 = 9;
+
 /// Largest chunk view accepted for Java and Bedrock players.
 pub const MAX_VIEW_DISTANCE: u8 = 64;
 
@@ -130,52 +137,50 @@ impl LoadConfiguration for PumpkinConfig {
     }
 
     fn validate(&self) {
-        self.basic.validate();
-        self.advanced.validate();
-        self.telemetry.validate();
+        let checked = self.check();
+        assert!(checked.is_ok(), "{}", checked.err().unwrap_or_default());
+    }
 
-        let Some(min_vd) = NonZero::new(2) else {
-            return;
-        };
-        let Some(max_vd) = NonZero::new(MAX_VIEW_DISTANCE) else {
-            return;
-        };
+    fn fill_in(&self, source: &str) -> Result<Option<String>, String> {
+        settings::fill_in(source, self)
+    }
+}
 
-        // Validate Java
-        assert!(
-            self.advanced.networking.java.keep_alive_time > 0,
-            "Java Keep alive time must be greater than 0"
-        );
-        assert!(
-            self.advanced.networking.java.view_distance >= min_vd,
-            "Java View distance must be at least 2"
-        );
-        assert!(
-            self.advanced.networking.java.view_distance <= max_vd,
-            "Java View distance must be at most {MAX_VIEW_DISTANCE}"
-        );
-        if self.advanced.networking.java.online_mode {
-            assert!(
-                self.advanced.networking.java.encryption,
-                "When online mode is enabled, encryption must be enabled"
+impl PumpkinConfig {
+    /// Checks what no single setting can check alone, and what must not be wrong. The error is a
+    /// sentence for the owner of the server.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let networking = &self.advanced.networking;
+        if networking.java.keep_alive_time == 0 {
+            return Err("networking.java.keep_alive_time must be 1 or more.".to_string());
+        }
+        for (name, distance) in [
+            ("java", networking.java.view_distance),
+            ("bedrock", networking.bedrock.view_distance),
+        ] {
+            if !(2..=MAX_VIEW_DISTANCE).contains(&distance.get()) {
+                return Err(format!(
+                    "networking.{name}.view_distance must be from 2 to {MAX_VIEW_DISTANCE}."
+                ));
+            }
+        }
+        if networking.java.compression.info.level > MAX_COMPRESSION_LEVEL {
+            return Err(format!(
+                "networking.java.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}."
+            ));
+        }
+        if networking.java.online_mode && !networking.java.encryption {
+            return Err(
+                "networking.java.online_mode only works with networking.java.encryption."
+                    .to_string(),
             );
         }
-
-        // Validate Bedrock
-        assert!(
-            self.advanced.networking.bedrock.view_distance >= min_vd,
-            "Bedrock View distance must be at least 2"
-        );
-        assert!(
-            self.advanced.networking.bedrock.view_distance <= max_vd,
-            "Bedrock View distance must be at most {MAX_VIEW_DISTANCE}"
-        );
-        if self.basic.allow_chat_reports {
-            assert!(
-                self.advanced.networking.java.online_mode,
-                "When allow_chat_reports is enabled, java.online_mode must be enabled"
+        if self.basic.allow_chat_reports && !networking.java.online_mode {
+            return Err(
+                "allow_chat_reports only works with networking.java.online_mode.".to_string(),
             );
         }
+        self.advanced.performance.check()
     }
 }
 
@@ -185,32 +190,32 @@ impl LoadConfiguration for PumpkinConfig {
 /// tweaking performance or experimental options.
 ///
 /// `Important`: The configuration should match vanilla by default.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct AdvancedConfiguration {
-    /// Logging-related configuration such as log levels and output behaviour.
+    /// What the server writes to the log and how it looks.
     #[toml(default = Self::default().logging)]
     pub logging: LoggingConfig,
-    /// Resource pack configuration, including enforcement and pack metadata.
+    /// A resource pack that players get when they join.
     #[toml(default = Self::default().resource_pack)]
     pub resource_pack: ResourcePackConfig,
-    /// World and level-related settings beyond basic configuration.
+    /// How worlds are stored, loaded and saved.
     #[toml(default = Self::default().world)]
     pub world: LevelConfig,
-    /// Region threading configuration.
+    /// Regions that run on their own, and the threads for them.
     #[toml(default = Self::default().region_threading)]
     pub region_threading: RegionThreadingConfig,
-    /// Networking-related features such as compression, authentication, and LAN broadcast.
+    /// Addresses, login, server list, compression, proxies and Bedrock.
     #[toml(default = Self::default().networking)]
     pub networking: NetworkingConfig,
-    /// Command system configuration, including availability and permissions.
+    /// Which commands there are and who can use them.
     #[toml(default = Self::default().commands)]
     pub commands: CommandsConfig,
-    /// Chat-related features such as formatting, filtering, and message behaviour.
+    /// How chat messages look, and protection from spam.
     #[toml(default = Self::default().chat)]
     pub chat: ChatConfig,
-    /// Player-vs-player rules and mechanics.
+    /// Fights between players.
     #[toml(default = Self::default().pvp)]
     pub pvp: PVPConfig,
     /// Entity limits, load dependent throttling and cheaper ticking.
@@ -219,25 +224,25 @@ pub struct AdvancedConfiguration {
     /// Fixes for bugs of the vanilla server.
     #[toml(default = Self::default().vanilla_fixes)]
     pub vanilla_fixes: VanillaFixesConfig,
-    /// Server links configuration exposed to clients.
+    /// Links that players find in their pause menu.
     #[toml(default = Self::default().server_links)]
     pub server_links: ServerLinksConfig,
-    /// Persistent player data handling and storage behaviour.
+    /// Whether and how often players are saved.
     #[toml(default = Self::default().player_data)]
     pub player_data: PlayerDataConfig,
-    /// Optional fun and experimental features.
+    /// Things that are only for fun.
     #[toml(default = Self::default().fun)]
     pub fun: FunConfig,
-    /// Recipe-related configuration.
+    /// Crafting recipes.
     #[toml(default = Self::default().recipe)]
     pub recipe: RecipeConfig,
-    /// Plugin-related configuration.
+    /// Which plugins are loaded and what they may do.
     #[toml(default = Self::default().plugins)]
     pub plugins: PluginsConfig,
-    /// Advancement configuration
+    /// Advancements of players.
     #[toml(default = Self::default().advancement)]
     pub advancement: AdvancementConfig,
-    /// Update checker configuration.
+    /// Whether the server looks for new versions.
     #[toml(default = Self::default().update_checker)]
     pub update_checker: UpdateCheckerConfig,
 }
@@ -245,82 +250,108 @@ pub struct AdvancedConfiguration {
 /// Basic configuration for core server settings.
 ///
 /// Covers edition support, world, networking, gameplay rules, and security options.
-#[derive(Serialize, Deserialize, toml_spanner::Toml)]
+#[derive(Serialize, Deserialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct BasicConfiguration {
     /// The seed for the world generation.
     #[toml(default = Self::default().seed, with = crate::toml_adapters::serde_value)]
+    #[setting(new_world)]
     pub seed: Seed,
-    /// The default game difficulty.
+    /// The difficulty a new world starts with. `/difficulty` changes it later.
     #[toml(default = Self::default().default_difficulty, with = crate::toml_adapters::serde_value)]
+    #[setting(new_world)]
     pub default_difficulty: Difficulty,
-    /// The op level assigned by the /op command.
+    /// How much power a player gets with /op, from 1 (little) to 4 (everything). /phynix changes
+    /// something only for level 4.
     #[toml(default = Self::default().op_permission_level, with = crate::toml_adapters::serde_value)]
+    #[setting(live)]
     pub op_permission_level: PermissionLvl,
     /// Whether the Nether dimension is enabled.
     #[toml(default = Self::default().allow_nether)]
+    #[setting(restart)]
     pub allow_nether: bool,
     /// Whether the End dimension is enabled.
     #[toml(default = Self::default().allow_end)]
+    #[setting(restart)]
     pub allow_end: bool,
     /// Whether the server is in hardcore mode.
     #[toml(default = Self::default().hardcore)]
+    #[setting(restart)]
     pub hardcore: bool,
-    /// The server's ticks per second.
+    /// How many ticks the server runs per second. Minecraft is made for 20.
     #[toml(default = Self::default().tps)]
+    #[setting(live, range = 1..=100)]
     pub tps: f32,
-    /// The default gamemode for players.
+    /// The game mode of players who join for the first time.
     #[toml(default = Self::default().default_gamemode, with = crate::toml_adapters::serde_value)]
+    #[setting(live)]
     pub default_gamemode: GameMode,
-    /// If the server forces the gamemode on-join.
+    /// Whether players start in the default game mode each time they join, instead of the one they
+    /// had.
     #[toml(default = Self::default().force_gamemode)]
+    #[setting(live)]
     pub force_gamemode: bool,
-    /// Whether to remove IPs from logs or not.
+    /// Hides the IP address of players in the log line for new connections. Other lines can still
+    /// contain it.
     #[toml(default = Self::default().scrub_ips)]
+    #[setting(live)]
     pub scrub_ips: bool,
-    /// Whether to use a server favicon.
+    /// Whether the server list shows a picture next to the server.
     #[toml(default = Self::default().use_favicon)]
+    #[setting(live)]
     pub use_favicon: bool,
-    /// Path to optional server favicon.
+    /// The picture for the server list, a PNG file with 64x64 pixels. Without a value it is the one
+    /// of Phynix.
     #[toml(default = Self::default().favicon_path)]
+    #[setting(live, console)]
     pub favicon_path: Option<String>,
-    /// The default level name
+    /// The folder of the main world. Another name is another world.
     #[toml(default = Self::default().default_level_name)]
+    #[setting(restart, console)]
     pub default_level_name: String,
-    /// Whether chat messages should be signed or not.
+    /// Makes Java players sign their chat messages, so that they can be reported to Microsoft.
+    /// Needs `online_mode`.
     #[toml(default = Self::default().allow_chat_reports)]
+    #[setting(restart)]
     pub allow_chat_reports: bool,
     /// Whether to enable the whitelist.
     #[toml(default = Self::default().white_list)]
+    #[setting(live)]
     pub white_list: bool,
-    /// Whether to enforce the whitelist.
+    /// Whether players who aren't on the whitelist are kicked when it changes or is turned on.
     #[toml(default = Self::default().enforce_whitelist)]
+    #[setting(live)]
     pub enforce_whitelist: bool,
     /// Whether this server accepts incoming transfers from other servers.
     #[serde(alias = "accepts-transfers", alias = "accepts_transfers")]
     #[toml(default = Self::default().accepts_transfers, alias = "accepts-transfers")]
+    #[setting(live)]
     pub accepts_transfers: bool,
     /// Whether players are allowed to fly in Survival mode or float in non-flying vehicles.
     #[serde(alias = "allow-flight", alias = "allow_flight")]
     #[toml(default = Self::default().allow_flight, alias = "allow-flight")]
+    #[setting(live)]
     pub allow_flight: bool,
-    /// The radius of the spawn protection area around the world spawn point.
-    /// Players without operator privileges cannot break or place blocks within this radius.
-    /// Set to 0 to disable spawn protection.
+    /// Blocks this close to the spawn point can only be changed by operators of level 4. 0 turns it
+    /// off.
     #[toml(default = Self::default().spawn_protection)]
+    #[setting(live)]
     pub spawn_protection: u32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
     #[toml(default = Self::default().status_contact_details)]
+    #[setting(live)]
     pub status_contact_details: String,
     /// Data packs a new world starts with, like vanilla's `initial-enabled-packs`.
     /// Add `minecart_improvements`, `redstone_experiments` or `trade_rebalance` to create an
     /// experimental world. Existing worlds keep the packs in their `level.dat`.
     #[toml(default = Self::default().initial_enabled_packs)]
+    #[setting(new_world)]
     pub initial_enabled_packs: Vec<String>,
     /// Data packs a new world starts without, like vanilla's `initial-disabled-packs`.
     #[toml(default = Self::default().initial_disabled_packs)]
+    #[setting(new_world)]
     pub initial_disabled_packs: Vec<String>,
 }
 
@@ -358,17 +389,6 @@ impl BasicConfiguration {
     #[must_use]
     pub fn get_world_path(&self) -> PathBuf {
         PathBuf::from(&self.default_level_name)
-    }
-
-    /// Validates basic configuration options.
-    pub const fn validate(&self) {}
-}
-
-impl AdvancedConfiguration {
-    /// Validates advanced configuration options.
-    pub fn validate(&self) {
-        //self.resource_pack.validate();
-        self.performance.validate();
     }
 }
 
@@ -432,24 +452,22 @@ pub trait LoadConfiguration {
                     || path.display().to_string(),
                     |f| f.to_string_lossy().into_owned(),
                 );
-                println!(
-                    "{file_name} changed because values were missing. The missing values were filled with default values."
-                );
-                match toml::to_string(&merged_config) {
-                    Ok(toml_str) => {
-                        if let Err(err) = fs::write(&path, toml_str) {
-                            warn!(
-                                "Couldn't write merged config to {}. Reason: {}",
-                                path.display(),
-                                err
-                            );
-                        }
-                    }
+                let written = merged_config.fill_in(&file_content).and_then(|filled| {
+                    filled.map_or(Ok(false), |text| {
+                        settings::write(&path, &text)
+                            .map(|()| true)
+                            .map_err(|error| error.to_string())
+                    })
+                });
+                match written {
+                    Ok(true) => println!(
+                        "{file_name} changed because values were missing. The missing values were filled with default values."
+                    ),
+                    Ok(false) => {}
                     Err(err) => {
-                        warn!(
-                            "Couldn't serialize merged config for {}. Reason: {}",
-                            path.display(),
-                            err
+                        eprintln!(
+                            "Couldn't add the missing values to {}: {err}",
+                            path.display()
                         );
                     }
                 }
@@ -484,6 +502,16 @@ pub trait LoadConfiguration {
         config
     }
 
+    /// The file in this directory that [`Self::load`] has read.
+    #[must_use]
+    fn path_in(config_dir: &Path) -> PathBuf {
+        let path = config_dir.join(Self::get_path());
+        match Self::old_path().map(|old| config_dir.join(old)) {
+            Some(old) if !path.exists() && old.exists() => old,
+            _ => path,
+        }
+    }
+
     /// Returns the path to the configuration file relative to the config directory.
     fn get_path() -> &'static Path;
 
@@ -495,6 +523,12 @@ pub trait LoadConfiguration {
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
+
+    /// The text of the file with the values that are missing in it. `None` if none is missing.
+    ///
+    /// # Errors
+    /// If the text can't be changed without changing something else too.
+    fn fill_in(&self, source: &str) -> Result<Option<String>, String>;
 }
 
 fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
@@ -544,7 +578,7 @@ fn missing_values(values: &toml::Value, item: &Item<'_>) -> bool {
 }
 
 fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -> String {
-    let setting = error.path().map_or_else(
+    let setting = settings::place(source, error).map_or_else(
         || "configuration".to_string(),
         |field| format!("setting `{field}`"),
     );
@@ -565,6 +599,12 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
         .max(offset);
     let width = source[offset..end].chars().count().max(1);
     let gutter = line.to_string().len();
+    if settings::holds_secret(source, error) {
+        return format!(
+            "Invalid {setting} in {}:\nTOML error at line {line}, column {column}\nThe line isn't shown, because it may hold a secret.\n",
+            path.display(),
+        );
+    }
     format!(
         "Invalid {setting} in {}:\nTOML error at line {line}, column {column}\n{space:>gutter$} |\n{line} | {}\n{space:>gutter$} | {}{}\n{}\n",
         path.display(),

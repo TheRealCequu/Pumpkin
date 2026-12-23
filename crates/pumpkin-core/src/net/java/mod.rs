@@ -1224,7 +1224,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.run_player_command(&cmd.clone(), async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1246,7 +1246,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.run_player_command(&cmd.clone(), async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1285,7 +1285,7 @@ impl JavaClient {
                     }
                 };
                 if is_command {
-                    server.run_player_command(packet.message, handle);
+                    server.run_player_command(player, handle);
                 } else {
                     server.spawn_task(handle);
                 }
@@ -1606,6 +1606,11 @@ impl JavaClient {
                     &mut payload,
                     &version,
                 )?;
+                // Plugins don't get these. The form of a menu can contain a password.
+                if packet.action_id == crate::command::commands::phynix::menu::ACTION {
+                    crate::command::commands::phynix::menu::clicked(server, player, packet.payload);
+                    return Ok(());
+                }
                 let event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
                     player.clone(),
                     packet.action_id.to_string(),

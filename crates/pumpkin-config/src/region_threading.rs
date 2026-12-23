@@ -1,16 +1,19 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Splits every world into regions of nearby active chunks that tick independently of each other.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct RegionThreadingConfig {
     /// Whether regions tick on their own threads. When off, all worlds share one tick, except for
     /// `whole_worlds`.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Number of region threads. 0 picks three quarters of the CPU cores.
+    /// Number of threads the regions run on. 0 picks three quarters of the CPU cores.
     #[toml(default = Self::default().threads)]
+    #[setting(range = 0..=256)]
     pub threads: usize,
     /// Worlds that are not split, like `["spawn"]`. Each one is a single region with a thread of
     /// its own, on top of `threads`. The whole world ticks on it.
