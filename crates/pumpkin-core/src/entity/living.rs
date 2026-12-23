@@ -3340,14 +3340,14 @@ impl LivingEntity {
                     }
                 }
             }
+            // `/data` on another thread or a plugin may have restored it since the hit.
+            self.health.store(0.0);
             // With plugins the loot is made first, so that they can change it.
             let planned = match self.plan_death(&*dyn_self, damage_type, source, cause) {
                 DeathPlan::NoPlugins => None,
                 DeathPlan::Loot(drops, experience) => Some((drops, experience)),
                 DeathPlan::Revived => return,
             };
-            // `/data` on another thread or a plugin may have restored it since the hit.
-            self.health.store(0.0);
 
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(killer);
