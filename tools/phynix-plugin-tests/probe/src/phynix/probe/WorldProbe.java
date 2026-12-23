@@ -1,14 +1,99 @@
 package phynix.probe;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
+import org.bukkit.ChunkSnapshot;
+import org.bukkit.HeightMap;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.block.Block;
+import org.bukkit.block.Container;
+import org.bukkit.block.Sign;
+import org.bukkit.block.TileState;
+import org.bukkit.block.sign.Side;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
 
 /** Worlds, chunks and blocks. */
-record WorldProbe(Probe probe) {
+record WorldProbe(Probe probe, List<String> arrived) {
+    WorldProbe(Probe probe) {
+        this(probe, new CopyOnWriteArrayList<>());
+    }
+
+    private static Map<String, Object> values(Block block) {
+        Map<String, Object> values = new TreeMap<>();
+        values.put("data", block.getBlockData().getAsString());
+        values.put("biome", block.getBiome().getKey().getKey());
+        values.put("sky light", block.getLightFromSky());
+        values.put("block light", block.getLightFromBlocks());
+        for (HeightMap map : HeightMap.values()) {
+            values.put(map.name(), block.getWorld().getHighestBlockYAt(block.getX(), block.getZ(), map));
+        }
+        return values;
+    }
+
+    /** Chunk and snapshot have to agree, so both are asked. A question alone does not load the chunk, {@code load} does. */
+    private static Map<String, Object> values(World world, int x, int z, boolean load) {
+        Map<String, Object> values = new TreeMap<>();
+        values.put("generated", world.isChunkGenerated(x, z));
+        values.put("loaded", world.isChunkLoaded(x, z));
+        if (!load && !world.isChunkLoaded(x, z)) {
+            return values;
+        }
+        Chunk chunk = world.getChunkAt(x, z);
+        values.put("in the list", Arrays.asList(world.getLoadedChunks()).contains(chunk));
+        values.put("tiles", Arrays.stream(chunk.getTileEntities())
+            .map(tile -> tile.getType().getKey().getKey() + " " + (tile.getX() & 15) + " " + tile.getY() + " " + (tile.getZ() & 15))
+            .sorted().toList());
+        ChunkSnapshot snapshot = chunk.getChunkSnapshot(true, true, false, true);
+        List<String> different = new ArrayList<>();
+        Map<String, Integer> blocks = new TreeMap<>();
+        for (int y = world.getMinHeight(); y < world.getMinHeight() + 48; y++) {
+            for (int place = 0; place < 256; place++) {
+                int blockX = place & 15;
+                int blockZ = place >> 4;
+                Block block = chunk.getBlock(blockX, y, blockZ);
+                if (!block.getBlockData().equals(snapshot.getBlockData(blockX, y, blockZ))
+                    || !block.getBiome().equals(snapshot.getBiome(blockX, y, blockZ))
+                    || block.getLightFromSky() != snapshot.getBlockSkyLight(blockX, y, blockZ)
+                    || block.getLightFromBlocks() != snapshot.getBlockEmittedLight(blockX, y, blockZ)) {
+                    different.add(blockX + " " + y + " " + blockZ + " is " + values(block) + ", there "
+                        + snapshot.getBlockData(blockX, y, blockZ).getAsString() + " " + snapshot.getBiome(blockX, y, blockZ).getKey()
+                        + " " + snapshot.getBlockSkyLight(blockX, y, blockZ) + " " + snapshot.getBlockEmittedLight(blockX, y, blockZ));
+                }
+                if (!block.isEmpty()) {
+                    blocks.merge(block.getType().getKey().getKey(), 1, Integer::sum);
+                    if (!chunk.contains(block.getBlockData())) different.add("contains " + block.getType());
+                }
+            }
+        }
+        values.put("blocks", blocks);
+        values.put("other than in the snapshot", different.stream().limit(5).toList());
+        values.put("highest", snapshot.getHighestBlockYAt(0, 0));
+        return values;
+    }
+
+    private static Map<String, String> contents(Block block) {
+        Map<String, String> items = new TreeMap<>();
+        ItemStack[] contents = ((Container) block.getState()).getInventory().getContents();
+        for (int slot = 0; slot < contents.length; slot++) {
+            if (contents[slot] != null) {
+                items.put(String.valueOf(slot), contents[slot].getAmount() + " " + contents[slot].getType().getKey().getKey());
+            }
+        }
+        return items;
+    }
+
     void register(Map<String, Action> actions) {
         actions.put("worlds", call -> Bukkit.getWorlds());
         actions.put("create-world", call -> {
@@ -25,6 +110,52 @@ record WorldProbe(Probe probe) {
             Block block = call.block(0);
             block.setBlockData(Bukkit.createBlockData(call.word(4)));
             return block.getBlockData().getAsString();
+        });
+        // Without physics the neighbours stay as they are.
+        actions.put("set-block-only", call -> {
+            call.block(0).setBlockData(Bukkit.createBlockData(call.word(4)), false);
+            return call.block(0).getBlockData().getAsString();
+        });
+        actions.put("block-values", call -> values(call.block(0)));
+        actions.put("set-biome", call -> {
+            call.block(0).setBiome(Registry.BIOME.get(NamespacedKey.minecraft(call.word(4))));
+            return call.block(0).getBiome().getKey().getKey();
+        });
+        actions.put("chunk-values", call -> values(call.world(0), call.number(1), call.number(2), call.has(3)));
+        actions.put("load-chunk", call -> call.world(0).loadChunk(call.number(1), call.number(2), Boolean.parseBoolean(call.word(3))));
+        // The chunk arrives later: "chunk-arrived" says what has come and on which thread.
+        actions.put("load-chunk-async", call -> {
+            arrived.clear();
+            call.world(0).getChunkAtAsync(call.number(1), call.number(2), Boolean.parseBoolean(call.word(3)), chunk ->
+                arrived.add((chunk == null ? "nothing" : chunk.getX() + " " + chunk.getZ()) + (Bukkit.isPrimaryThread() ? "" : " async")));
+            return "asked";
+        });
+        actions.put("chunk-arrived", call -> List.copyOf(arrived));
+        actions.put("container-set", call -> {
+            Container chest = (Container) call.block(0).getState(false);
+            chest.getInventory().setItem(call.number(4), new ItemStack(Material.matchMaterial(call.word(5)), call.number(6)));
+            return contents(call.block(0));
+        });
+        actions.put("container", call -> contents(call.block(0)));
+        actions.put("sign-set", call -> {
+            Sign sign = (Sign) call.block(0).getState();
+            sign.getSide(Side.valueOf(call.word(4))).line(0, Component.text(call.rest(5)));
+            return sign.update();
+        });
+        actions.put("sign", call -> {
+            Sign sign = (Sign) call.block(0).getState();
+            return Map.of("front", sign.getSide(Side.FRONT).getLine(0), "back", sign.getSide(Side.BACK).getLine(0));
+        });
+        actions.put("tile-data-set", call -> {
+            TileState tile = (TileState) call.block(0).getState();
+            tile.getPersistentDataContainer().set(new NamespacedKey(call.word(4), call.word(5)), PersistentDataType.STRING, call.rest(6));
+            return tile.update();
+        });
+        actions.put("tile-data", call -> {
+            Map<String, String> data = new TreeMap<>();
+            var container = ((TileState) call.block(0).getState()).getPersistentDataContainer();
+            container.getKeys().forEach(key -> data.put(key.toString(), container.get(key, PersistentDataType.STRING)));
+            return data;
         });
         // Changes the block with every call, so that a lost write is seen.
         actions.put("flip-block", call -> {
