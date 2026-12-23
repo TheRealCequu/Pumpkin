@@ -885,8 +885,8 @@ async fn regions_with_other_world_ages_share_one_entity_count() -> TestResult {
         ..EntityLimitsConfig::default()
     };
     let (_server, world, [left, right]) = two_limited_regions(&folder, limits).await?;
-    left.start_world_age(1000);
-    right.start_world_age(1040);
+    left.start_world_age(RegionTurn::Free, 1000);
+    right.start_world_age(RegionTurn::Free, 1040);
     world.hold_entity_count();
     let admits = |region, x| {
         let _scope = RegionScope::enter(&world, region);
