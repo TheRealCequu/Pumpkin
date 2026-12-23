@@ -110,8 +110,6 @@ impl EntityBase for EnderPearlEntity {
             );
         }
 
-        let teleport_pos = entity.last_pos.load();
-
         // Like vanilla, a zero hit from the pearl, credited to its thrower if any.
         if let ProjectileHit::Entity {
             entity: hit_entity,
@@ -129,53 +127,108 @@ impl EntityBase for EnderPearlEntity {
             );
         }
 
-        if let Some(owner) = attacker
-            && owner.get_entity().is_alive()
-            && owner.get_living_entity().is_none_or(|living| {
-                living.health.load() > 0.0 && owner.get_entity().pose.load() != EntityPose::Sleeping
-            })
-        {
-            let is_player = owner.get_player().is_some();
-            if is_player {
-                let should_spawn_endermite = rand::random::<f32>() < ENDERMITE_SPAWN_CHANCE;
-                if world.should_spawn_monsters() && should_spawn_endermite {
-                    let entity = Entity::new(
-                        world.clone(),
-                        owner.get_entity().pos.load(),
-                        &EntityType::ENDERMITE,
-                    );
-                    entity.set_rotation(
-                        owner.get_entity().yaw.load(),
-                        owner.get_entity().pitch.load(),
-                    );
-                    let endermite = EndermiteEntity::new(entity);
-                    finalize_spawn(
-                        &(endermite.clone() as std::sync::Arc<dyn EntityBase>),
-                        &world,
-                        EntitySpawnReason::Triggered,
-                        None,
-                    );
-                    world.spawn_entity(endermite);
-                }
-                // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
-                if entity.portal_cooldown.load(Ordering::Relaxed) > 0 {
-                    let owner_entity = owner.get_entity();
-                    owner_entity
-                        .portal_cooldown
-                        .store(owner_entity.default_portal_cooldown(), Ordering::Relaxed);
-                }
-            }
-
-            teleport_owner(&owner, &world, teleport_pos);
-
-            world.play_sound(
-                Sound::EntityPlayerTeleport,
-                SoundCategory::Players,
-                &teleport_pos,
-            );
+        if let Some(owner) = attacker {
+            let landing = PearlLanding {
+                position: entity.last_pos.load(),
+                on_portal_cooldown: entity.portal_cooldown.load(Ordering::Relaxed) > 0,
+                world: world.clone(),
+            };
+            landing.reach(&owner);
         }
 
         world.send_entity_status(entity, EntityStatus::Death, ActorEventID::Death);
+    }
+}
+
+/// What is left to do for the owner of a pearl that hit something.
+pub(crate) enum PearlEffect {
+    Teleport(PearlLanding),
+    /// The owner is there. Only the damage is missing.
+    Hurt,
+}
+
+pub(crate) struct PearlLanding {
+    world: Arc<World>,
+    position: Vector3<f64>,
+    on_portal_cooldown: bool,
+}
+
+impl PearlLanding {
+    /// Teleports the owner now, or leaves it to the region that ticks the owner.
+    fn reach(self, owner: &Arc<dyn EntityBase>) {
+        if self.world.regions.regionizer().is_none() {
+            self.teleport(owner);
+            return;
+        }
+        let entity = owner.get_entity();
+        let owner_world = entity.world.load_full();
+        // The claim keeps the owner's packets and ticks out until he is moved and hurt.
+        let claim = entity.claim_tick().filter(|_| {
+            Arc::ptr_eq(&owner_world, &self.world)
+                && self
+                    .world
+                    .owns(&self.world.current_region(), entity.chunk_pos.load())
+        });
+        if claim.is_some() {
+            self.teleport(owner);
+        } else {
+            owner_world.queue_pearl_effect(entity, PearlEffect::Teleport(self));
+        }
+    }
+
+    fn teleport(self, owner: &Arc<dyn EntityBase>) {
+        let owner_entity = owner.get_entity();
+        if !owner_entity.is_alive()
+            || owner.get_living_entity().is_some_and(|living| {
+                living.health.load() <= 0.0 || owner_entity.pose.load() == EntityPose::Sleeping
+            })
+        {
+            return;
+        }
+        let world = &self.world;
+        if owner.get_player().is_some() {
+            let should_spawn_endermite = rand::random::<f32>() < ENDERMITE_SPAWN_CHANCE;
+            if world.should_spawn_monsters() && should_spawn_endermite {
+                let entity = Entity::new(
+                    world.clone(),
+                    owner_entity.pos.load(),
+                    &EntityType::ENDERMITE,
+                );
+                entity.set_rotation(owner_entity.yaw.load(), owner_entity.pitch.load());
+                let endermite = EndermiteEntity::new(entity);
+                finalize_spawn(
+                    &(endermite.clone() as std::sync::Arc<dyn EntityBase>),
+                    world,
+                    EntitySpawnReason::Triggered,
+                    None,
+                );
+                world.spawn_entity(endermite);
+            }
+            // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
+            if self.on_portal_cooldown {
+                owner_entity
+                    .portal_cooldown
+                    .store(owner_entity.default_portal_cooldown(), Ordering::Relaxed);
+            }
+        }
+
+        teleport_owner(owner, world, self.position);
+
+        world.play_sound(
+            Sound::EntityPlayerTeleport,
+            SoundCategory::Players,
+            &self.position,
+        );
+    }
+}
+
+impl PearlEffect {
+    /// Call it from the region that owns the owner, with the owner's claim.
+    pub(crate) fn apply(self, owner: &Arc<dyn EntityBase>) {
+        match self {
+            Self::Teleport(landing) => landing.teleport(owner),
+            Self::Hurt => hurt_owner(owner.as_ref(), true),
+        }
     }
 }
 
@@ -193,6 +246,7 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
         player.clone().spawn_task(async move {
             if teleport.await {
                 after_owner_teleport(player.as_ref());
+                hurt_owner(player.as_ref(), false);
             }
         });
     } else if owner.get_player().is_some() {
@@ -208,6 +262,7 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
             .is_some()
         {
             after_owner_teleport(owner.as_ref());
+            hurt_owner(owner.as_ref(), true);
         }
     } else if let Some(teleport_pos) = owner.get_entity().fire_teleport_event(teleport_pos) {
         // Vanilla teleports it with its own rotation and no velocity. A non-player
@@ -242,7 +297,17 @@ fn after_owner_teleport(owner: &dyn EntityBase) {
     if let Some(living) = owner.get_living_entity() {
         living.reset_current_impulse_context();
     }
-    if owner.get_player().is_some() {
+}
+
+/// A death drops the inventory where the owner arrived, so with region threading only the
+/// region there may hurt him. `in_tick` is false on a thread that runs no tick.
+fn hurt_owner(owner: &dyn EntityBase, in_tick: bool) {
+    let entity = owner.get_entity();
+    let world = entity.world.load();
+    let is_here = || in_tick && world.owns(&world.current_region(), entity.chunk_pos.load());
+    if world.regions.regionizer().is_none() || is_here() {
         owner.damage(owner, 5.0, DamageType::ENDER_PEARL);
+    } else {
+        world.queue_pearl_effect(entity, PearlEffect::Hurt);
     }
 }

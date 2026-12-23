@@ -3,13 +3,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{BlockDirection, dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::{
+        Entity, EntityBase,
+        ai::test_support,
+        projectile::{ProjectileHit, ThrownItemEntity, ender_pearl::EnderPearlEntity},
+    },
+    server::Server,
+};
+use pumpkin_util::math::vector3::Vector3;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -187,16 +196,27 @@ impl RegionHooks<RegionCell> for RootInherits {
     }
 }
 
+/// Splits the world into regions that only tick when the test does it for them.
+fn split_by_hand(world: &Arc<World>, active: &[Vector2<i32>]) {
+    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
+    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
+    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
+    assert!(world.regions.threaded.set(regionizer).is_ok());
+    for &chunk in active {
+        world
+            .level
+            .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    }
+    world.regions.update_active(active, &[]);
+}
+
 /// Every piece of mail ends in exactly one mailbox, whatever happens to the regions meanwhile.
 #[tokio::test]
 async fn no_mail_gets_lost_or_doubled() -> TestResult {
     const PER_THREAD: i32 = 20_000;
     let folder = tempfile::tempdir()?;
     let world = test_support::world(&folder);
-    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
-    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
-    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
-    assert!(world.regions.threaded.set(regionizer).is_ok());
+    split_by_hand(&world, &[]);
 
     let posted = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
@@ -248,5 +268,51 @@ async fn no_mail_gets_lost_or_doubled() -> TestResult {
         .for_each_mailbox(|mail| arrived.extend(mail.mounts.iter().map(|(id, _)| *id)));
     arrived.sort_unstable();
     assert_eq!(arrived, (0..3 * PER_THREAD).collect::<Vec<_>>());
+    Ok(())
+}
+
+/// The pearl lands in another region while the owner's region still handles a packet of his.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let start = Vector3::new(8.5, 64.0, 8.5);
+    let target = Vector3::new(1608.5, 64.0, 8.5);
+    let [home, away] = [0, 100].map(|x| world.region_at(Vector2::new(x, 0)));
+
+    let (owner, _peer) = test_support::java_sound_recipient(&server, &world, "Thrower")?;
+    owner.set_client_loaded(true);
+    owner.get_entity().set_pos(start);
+    let pearl = Entity::new(world.clone(), target, &EntityType::ENDER_PEARL);
+    let pearl = EnderPearlEntity {
+        thrown: ThrownItemEntity::owned(pearl, owner.get_entity(), 0.0),
+    };
+    let state = || (owner.position(), owner.living_entity.health.load());
+    let tick = |region| {
+        let _scope = RegionScope::enter(&world, region);
+        world.apply_pearl_effects(region);
+        state()
+    };
+
+    let packet = owner.get_entity().claim_tick();
+    let scope = RegionScope::enter(&world, &away);
+    pearl.on_hit(ProjectileHit::Block {
+        pos: BlockPos::floored_v(target),
+        face: BlockDirection::Up,
+        hit_pos: target,
+        normal: Vector3::new(0.0, 1.0, 0.0),
+        world_border: false,
+    });
+    drop(scope);
+    assert_eq!(state(), (start, 20.0));
+    assert_eq!(tick(&home), (start, 20.0));
+    drop(packet);
+
+    // The death drops lie where he arrived, so the region there does the damage.
+    assert_eq!(tick(&home), (target, 20.0));
+    assert_eq!(tick(&away), (target, 15.0));
+    server.shutdown().await;
     Ok(())
 }

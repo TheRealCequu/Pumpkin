@@ -65,6 +65,7 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::Player,
+        projectile::ender_pearl::PearlEffect,
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
@@ -1418,6 +1419,32 @@ impl World {
         self.post(chunk.unwrap_or_default(), |mail| {
             mail.mounts.push((vehicle_id, player_uuid));
         });
+    }
+
+    pub(crate) fn queue_pearl_effect(&self, owner: &Entity, effect: PearlEffect) {
+        let mut pending = Some((owner.entity_id, effect));
+        self.post(owner.chunk_pos.load(), |mail| {
+            mail.pearl_effects.extend(pending.take());
+        });
+    }
+
+    /// Call it before the packets, so an owner can't act between his teleport and the damage.
+    fn apply_pearl_effects(&self, region: &RegionState) {
+        for (owner_id, effect) in region.take(|mail| std::mem::take(&mut mail.pearl_effects)) {
+            let Some(owner) = self.get_entity_by_id(owner_id) else {
+                continue;
+            };
+            let entity = owner.get_entity();
+            let claim = entity
+                .claim_tick()
+                .filter(|_| self.owns(region, entity.chunk_pos.load()));
+            if claim.is_some() {
+                effect.apply(&owner);
+            } else {
+                // Another region ticks the owner now, or still does.
+                self.queue_pearl_effect(entity, effect);
+            }
+        }
     }
 
     fn drain_pending_portal_teleports(self: &Arc<Self>, region: &RegionState) {
@@ -3003,6 +3030,7 @@ impl World {
     /// Handles the packets that waited for this tick.
     fn process_packets(&self, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
+        self.apply_pearl_effects(region);
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
