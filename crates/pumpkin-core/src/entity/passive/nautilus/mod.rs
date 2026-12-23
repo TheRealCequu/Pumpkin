@@ -820,4 +820,49 @@ mod tests {
         world.level.shutdown().await;
         Ok(())
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mount_menu_serves_one_click_at_a_time() -> TestResult {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{dimension::Dimension, item::Item};
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &overworld, "Rider")?;
+        let near = Vector3::new(8.5, 64.0, 8.5);
+        overworld
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let nautilus =
+            NautilusEntity::new(Entity::new(overworld.clone(), near, &EntityType::NAUTILUS));
+        nautilus.set_tame(true);
+        overworld.spawn_entity(nautilus.clone());
+        player.get_entity().set_pos(near);
+        assert!(open_nautilus_inventory_screen(
+            nautilus.as_ref(),
+            &nautilus.data.inventory,
+            &player
+        ));
+
+        let menu = player.current_screen_handler.lock().unwrap().clone();
+        let mut menu = menu.lock().unwrap();
+        let armor = menu.get_behaviour().slots[MountScreenHandler::SLOT_BODY_ARMOR].clone();
+        armor.set_stack(ItemStack::new(1, &Item::DIAMOND_NAUTILUS_ARMOR));
+        let equipment = &nautilus.mob_entity.living_entity.entity_equipment;
+        armor.update_stack(&mut |_| {
+            assert!(equipment.try_lock().is_err());
+            false
+        });
+        menu.quick_move(player.as_ref(), MountScreenHandler::SLOT_BODY_ARMOR as i32);
+        assert!(armor.get_stack().is_empty());
+        assert_eq!(
+            player.inventory().count_item(&Item::DIAMOND_NAUTILUS_ARMOR),
+            1
+        );
+        Ok(())
+    }
 }
