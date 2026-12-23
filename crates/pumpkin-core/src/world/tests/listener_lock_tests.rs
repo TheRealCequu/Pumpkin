@@ -19,7 +19,9 @@ use pumpkin_data::{
     trial_spawner::TrialSpawnerKey,
 };
 use pumpkin_inventory::{
-    Inventory, SimpleInventory, enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
+    Inventory, SimpleInventory,
+    enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
+    screen_handler::InventoryPlayer,
 };
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
@@ -40,7 +42,11 @@ use crate::{
             PlayerDetector, TrialSpawner, TrialSpawnerBlockEntity, TrialSpawnerFullConfig,
         },
     },
-    entity::{EntityBase, ai::test_support, player::Player},
+    entity::{
+        EntityBase,
+        ai::test_support,
+        player::{Player, held_calls::HeldCalls},
+    },
     plugin::{
         BoxFuture, EventPriority, EventRwHandler, Payload,
         api::events::{
@@ -51,6 +57,7 @@ use crate::{
         },
         player::{
             player_command_send::PlayerCommandSendEvent,
+            player_level_change::PlayerLevelChangeEvent,
             player_statistic_increment::PlayerStatisticIncrementEvent,
         },
     },
@@ -376,6 +383,35 @@ async fn a_page_and_new_boots_change_blocks_with_the_screen_unlocked() -> TestRe
     click(&player, &server, 36, SlotActionType::QuickMove);
     assert_eq!(world.get_block(&water), &Block::FROSTED_ICE);
     assert_always_free(&seen);
+    server.shutdown().await;
+    Ok(())
+}
+
+/// The levels are paid before the anvil is used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_anvil_wears_off_although_a_listener_closed_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Smith")?;
+    listen(&server, {
+        let player = player.clone();
+        move |_: &mut PlayerLevelChangeEvent| player.on_handled_screen_closed()
+    });
+    let pos = BlockPos::new(8, 64, 8);
+    world.set_block_state(&pos, Block::ANVIL.default_state.id, BlockFlags::empty());
+
+    // An anvil takes damage in 12 of 100 uses.
+    for _ in 0..200 {
+        player.set_experience_level(5, true);
+        player.open_container_pos.store(Some(pos));
+        let held = HeldCalls::start(&player);
+        InventoryPlayer::add_experience_levels(player.as_ref(), -1);
+        InventoryPlayer::use_anvil(player.as_ref());
+        drop(held);
+        assert_eq!(player.open_container_pos.load(), None);
+    }
+    assert_ne!(world.get_block(&pos), &Block::ANVIL);
     server.shutdown().await;
     Ok(())
 }

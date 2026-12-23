@@ -11171,16 +11171,11 @@ impl InventoryPlayer for Player {
     }
 
     fn use_anvil(&self) {
-        if is_held(self) {
-            call_or_hold(self, InventoryPlayer::use_anvil);
-            return;
-        }
-        if let Some(pos) = self.open_container_pos.load() {
-            let world = self.world();
+        fn at(player: &Player, world: &Arc<World>, pos: BlockPos) {
             let state = world.get_block_state(&pos);
             let block = pumpkin_data::Block::from_state_id(state.id);
             if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_ANVIL) {
-                if !self.has_infinite_materials() && rand::random::<f32>() < 0.12 {
+                if !player.has_infinite_materials() && rand::random::<f32>() < 0.12 {
                     if let Some(new_state) =
                         crate::block::blocks::anvil::AnvilBlock::damage(state.id)
                     {
@@ -11213,23 +11208,28 @@ impl InventoryPlayer for Player {
                 world.sync_world_event(pumpkin_data::world::WorldEvent::SoundAnvilUsed, pos, 0);
             }
         }
+        // Taken now: a listener may close the screen before the held back calls run.
+        if let Some(pos) = self.open_container_pos.load() {
+            let world = self.world();
+            call_or_hold(self, move |player| at(player, &world, pos));
+        }
     }
 
     fn use_grindstone(&self, xp_amount: i32) {
-        if is_held(self) {
-            call_or_hold(self, move |player| player.use_grindstone(xp_amount));
-            return;
-        }
-        if let Some(pos) = self.open_container_pos.load() {
-            let world = self.world();
+        fn at(world: &Arc<World>, pos: BlockPos, xp_amount: i32) {
             if xp_amount > 0 {
                 crate::entity::experience_orb::ExperienceOrbEntity::spawn(
-                    &world,
+                    world,
                     pos.to_centered_f64(),
                     xp_amount as u32,
                 );
             }
             world.sync_world_event(pumpkin_data::world::WorldEvent::SoundGrindstoneUsed, pos, 0);
+        }
+        // Taken now: a listener may close the screen before the held back calls run.
+        if let Some(pos) = self.open_container_pos.load() {
+            let world = self.world();
+            call_or_hold(self, move |_| at(&world, pos, xp_amount));
         }
     }
 
