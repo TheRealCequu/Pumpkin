@@ -1,5 +1,7 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
+use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -28,20 +30,21 @@ const ENTRY_CONDITIONS: [(MemoryModuleId, MemoryStatus); 2] = [
 ];
 
 pub struct UseBonemeal {
-    next_work_cycle_time: i64,
+    // Shared with the deferred bone meal use, which moves on only after a success.
+    next_work_cycle_time: Arc<AtomicI64>,
     last_bonemealing_session: i64,
     time_worked_so_far: i32,
-    crop_pos: Option<BlockPos>,
+    crop_pos: Arc<AtomicCell<Option<BlockPos>>>,
 }
 
 impl UseBonemeal {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            next_work_cycle_time: 0,
+            next_work_cycle_time: Arc::new(AtomicI64::new(0)),
             last_bonemealing_session: 0,
             time_worked_so_far: 0,
-            crop_pos: None,
+            crop_pos: Arc::new(AtomicCell::new(None)),
         }
     }
 
@@ -61,8 +64,8 @@ impl UseBonemeal {
         reservoir_pick(&candidates, &mut tick.mob.get_random())
     }
 
-    fn set_current_crop_as_target(&self, tick: &mut BrainTick<'_>) {
-        if let Some(pos) = self.crop_pos {
+    fn set_crop_as_target(tick: &mut BrainTick<'_>, crop_pos: Option<BlockPos>) {
+        if let Some(pos) = crop_pos {
             let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(pos));
             tick.state.set(types::LOOK_TARGET, Arc::clone(&tracker));
             tick.state.set(
@@ -97,21 +100,23 @@ impl Behavior for UseBonemeal {
         if villager.inventory_count(&Item::BONE_MEAL) <= 0 {
             return false;
         }
-        self.crop_pos = Self::pick_next_target(tick);
-        self.crop_pos.is_some()
+        let crop_pos = Self::pick_next_target(tick);
+        self.crop_pos.store(crop_pos);
+        crop_pos.is_some()
     }
 
     fn can_still_use(&mut self, _tick: &mut BrainTick<'_>) -> bool {
-        self.time_worked_so_far < BONEMEALING_DURATION && self.crop_pos.is_some()
+        self.time_worked_so_far < BONEMEALING_DURATION && self.crop_pos.load().is_some()
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        self.set_current_crop_as_target(tick);
+        Self::set_crop_as_target(tick, self.crop_pos.load());
         tick.mob.get_mob_entity().set_item_slot(
             &EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::BONE_MEAL),
         );
-        self.next_work_cycle_time = tick.time;
+        self.next_work_cycle_time
+            .store(tick.time, Ordering::Relaxed);
         self.time_worked_so_far = 0;
     }
 
@@ -128,33 +133,33 @@ impl Behavior for UseBonemeal {
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
-        let Some(target_pos) = self.crop_pos else {
+        let Some(target_pos) = self.crop_pos.load() else {
             return;
         };
         let entity_pos = tick.mob.get_entity().pos.load();
-        if tick.time < self.next_work_cycle_time
+        if tick.time < self.next_work_cycle_time.load(Ordering::Relaxed)
             || target_pos.dist_to_center_sqr(entity_pos.x, entity_pos.y, entity_pos.z) >= 1.0
         {
             return;
         }
-        let Some(villager) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() else {
-            return;
-        };
-        let mut inventory = villager
-            .inventory
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = inventory
-            .iter()
-            .position(|stack| stack.item.id == Item::BONE_MEAL.id)
-            && BoneMealItem::grow_crop(&mut inventory[index], tick.world, &target_pos)
-        {
-            tick.world
-                .sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target_pos, 15);
-            self.crop_pos = Self::pick_next_target(tick);
-            self.set_current_crop_as_target(tick);
-            self.next_work_cycle_time = tick.time + WORK_CYCLE_INTERVAL;
-        }
+        let world = tick.world.clone();
+        let crop_pos = Arc::clone(&self.crop_pos);
+        let next_work_cycle_time = Arc::clone(&self.next_work_cycle_time);
+        tick.defer_with_update(
+            move |mob| {
+                mob.cast_any()
+                    .downcast_ref::<VillagerEntity>()
+                    .is_some_and(|villager| use_bonemeal(&world, target_pos, villager))
+            },
+            move |tick, grown| {
+                if grown {
+                    let next_crop = Self::pick_next_target(tick);
+                    crop_pos.store(next_crop);
+                    Self::set_crop_as_target(tick, next_crop);
+                    next_work_cycle_time.store(tick.time + WORK_CYCLE_INTERVAL, Ordering::Relaxed);
+                }
+            },
+        );
         self.time_worked_so_far += 1;
     }
 
@@ -167,6 +172,43 @@ impl Default for UseBonemeal {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn use_bonemeal(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) -> bool {
+    let bone_meal = villager
+        .inventory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| !slot.is_empty() && slot.item.id == Item::BONE_MEAL.id)
+        .map(|(index, slot)| (index, slot.uid, slot.clone()));
+    let Some((index, uid, mut stack)) = bone_meal else {
+        return false;
+    };
+    // Grows with a copy: the events must not run under the inventory lock.
+    if !BoneMealItem::grow_crop(&mut stack, world, &pos) {
+        return false;
+    }
+
+    {
+        let mut inventory = villager
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = inventory.get_mut(index)
+            && !slot.is_empty()
+            && slot.uid == uid
+            && slot.item.id == Item::BONE_MEAL.id
+        {
+            slot.decrement(1);
+            if slot.item_count == 0 {
+                slot.clear();
+            }
+        }
+    }
+    world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, pos, 15);
+    true
 }
 
 fn valid_pos(block_pos: BlockPos, world: &World) -> bool {
