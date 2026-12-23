@@ -3258,9 +3258,8 @@ impl World {
                     Turn::Despawn if self.is_far_from_players(entity.get_entity()) => {
                         entity.get_entity().remove();
                     }
-                    Turn::Despawn => {}
                     Turn::Rest => resting += 1,
-                    Turn::Skip | Turn::Tick => {}
+                    Turn::Despawn | Turn::Skip | Turn::Tick => {}
                 }
                 (turn == Turn::Tick).then_some(entity)
             })

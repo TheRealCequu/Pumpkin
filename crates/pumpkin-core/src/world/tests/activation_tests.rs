@@ -20,6 +20,7 @@ use crate::{
     },
 };
 
+type Change = fn(&dyn EntityBase);
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn mob(world: &Arc<World>, entity_type: &'static EntityType, x: f64) -> Arc<dyn EntityBase> {
@@ -93,15 +94,15 @@ async fn only_entities_that_are_far_and_have_nothing_to_do_rest() -> TestResult 
     assert_eq!(turn(&above, &*cow), Turn::Tick);
 
     let range = range_from(Vector3::new(0.5, 65.0, 0.5));
-    let changes: [(&str, fn(&dyn EntityBase)); 6] = [
+    let changes: [(&str, Change); 6] = [
         ("moves", |cow| {
             cow.get_entity().velocity.store(Vector3::new(0.1, 0.0, 0.0));
         }),
         ("falls", |cow| {
-            cow.get_entity().on_ground.store(false, Relaxed)
+            cow.get_entity().on_ground.store(false, Relaxed);
         }),
         ("burns", |cow| {
-            cow.get_entity().fire_ticks.store(20, Relaxed)
+            cow.get_entity().fire_ticks.store(20, Relaxed);
         }),
         ("is a baby", |cow| cow.get_entity().age.store(-100, Relaxed)),
         ("is in love", |cow| {

@@ -68,7 +68,7 @@ still counts its age, the time until it can breed again, what it remembers for a
 armadillo scutes and the stay of wandering traders, and it despawns as usual. Mob caps count it.
 
 A resting entity ticks normally for 1 second about every 20 seconds, a villager for 5 seconds about
-every 30 seconds. That is when it notices an enemy. Once a second it looks whether the ground is
+every 25 seconds. That is when it notices an enemy. Once a second it looks whether the ground is
 gone, water, fire or a portal comes, a block pushes into its head or the sun burns it. Monsters that see farther than their range (endermen, blazes
 and ghasts) don't rest within their follow range.
 

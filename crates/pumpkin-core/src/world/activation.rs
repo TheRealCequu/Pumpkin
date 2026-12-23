@@ -16,8 +16,9 @@ use crate::world::load::may_skip_entity_tick;
 /// Ticks between two turns of a resting entity and how many ticks a turn takes. The first are
 /// primes, so that what an entity does every so many ticks doesn't always fall between two turns.
 const TURNS: (i32, i32) = (397, 20);
-/// Villagers have more to do on their own. Their turns come before they forget a golem (599 ticks).
-const VILLAGER_TURNS: (i32, i32) = (587, 100);
+/// Villagers have more to do on their own. Between two turns they rest for less than 399 ticks: they
+/// look for a golem every 200 ticks and remember it for 599.
+const VILLAGER_TURNS: (i32, i32) = (491, 100);
 /// Ticks between two looks of a resting entity at what is around it.
 const LOOK_INTERVAL: i32 = 20;
 /// How long the target of a mob stays awake after the last look at that mob.
@@ -301,7 +302,7 @@ fn is_busy(entity: &dyn EntityBase, mob: &dyn Mob) -> bool {
         || mob.get_mob_entity().is_in_love()
         || mob
             .as_raider()
-            .is_some_and(|raider| raider.has_active_raid())
+            .is_some_and(crate::entity::mob::raider::Raider::has_active_raid)
         || entity.is_panicking()
         || follows_owner(entity, mob)
         || !mob.can_rest()
