@@ -28,6 +28,7 @@ members = [
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
     "crates/pumpkin-world",
+    "tools/phynix-plugin-tests",
     "tools/pumpkin-bot-client",
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",

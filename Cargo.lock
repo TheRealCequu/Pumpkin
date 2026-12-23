@@ -2851,6 +2851,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "phynix-plugin-tests"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "bytes",
+ "pumpkin-bot-client",
+ "pumpkin-data",
+ "pumpkin-nbt",
+ "pumpkin-protocol",
+ "pumpkin-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
