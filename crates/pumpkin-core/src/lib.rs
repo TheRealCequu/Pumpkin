@@ -643,12 +643,10 @@ impl PumpkinServer {
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
-                        let formatted_address = if self.server.basic_config.scrub_ips {
-                            scrub_address(&format!("{client_addr}"))
-                        } else {
-                            format!("{client_addr}")
-                        };
-                        debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
+                        debug!(
+                            "Accepted connection from Java Edition: {} (id {client_id})",
+                            net::logged(client_addr)
+                        );
                         let server_clone = self.server.clone();
 
                         tasks.spawn(async move {
@@ -887,12 +885,6 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
         drop(rx);
         debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }
 
 #[cfg(target_family = "unix")]

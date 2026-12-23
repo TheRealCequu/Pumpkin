@@ -1280,7 +1280,12 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned player {} ({}): {}", name, uuid, reason_text);
+                tracing::info!(
+                    "Banned player {} ({}): {}",
+                    name,
+                    uuid,
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await
@@ -1344,7 +1349,11 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned IP {}: {}", ip_addr, reason_text);
+                tracing::info!(
+                    "Banned IP {}: {}",
+                    pumpkin_core::net::logged(ip_addr),
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await

@@ -988,7 +988,11 @@ impl JavaClient {
             }
         }
         let reason_text = reason.clone().get_text();
-        warn!("Closing connection for {}: {reason_text}", self.id);
+        warn!(
+            "Closing connection for {}: {}",
+            self.id,
+            crate::net::hide_addresses(&reason_text)
+        );
         self.close();
     }
 
@@ -1010,7 +1014,11 @@ impl JavaClient {
             .await;
         }
         let reason_text = reason.clone().get_text();
-        warn!("Closing connection for {}: {reason_text}", self.id);
+        warn!(
+            "Closing connection for {}: {}",
+            self.id,
+            crate::net::hide_addresses(&reason_text)
+        );
         self.close();
     }
 

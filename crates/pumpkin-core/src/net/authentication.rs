@@ -124,13 +124,15 @@ pub async fn authenticate(
     let mut last_unknown_status = None;
 
     for url_template in candidate_urls {
+        // The address can have the IP of the player in it, so it doesn't belong into the log.
         let address = format_auth_url(url_template, username, server_hash, ip);
 
         let response = match client.get(&address).send().await {
             Ok(resp) => resp,
             Err(err) => {
                 tracing::warn!(
-                    "Authentication server at '{address}' is down or unreachable: {err}"
+                    "Authentication server at '{url_template}' is down or unreachable: {}",
+                    err.without_url()
                 );
                 continue;
             }
@@ -138,7 +140,9 @@ pub async fn authenticate(
 
         let status = response.status();
         if status.is_server_error() {
-            tracing::warn!("Authentication server at '{address}' returned server error: {status}");
+            tracing::warn!(
+                "Authentication server at '{url_template}' returned server error: {status}"
+            );
             continue;
         }
 
@@ -146,7 +150,10 @@ pub async fn authenticate(
             StatusCode::OK => match response.json::<GameProfile>().await {
                 Ok(profile) => return Ok(profile),
                 Err(err) => {
-                    tracing::warn!("Failed to parse GameProfile response from '{address}': {err}");
+                    tracing::warn!(
+                        "Failed to parse GameProfile response from '{url_template}': {}",
+                        err.without_url()
+                    );
                 }
             },
             StatusCode::NO_CONTENT => {

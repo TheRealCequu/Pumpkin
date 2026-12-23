@@ -14,6 +14,7 @@ use pumpkin_config::settings::{Actor, Change, Changed, Settings, SettingsError, 
 use super::Server;
 use crate::command::commands::whitelist::kick_non_whitelisted_players;
 use crate::command::set_broadcast_console_to_ops;
+use crate::net::set_hidden_in_log;
 
 /// Takes a new value over from the settings.
 type Follow = fn(&Server);
@@ -75,6 +76,9 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
     ),
     (&["commands.broadcast_console_to_ops"], |server| {
         set_broadcast_console_to_ops(server.advanced_config.commands.broadcast_console_to_ops);
+    }),
+    (&["scrub_ips"], |server| {
+        set_hidden_in_log(server.basic_config.scrub_ips);
     }),
     // Players ask the management interface's copy, since that one can change it too.
     (&["allow_flight"], |server| {

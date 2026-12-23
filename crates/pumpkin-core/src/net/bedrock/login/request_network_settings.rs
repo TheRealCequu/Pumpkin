@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::net::bedrock::BedrockVersions;
+use crate::net::logged;
 use std::sync::atomic::Ordering;
 
 const INCOMPATIBLE_PROTOCOL_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -33,7 +34,7 @@ impl BedrockClient {
             .await
         {
             debug!(
-                address = %self.address,
+                address = %logged(self.address),
                 %error,
                 "Failed to flush Bedrock version rejection"
             );

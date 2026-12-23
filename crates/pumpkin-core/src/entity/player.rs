@@ -7074,7 +7074,7 @@ impl Player {
                 self.gameprofile.name,
                 self.gameprofile.id,
                 source_str,
-                string_reason
+                crate::net::hide_addresses(&string_reason)
             );
         }
 
@@ -7142,9 +7142,9 @@ impl Player {
         if log_to_console {
             tracing::info!(
                 "Banning IP {} by {}: {}",
-                target_ip,
+                crate::net::logged(target_ip),
                 source_str,
-                string_reason
+                crate::net::hide_addresses(&string_reason)
             );
         }
 
