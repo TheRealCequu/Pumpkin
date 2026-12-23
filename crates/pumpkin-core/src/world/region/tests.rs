@@ -82,13 +82,20 @@ impl Probe {
         }
     }
 
+    /// Adds it to a loaded chunk, with the block that [`BlockEntity::resource_location`] belongs to.
+    fn install(self: &Arc<Self>, world: &Arc<World>) {
+        let bell = Block::BELL.default_state.id;
+        world.write_block_state_if(&self.position, bell, |_| true);
+        world.add_block_entity(self.clone());
+    }
+
     fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
         let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
             .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk_x, 0));
-        world.add_block_entity(probe.clone());
+        probe.install(world);
         probe
     }
 
@@ -807,7 +814,7 @@ async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
         world.level.get_or_fetch_chunk(pos, |_| ()).await;
     }
     let probe = Arc::new(Probe::new(BlockPos::new(0, 64, 0), Duration::ZERO));
-    world.add_block_entity(probe.clone());
+    probe.install(&world);
     let chunk = world.level.read_chunk_sync(&near, Arc::clone);
     let chunk = chunk.ok_or("the chunk is not loaded")?;
     let unload = || {
@@ -1597,7 +1604,7 @@ impl BlockEntity for Caller {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:caller"
+        "test:caller"
     }
 
     fn get_position(&self) -> BlockPos {

@@ -460,3 +460,43 @@ async fn a_villager_catches_up_only_on_restocks_it_missed() -> TestResult {
     assert_eq!(villager.restocks_today.load(Ordering::Relaxed), 0);
     Ok(())
 }
+
+/// Vanilla kicks a player who floats too long. A long fall is none, and neither is a wait for the
+/// next world.
+#[tokio::test]
+async fn only_a_player_who_does_not_fall_floats() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Faller")?;
+    player.set_client_loaded(true);
+    player.get_entity().set_pos(Vector3::new(8.5, 200.0, 8.5));
+    let floats_after_move_to = |y: f64| {
+        let outcome = player.apply_client_move(
+            &server,
+            ClientMove {
+                position: Some(Vector3::new(8.5, y, 8.5)),
+                yaw: None,
+                pitch: None,
+                head_yaw: None,
+                on_ground: false,
+                horizontal_collision: false,
+            },
+        );
+        assert_eq!(outcome, ClientMoveOutcome::Applied);
+        let client = player.client.java().ok_or("a Java client")?;
+        TestResult::Ok(client.client_is_floating.load(Ordering::Relaxed))
+    };
+    assert!(floats_after_move_to(200.0)?);
+    assert!(!floats_after_move_to(199.0)?);
+    assert!(floats_after_move_to(199.0)?);
+    player.set_client_loaded(false);
+    let client = player.client.java().ok_or("a Java client")?;
+    assert!(!client.client_is_floating.load(Ordering::Relaxed));
+    world.level.shutdown().await;
+    Ok(())
+}

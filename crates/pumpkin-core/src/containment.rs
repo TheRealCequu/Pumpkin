@@ -16,8 +16,9 @@ use std::{
 };
 
 use pumpkin_util::text::TextComponent;
-use rustc_hash::FxHashSet;
-use tracing::error;
+use rustc_hash::{FxHashMap, FxHashSet};
+use tracing::{Event, Level, Subscriber, callsite::Identifier, error};
+use tracing_subscriber::{Layer, layer::Context};
 
 use crate::{
     crash::{CrashReport, FullBacktrace, Location},
@@ -28,6 +29,8 @@ use crate::{
 const MAX_REPORTS: usize = 20;
 /// Log entries about contained panics per [`LOG_WINDOW`], so that no client can fill the log.
 const MAX_LOG_ENTRIES: u32 = 10;
+/// Lines that one place in the code may log about clients per [`LOG_WINDOW`].
+const MAX_CLIENT_LINES: u32 = 60;
 const LOG_WINDOW: Duration = Duration::from_secs(60);
 /// Characters of a panic message in the log. It can repeat what the client sent.
 const MAX_MESSAGE_LENGTH: usize = 300;
@@ -236,6 +239,29 @@ pub fn disconnect(client: &ClientPlatform) {
     }
 }
 
+/// Leaves out warnings and errors that a client causes again and again, so that it can't fill the
+/// disk. Each place in the code may log [`MAX_CLIENT_LINES`] per [`LOG_WINDOW`].
+#[derive(Default)]
+pub struct ClientLogLimit {
+    lines: Mutex<FxHashMap<Identifier, (Instant, u32)>>,
+}
+
+impl<S: Subscriber> Layer<S> for ClientLogLimit {
+    fn event_enabled(&self, event: &Event<'_>, _context: Context<'_, S>) -> bool {
+        if !CONTAINED.get() || *event.metadata().level() > Level::WARN {
+            return true;
+        }
+        let now = Instant::now();
+        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        let (start, logged) = lines.entry(event.metadata().callsite()).or_insert((now, 0));
+        if now.duration_since(*start) >= LOG_WINDOW {
+            (*start, *logged) = (now, 0);
+        }
+        *logged += 1;
+        *logged <= MAX_CLIENT_LINES
+    }
+}
+
 /// Uses what a poisoned lock holds. A contained panic can poison a lock that the world still needs,
 /// and nobody may stop the server or lose what is inside because of that.
 pub trait IgnorePoison: Sized {
@@ -255,5 +281,42 @@ impl<G> IgnorePoison for TryLockResult<G> {
             Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
             result => result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    use tracing::warn;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::*;
+
+    struct Count(Arc<AtomicU32>);
+
+    impl<S: Subscriber> Layer<S> for Count {
+        fn on_event(&self, _event: &Event<'_>, _context: Context<'_, S>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_client_cannot_fill_the_log() {
+        let written = Arc::new(AtomicU32::new(0));
+        let subscriber = tracing_subscriber::registry()
+            .with(Count(written.clone()))
+            .with(ClientLogLimit::default());
+        tracing::subscriber::with_default(subscriber, || {
+            let warn_often = || (0..1000).for_each(|_| warn!("again"));
+            assert!(contain("a client", warn_often).is_ok());
+            assert_eq!(written.swap(0, Ordering::Relaxed), MAX_CLIENT_LINES);
+            // What the server itself has to say is all there.
+            warn_often();
+            assert_eq!(written.load(Ordering::Relaxed), 1000);
+        });
     }
 }
