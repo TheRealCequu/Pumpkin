@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::enchantment::EnchantmentHelper;
+use crate::entity::projectile::add_shooter_movement;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
@@ -125,6 +126,7 @@ impl ProjectileWeaponItem {
         is_crit: bool,
         is_creative: bool,
         shot_rotation: fn(f32, f32, f32) -> (f32, f32),
+        adds_shooter_movement: bool,
     ) {
         if projectiles.is_empty() {
             return;
@@ -183,6 +185,9 @@ impl ProjectileWeaponItem {
                     is_creative,
                 );
                 arrow.set_velocity_from_rotation(shot_pitch, shot_yaw, 0.0, power, uncertainty);
+                if adds_shooter_movement {
+                    add_shooter_movement(arrow.get_entity(), shooter);
+                }
                 let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
                 world.spawn_entity(arrow_arc);
             }

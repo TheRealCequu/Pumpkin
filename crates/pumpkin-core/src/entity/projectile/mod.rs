@@ -64,6 +64,20 @@ pub fn apply_on_projectile_spawned(
     }
 }
 
+/// The part of vanilla `Projectile.shootFromRotation` that carries the shooter's movement over.
+pub fn add_shooter_movement(projectile: &Entity, shooter: &Entity) {
+    let mut movement = shooter.known_movement();
+    if !movement.is_finite() {
+        return;
+    }
+    if shooter.on_ground.load(Ordering::Relaxed) {
+        movement.y = 0.0;
+    }
+    projectile
+        .velocity
+        .store(projectile.velocity.load() + movement);
+}
+
 pub struct ThrownItemEntity {
     pub entity: Entity,
     pub owner: owner::ProjectileOwner,
@@ -105,6 +119,21 @@ impl ThrownItemEntity {
             f64::from(speed),
             f64::from(divergence),
         );
+    }
+
+    /// Vanilla `Projectile.shootFromRotation`: aims along the view and adds the shooter's
+    /// movement.
+    pub fn shoot_from_rotation(
+        &self,
+        shooter: &Entity,
+        pitch: f32,
+        yaw: f32,
+        roll: f32,
+        speed: f32,
+        divergence: f32,
+    ) {
+        self.set_velocity_from(pitch, yaw, roll, speed, divergence);
+        add_shooter_movement(&self.entity, shooter);
     }
 
     pub fn set_velocity(&self, x: f64, y: f64, z: f64, power: f64, uncertainty: f64) {
