@@ -825,7 +825,9 @@ impl EntityStore {
         let shards = self.read_shards(sections.iter().copied());
         for &section in sections {
             if let Some(index) = shards.get(section) {
-                list(index).values().for_each(|entry| found.push(entry));
+                for entry in list(index).values() {
+                    found.push(entry);
+                }
             }
         }
         drop(shards);
