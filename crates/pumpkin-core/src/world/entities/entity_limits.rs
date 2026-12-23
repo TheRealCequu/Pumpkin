@@ -608,7 +608,7 @@ mod tests {
     use super::*;
     use crate::{
         block::{
-            OnScheduledTickArgs, blocks::composter::ComposterBlock,
+            BlockHitResult, OnScheduledTickArgs, blocks::composter::ComposterBlock,
             entities::campfire::CampfireBlockEntity,
         },
         entity::{
@@ -616,7 +616,10 @@ mod tests {
             mob::enderman::EndermanEntity, r#type::from_type,
         },
     };
-    use pumpkin_data::{Block, BlockStateId, data_component_impl::EquipmentSlot};
+    use pumpkin_data::{
+        Block, BlockDirection, BlockStateId, block_properties::DriedGhastLikeProperties,
+        data_component_impl::EquipmentSlot,
+    };
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
@@ -700,6 +703,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(clippy::too_many_lines)]
     async fn nothing_is_used_up_for_an_entity_that_never_spawns()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
@@ -711,6 +715,7 @@ mod tests {
         world
             .level
             .insert_loaded_chunk(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Limited")?;
         let pos = BlockPos::new(8, 64, 8);
         let center = Vector3::new(8.5, 64.0, 8.5);
         let set = |state: BlockStateId| {
@@ -779,6 +784,35 @@ mod tests {
         frame.drop_item(None, true);
         note("item frame");
 
+        let mut ghast = DriedGhastLikeProperties::default(&Block::DRIED_GHAST);
+        ghast.hydration = 3;
+        ghast.waterlogged = true;
+        set(ghast.to_state_id(&Block::DRIED_GHAST));
+        run_scheduled_tick();
+        note("dried ghast");
+        world.set_block_state(
+            &pos.down(),
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        set(Block::FROGSPAWN.default_state.id);
+        run_scheduled_tick();
+        note("frogspawn");
+        set(Block::COPPER_GOLEM_STATUE.default_state.id);
+        world.block_registry.use_with_item(
+            &Block::COPPER_GOLEM_STATUE,
+            &player,
+            &pos,
+            &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &Vector3::default(),
+            },
+            &mut ItemStack::new(1, &Item::IRON_AXE),
+            &EquipmentSlot::MAIN_HAND,
+            &server,
+            &world,
+        );
+        note("copper golem statue");
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
             ("crafter", vec!["oak_planks"]),
@@ -788,6 +822,9 @@ mod tests {
             ("enderman", vec!["dirt"]),
             ("equipment of a converted mob", vec!["stick"]),
             ("item frame", vec!["diamond", "item_frame"]),
+            ("dried ghast", vec!["happy_ghast"]),
+            ("frogspawn", vec!["tadpole"]),
+            ("copper golem statue", vec!["copper_golem"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())

@@ -20,7 +20,10 @@ use crate::{
         OnScheduledTickArgs, PlacedArgs,
     },
     entity::r#type::from_type,
-    world::World,
+    world::{
+        World,
+        entities::entity_limits::{Exemption, ExemptionScope},
+    },
 };
 
 const MIN_TADPOLES_SPAWN: u8 = 2;
@@ -97,6 +100,7 @@ impl BlockBehaviour for FrogspawnBlock {
             SoundCategory::Blocks,
             &args.position.to_f64(),
         );
+        let _exempt = ExemptionScope::enter(Exemption::All);
         let count = rand::rng().random_range(MIN_TADPOLES_SPAWN..=MAX_TADPOLES_SPAWN);
         for _ in 0..count {
             let x_offset = rand::rng().random_range(0.2..0.8);

@@ -16,6 +16,7 @@ use crate::{
         PathComputationType, PlayerPlacedArgs, RandomTickArgs,
     },
     entity::{EntityBase, r#type::from_type},
+    world::entities::entity_limits::{Exemption, ExemptionScope},
 };
 
 const MAX_HYDRATION_LEVEL: u8 = 3;
@@ -126,6 +127,7 @@ impl BlockBehaviour for DriedGhastBlock {
                     SoundCategory::Blocks,
                     &entity.pos.load(),
                 );
+                let _exempt = ExemptionScope::enter(Exemption::All);
                 args.world.spawn_entity(ghastling);
             }
         } else if props.hydration > 0 {

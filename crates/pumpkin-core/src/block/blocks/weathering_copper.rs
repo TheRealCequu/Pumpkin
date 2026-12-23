@@ -31,6 +31,7 @@ use crate::entity::EntityBase;
 use crate::entity::passive::copper_golem::CopperGolemEntity;
 use crate::entity::r#type::from_type;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 /// Base chance per random tick to attempt degradation (~5.69%).
 pub const BASE_DEGRADATION_CHANCE: f32 = 0.056_888_89;
@@ -552,7 +553,10 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 if let Some(copper_golem) = golem.cast_any().downcast_ref::<CopperGolemEntity>() {
                     copper_golem.play_spawn_sound();
                 }
-                args.world.spawn_entity(golem);
+                {
+                    let _exempt = ExemptionScope::enter(Exemption::All);
+                    args.world.spawn_entity(golem);
+                }
 
                 if args.player.gamemode.load() != GameMode::Creative {
                     let _ = args.item_stack.damage_item(1);
