@@ -664,7 +664,7 @@ mod tests {
     };
     use pumpkin_data::{
         Block, BlockDirection, BlockStateId, block_properties::DriedGhastLikeProperties,
-        data_component_impl::EquipmentSlot,
+        damage::DamageType, data_component_impl::EquipmentSlot,
     };
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector3::Vector3;
@@ -900,6 +900,9 @@ mod tests {
 
         LeashKnotEntity::create_knot(&world, pos);
         note("leash knot");
+        let boat = from_type(&EntityType::OAK_BOAT, center, &world, Uuid::new_v4());
+        boat.damage_with_context(boat.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
+        note("boat");
 
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
@@ -916,6 +919,7 @@ mod tests {
             ("copper golem statue", vec!["copper_golem"]),
             ("mob of a structure", vec!["vindicator"]),
             ("leash knot", vec!["leash_knot"]),
+            ("boat", vec!["oak_boat"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())

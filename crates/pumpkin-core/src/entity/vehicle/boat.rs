@@ -8,6 +8,7 @@ use crate::entity::vehicle::minecart::container::{self, MinecartInventory};
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::server::Server;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::game_event::GameEventContext;
 
 use pumpkin_data::Block;
@@ -639,6 +640,7 @@ impl EntityBase for BoatEntity {
                             name: custom_name.clone(),
                         });
                     }
+                    let _exempt = ExemptionScope::enter(Exemption::Items);
                     world.drop_stack(&position, stack);
                 }
             }
