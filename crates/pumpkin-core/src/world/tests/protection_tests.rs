@@ -129,7 +129,8 @@ async fn a_refused_portal_leaves_the_frame_and_its_fire() -> TestResult {
     let allowed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let answer = allowed.clone();
     listen::<PortalCreateEvent>(&server, move |event| {
-        assert_eq!(event.blocks.len(), 6);
+        // The ten blocks of the frame that touch the inside, and the six inside.
+        assert_eq!(event.blocks.len(), 16);
         event.cancelled = !answer.load(std::sync::atomic::Ordering::Relaxed);
     });
 
