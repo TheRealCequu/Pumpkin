@@ -520,7 +520,9 @@ impl Mob for AllayEntity {
             stack.item_count.min(if stored.is_empty() {
                 stack.get_max_stack_size()
             } else {
-                stored.get_max_stack_size() - stored.item_count
+                stored
+                    .get_max_stack_size()
+                    .saturating_sub(stored.item_count)
             })
         };
         self.mob_entity

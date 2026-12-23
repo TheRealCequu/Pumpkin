@@ -248,9 +248,8 @@ impl DataComponentCodec<Self> for MaxStackSizeImpl {
         seq.write_var_int(&VarInt::from(self.size))
     }
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let size = u8::try_from(seq.get_var_int()?.0)
-            .map_err(|_| ReadingError::Message("No MaxStackSize VarInt!".into()))?;
-        Ok(Self { size })
+        Self::new(seq.get_var_int()?.0)
+            .ok_or_else(|| ReadingError::Message("Invalid max stack size".into()))
     }
 }
 
@@ -3882,6 +3881,16 @@ mod tests {
             bees.serialize(&mut encoded).unwrap();
             assert_eq!(encoded, bytes);
         }
+    }
+
+    /// Whoever hands out a stack of nothing never gets done.
+    #[test]
+    fn a_stack_size_that_no_stack_can_have_is_refused() {
+        let read = |size: u8| deserialize(DataComponent::MaxStackSize, &mut [size].as_slice());
+        assert!(read(0).is_err());
+        assert!(read(1).is_ok());
+        assert!(read(99).is_ok());
+        assert!(read(100).is_err());
     }
 
     #[test]
