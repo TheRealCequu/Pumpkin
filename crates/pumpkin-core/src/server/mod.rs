@@ -915,6 +915,20 @@ impl Server {
         self.region_threads.get()?.pause()
     }
 
+    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
+    /// on in the meantime.
+    pub(crate) fn age_worlds(&self, ticks: i64) {
+        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+            return;
+        }
+        for world in self.worlds.load().iter() {
+            world
+                .regions
+                .dropped_ticks
+                .fetch_add(ticks, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
         self.region_threads.get()
     }
@@ -1146,7 +1160,18 @@ impl Server {
             }
         }
 
-        match self.player_data_storage.save_in_background(self).await {
+        // Both take their snapshots before they wait for a file, so they fit together.
+        let players = self.player_data_storage.save_in_background(self);
+        let worlds = self.worlds.load_full();
+        let saves = worlds.iter().map(|world| world.save());
+        for saved in futures::future::join_all(saves).await {
+            if let Err(err) = saved {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
+        }
+
+        match players.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1164,13 +1189,6 @@ impl Server {
         {
             error!("Failed to save player advancements: {err}");
             result = result.and(Err(format!("Failed to save player advancements: {err}")));
-        }
-
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
-                error!("{err}");
-                result = result.and(Err(err));
-            }
         }
 
         if result.is_ok() {
@@ -1721,22 +1739,24 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            Arc::new(new_info)
+        });
+        let locked = previous_info.difficulty_locked;
+        if locked && !force_update {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1751,11 +1771,12 @@ impl Server {
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            new_info
+        });
+        let difficulty = previous_info.difficulty;
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(
@@ -2056,7 +2077,14 @@ impl Server {
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);
-        if self.tick_rate_manager.runs_game_elements() {
+        let manager = &self.tick_rate_manager;
+        let runs_game = if self.region_threads().is_some() {
+            // The regions only run the ticks of a sprint that this one was counted for.
+            manager.runs_normally() || manager.is_sprint_tick()
+        } else {
+            manager.runs_game_elements()
+        };
+        if runs_game {
             self.tick_worlds();
             // Always run player and network ticking, even when game is frozen
         } else {
@@ -2076,7 +2104,8 @@ impl Server {
     }
 
     /// Vanilla `MinecraftServer.autoSave`: saves everything at once, so a crash finds players and
-    /// worlds in about the same state.
+    /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
+    /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
         if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
