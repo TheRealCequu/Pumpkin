@@ -67,7 +67,7 @@ fn exception_text(env: &mut Env<'_>, error: &Error) -> Option<String> {
                 &[(&exception).into()],
             )
         })
-        .and_then(|text| text.l())
+        .and_then(jni::JValueOwned::l)
         .and_then(|text| JString::cast_local(env, text))
         .and_then(|text| text.try_to_string(env));
     env.exception_clear();
