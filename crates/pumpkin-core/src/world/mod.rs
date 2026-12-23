@@ -3129,7 +3129,7 @@ impl World {
             self.root_tick.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)
         ) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     }
 
