@@ -1422,8 +1422,8 @@ impl ToFromWasmEvent for PlayerArmorStandManipulateEvent {
             slot: data.slot,
             equipment_slot: pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
             hand: pumpkin_util::Hand::Right,
-            player_item: ItemStack::EMPTY.clone(),
-            armor_stand_item: ItemStack::EMPTY.clone(),
+            player_item: pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            armor_stand_item: pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
     }
@@ -1454,8 +1454,8 @@ impl ToFromWasmEvent for PlayerBucketEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             bucket_item: data.bucket_item,
-            original_bucket: ItemStack::EMPTY.clone(),
-            entity_bucket: ItemStack::EMPTY.clone(),
+            original_bucket: pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            entity_bucket: pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
             hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
@@ -2062,7 +2062,7 @@ impl ToFromWasmEvent for PlayerShearEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             hand: data.hand,
-            item: ItemStack::EMPTY.clone(),
+            item: pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
             drops: Vec::new(),
             cancelled: data.cancelled,
         }

@@ -573,6 +573,7 @@ impl ToFromWasmEvent
                 }
                 _ => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Custom,
             },
+            feature: None,
             bone_meal: data.bone_meal,
             world: None,
             player: None,

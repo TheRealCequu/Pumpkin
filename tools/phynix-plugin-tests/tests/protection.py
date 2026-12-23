@@ -118,9 +118,160 @@ def protection_world(t):
           lambda: plate.has("stone_pressure_plate[powered=false]"))
     gone(t)
 
+    values_like_paper(t, RECORDED)
+
+
+def values_like_paper(t, events):
     lines = [line for line in t.server.journal() if "event" in line]
     counts = t.server.probe("counts")
-    for event in RECORDED:
+    for event in events:
         seen = [settled(normal(t, line)) for line in lines if line["event"] == event]
         t.equal(f"{event} comes", True, bool(counts.get(event)))
         t.same_as_paper(f"{event}, all values", seen)
+
+
+THINGS = [
+    "HangingPlaceEvent", "HangingBreakEvent", "HangingBreakByEntityEvent", "PlayerItemFrameChangeEvent", "PlayerArmorStandManipulateEvent",
+    "EntityPlaceEvent", "VehicleCreateEvent", "VehicleDamageEvent", "VehicleDestroyEvent", "VehicleEnterEvent", "VehicleExitEvent",
+    "PlayerLeashEntityEvent", "PlayerUnleashEntityEvent", "EntityUnleashEvent", "PlayerShearEntityEvent", "PlayerBucketEntityEvent",
+    "InventoryMoveItemEvent", "InventoryPickupItemEvent", "MoistureChangeEvent",
+]
+
+
+@test(alone=True, broken={"no plugin is against it": "a boat is hit: nothing happens when a plugin is against it"})
+def protection_things(t):
+    """What players do with frames, stands, vehicles and animals, and what hoppers take."""
+    bot = t.bot("Builder", op=True)
+    t.console(f"effect give {bot.name} minecraft:resistance infinite 255 true")
+    t.server.probe(f"record 4 {' '.join(THINGS)}")
+    t.console("gamerule minecraft:random_tick_speed 0")
+
+    def there(kind, more=""):
+        return "passed" in t.query(f"execute if entity @e[type={kind},distance=..64,x={t.x},y={t.y},z={t.z}{more}]", "Test (passed|failed)")
+
+    def near(kind):
+        bot.sync()
+        return min(bot.entities(kind), key=lambda one: abs(one["position"][0] - t.x) + abs(one["position"][2] - t.z))["id"]
+
+    def click(kind):
+        bot.do("interact", entity=near(kind))
+        bot.sync()
+
+    def hit(kind):
+        time.sleep(0.5)  # A sword needs its time between two hits.
+        bot.do("attack", entity=near(kind))
+        time.sleep(0.4)
+
+    def holds(item):
+        return "passed" in t.query(f"execute if items entity {bot.name} hotbar.0 minecraft:{item}", "Test (passed|failed)")
+
+    def clear():
+        # What is killed may leave items.
+        for _ in range(2):
+            t.console(f"kill @e[type=!player,distance=..64,x={t.x},y={t.y},z={t.z}]")
+            time.sleep(0.2)
+
+    def clean(item, *commands, count=1):
+        def prepare():
+            clear()
+            slot(t, bot, item, count)
+            t.console(*commands)
+            time.sleep(0.5)
+        return prepare
+
+    wall = t.at(0, 2)
+    x, y, z = wall
+    t.console(f"setblock {x} {y} {z} minecraft:stone")
+    on_wall = lambda: (bot.do("use_on", at=wall, face=2), bot.sync())
+    for kind in ("item_frame", "painting"):
+        check(t, f"a {kind} is placed", "HangingPlaceEvent", clean(kind), on_wall,
+              lambda: there(kind), lambda: not there(kind) and holds(kind))
+    facing = f"summon minecraft:item_frame {x} {y} {z - 1} {{Facing:2b}}"
+    full = f'summon minecraft:item_frame {x} {y} {z - 1} {{Facing:2b,Item:{{id:"minecraft:stone",count:1}}}}'
+    check(t, "an item is put into a frame", "PlayerItemFrameChangeEvent", clean("diamond", facing), lambda: click("item_frame"),
+          lambda: there("item_frame", ",nbt={Item:{}}"), lambda: holds("diamond"))
+    check(t, "an item is turned", "PlayerItemFrameChangeEvent", clean("air", full), lambda: click("item_frame"),
+          lambda: there("item_frame", ",nbt={ItemRotation:1b}"), lambda: there("item_frame", ",nbt={ItemRotation:0b}"))
+    check(t, "an item is knocked out", "PlayerItemFrameChangeEvent", clean("air", full), lambda: hit("item_frame"),
+          lambda: not there("item_frame", ",nbt={Item:{}}"), lambda: there("item_frame", ",nbt={Item:{}}"))
+    check(t, "a frame is broken", "HangingBreakEvent", clean("air", facing), lambda: hit("item_frame"),
+          lambda: not there("item_frame"), lambda: there("item_frame"))
+    arrow = f"summon minecraft:arrow {x - 1}.5 {y + 0.5} {z - 1}.97 {{Motion:[1.0,0.1,0.0]}}"
+    check(t, "an arrow breaks a frame", "HangingBreakEvent", clean("air", facing), lambda: (t.console(arrow), time.sleep(1.5)),
+          lambda: not there("item_frame"), lambda: there("item_frame"))
+    tnt = f"summon minecraft:tnt {x}.5 {y} {z - 2}.5 {{fuse:1}}"
+    check(t, "an explosion breaks a frame", "HangingBreakEvent",
+          clean("air", f"setblock {x} {y} {z} minecraft:obsidian", facing), lambda: (t.console(tnt), time.sleep(1)),
+          lambda: not there("item_frame"), lambda: there("item_frame"))
+    t.console(f"fill {x - 5} {y - 1} {z - 8} {x + 5} {y - 1} {z + 5} minecraft:grass_block", f"setblock {x} {y} {z} minecraft:stone")
+    check(t, "a frame loses its wall", "HangingBreakEvent", clean("air", f"setblock {x} {y} {z} minecraft:stone", facing),
+          lambda: (t.console(f"setblock {x} {y} {z} minecraft:air"), time.sleep(6)),
+          lambda: not there("item_frame"), lambda: there("item_frame"))
+
+    x, y, z = t.at(0, 2)
+    t.console(f"setblock {x} {y} {z} minecraft:air")
+    stand = f"summon minecraft:armor_stand {x}.5 {y} {z}.5"
+    check(t, "armour for a stand", "PlayerArmorStandManipulateEvent", clean("diamond_boots", stand), lambda: click("armor_stand"),
+          lambda: there("armor_stand", ",nbt={equipment:{feet:{}}}"), lambda: holds("diamond_boots"))
+    ground = t.at(0, 2, -1)
+    on_ground = lambda: (bot.do("use_on", at=ground, face=1), bot.sync())
+    check(t, "a stand is placed", "EntityPlaceEvent", clean("armor_stand"), on_ground,
+          lambda: there("armor_stand"), lambda: not there("armor_stand") and holds("armor_stand"))
+
+    boat = f"summon minecraft:oak_boat {x}.5 {y} {z}.5"
+    event = "MoistureChangeEvent" if t.broken_by("no plugin is against it") else "VehicleDamageEvent"
+    check(t, "a boat is hit", event, clean("diamond_sword", boat), lambda: hit("oak_boat"), lambda: not there("oak_boat"), lambda: there("oak_boat"))
+    check(t, "a boat is broken", "VehicleDestroyEvent", clean("diamond_sword", boat), lambda: hit("oak_boat"),
+          lambda: not there("oak_boat"), lambda: there("oak_boat"))
+    rides = lambda: "has the following" in t.query(f"data get entity {bot.name} RootVehicle", "has the following|Found no")
+    check(t, "a boat is entered", "VehicleEnterEvent", clean("air", boat), lambda: click("oak_boat"), rides, lambda: not rides())
+    def leave():
+        t.console(f"ride {bot.name} dismount")
+        time.sleep(0.5)
+    clear()
+    t.put(bot, t.at())
+    check(t, "a boat is left", "VehicleExitEvent", lambda: (clean("air", boat)(), click("oak_boat")), leave, lambda: not rides(), rides)
+    clear()
+    t.put(bot, t.at())
+
+    cow = f"summon minecraft:cow {x}.5 {y} {z}.5 {{NoAI:1b,Health:10f}}"
+    leashed = lambda: there("cow", ",nbt={leash:{}}")
+    check(t, "a leash", "PlayerLeashEntityEvent", clean("lead", cow), lambda: click("cow"), leashed, lambda: holds("lead") and not leashed())
+    def on_leash():
+        clean("lead", cow)()
+        click("cow")
+    check(t, "a leash comes off", "PlayerUnleashEntityEvent", on_leash, lambda: click("cow"), lambda: not leashed(), leashed)
+
+    sheep = f"summon minecraft:sheep {x}.5 {y} {z}.5 {{NoAI:1b}}"
+    check(t, "shears", "PlayerShearEntityEvent", clean("shears", sheep), lambda: click("sheep"),
+          lambda: there("sheep", ",nbt={Sheared:1b}"), lambda: there("sheep", ",nbt={Sheared:0b}") and not there("item"))
+    cod = f"summon minecraft:cod {x}.5 {y} {z}.5 {{NoAI:1b}}"
+    check(t, "a fish in a bucket", "PlayerBucketEntityEvent", clean("water_bucket", cod), lambda: click("cod"),
+          lambda: holds("cod_bucket"), lambda: holds("water_bucket") and there("cod"))
+    clear()
+
+    hopper, chest = Place(t, 4, 2), Place(t, 4, 2, 1)
+    items = lambda place: t.server.probe("container world {} {} {}".format(*place.position))
+    def fill():
+        chest.set("air")
+        hopper.set("air")
+        hopper.set("hopper[facing=down]")
+        chest.set('chest{Items:[{Slot:0b,id:"minecraft:diamond",count:3}]}')
+    check(t, "a hopper takes from a chest", "InventoryMoveItemEvent", clear, lambda: (fill(), time.sleep(2.5)),
+          lambda: items(hopper) == {"0": "3 diamond"} and items(chest) == {}, lambda: items(chest) == {"0": "3 diamond"} and items(hopper) == {})
+    chest.set("air")
+    def throw():
+        hopper.set("air")
+        hopper.set("hopper[facing=down]")
+        px, py, pz = chest.position
+        t.console(f'summon minecraft:item {px}.5 {py} {pz}.5 {{Item:{{id:"minecraft:emerald",count:2}}}}')
+        time.sleep(1.5)
+    check(t, "a hopper takes what lies there", "InventoryPickupItemEvent", clear, throw,
+          lambda: items(hopper) == {"0": "2 emerald"} and not there("item"), lambda: items(hopper) == {} and there("item"))
+    hopper.set("air")
+
+    field = Place(t, 4, -4, -1)
+    check(t, "a field dries", "MoistureChangeEvent", lambda: field.set("farmland[moisture=7]"), lambda: fast_ticks(t, 1),
+          lambda: not field.has("farmland[moisture=7]"), lambda: field.has("farmland[moisture=7]"))
+    values_like_paper(t, [event for event in THINGS if event != "HangingBreakByEntityEvent"])
+
