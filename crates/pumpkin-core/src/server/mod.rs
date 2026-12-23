@@ -279,7 +279,7 @@ pub struct Server {
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
     /// An autosave is still writing.
-    autosaving: AtomicBool,
+    pub(crate) autosaving: AtomicBool,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
     pub compute_pool: Arc<rayon::ThreadPool>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
