@@ -43,7 +43,6 @@ const CHUNKS_PER_REGION: usize = 32 * 32;
 /// The locations of the chunks and when they were saved.
 const ANVIL_HEADER_BYTES: u64 = 8 * CHUNKS_PER_REGION as u64;
 /// `WorldBorder.MAX_SIZE`
-const MAX_BORDER_SIZE: f64 = 5.999_996_8E7;
 /// The first version that Phynix can read.
 const FIRST_VERSION: &str = "1.21.11";
 /// Room for the files that are not copied as they are.
@@ -644,14 +643,6 @@ fn report_unused(target: &Path, report: &mut Report) {
         report
             .notes
             .push("The scoreboard is in the new world, but Phynix doesn't read it yet".to_owned());
-    }
-    if let Some(size) = data("dimensions/minecraft/overworld/data/minecraft/world_border.dat")
-        .and_then(|border| border.get_double("size"))
-        && size < MAX_BORDER_SIZE
-    {
-        report.notes.push(format!(
-            "There is no world border: Phynix doesn't read the one of {size} blocks yet"
-        ));
     }
     let worlds: Vec<_> = names(&target.join("dimensions/minecraft"))
         .into_iter()

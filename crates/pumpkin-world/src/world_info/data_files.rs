@@ -1068,6 +1068,31 @@ pub fn read_saved_data(
     Ok(Some(data.clone()))
 }
 
+/// Like [`read_saved_data`], but a damaged file is kept under another name, so that the next save
+/// doesn't replace it.
+#[must_use]
+pub fn take_saved_data(dimension_folder: &Path, name: &str) -> Option<NbtCompound> {
+    let error = match read_saved_data(dimension_folder, name) {
+        Ok(data) => return data,
+        Err(error) => error,
+    };
+    let path = minecraft_data_dir(dimension_folder).join(name);
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let kept = path.with_extension(format!("corrupted_{seconds}.dat"));
+    match fs::rename(&path, &kept) {
+        Ok(()) => tracing::error!(
+            "{} is damaged ({error}) and was kept as {}",
+            path.display(),
+            kept.display()
+        ),
+        Err(_) => tracing::error!("Can't read {}: {error}", path.display()),
+    }
+    None
+}
+
 fn get_lenient_i32(compound: &NbtCompound, key: &str) -> Option<i32> {
     match compound.get(key)? {
         NbtTag::Byte(v) => Some(i32::from(*v)),

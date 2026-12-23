@@ -2459,6 +2459,41 @@ fn game_rules_registry() {
 }
 
 /// All regions of a world visit their chunks at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_dimension_keeps_its_border() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::world::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let open = |dimension: Dimension| world_in_dimension(&folder, dimension);
+    let nether = open(Dimension::THE_NETHER.clone());
+    {
+        let mut border = nether.worldborder.lock().map_err(|_| "border")?;
+        border.set_center(&nether, 100.0, -50.0);
+        border.set_diameter(&nether, 1000.0, None);
+        border.set_diameter(&nether, 500.0, Some(10));
+        border.set_warning_distance(&nether, 7);
+    }
+    nether.tick_environment();
+    nether.save().await?;
+    drop(nether);
+
+    let nether = open(Dimension::THE_NETHER.clone());
+    {
+        let border = nether.worldborder.lock().map_err(|_| "border")?;
+        assert_eq!((border.center_x, border.center_z), (100.0, -50.0));
+        assert_eq!(
+            (border.new_diameter, border.target_diameter()),
+            (950.0, 500.0)
+        );
+        assert_eq!((border.lerp_ticks(), border.warning_blocks), (9, 7));
+    }
+    let overworld = open(Dimension::OVERWORLD.clone());
+    let overworld = overworld.worldborder.lock().map_err(|_| "border")?;
+    assert!(overworld.contains(1.0e6, 1.0e6));
+    Ok(())
+}
+
 #[tokio::test]
 async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn std::error::Error>>
 {
