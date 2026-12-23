@@ -1408,7 +1408,7 @@ impl VillagerEntity {
     }
 }
 
-fn add_to_inventory(inventory: &mut Vec<ItemStack>, stack: &mut ItemStack) {
+pub(crate) fn add_to_inventory(inventory: &mut Vec<ItemStack>, stack: &mut ItemStack) {
     for slot in inventory.iter_mut() {
         if stack.is_empty() {
             return;

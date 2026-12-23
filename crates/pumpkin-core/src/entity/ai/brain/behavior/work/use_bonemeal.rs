@@ -15,7 +15,8 @@ use super::super::super::memory::walk_target::WalkTarget;
 use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::super::timed::Behavior;
 use super::harvest_farmland::{is_crop_block, is_max_age};
-use crate::entity::passive::villager::VillagerEntity;
+use crate::entity::EntityBase;
+use crate::entity::passive::villager::{VillagerEntity, add_to_inventory};
 use crate::item::items::bone_meal::BoneMealItem;
 use crate::world::World;
 
@@ -174,38 +175,32 @@ impl Default for UseBonemeal {
     }
 }
 
-fn use_bonemeal(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) -> bool {
-    let bone_meal = villager
-        .inventory
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .enumerate()
-        .find(|(_, slot)| !slot.is_empty() && slot.item.id == Item::BONE_MEAL.id)
-        .map(|(index, slot)| (index, slot.uid, slot.clone()));
-    let Some((index, uid, mut stack)) = bone_meal else {
-        return false;
-    };
-    // Grows with a copy: the events must not run under the inventory lock.
-    if !BoneMealItem::grow_crop(&mut stack, world, &pos) {
-        return false;
-    }
-
-    {
-        let mut inventory = villager
+pub(in super::super) fn use_bonemeal(
+    world: &Arc<World>,
+    pos: BlockPos,
+    villager: &VillagerEntity,
+) -> bool {
+    let lock_inventory = || {
+        villager
             .inventory
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(slot) = inventory.get_mut(index)
-            && !slot.is_empty()
-            && slot.uid == uid
-            && slot.item.id == Item::BONE_MEAL.id
-        {
-            slot.decrement(1);
-            if slot.item_count == 0 {
-                slot.clear();
-            }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    // Taken before it is used: the events must not run under the inventory lock.
+    let bone_meal = lock_inventory()
+        .iter_mut()
+        .find(|slot| !slot.is_empty() && slot.item.id == Item::BONE_MEAL.id)
+        .map(|slot| slot.split(1));
+    let Some(mut bone_meal) = bone_meal else {
+        return false;
+    };
+    if !BoneMealItem::grow_crop(&mut bone_meal, world, &pos) {
+        add_to_inventory(&mut lock_inventory(), &mut bone_meal);
+        // A listener may have filled the inventory.
+        if !bone_meal.is_empty() {
+            villager.get_entity().spawn_at_location(bone_meal);
         }
+        return false;
     }
     world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, pos, 15);
     true
