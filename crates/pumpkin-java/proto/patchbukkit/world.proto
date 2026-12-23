@@ -35,6 +35,9 @@ service WorldCalls {
   rpc StrikeLightning(StrikeLightningRequest) returns (google.protobuf.Empty);
   rpc GetBlockEntityNbt(GetBlockEntityNbtRequest) returns (GetBlockEntityNbtResponse);
   rpc SetBlockEntityNbt(SetBlockEntityNbtRequest) returns (google.protobuf.Empty);
+  rpc GetBiomes(patchbukkit.common.EmptyRequest) returns (GetBiomesResponse);
+  rpc GetLoadedChunks(GetLoadedChunksRequest) returns (GetLoadedChunksResponse);
+  rpc GetChunkBlockEntities(GetChunkBlockEntitiesRequest) returns (GetChunkBlockEntitiesResponse);
 }
 
 message SpawnParticleRequest {
@@ -293,6 +296,8 @@ message GetBlockEntityNbtRequest {
 message GetBlockEntityNbtResponse {
   bool exists = 1;
   bytes nbt = 2;
+  // The state of the block at the same moment.
+  int32 state = 3;
 }
 
 message SetBlockEntityNbtRequest {
@@ -302,4 +307,33 @@ message SetBlockEntityNbtRequest {
   int32 z = 4;
   bytes nbt = 5;
   bool remove = 6;
+}
+
+message GetBiomesResponse {
+  // The name of every biome. Its place in the list is the number that the fast path uses.
+  repeated string biomes = 1;
+}
+
+message GetLoadedChunksRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+}
+
+message GetLoadedChunksResponse {
+  repeated ChunkCoordProto chunks = 1;
+}
+
+message GetChunkBlockEntitiesRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 z = 3;
+}
+
+message BlockCoordProto {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
+message GetChunkBlockEntitiesResponse {
+  repeated BlockCoordProto positions = 1;
 }
