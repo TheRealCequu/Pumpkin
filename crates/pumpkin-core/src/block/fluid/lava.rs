@@ -83,17 +83,18 @@ impl FlowingLava {
             && (z & 15 != 15 || loaded(x, z + 1))
     }
 
+    /// Whether the search for a place is over: not if the plugins don't want fire there.
     fn ignite_fire_if_possible(
         world: &Arc<World>,
         lava_pos: &BlockPos,
         fire_pos: &BlockPos,
         state_pos: &BlockPos,
-    ) {
+    ) -> bool {
         if !Self::can_resolve_fire_state_without_loading(world, state_pos) {
-            return;
+            return true;
         }
         if !FireBlockBase::ignites_from_block(world, fire_pos, IgniteCause::Lava, *lava_pos) {
-            return;
+            return false;
         }
 
         let fire_state_id = if SoulFireBlock::is_soul_base(world.get_block(&state_pos.down())) {
@@ -102,6 +103,7 @@ impl FlowingLava {
             FireBlock.get_state_for_position(world.as_ref(), &Block::FIRE, state_pos)
         };
         world.set_block_state(fire_pos, fire_state_id, BlockFlags::NOTIFY_ALL);
+        true
     }
 
     fn receive_neighbor_fluids(world: &Arc<World>, block_pos: &BlockPos) -> bool {
@@ -216,8 +218,9 @@ impl FluidBehaviour for FlowingLava {
 
                 let (block, state) = BlockState::from_id_with_block(state_id);
                 if state.is_air() {
-                    if Self::has_flammable_neighbours(world, &test_pos) {
-                        Self::ignite_fire_if_possible(world, block_pos, &test_pos, &test_pos);
+                    if Self::has_flammable_neighbours(world, &test_pos)
+                        && Self::ignite_fire_if_possible(world, block_pos, &test_pos, &test_pos)
+                    {
                         return;
                     }
                 } else if block.has_tag(&tag::Block::MINECRAFT_BLOCKS_LAVA_FIRE_SPREAD) {

@@ -1,6 +1,8 @@
 //! Events of blocks, and of what players and explosions do with them. `BlockEvents.java` is the
 //! other half.
 
+use std::collections::HashSet;
+
 use pumpkin_core::{
     entity::EntityBase,
     plugin::{
@@ -116,6 +118,18 @@ fn exploding(world: &World, blocks: &[BlockPos]) -> Vec<BlockAt> {
         .filter(|pos| !world.get_block_state(pos).is_air())
         .map(|pos| at(world, *pos))
         .collect()
+}
+
+/// The blocks that the plugins left, and the air they weren't asked about: fire comes there, too.
+fn exploded(world: &World, before: &[BlockPos], left: &[BlockAt]) -> Vec<BlockPos> {
+    let air = before
+        .iter()
+        .filter(|pos| world.get_block_state(pos).is_air())
+        .copied();
+    let mut blocks = positions(left);
+    let known: HashSet<_> = blocks.iter().copied().collect();
+    blocks.extend(air.filter(|pos| !known.contains(pos)));
+    blocks
 }
 
 fn entity_at(entity: &dyn EntityBase) -> EntityAt {
@@ -307,7 +321,7 @@ impl JavaEvent for BlockExplodeEvent {
     fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
         if let Data::BlockExplode(data) = data {
-            self.affected_blocks = positions(&data.blocks);
+            self.affected_blocks = exploded(&self.world, &self.affected_blocks, &data.blocks);
             self.yield_rate = data.yield_rate;
         }
     }
@@ -336,7 +350,7 @@ impl JavaEvent for EntityExplodeEvent {
     fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
         if let Data::EntityExplode(data) = data {
-            self.affected_blocks = positions(&data.blocks);
+            self.affected_blocks = exploded(&self.world, &self.affected_blocks, &data.blocks);
             self.yield_rate = data.yield_rate;
         }
     }
