@@ -358,7 +358,7 @@ async fn shears_buckets_and_name_tags_ask_first() -> TestResult {
 
     let cod = spawn(&world, &EntityType::COD, CENTER.to_centered_f64());
     let mut bucket = ItemStack::new(1, &Item::WATER_BUCKET);
-    cod.interact(&player, &mut bucket);
+    cod.interact_with_hand(&player, &mut bucket, Hand::Right);
     assert_eq!(bucket.item, &Item::WATER_BUCKET);
     assert!(!cod.get_entity().is_removed());
 
@@ -374,7 +374,7 @@ async fn shears_buckets_and_name_tags_ask_first() -> TestResult {
     sheep.interact(&player, &mut shears);
     assert_eq!(shears.get_damage(), 1);
     assert_eq!(all(&world, &EntityType::ITEM).len(), 1);
-    cod.interact(&player, &mut bucket);
+    cod.interact_with_hand(&player, &mut bucket, Hand::Right);
     assert_eq!(bucket.item, &Item::DIAMOND);
     assert!(cod.get_entity().is_removed());
     server
@@ -411,7 +411,7 @@ async fn an_armor_stand_is_dressed_only_with_the_leave_of_the_plugins() -> TestR
 
     let mut pumpkins = ItemStack::new(2, &Item::CARVED_PUMPKIN);
     let mut nothing = ItemStack::EMPTY.clone();
-    let mut click = |stack: &mut ItemStack| {
+    let click = |stack: &mut ItemStack| {
         stand.interact_at(&player, stack, Hand::Right, Vector3::new(0.0, 1.8, 0.0));
         (stack.item, stack.item_count)
     };
@@ -447,6 +447,11 @@ async fn things_without_health_take_damage_only_with_the_leave_of_the_plugins() 
         let id = |entity: &Option<Arc<dyn EntityBase>>| {
             entity.as_ref().map(|entity| entity.get_entity().entity_id)
         };
+        let damager = event.direct_entity.as_ref().map(|by| by.get_entity());
+        // What the explosion of the crystal hits.
+        if damager.is_some_and(|by| by.entity_type == &EntityType::END_CRYSTAL) {
+            return;
+        }
         assert_eq!(id(&event.direct_entity), Some(by.0));
         assert_eq!(id(&event.causing_entity), Some(by.1));
         event.cancelled = refused();
