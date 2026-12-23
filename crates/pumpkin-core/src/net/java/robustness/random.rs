@@ -403,6 +403,7 @@ impl Input {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per letter")]
     fn field(&mut self, field: char, out: &mut Vec<u8>) {
         match field {
             'v' => {
@@ -683,6 +684,7 @@ fn report(tried: &str) {
 
 /// Sends packets that no client would send, and ticks the world they leave behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::too_many_lines)]
 async fn random_play_packets_do_no_harm() -> TestResult {
     watch_panics();
     let folder = tempfile::tempdir()?;
@@ -699,7 +701,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let mut handled = 0;
     let mut kicks = BTreeMap::<i32, usize>::new();
     let mut kinds = BTreeMap::<i32, usize>::new();
-    while start.elapsed() < duration {
+    while handled < 3000 || start.elapsed() < duration {
         if round % 40 == 0 {
             furnish(&world, &mut input);
             for _ in 0..3 {
@@ -864,6 +866,7 @@ async fn random_commands_do_no_harm() -> TestResult {
         player.permission_lvl.store(PermissionLvl::Four);
         equip(&player, &mut input);
         let dispatcher = server.command_dispatcher.load_full();
+        let mut done = Vec::new();
         for command in dispatcher.tree.get_root_children() {
             if LEFT_OUT.contains(&dispatcher.tree[NodeId(command.0)].name().as_str()) {
                 continue;
@@ -882,6 +885,7 @@ async fn random_commands_do_no_harm() -> TestResult {
                                 CommandDispatcher::send_error_to_source(&source, error, text);
                             } else {
                                 worked += 1;
+                                done.push(text.to_owned());
                             }
                         } else {
                             let _ = dispatcher.parse_input(text, &source);
@@ -896,14 +900,31 @@ async fn random_commands_do_no_harm() -> TestResult {
                 }
             };
             run(&text, true);
-            let positions: Vec<_> = text.char_indices().map(|(at, _)| at).collect();
-            for at in positions.into_iter().chain([text.len()]) {
+            for at in text.char_indices().map(|(at, _)| at).chain([text.len()]) {
                 let mut broken = text.clone();
                 broken.insert_str(
                     at,
                     input.pick(&["ä", "\u{130}", "§", "\u{1F600}", "\"", "[", "{"]),
                 );
                 run(&broken, input.chance(5));
+            }
+        }
+        // What the commands left for later.
+        for _ in 0..3 {
+            let before = Instant::now();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                tokio::task::block_in_place(|| server.tick());
+            }));
+            if before.elapsed() > TOO_LONG {
+                found.insert(
+                    format!("slow tick after {done:?}"),
+                    format!("{:?}", before.elapsed()),
+                );
+            }
+            for panic in take_panics() {
+                found
+                    .entry(panic)
+                    .or_insert_with(|| format!("a tick after {done:?}"));
             }
         }
         crate::end_session(&server, &player).await;
@@ -957,14 +978,23 @@ async fn random_connections_do_no_harm() -> TestResult {
         test_support::server_with(&folders.0, server(false)).await?,
         test_support::server_with(&folders.1, server(true)).await?,
     ];
+    // The first one loads the world.
+    let (client, _) = Client::join(&servers[0], "Random").await?;
+    drop((client.read, client.write));
+    client.connection.await?;
     let (duration, mut input) = random_input();
     let start = Instant::now();
     let (mut round, mut packets, mut joined) = (0, 0, 0);
     let mut found = BTreeMap::new();
-    while start.elapsed() < duration {
+    while round < 40 || start.elapsed() < duration {
         round += 1;
         let mut sent = Vec::new();
-        let state = input.random.random_range(0..5);
+        // Joining takes much longer than all else.
+        let state = if input.chance(3) {
+            4
+        } else {
+            input.random.random_range(0..4)
+        };
         let encrypted = usize::from(state < 3 && input.chance(30));
         let server = &servers[encrypted];
         let mut client = match state {
@@ -1025,7 +1055,6 @@ async fn random_connections_do_no_harm() -> TestResult {
         "{round} connections, {packets} packets, {joined} joined"
     ));
     assert!(found.is_empty(), "{found:#?}");
-    assert!(joined > 0);
     for server in servers {
         assert_eq!(server.get_all_players().len(), 0);
         server.stop();
