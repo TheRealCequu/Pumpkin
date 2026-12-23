@@ -428,7 +428,11 @@ impl JavaClient {
                         break;
                     }
 
-                    player.inbound_packets.push(packet);
+                    if !player.queue_inbound(packet) {
+                        warn!("{} sent more than the server can handle", self.gameprofile.name);
+                        self.try_kick(&TextComponent::text("Too many packets"));
+                        break;
+                    }
                 }
             }
         }
@@ -1497,6 +1501,10 @@ impl JavaClient {
                 );
             }
             id if id == SSetCreativeSlot::to_id(version) => {
+                // Before reading the item, which is much more work than any other packet.
+                if player.gamemode.load() != pumpkin_util::GameMode::Creative {
+                    return Err(pumpkin_inventory::InventoryError::PermissionError.into());
+                }
                 self.handle_set_creative_slot(
                     player,
                     SSetCreativeSlot::read(&mut payload, &version)?,

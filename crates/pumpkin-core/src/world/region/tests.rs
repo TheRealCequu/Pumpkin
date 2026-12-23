@@ -592,7 +592,7 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             if let Some(arena) = arena
                 && !Arc::ptr_eq(&arena, &event.player.world())
             {
-                event.player.inbound_packets.push(list_command());
+                assert!(event.player.queue_inbound(list_command()));
                 let _ = arena.add_player(&event.player);
                 event.player.get_entity().set_world(arena);
             }
@@ -616,7 +616,7 @@ async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
         |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
     let (spawn, _arena) = (create("spawn")?, create("arena")?);
     let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
-    player.inbound_packets.push(list_command());
+    assert!(player.queue_inbound(list_command()));
     wait_until("both commands", || lock(&threads.0).len() == 2)?;
     assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
     server.stop_regions();

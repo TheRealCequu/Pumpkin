@@ -17,7 +17,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -407,6 +409,8 @@ use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageIni
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
+/// Room for the two largest packets there can be.
+const MAX_INBOUND_BYTES: usize = 2 * pumpkin_protocol::MAX_PACKET_DATA_SIZE + (1 << 20);
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
@@ -917,7 +921,9 @@ pub struct Player {
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
-    pub inbound_packets: SegQueue<RawPacket>,
+    inbound_packets: SegQueue<RawPacket>,
+    /// What the packets in `inbound_packets` take in memory.
+    inbound_bytes: AtomicUsize,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -1272,6 +1278,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            inbound_bytes: AtomicUsize::new(0),
         }
     }
 
@@ -3572,6 +3579,24 @@ impl Player {
         }
     }
 
+    /// Hands a packet over to the tick. Returns `false` if the client sent more than the tick could
+    /// handle, and has to be disconnected.
+    #[must_use]
+    pub(crate) fn queue_inbound(&self, packet: RawPacket) -> bool {
+        let size = Self::inbound_size(&packet);
+        let queued = self.inbound_bytes.fetch_add(size, Ordering::Relaxed);
+        if queued + size > MAX_INBOUND_BYTES {
+            self.inbound_bytes.fetch_sub(size, Ordering::Relaxed);
+            return false;
+        }
+        self.inbound_packets.push(packet);
+        true
+    }
+
+    const fn inbound_size(packet: &RawPacket) -> usize {
+        size_of::<RawPacket>() + packet.payload.len()
+    }
+
     /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
     /// caller. The rest waits for the player's new region.
     pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
@@ -3606,6 +3631,8 @@ impl Player {
         while owned(self.get_entity().chunk_pos.load())
             && let Some(mut packet) = self.inbound_packets.pop()
         {
+            self.inbound_bytes
+                .fetch_sub(Self::inbound_size(&packet), Ordering::Relaxed);
             if self.client.closed() {
                 break;
             }
@@ -3661,7 +3688,8 @@ impl Player {
                         && let Err(err) =
                             client.handle_play_packet(&player_arc, &server_arc, &packet)
                     {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
+                        // Not louder, or a client could fill the disk with it.
+                        debug!("Failed to handle Bedrock play packet: {err}");
                     }
                 }
 
