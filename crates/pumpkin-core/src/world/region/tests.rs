@@ -44,7 +44,7 @@ use crate::{
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
-            world::world_load::WorldUnloadEvent,
+            world::{world_init::WorldInitEvent, world_load::WorldUnloadEvent},
         },
     },
     server::{Server, ticker::Ticker},
@@ -605,6 +605,39 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             }
         })
     }
+}
+
+/// The age of a new world after the event took a while, and whether the server knew the world.
+#[derive(Default)]
+struct SlowInit(Mutex<Option<(i64, bool)>>);
+
+impl EventRwHandler<WorldInitEvent> for SlowInit {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut WorldInitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let known = server.get_world_by_name("arena").is_some();
+            *lock(&self.0) = Some((event.world.get_world_age(), known));
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_whole_world_ticks_after_its_init_event() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, false, &["arena"]).await?;
+    let init = Arc::new(SlowInit::default());
+    server
+        .plugin_manager
+        .register_blocking::<WorldInitEvent, _>(init.clone(), EventPriority::Normal, None);
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    assert_eq!(*lock(&init.0), Some((0, true)));
+    wait_until("ticks", || arena.get_world_age() > 0)?;
+    server.stop_regions();
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -997,6 +997,8 @@ impl Server {
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
         self.world_locks().push(lock);
+        // Until `fire_world_init` is done.
+        world.regions.initializing.store(true, Ordering::Release);
         // Before the server tick sees the world, which must not tick a whole one.
         if let Some(threads) = self.region_threads.get() {
             threads.attach(&world);
@@ -1107,6 +1109,10 @@ impl Server {
         let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
         self.plugin_manager.fire_blocking(self, event);
+        world.regions.initializing.store(false, Ordering::Release);
+        if let Some(threads) = self.region_threads() {
+            threads.wake_all();
+        }
     }
 
     /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.

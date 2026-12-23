@@ -375,6 +375,8 @@ pub struct WorldRegions {
     threaded: OnceLock<Regionizer<RegionCell>>,
     /// The world is never split, and its root region ticks on a thread of its own.
     whole: AtomicBool,
+    /// Plugins still prepare the new world, so its own thread does not tick it yet.
+    pub(crate) initializing: AtomicBool,
     /// The active chunks of every section, one bit per chunk. Only kept for region threading.
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
@@ -401,6 +403,7 @@ impl WorldRegions {
             root: Arc::new(RegionState::new(ROOT_REGION, 0, world_age)),
             threaded: OnceLock::new(),
             whole: AtomicBool::new(false),
+            initializing: AtomicBool::new(false),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
             dropped_ticks: AtomicI64::new(0),

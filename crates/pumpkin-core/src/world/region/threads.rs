@@ -403,6 +403,9 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
+            if world.regions.initializing.load(Ordering::Acquire) {
+                return TickOutcome::Blocked;
+            }
             return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {
