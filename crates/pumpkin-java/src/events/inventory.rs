@@ -1,10 +1,11 @@
 //! Events of inventories. `InventoryEvents.java` is the other half.
 
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use pumpkin_core::{
     entity::player::Player,
     plugin::{
+        entity::entity_pickup_item::EntityPickupItemEvent,
         inventory::{
             inventory_creative::InventoryCreativeEvent, inventory_drag::InventoryDragEvent,
             inventory_open::InventoryOpenEvent,
@@ -12,6 +13,10 @@ use pumpkin_core::{
         player::{
             inventory_close::{InventoryCloseEvent, InventoryCloseReason},
             inventory_interact::InventoryClickEvent,
+            player_attempt_pickup_item::PlayerAttemptPickupItemEvent,
+            player_drop_item::PlayerDropItemEvent,
+            player_pickup_arrow::PlayerPickupArrowEvent,
+            player_swap_hands::PlayerSwapHandItemsEvent,
         },
     },
 };
@@ -22,8 +27,11 @@ use tracing::warn;
 
 use super::{JavaEvent, listen};
 use crate::{
-    calls::itemstack,
-    host::lock,
+    calls::{entity::state, itemstack},
+    host::{
+        access::{finish_spawning, start_spawning},
+        lock, players,
+    },
     proto::patchbukkit::{
         events::{self, Event, event::Data},
         inventory::{BlockPlace, Slot},
@@ -45,6 +53,18 @@ pub fn connect(class: &str) -> bool {
             listen::<InventoryCreativeEvent>();
         }
         "org.bukkit.event.inventory.InventoryDragEvent" => listen::<InventoryDragEvent>(),
+        "org.bukkit.event.player.PlayerDropItemEvent" => listen::<PlayerDropItemEvent>(),
+        "org.bukkit.event.player.PlayerAttemptPickupItemEvent" => {
+            listen::<PlayerAttemptPickupItemEvent>();
+        }
+        "org.bukkit.event.player.PlayerPickupItemEvent" => {
+            listen::<EntityPickupItemEvent>();
+            // Bukkit's event of an arrow is one of these too.
+            listen::<PlayerPickupArrowEvent>();
+        }
+        "org.bukkit.event.entity.EntityPickupItemEvent" => listen::<EntityPickupItemEvent>(),
+        "org.bukkit.event.player.PlayerPickupArrowEvent" => listen::<PlayerPickupArrowEvent>(),
+        "org.bukkit.event.player.PlayerSwapHandItemsEvent" => listen::<PlayerSwapHandItemsEvent>(),
         _ => return false,
     }
     true
@@ -205,6 +225,121 @@ impl JavaEvent for InventoryDragEvent {
         self.cancelled = cancelled;
         if let Data::InventoryDrag(data) = data {
             take_item(&mut self.cursor, data.cursor.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for PlayerDropItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        let item = self.item.as_ref()?;
+        if !players::has_joined(&self.player) {
+            return None;
+        }
+        start_spawning(Arc::clone(item));
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerDropItem(events::PlayerDropItemEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                item: Some(state(item.as_ref())),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+
+    fn finish(&self) {
+        if let Some(item) = &self.item {
+            finish_spawning(item.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for PlayerAttemptPickupItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        players::has_joined(&self.player).then(|| Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerAttemptPickupItem(
+                events::PlayerAttemptPickupItemEvent {
+                    player_uuid: Some(self.player.gameprofile.id.into()),
+                    item: Some(state(self.item.as_ref())),
+                    remaining: self.remaining.into(),
+                },
+            )),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for EntityPickupItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        let item = self.item.as_ref()?;
+        let world = item.get_entity().world.load();
+        let entity = world.get_entity_by_id(self.entity_id)?;
+        if let Some(player) = entity.get_player()
+            && !players::has_joined(&world.get_player_by_uuid(player.gameprofile.id)?)
+        {
+            return None;
+        }
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::EntityPickupItem(events::EntityPickupItemEvent {
+                entity: Some(state(entity.as_ref())),
+                item: Some(state(item.as_ref())),
+                remaining: self.remaining.into(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for PlayerPickupArrowEvent {
+    fn to_java(&self) -> Option<Event> {
+        let arrow = self.player.world().get_entity_by_id(self.arrow_id)?;
+        players::has_joined(&self.player).then(|| Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerPickupArrow(events::PlayerPickupArrowEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                arrow: Some(state(arrow.as_ref())),
+                item: Some(itemstack::to_java(&self.item)),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::PlayerPickupArrow(data) = data {
+            take_item(&mut self.item, data.item.as_ref());
+        }
+    }
+}
+
+impl JavaEvent for PlayerSwapHandItemsEvent {
+    fn to_java(&self) -> Option<Event> {
+        players::has_joined(&self.player).then(|| Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerSwapHandItems(
+                events::PlayerSwapHandItemsEvent {
+                    player_uuid: Some(self.player.gameprofile.id.into()),
+                    main_hand: Some(itemstack::to_java(&self.main_hand_item)),
+                    off_hand: Some(itemstack::to_java(&self.off_hand_item)),
+                },
+            )),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::PlayerSwapHandItems(data) = data {
+            take_item(&mut self.main_hand_item, data.main_hand.as_ref());
+            take_item(&mut self.off_hand_item, data.off_hand.as_ref());
         }
     }
 }

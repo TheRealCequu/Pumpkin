@@ -1193,6 +1193,13 @@ impl LivingEntity {
                 approved.item.registry_key.to_string(),
                 planned,
             )
+            .with_item(
+                self.entity
+                    .world
+                    .load()
+                    .get_entity_by_id(item.get_entity().entity_id),
+                approved.item_count.saturating_sub(planned),
+            )
         }) {
             return None;
         }
@@ -5854,17 +5861,21 @@ impl LivingEntity {
             inventory.get_stack_in_hand(hand)
         };
         // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
+        let mut dropped = None;
         let rest = Self::apply_use_remainder(
             &item,
             stack,
             player.gamemode.load() == GameMode::Creative,
             |mut extra| {
                 if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
-                    player.drop_item(extra);
+                    dropped = Some(extra);
                 }
             },
         );
         inventory.set_stack_in_hand(hand, event.replacement.unwrap_or(rest));
+        if let Some(dropped) = dropped {
+            player.drop_item(dropped);
+        }
 
         if let Some(cooldown) = item.get_use_cooldown() {
             let group = cooldown

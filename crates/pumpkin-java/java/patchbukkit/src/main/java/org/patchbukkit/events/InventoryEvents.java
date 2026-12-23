@@ -4,19 +4,33 @@ import java.util.HashMap;
 import java.util.Map;
 import net.kyori.adventure.text.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.AbstractArrow;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.Event.Result;
+import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryCreativeEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType.SlotType;
+import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerPickupArrowEvent;
+import org.bukkit.event.player.PlayerPickupItemEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Screens;
+import patchbukkit.entity.EntityState;
 import patchbukkit.events.Event;
 import patchbukkit.inventory.Slot;
 
@@ -34,8 +48,61 @@ final class InventoryEvents {
             case INVENTORY_CLICK -> click(event.getInventoryClick(), event.getCancelled());
             case INVENTORY_DRAG -> drag(event.getInventoryDrag());
             case INVENTORY_CREATIVE -> creative(event.getInventoryCreative(), event.getCancelled());
+            case PLAYER_DROP_ITEM -> {
+                var data = event.getPlayerDropItem();
+                yield new Fired(new PlayerDropItemEvent(Convert.player(data.getPlayerUuid()), item(data.getItem())));
+            }
+            case PLAYER_ATTEMPT_PICKUP_ITEM -> {
+                var data = event.getPlayerAttemptPickupItem();
+                yield new Fired(new PlayerAttemptPickupItemEvent(
+                    Convert.player(data.getPlayerUuid()), item(data.getItem()), data.getRemaining()));
+            }
+            case ENTITY_PICKUP_ITEM -> pickup(event.getEntityPickupItem(), event.getCancelled());
+            case PLAYER_PICKUP_ARROW -> pickupArrow(event.getPlayerPickupArrow());
+            case PLAYER_SWAP_HAND_ITEMS -> swapHands(event.getPlayerSwapHandItems());
             default -> null;
         };
+    }
+
+    private static Item item(EntityState state) {
+        return (Item) ShadowEntities.of(state).getBukkitEntity();
+    }
+
+    /** As in ItemEntity.playerTouch: a player has an event of its own before that of all entities. */
+    @SuppressWarnings("deprecation")
+    private static Fired pickup(patchbukkit.events.EntityPickupItemEvent data, boolean cancelled) {
+        LivingEntity entity = (LivingEntity) ShadowEntities.of(data.getEntity()).getBukkitEntity();
+        Item item = item(data.getItem());
+        boolean forbidden = cancelled || entity instanceof Player && !entity.getCanPickupItems();
+        if (entity instanceof Player player) {
+            PlayerPickupItemEvent own = new PlayerPickupItemEvent(player, item, data.getRemaining());
+            own.setCancelled(forbidden);
+            Bukkit.getPluginManager().callEvent(own);
+            if (own.isCancelled()) return new Fired(null, answer -> answer.setCancelled(true));
+        }
+        EntityPickupItemEvent event = new EntityPickupItemEvent(entity, item, data.getRemaining());
+        event.setCancelled(forbidden);
+        return new Fired(event);
+    }
+
+    private static Fired pickupArrow(patchbukkit.events.PlayerPickupArrowEvent data) {
+        Entity arrow = ShadowEntities.of(data.getArrow());
+        // Only for the event, no world ever has it.
+        ItemEntity item = new ItemEntity(
+            arrow.level(), arrow.getX(), arrow.getY(), arrow.getZ(), Convert.item(data.getItem()));
+        PlayerPickupArrowEvent event = new PlayerPickupArrowEvent(
+            Convert.player(data.getPlayerUuid()), (Item) item.getBukkitEntity(), (AbstractArrow) arrow.getBukkitEntity());
+        return new Fired(event, answer -> answer.getPlayerPickupArrowBuilder().setItem(Convert.item(item.getItem())));
+    }
+
+    private static Fired swapHands(patchbukkit.events.PlayerSwapHandItemsEvent data) {
+        PlayerSwapHandItemsEvent event = new PlayerSwapHandItemsEvent(
+            Convert.player(data.getPlayerUuid()),
+            CraftItemStack.asBukkitCopy(Convert.item(data.getMainHand())),
+            CraftItemStack.asBukkitCopy(Convert.item(data.getOffHand())));
+        return new Fired(event, answer -> answer.getPlayerSwapHandItemsBuilder()
+            .setMainHand(Convert.item(CraftItemStack.asNMSCopy(event.getMainHandItem())))
+            .setOffHand(Convert.item(CraftItemStack.asNMSCopy(event.getOffHandItem()))));
     }
 
     private static ServerPlayer player(patchbukkit.common.UUID id) {

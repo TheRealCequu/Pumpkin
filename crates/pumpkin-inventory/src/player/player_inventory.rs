@@ -352,6 +352,25 @@ impl PlayerInventory {
         self.get_occupied_slot_with_room_for_stack(stack) != -1 || self.get_empty_slot() != -1
     }
 
+    /// How many items of `stack` find a place.
+    pub fn room_for(&self, stack: &ItemStack) -> u8 {
+        if self.get_empty_slot() != -1 {
+            return stack.item_count;
+        }
+        let inv = self
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let off_hand = self.off_hand_item();
+        inv.iter()
+            .chain([&off_hand])
+            .filter(|item| Self::can_stack_add_more(item, stack))
+            .fold(0, |room: u8, item| {
+                room.saturating_add(item.get_max_stack_size() - item.item_count)
+            })
+            .min(stack.item_count)
+    }
+
     /// Inserts a stack into any available slot.
     ///
     /// # Arguments

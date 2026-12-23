@@ -759,21 +759,30 @@ impl EntityBase for ArrowEntity {
             _ => {}
         }
 
+        let mut stack = Self::pickup_item_stack(
+            &self
+                .item_stack
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id)
             && let Some(server) = player.world().server.upgrade()
         {
             let mut event = crate::plugin::api::events::player::player_pickup_arrow::PlayerPickupArrowEvent::new(
                 player_arc,
                 self.entity.entity_id,
+                stack,
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
+            stack = event.item;
         }
 
-        // Pickup callbacks may teleport or respawn the player.
-        if player.living_entity.health.load() <= 0.0
+        // Pickup callbacks may teleport or respawn the player, or remove the arrow.
+        if self.entity.is_removed()
+            || player.living_entity.health.load() <= 0.0
             || player.is_spectator()
             || player.world().uuid != self.entity.world.load().uuid
             || !crate::world::pickup_area(player).intersects(&self.entity.bounding_box.load())
@@ -781,12 +790,6 @@ impl EntityBase for ArrowEntity {
             return;
         }
 
-        let mut stack = Self::pickup_item_stack(
-            &self
-                .item_stack
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
         let item_id = i32::from(stack.item.id);
         let picked_up = match pickup {
             ArrowPickup::Disallowed => false,

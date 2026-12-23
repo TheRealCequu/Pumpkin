@@ -391,6 +391,8 @@ use crate::plugin::player::inventory_close::InventoryCloseReason;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
 use crate::plugin::player::player_change_world::PlayerChangeWorldEvent;
+use crate::plugin::player::player_drop_item::PlayerDropItemEvent;
+use crate::plugin::player::player_swap_hands::PlayerSwapHandItemsEvent;
 use crate::plugin::player::player_gamemode_change::PlayerGamemodeChangeEvent;
 use crate::plugin::player::player_permission_check::PlayerPermissionCheckEvent;
 use crate::plugin::player::player_respawn::RespawnPlace;
@@ -7901,6 +7903,58 @@ impl Player {
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
+        self.throw_item(item_stack, false);
+    }
+
+    /// Drops an item in front of the player, or gives it back if a plugin forbids that.
+    fn throw_item(&self, item_stack: ItemStack, from_hand: bool) {
+        let item = Arc::new(self.create_dropped_item(item_stack));
+        let world = self.world();
+        let cancelled = world
+            .get_player_by_uuid(self.gameprofile.id)
+            .is_some_and(|player| {
+                world.cancelled_by_plugin(|| {
+                    let stack = item.stack();
+                    PlayerDropItemEvent::new(
+                        player,
+                        stack.item.registry_key.to_string(),
+                        stack.item_count,
+                    )
+                    .with_item(item.clone())
+                })
+            });
+        if !cancelled {
+            self.spawn_dropped_item(item);
+            return;
+        }
+
+        let mut stack = item.stack();
+        // Like the reference server, the hand first, if the item was thrown out of it.
+        if !from_hand
+            || !self.inventory.replace_stack_in_hand(
+                pumpkin_util::Hand::Right,
+                ItemStack::EMPTY,
+                stack.clone(),
+            )
+        {
+            self.inventory.insert_stack_anywhere(&mut stack);
+            if !stack.is_empty() {
+                self.drop_item_quietly(stack);
+            }
+        }
+        self.sync_inventory_to_client();
+    }
+
+    /// Like [`Self::drop_item`], for what the player did not throw. No plugin can cancel it.
+    pub fn drop_item_quietly(&self, item_stack: ItemStack) {
+        self.spawn_dropped_item(Arc::new(self.create_dropped_item(item_stack)));
+    }
+
+    fn spawn_dropped_item(&self, item: Arc<ItemEntity>) {
+        let item_stack = item.stack();
+        if item_stack.is_empty() {
+            return;
+        }
         self.increment_stat(
             statistics::StatisticCategory::Dropped,
             item_stack.item.id as i32,
@@ -7910,9 +7964,8 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
-        let item = self.create_dropped_item(item_stack);
         let _exempt = ExemptionScope::enter(Exemption::Items);
-        self.world().spawn_entity(Arc::new(item));
+        self.world().spawn_entity(item);
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -7972,58 +8025,70 @@ impl Player {
         let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
         let dropped_stack = item_stack.copy_with_count(drop_amount);
 
-        if let Some(server) = self.world().server.upgrade()
-            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_drop_item::PlayerDropItemEvent::new(
-                    player_arc,
-                    dropped_stack.item.registry_key.to_string(),
-                    dropped_stack.item_count,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
-
         let mut updated_stack = item_stack.clone();
         updated_stack.decrement(drop_amount);
-        // A listener may have changed or emptied the hand. The update below corrects the client.
-        if self.inventory.replace_stack_in_hand(
+        // Another thread may have changed the hand. The update below corrects the client.
+        let removed = self.inventory.replace_stack_in_hand(
             pumpkin_util::Hand::Right,
             &item_stack,
             updated_stack.clone(),
-        ) {
-            self.drop_item(dropped_stack);
-        }
-
-        let inv: Arc<dyn Inventory> = self.inventory.clone();
-        let screen_binding = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut screen_handler = screen_binding
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected_slot = self.inventory.get_selected_slot();
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
-            screen_handler.set_received_stack(slot_index, updated_stack);
-            screen_handler.send_content_updates();
+        );
+        self.sync_thrown_slot(Some(updated_stack));
+        if removed {
+            self.throw_item(dropped_stack, true);
+            self.sync_thrown_slot(None);
         }
     }
 
-    pub fn swap_item(&self) {
-        if let Some(server) = self.world().server.upgrade()
-            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            let mut event = crate::plugin::api::events::player::player_swap_hands::PlayerSwapHandItemsEvent::new(player_arc);
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
+    /// Sends what differs from the client, which has `predicted` in its hand.
+    fn sync_thrown_slot(&self, predicted: Option<ItemStack>) {
+        let screen_binding = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut screen_handler = screen_binding
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(predicted) = predicted {
+            let inv: Arc<dyn Inventory> = self.inventory.clone();
+            let selected_slot = self.inventory.get_selected_slot();
+            if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
+                screen_handler.set_received_stack(slot_index, predicted);
             }
         }
-        let (main_hand_item, off_hand_item) = self.inventory.swap_item();
+        screen_handler.send_content_updates();
+    }
+
+    pub fn swap_item(&self) {
+        let hand = |hand| self.inventory.get_stack_in_hand(hand);
+        let main_hand = hand(pumpkin_util::Hand::Left);
+        let off_hand = hand(pumpkin_util::Hand::Right);
+        let world = self.world();
+        let event = world
+            .get_player_by_uuid(self.gameprofile.id)
+            .and_then(|player| {
+                world.plugin_event(|| {
+                    PlayerSwapHandItemsEvent::new(player, main_hand.clone(), off_hand.clone())
+                })
+            });
+        if event.as_ref().is_some_and(|event| event.cancelled) {
+            return;
+        }
+        // What the hands have now is swapped, unless a listener chose something else for them.
+        let (mut main_hand_item, mut off_hand_item) = self.inventory.swap_item();
+        if let Some(event) = event {
+            if !event.main_hand_item.are_equal(&main_hand) {
+                main_hand_item = event.main_hand_item;
+                self.inventory
+                    .set_stack_in_hand(pumpkin_util::Hand::Right, main_hand_item.clone());
+            }
+            if !event.off_hand_item.are_equal(&off_hand) {
+                off_hand_item = event.off_hand_item;
+                self.inventory
+                    .set_stack_in_hand(pumpkin_util::Hand::Left, off_hand_item.clone());
+            }
+        }
         let equipment = &[
             (EquipmentSlot::MAIN_HAND, main_hand_item),
             (EquipmentSlot::OFF_HAND, off_hand_item),

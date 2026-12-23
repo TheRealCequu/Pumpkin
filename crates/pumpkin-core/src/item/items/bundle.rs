@@ -84,7 +84,6 @@ impl ItemBehaviour for BundleItem {
             );
             let updated_bundle = held.clone();
 
-            player.drop_item(extracted_stack);
             player
                 .inventory
                 .set_stack_in_hand(hand, updated_bundle.clone());
@@ -99,6 +98,7 @@ impl ItemBehaviour for BundleItem {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(updated_bundle);
             player.increment_stat(StatisticCategory::Used, i32::from(stack.item.id), 1);
+            player.drop_item(extracted_stack);
         }
     }
 

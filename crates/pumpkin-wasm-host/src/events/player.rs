@@ -96,6 +96,7 @@ use crate::{
 };
 use bytes::Bytes;
 use pumpkin_core::net::DisconnectReason;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_core::plugin::player::{
     async_player_chat::AsyncPlayerChatEvent,
     async_player_pre_login::AsyncPlayerPreLoginEvent,
@@ -1139,7 +1140,7 @@ impl ToFromWasmEvent
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let mut event = Self::new(
             consume_player(state, &data.player),
-            pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            ItemStack::EMPTY.clone(),
             pumpkin_util::Hand::Right,
         );
         event.item_name = data.item_name;
@@ -1199,8 +1200,14 @@ impl ToFromWasmEvent
             player: consume_player(state, &data.player),
             item_name: data.item_name,
             count: data.count,
+            item: None,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -2257,6 +2264,8 @@ impl ToFromWasmEvent for PlayerSwapHandItemsEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
+            main_hand_item: ItemStack::EMPTY.clone(),
+            off_hand_item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
     }
@@ -2464,6 +2473,7 @@ impl ToFromWasmEvent for PlayerPickupArrowEvent {
         Self {
             player: consume_player(state, &data.player),
             arrow_id: data.arrow_id,
+            item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
     }

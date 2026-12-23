@@ -141,6 +141,7 @@ pub enum Action {
     Interact {
         entity: i32,
     },
+    SwapHands,
     Drop {
         #[serde(default)]
         all: bool,
@@ -555,7 +556,9 @@ impl Session {
                 })
                 .await?;
             }
+            Action::SwapHands => self.player_action(Status::SwapItem, [0; 3], false).await?,
             Action::Drop { all } => {
+                self.view.expect_drop(all);
                 let status = if all {
                     Status::DropItemStack
                 } else {
