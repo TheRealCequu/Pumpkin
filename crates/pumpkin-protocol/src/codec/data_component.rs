@@ -3283,7 +3283,9 @@ impl DataComponentCodec<Self> for ContainerImpl {
                 items.push((slot as u8, stack));
             }
         }
-        Ok(Self { items })
+        Ok(Self {
+            items: items.into(),
+        })
     }
 }
 

@@ -48,7 +48,9 @@ fn set_contents(stack: &mut ItemStack, items: &[ItemStack]) {
         .collect();
 
     if !contents.is_empty() {
-        stack.set_data_component(ContainerImpl { items: contents });
+        stack.set_data_component(ContainerImpl {
+            items: contents.into(),
+        });
     }
 }
 
