@@ -2912,8 +2912,21 @@ impl World {
         self: &Arc<Self>,
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<Arc<dyn BlockEntity>> {
+        let throttle = self.throttle(|config| {
+            let config = &config.block_entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        });
         let mut block_entities =
-            Self::active_block_entities(&self.ticking_block_entities, active_chunks);
+            Self::active_block_entities(&self.ticking_block_entities, active_chunks, |entity| {
+                !throttle.is_some_and(|throttle| {
+                    throttle.skips(entity.get_position().as_long().cast_unsigned())
+                        && load::may_skip_block_entity_tick(entity)
+                })
+            });
         let in_ring =
             |chunk| !active_chunks.contains(&chunk) && self.ticks_blocks_in(chunk, active_chunks);
         block_entities.extend(
@@ -2922,19 +2935,6 @@ impl World {
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
-        if let Some(throttle) = self.throttle(|config| {
-            let config = &config.block_entities.tick_throttling;
-            config.enabled.then_some((
-                (config.start_threshold, config.max_threshold),
-                config.max_skip_interval,
-                config.curve,
-            ))
-        }) {
-            block_entities.retain(|entity| {
-                !load::may_skip_block_entity_tick(entity.as_ref())
-                    || !throttle.skips(entity.get_position().as_long().cast_unsigned())
-            });
-        }
         // Moving pistons must see saved entities before their first collision pass.
         if !self.moving_blocks.is_empty() {
             block_entities.retain(|entity| {
@@ -3308,10 +3308,7 @@ impl World {
             }
         }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
-        self.flush_block_entities(Self::active_block_entities(
-            &self.block_entities,
-            &active_chunks,
-        ));
+        self.flush_block_entities(&active_chunks);
         if region.is_root() && self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
         }
@@ -9251,18 +9248,22 @@ impl World {
     fn active_block_entities(
         entities: &DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
         active_chunks: &FxHashSet<Vector2<i32>>,
+        wanted: impl Fn(&dyn BlockEntity) -> bool,
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut snapshot = Vec::new();
+        let mut collect = |chunk: &FxHashMap<BlockPos, Arc<dyn BlockEntity>>| {
+            snapshot.extend(chunk.values().filter(|be| wanted(be.as_ref())).cloned());
+        };
         if entities.len() < active_chunks.len() {
             for chunk in entities {
                 if active_chunks.contains(chunk.key()) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(&chunk);
                 }
             }
         } else {
             for pos in active_chunks {
                 if let Some(chunk) = entities.get(pos) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(&chunk);
                 }
             }
         }
@@ -9270,19 +9271,33 @@ impl World {
     }
 
     /// Sends output-signal updates and persists dirty block entities changed this tick.
-    fn flush_block_entities(self: &Arc<Self>, mut entities: Vec<Arc<dyn BlockEntity>>) {
-        // A comparator callback can dirty another entity during this pass.
-        for be in &entities {
-            // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
-            if !be.is_comparator_dirty() {
-                continue;
+    fn flush_block_entities(self: &Arc<Self>, active_chunks: &FxHashSet<Vector2<i32>>) {
+        let changed = || {
+            Self::active_block_entities(&self.block_entities, active_chunks, |be| {
+                be.is_comparator_dirty() || be.is_dirty()
+            })
+        };
+        let mut entities = changed();
+        let mut updated = FxHashSet::default();
+        loop {
+            let updated_before = updated.len();
+            for be in &entities {
+                // Vanilla `BlockEntity.setChanged` -> `Level.updateNeighbourForOutputSignal`.
+                if !be.is_comparator_dirty() || !updated.insert(be.get_position()) {
+                    continue;
+                }
+                be.clear_comparator_dirty();
+                let pos = be.get_position();
+                // The chunk may have unloaded since the entity was collected.
+                if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
+                    self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+                }
             }
-            be.clear_comparator_dirty();
-            let pos = be.get_position();
-            // The chunk may have unloaded since the entity was collected.
-            if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
-                self.update_neighbour_for_output_signal(&pos, state_id.to_block());
+            if updated.len() == updated_before {
+                break;
             }
+            // A comparator callback can change more block entities.
+            entities = changed();
         }
         entities.retain(|be| be.is_dirty());
         for group in entities
