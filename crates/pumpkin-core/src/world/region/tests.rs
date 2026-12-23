@@ -957,6 +957,25 @@ async fn regions_do_not_stay_ahead_of_a_server_tick_that_hung() -> TestResult {
     })
 }
 
+/// Nothing ticked meanwhile, so no world may age.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worlds_do_not_age_while_a_plugin_stops_them() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    server.start_regions()?;
+    with_ticker(&server, || {
+        wait_until("ticks", || world.shared_world_age() > 2)?;
+        let stopped = server.stop_others()?;
+        let age = world.shared_world_age();
+        sleep(Duration::from_millis(2500));
+        drop(stopped);
+        wait_until("the next ticks", || world.shared_world_age() > age + 2)?;
+        assert!(world.shared_world_age() < age + 30);
+        Ok(())
+    })
+}
+
 #[test]
 fn the_world_age_of_a_region_follows_the_world() {
     let region = RegionState::new(1, 100, 100);

@@ -104,6 +104,8 @@ struct State {
     holder: Option<(ThreadId, usize)>,
     /// Threads that sleep until something changes.
     sleepers: usize,
+    closed_since: Option<Instant>,
+    closed_before: Duration,
 }
 
 impl State {
@@ -116,6 +118,16 @@ impl State {
     fn is_stopped(&self) -> bool {
         self.holder
             .is_some_and(|(thread, _)| thread != std::thread::current().id())
+    }
+
+    /// Measures how long the gate is closed. Call it after each change of `pauses` and `holder`.
+    fn note_closed(&mut self) {
+        let closed = self.pauses > 0 || self.holder.is_some();
+        if closed {
+            self.closed_since.get_or_insert_with(Instant::now);
+        } else if let Some(since) = self.closed_since.take() {
+            self.closed_before += since.elapsed();
+        }
     }
 
     /// Lets those through that may go on now.
@@ -229,6 +241,14 @@ impl Gate {
         ticks.any(|tick| tick.owner == owner && tick.phase != Phase::Running)
     }
 
+    /// How long the gate has been closed in total, so that no tick could begin.
+    #[must_use]
+    pub fn closed_time(&self) -> Duration {
+        let state = self.lock();
+        let now = state.closed_since.map(|since| since.elapsed());
+        state.closed_before + now.unwrap_or_default()
+    }
+
     /// Lets the waiting ticks ask again whether to give up.
     pub fn wake(&self) {
         drop(self.lock());
@@ -289,6 +309,7 @@ impl Gate {
             }
         }
         state.holder = Some((me, 1));
+        state.note_closed();
         drop(state);
         let stopped = Stopped::new(self);
         // It goes on, because this thread holds the gate now.
@@ -334,6 +355,7 @@ impl Gate {
             return None;
         }
         state.pauses += 1;
+        state.note_closed();
         // The ticks that this waits for can wait for somebody who stops the others.
         self.park(&mut state, number);
         while state.holder.is_some()
@@ -432,6 +454,7 @@ impl Drop for Stopped {
             }
         }
         state.holder = None;
+        state.note_closed();
         state.let_through();
         self.gate.notify(&state);
     }
@@ -451,6 +474,7 @@ impl Drop for Pause {
         if let Held::Paused(gate) = &self.0 {
             let mut state = gate.lock();
             state.pauses -= 1;
+            state.note_closed();
             state.let_through();
             gate.notify(&state);
         }

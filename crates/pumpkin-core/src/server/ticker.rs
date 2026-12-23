@@ -71,6 +71,7 @@ impl Ticker {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
+        let mut closed_before = server.gate.closed_time();
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
@@ -107,7 +108,12 @@ impl Ticker {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
                 );
-                server.age_worlds(ticks);
+                // While the gate was closed, the regions stood still too.
+                let closed = (server.gate.closed_time() - closed_before).as_nanos() as i64;
+                server.age_worlds((ticks - closed / this_tick_nanos).max(0));
+            }
+            if skipped.is_some() || schedule.next_tick_nanos >= tick_start_nanos {
+                closed_before = server.gate.closed_time();
             }
 
             // Deadline for the next wait. Work below may finish late; then the
