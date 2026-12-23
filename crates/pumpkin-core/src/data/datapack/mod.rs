@@ -1185,7 +1185,7 @@ impl DatapackManager {
                     selected.push(pack.id.clone());
                 }
             } else if is_world_archive_pack(world_path, id) {
-                warn!("Can't load data pack {id}, Pumpkin only loads folder packs");
+                warn!("Can't load data pack {id}, Phynix only loads folder packs");
                 selected.push(id.clone());
             } else if !Self::is_embedded_pack(id) {
                 warn!("Missing data pack {id}");
@@ -2465,7 +2465,7 @@ fn enable_legacy_pack_features(level: &mut LevelData, available: &[AvailablePack
             |pack| pack.requested_features.clone(),
         );
         for flag in missing_flags(&flags, &level.enabled_features) {
-            info!("Keeping feature {flag} that data pack {id} enabled in an older Pumpkin version");
+            info!("Keeping feature {flag} that data pack {id} enabled in an older version");
             level.enabled_features.push(flag.to_owned());
         }
     }

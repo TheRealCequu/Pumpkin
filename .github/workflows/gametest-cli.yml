@@ -2,9 +2,6 @@ name: GameTest
 
 on:
   pull_request:
-  workflow_run:
-    workflows: ["Cargo Build, Test, and Linting"]
-    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -17,16 +14,10 @@ env:
 jobs:
   gametest:
     name: Run GameTests and generate report
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.event == 'push' &&
-       github.event.workflow_run.head_branch == 'master' &&
-       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           submodules: recursive
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
       - uses: Swatinem/rust-cache@v2
@@ -35,7 +26,7 @@ jobs:
       - name: Build GameTest server
         run: cargo build --locked -p pumpkin
       - name: Run GameTests
-        run: target/debug/pumpkin --tests --universe gametestserver --report --packs assets/tests/worldgen-datapacks
+        run: target/debug/phynix --tests --universe gametestserver --report --packs assets/tests/worldgen-datapacks
       - uses: actions/setup-node@v7
         if: always()
         with:

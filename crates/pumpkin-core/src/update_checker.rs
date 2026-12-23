@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pumpkin_util::PermissionLvl;
-use pumpkin_util::text::{TextComponent, click::ClickEvent, color::NamedColor, hover::HoverEvent};
+use pumpkin_util::text::{TextComponent, click::ClickEvent, flame::SPARK, hover::HoverEvent};
 use serde::Deserialize;
 use tracing::{debug, warn};
 
@@ -13,7 +13,7 @@ use crate::server::Server;
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/Pumpkin-MC/Pumpkin/releases/latest";
+    "https://api.github.com/repos/TheRealCequu/PhynixMC/releases/latest";
 
 /// Metadata for a GitHub release returned by the GitHub REST API.
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ fn compare_identifiers(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Returns `true` if `latest` represents a newer Pumpkin version than `current`.
+/// Returns `true` if `latest` represents a newer version than `current`.
 #[must_use]
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     let (Some(cur), Some(lat)) = (ParsedVersion::parse(current), ParsedVersion::parse(latest))
@@ -120,7 +120,7 @@ pub async fn check_for_updates_from_url(
     connect_timeout_ms: u32,
     read_timeout_ms: u32,
 ) -> Result<Option<GitHubRelease>, reqwest::Error> {
-    let user_agent = format!("Pumpkin-Server/{CARGO_PKG_VERSION}");
+    let user_agent = format!("Phynix-Server/{CARGO_PKG_VERSION}");
     let client = pumpkin_auth::client_builder()
         .connect_timeout(Duration::from_millis(u64::from(connect_timeout_ms)))
         .timeout(Duration::from_millis(u64::from(read_timeout_ms)))
@@ -143,28 +143,16 @@ pub async fn check_for_updates_from_url(
     }
 }
 
-/// Builds the chat message sent to operators when a new Pumpkin update is available.
+/// Builds the chat message sent to operators when a new update is available.
 #[must_use]
 pub fn build_update_notification_message(release: &GitHubRelease) -> TextComponent {
-    TextComponent::text("[Pumpkin] ")
-        .color_named(NamedColor::Gold)
-        .bold()
-        .add_child(
-            TextComponent::text("A new update is available: ").color_named(NamedColor::Yellow),
-        )
-        .add_child(
-            TextComponent::text(release.tag_name.clone())
-                .color_named(NamedColor::Green)
-                .bold(),
-        )
-        .add_child(
-            TextComponent::text(format!(" (current: {CARGO_PKG_VERSION}) "))
-                .color_named(NamedColor::Gray),
-        )
+    TextComponent::text("[Phynix] A new version is available: ")
+        .add_child(TextComponent::text(release.tag_name.clone()).color_rgb(SPARK))
+        .add_child(TextComponent::text(format!(
+            " (current: {CARGO_PKG_VERSION}) "
+        )))
         .add_child(
             TextComponent::text("[Download]")
-                .color_named(NamedColor::Aqua)
-                .bold()
                 .underlined()
                 .click_event(ClickEvent::OpenUrl {
                     url: Cow::from(release.html_url.clone()),
@@ -174,6 +162,7 @@ pub fn build_update_notification_message(release: &GitHubRelease) -> TextCompone
                     release.html_url
                 )))),
         )
+        .flame()
 }
 
 /// Sends an update notification in chat if the player is an operator and an update was found.
@@ -190,7 +179,7 @@ pub fn notify_update_if_op(server: &Server, player: &Player) {
     }
 }
 
-/// Starts a background task to check for new Pumpkin updates on startup if enabled in configuration.
+/// Starts a background task to check for updates on startup if enabled in configuration.
 pub fn start_update_checker(server: &Arc<Server>) {
     let config = &server.advanced_config.update_checker;
     if !config.enabled {
@@ -216,18 +205,14 @@ pub fn start_update_checker(server: &Arc<Server>) {
 
         match result {
             Ok(Some(release)) => {
-                warn!(
-                    "A new version of Pumpkin is available: {} (current: {}). Download it at {}",
-                    TextComponent::text(release.tag_name.clone())
-                        .color_named(NamedColor::Green)
-                        .to_pretty_console(),
-                    TextComponent::text(CARGO_PKG_VERSION.to_string())
-                        .color_named(NamedColor::Red)
-                        .to_pretty_console(),
-                    TextComponent::text(release.html_url.clone())
-                        .color_named(NamedColor::Aqua)
-                        .to_pretty_console()
-                );
+                let spark = |text: &str| TextComponent::text(text.to_string()).color_rgb(SPARK);
+                let message = TextComponent::text("A new version of Phynix is available: ")
+                    .add_child(spark(&release.tag_name))
+                    .add_child(TextComponent::text(" (current: "))
+                    .add_child(spark(CARGO_PKG_VERSION))
+                    .add_child(TextComponent::text("). Download it at "))
+                    .add_child(spark(&release.html_url));
+                warn!("{}", message.flame().to_pretty_console());
 
                 if notify_ops {
                     let msg = build_update_notification_message(&release);
@@ -241,10 +226,11 @@ pub fn start_update_checker(server: &Arc<Server>) {
                 let _ = server_task.available_update.set(release);
             }
             Ok(None) => {
-                debug!("Pumpkin is up to date ({CARGO_PKG_VERSION}).");
+                debug!("Phynix is up to date ({CARGO_PKG_VERSION}).");
             }
             Err(err) => {
-                debug!("Failed to check for Pumpkin updates: {err}");
+                // A 404 too: there is no release yet, or the repository is private.
+                debug!("Failed to check for updates: {err}");
             }
         }
     });
@@ -281,12 +267,12 @@ mod tests {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let app = Router::new().route(
-            "/repos/Pumpkin-MC/Pumpkin/releases/latest",
+            "/repos/TheRealCequu/PhynixMC/releases/latest",
             get(|| async {
                 (
                     StatusCode::OK,
                     [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    r#"{"tag_name":"0.3.0+26.3-26.60","html_url":"https://github.com/Pumpkin-MC/Pumpkin/releases/tag/0.3.0%2B26.3-26.60"}"#,
+                    r#"{"tag_name":"0.3.0+26.3-26.60","html_url":"https://github.com/TheRealCequu/PhynixMC/releases/tag/0.3.0%2B26.3-26.60"}"#,
                 )
                     .into_response()
             }),
@@ -298,7 +284,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
 
-        let url = format!("http://127.0.0.1:{port}/repos/Pumpkin-MC/Pumpkin/releases/latest");
+        let url = format!("http://127.0.0.1:{port}/repos/TheRealCequu/PhynixMC/releases/latest");
 
         let newer = check_for_updates_from_url(
             &url,
@@ -312,8 +298,9 @@ mod tests {
             newer,
             Some(GitHubRelease {
                 tag_name: "0.3.0+26.3-26.60".to_string(),
-                html_url: "https://github.com/Pumpkin-MC/Pumpkin/releases/tag/0.3.0%2B26.3-26.60"
-                    .to_string(),
+                html_url:
+                    "https://github.com/TheRealCequu/PhynixMC/releases/tag/0.3.0%2B26.3-26.60"
+                        .to_string(),
             })
         );
 

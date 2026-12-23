@@ -1,7 +1,6 @@
 name: "Bug Report"
 description: "File a bug report to help us improve"
 labels: ["bug"]
-assignees: ["Snowiiii"]
 body:
   - type: checkboxes
     id: duplicate
@@ -27,7 +26,7 @@ body:
     id: version
     attributes:
       label: "Server Version / Commit"
-      description: "Provide your server version (Tip: Run `/pumpkin`)."
+      description: "Provide your server version (Tip: Run `/phynix`)."
       placeholder: "e.g., 1.0.0/39b4cb3"
     validations:
       required: true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs load scenarios against a Pumpkin server binary and stores one JSON result per run.
+"""Runs load scenarios against a Phynix server binary and stores one JSON result per run.
 
     cargo build --release -p pumpkin -p pumpkin-load-test
     bench.py --label regions --scenario all
@@ -55,7 +55,7 @@ def grid(count, spacing, center):
 
 
 def view_chunks(distance):
-    """How many chunks Pumpkin sends for a view distance (`Cylindrical::is_within_distance`)."""
+    """How many chunks the server sends for a view distance (`Cylindrical::is_within_distance`)."""
     span = range(-distance - 2, distance + 3)
     return sum(
         max(0, abs(x) - 2) ** 2 + max(0, abs(z) - 2) ** 2 < distance**2 for x in span for z in span
@@ -418,6 +418,7 @@ class Session:
             merge(config, tomllib.loads(Path(extra).read_text()))
         for assignment in args.set:
             merge(config, parse_set(assignment))
+        # The old name works for builds from before the rename too.
         (self.directory / "pumpkin.toml").write_text(to_toml(config))
         env = dict(os.environ, **dict(item.split("=", 1) for item in args.env))
         started = time.monotonic()
@@ -702,7 +703,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--server", type=Path, default=TARGET / "release/pumpkin")
+    parser.add_argument("--server", type=Path, default=TARGET / "release/phynix")
     parser.add_argument("--bots-binary", type=Path, default=TARGET / "release/pumpkin-load-test")
     parser.add_argument("--label", default="local", help="name of the result files")
     parser.add_argument("--scenario", nargs="+", default=["all"], choices=["all", *SCENARIOS])

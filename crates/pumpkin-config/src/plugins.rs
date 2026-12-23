@@ -56,7 +56,7 @@ pub struct PluginsConfig {
     /// ```
     #[toml(default = Self::default().overrides)]
     pub overrides: HashMap<String, PluginOverride>,
-    /// Whether Pumpkin should verify WASM plugin signatures before loading.
+    /// Whether the server should verify WASM plugin signatures before loading.
     #[toml(default = Self::default().verify_signatures)]
     pub verify_signatures: bool,
 }

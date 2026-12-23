@@ -4,9 +4,9 @@
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please send email to security@pumpkinmc.org
+Instead, please [report them privately on GitHub](https://github.com/TheRealCequu/PhynixMC/security/advisories/new).
 
-You should receive a response within 48 hours.
+If the problem also exists in [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin), please report it there too: security@pumpkinmc.org
 
 Please include the requested information listed below (as much as you can provide) to help us better understand the nature and scope of the possible issue:
 - Type of issue (e.g. buffer overflow, SQL injection, cross-site scripting, etc.)

@@ -52,12 +52,12 @@ mod pardon;
 mod pardonip;
 mod particle;
 mod perf;
+mod phynix;
 mod place;
 mod playsound;
 mod plugin;
 mod plugins;
 mod posteffect;
-mod pumpkin;
 mod raid;
 mod random;
 mod recipe;
@@ -164,7 +164,7 @@ pub fn default_dispatcher(
     playsound::register(&mut dispatcher, registry);
     fill::register(&mut dispatcher, registry);
     clear::register(&mut dispatcher, registry);
-    pumpkin::register(&mut dispatcher, registry);
+    phynix::register(&mut dispatcher, registry);
     me::register(&mut dispatcher, registry);
     msg::register(&mut dispatcher, registry);
     tps::register(&mut dispatcher, registry);
@@ -472,12 +472,12 @@ mod override_tests {
     }
 
     #[test]
-    fn version_is_an_alias_of_pumpkin() {
+    fn phynix_answers_to_the_usual_version_commands() {
         let manager = PermissionManager::new();
         let dispatcher = default_dispatcher(&manager, &CommandsConfig::default());
 
-        assert!(dispatcher.has_command("version"));
-        assert_eq!(dispatcher.primary_command_name("version"), "pumpkin");
-        assert!(!dispatcher.has_command("ver"));
+        for alias in ["version", "ver", "about", "pumpkin"] {
+            assert_eq!(dispatcher.primary_command_name(alias), "phynix");
+        }
     }
 }

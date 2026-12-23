@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-const DEFAULT_ICON: &[u8] = include_bytes!("../../../../assets/default_icon.png");
+const DEFAULT_ICON: &[u8] = include_bytes!("../../../../assets/phynix/server_icon.png");
 const MAX_SAMPLE_PLAYERS: usize = 12;
 
 fn load_icon_from_file<P: AsRef<Path>>(path: P) -> Result<String, Box<dyn error::Error>> {
@@ -52,7 +52,7 @@ impl Default for CachedBranding {
 }
 
 impl CachedBranding {
-    const BRAND: &'static str = "Pumpkin";
+    const BRAND: &'static str = "Phynix";
     const BRAND_BYTES: &'static [u8] = &{
         let brand = Self::BRAND.as_bytes();
         let len = brand.len();
@@ -201,6 +201,13 @@ impl CachedStatus {
             None
         };
 
+        let description = TextComponent::text(motd.to_string());
+        let description = if motd.contains('§') {
+            description
+        } else {
+            description.flame()
+        };
+
         StatusResponse {
             version: Some(Version {
                 name: if LOWEST_SUPPORTED_MC_VERSION == CURRENT_MC_VERSION {
@@ -215,7 +222,7 @@ impl CachedStatus {
                 online: 0,
                 sample: vec![],
             }),
-            description: TextComponent::text(motd.to_string()),
+            description,
             favicon,
             // This should stay true even when reports are disabled.
             // It prevents the annoying popup when joining the server.
@@ -230,7 +237,7 @@ impl Default for CachedStatus {
     fn default() -> Self {
         Self::new(
             &BasicConfiguration::default(),
-            "A blazingly fast Pumpkin server!",
+            "A blazingly fast Phynix server!",
             1000,
         )
     }

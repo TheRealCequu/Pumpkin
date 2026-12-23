@@ -1205,7 +1205,7 @@ pub enum ChunkParsingError {
     UnsupportedDataVersion(i32),
     /// Written by a newer Pumpkin; loading must not regenerate and overwrite it.
     #[error(
-        "Unsupported Pump chunk version {0} (this build reads up to {max}); it was saved by a newer Pumpkin",
+        "Unsupported Pump chunk version {0} (this build reads up to {max}); it was saved by a newer version",
         max = crate::chunk::format::PUMP_CHUNK_VERSION
     )]
     UnsupportedPumpVersion(u8),

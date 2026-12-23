@@ -5,11 +5,19 @@ description = "Empowering everyone to host fast and efficient Minecraft servers.
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+default-run = "phynix"
+
+[lib]
+name = "pumpkin"
+
+[[bin]]
+name = "phynix"
+path = "src/main.rs"
 
 [package.metadata.tauri-winres]
 # FileDescription is handled as the Program name by Windows!
-FileDescription = "Pumpkin"
-OriginalFilename = "pumpkin.exe"
+FileDescription = "Phynix"
+OriginalFilename = "phynix.exe"
 LegalCopyright = "Copyright © 2026 Aleksander Medvedev"
 
 [dependencies]

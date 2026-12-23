@@ -14,7 +14,7 @@ pub enum ChunkConfig {
     /// Linear chunk storage format.
     #[serde(rename = "linear")]
     Linear,
-    /// Pumpkin's own optimized world format.
+    /// The server's own optimized world format.
     #[serde(rename = "pump")]
     #[default]
     Pump,

@@ -48,15 +48,9 @@ RUST_CI_IGNORED_ROOTS = {
 }
 
 RUST_CI_IGNORED_FILES = {
-    ".github/CODEOWNERS",
     ".github/dependabot.yml",
-    ".github/FUNDING.yml",
     ".github/PULL_REQUEST_TEMPLATE.md",
-    ".github/workflows/nix.yml",
-    ".github/workflows/docker.yml",
-    ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
-    ".github/workflows/sync-wit.yml",
     ".github/workflows/typos.yml",
     ".dockerignore",
     ".editorconfig",
@@ -72,7 +66,7 @@ RUST_CI_IGNORED_FILES = {
     "assets/bedrock/README.md",
     "default.nix",
     "docker-compose.yml",
-    "egg-pumpkin.json",
+    "egg-phynix.json",
     "flake.lock",
     "flake.nix",
     "shell.nix",
@@ -250,7 +244,7 @@ def plan(args: argparse.Namespace) -> None:
         run_full = True
         should_check_wit = True
         reason = {
-            "push": "Pushed to master",
+            "push": "Pushed to main",
             "workflow_dispatch": "Started manually",
         }.get(args.event, f"Triggered by {args.event.replace('_', ' ')}")
 

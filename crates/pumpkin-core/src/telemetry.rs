@@ -205,15 +205,6 @@ impl TelemetrySessionTracker {
         (raw, wire)
     }
 
-    /// Non-destructively clones buffered completed sessions (used by `/pumpkin link`).
-    pub fn peek_completed(&self, player_salt: &[u8; 32]) -> Vec<PlayerTelemetryInfo> {
-        let guard = self
-            .completed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.iter().map(|s| s.to_wire(player_salt)).collect()
-    }
-
     /// Drains all buffered completed sessions and finalizes any still-connected players on shutdown.
     pub fn drain_for_shutdown(
         &self,
@@ -661,16 +652,6 @@ pub fn anonymize_player_uuid(player_salt: &[u8; 32], player_uuid: uuid::Uuid) ->
     hex::encode(&digest[..16])
 }
 
-/// Builds the telemetry heartbeat payload from current server and runtime state.
-#[must_use]
-pub fn build_heartbeat_payload(
-    server: &Server,
-    telemetry_config: &TelemetryConfig,
-) -> HeartbeatPayload {
-    let salt = derive_player_telemetry_salt(&resolve_identity_key());
-    build_heartbeat_payload_with_salt(server, telemetry_config, &salt)
-}
-
 struct StaticHostInfo {
     os: String,
     arch: String,
@@ -797,18 +778,7 @@ fn collect_players_telemetry(
     players
 }
 
-/// Builds the telemetry heartbeat payload using a precomputed per-server player salt.
-#[must_use]
-pub fn build_heartbeat_payload_with_salt(
-    server: &Server,
-    telemetry_config: &TelemetryConfig,
-    player_salt: &[u8; 32],
-) -> HeartbeatPayload {
-    let completed_sessions = server.telemetry_sessions.peek_completed(player_salt);
-    build_heartbeat_payload_inner(server, telemetry_config, player_salt, completed_sessions)
-}
-
-fn build_heartbeat_payload_inner(
+fn build_heartbeat_payload(
     server: &Server,
     telemetry_config: &TelemetryConfig,
     player_salt: &[u8; 32],
@@ -916,7 +886,7 @@ pub fn start_telemetry_with_config(server: Arc<Server>, config: &TelemetryConfig
             let (raw_completed, wire_completed) =
                 server_task.telemetry_sessions.take_completed(&player_salt);
             let payload =
-                build_heartbeat_payload_inner(&server_task, &config, &player_salt, wire_completed);
+                build_heartbeat_payload(&server_task, &config, &player_salt, wire_completed);
 
             match telemetry_client.send_heartbeat(&payload).await {
                 Ok(resp) => {

@@ -3,13 +3,13 @@
 Minecraft has a built-in GameTest system. It places a test structure in the world, runs the test, and reports a pass or failure. A test instance JSON file names the structure and sets the test type and time limit. See the [Test Instance Definition](https://minecraft.wiki/w/Test_instance_definition) for the JSON format.
 
 - **Block based test:** The structure contains test blocks. A START block starts the test. An ACCEPT block marks a pass. A FAIL block marks a failure. This type does not need a Rust test function.
-- **Function test:** The test instance names a registered function. In Pumpkin, the function uses Rust code to set up the test and check the result. It can use `minecraft:empty` as its structure.
+- **Function test:** The test instance names a registered function. In Phynix, the function uses Rust code to set up the test and check the result. It can use `minecraft:empty` as its structure.
 
 ## Block based tests
 
 Block based tests use redstone and test blocks inside a saved structure. [This video on test blocks](https://www.youtube.com/watch?v=6elLSg0y7X4) shows the in-game controls.
 
-1. Join a Pumpkin server as an operator in Creative mode. Run `/test create pumpkin:redstone_example 5 4 5` to make a test area and a test instance block. Build the behavior you want to check inside the area.
+1. Join a Phynix server as an operator in Creative mode. Run `/test create pumpkin:redstone_example 5 4 5` to make a test area and a test instance block. Build the behavior you want to check inside the area.
 2. Get test blocks with `/give @s minecraft:test_block`. Place exactly one in **START** mode. It emits a one-tick redstone pulse when the test begins. Wire the expected outcome to a test block in **ACCEPT** mode and any incorrect outcome to one in **FAIL** mode. A **LOG** block can record a message when powered. Set each block's mode and optional message in its in-game screen. Include at least one ACCEPT block; the test times out if none receives power.
 3. Use the test instance block's **Save** action. It writes `pumpkin:redstone_example` to `<world>/generated/pumpkin/structure/redstone_example.nbt`. Copy that file to `assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/structure/redstone_example.nbt`.
 4. Create `assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/redstone_example.json`:
@@ -91,21 +91,21 @@ cargo run --locked -p pumpkin-codegen -- test_instance test_environment test_fun
 If you changed Rust code, run `cargo fmt --all` and the affected crates' Clippy and test checks. Build the server and run the new GameTest from the repository root, using its test instance ID:
 
 ```bash
-cargo run --bin pumpkin -- --tests "pumpkin:stone_example"
+cargo run --bin phynix -- --tests "pumpkin:stone_example"
 ```
 
-For the block based example, run `cargo run --bin pumpkin -- --tests "pumpkin:redstone_example"`. You can also run `/test run pumpkin:redstone_example` in a server.
+For the block based example, run `cargo run --bin phynix -- --tests "pumpkin:redstone_example"`. You can also run `/test run pumpkin:redstone_example` in a server.
 
 Use `*` in a selector to run a group of tests. For example, this command runs tests whose IDs start with `pumpkin:redstone_`:
 
 ```bash
-cargo run --bin pumpkin -- --tests "pumpkin:redstone_*"
+cargo run --bin phynix -- --tests "pumpkin:redstone_*"
 ```
 
 A test marked `manual_only`, such as the `pumpkin:redstone_observer_clock_bench` benchmark, only runs when it is selected by its full ID. Run all tests that are not marked `manual_only` by leaving the selector empty:
 
 ```bash
-cargo run --bin pumpkin -- --tests
+cargo run --bin phynix -- --tests
 ```
 
 You can also run `/test run pumpkin:stone_example` in a server.
@@ -114,11 +114,11 @@ You can also run `/test run pumpkin:stone_example` in a server.
 
 ### Why can't the server find my test?
 
-The test instance data is embedded in the Pumpkin binary through code generation. If you add or change a test instance JSON file or a saved structure, regenerate the data and rebuild the server. Check that the JSON file name matches the test ID in the command. For a block based test, check that `structure` matches the NBT path and that the saved structure contains START and ACCEPT blocks. For a function test, check that `function` matches the registered function ID.
+The test instance data is embedded in the Phynix binary through code generation. If you add or change a test instance JSON file or a saved structure, regenerate the data and rebuild the server. Check that the JSON file name matches the test ID in the command. For a block based test, check that `structure` matches the NBT path and that the saved structure contains START and ACCEPT blocks. For a function test, check that `function` matches the registered function ID.
 
 ```bash
 cargo run --locked -p pumpkin-codegen -- test_instance test_environment test_function structure_template
-cargo build --bin pumpkin
+cargo build --bin phynix
 ```
 
 ### When must I regenerate the test data?

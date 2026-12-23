@@ -1,7 +1,9 @@
 use std::{
+    fmt::Display,
+    net::SocketAddr,
     process::exit,
     sync::{Arc, atomic::Ordering},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use pumpkin::DedicatedServerOptions;
@@ -10,12 +12,13 @@ use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
 
 const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+const ISSUES_URL: &str = "https://github.com/TheRealCequu/PhynixMC/issues";
 
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
@@ -41,59 +44,45 @@ pub async fn run(options: DedicatedServerOptions) {
         let Some(target_config) =
             pumpkin_world::chunk::io::converter::parse_chunk_config(&target_arg, anvil_default)
         else {
-            tracing::error!(
+            fail(format!(
                 "Unknown chunk format '{target_arg}'. Expected 'pump', 'anvil', or 'linear'."
-            );
-            exit(1);
+            ));
         };
         let target_format =
             pumpkin_world::chunk::io::converter::RegionFormat::from_config(&target_config);
         let world_dir = exec_dir.join(config.basic.get_world_path());
-        info!(
-            "Converting world at {} to {} format...",
-            world_dir.display(),
-            target_format.name()
-        );
+        say(text("Converting world at ")
+            .add_child(value(world_dir.display()))
+            .add_child(text(" to "))
+            .add_child(value(target_format.name()))
+            .add_child(text(" format...")));
         match pumpkin_world::chunk::io::converter::convert_world(&world_dir, &target_config, true) {
             Ok(stats) => {
-                info!(
-                    "Converted {} region(s) ({} chunk(s)) to {} format in {}ms",
-                    stats.regions_converted,
-                    stats.chunks_converted,
-                    target_format.name(),
-                    time.elapsed().as_millis()
-                );
+                say(text("Converted ")
+                    .add_child(value(stats.regions_converted))
+                    .add_child(text(" region(s) ("))
+                    .add_child(value(stats.chunks_converted))
+                    .add_child(text(" chunk(s)) to "))
+                    .add_child(value(target_format.name()))
+                    .add_child(text(" format in "))
+                    .add_child(milliseconds(time.elapsed())));
                 exit(0);
             }
-            Err(err) => {
-                tracing::error!("World conversion failed: {err}");
-                exit(1);
-            }
+            Err(err) => fail(format!("World conversion failed: {err}")),
         }
     }
 
-    info!(
-        "{}",
-        TextComponent::text(format!(
-            "Starting {} {} Java Minecraft (Protocol {}) | {} Bedrock (Protocol {})",
-            TextComponent::text("Pumpkin")
-                .color_named(NamedColor::Gold)
-                .to_pretty_console(),
-            TextComponent::text(CARGO_PKG_VERSION.to_string())
-                .color_named(NamedColor::Green)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_MC_VERSION.protocol_version().to_string())
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_BEDROCK_MC_VERSION)
-                .color_named(NamedColor::Gold)
-                .to_pretty_console(),
-            TextComponent::text(CURRENT_BEDROCK_MC_PROTOCOL.to_string())
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console()
-        ))
-        .to_pretty_console(),
-    );
+    say(text("Starting Phynix ")
+        .add_child(value(CARGO_PKG_VERSION))
+        .add_child(text(" | Java "))
+        .add_child(value(CURRENT_MC_VERSION))
+        .add_child(text(" (protocol "))
+        .add_child(value(CURRENT_MC_VERSION.protocol_version()))
+        .add_child(text(") | Bedrock "))
+        .add_child(value(CURRENT_BEDROCK_MC_VERSION))
+        .add_child(text(" (protocol "))
+        .add_child(value(CURRENT_BEDROCK_MC_PROTOCOL))
+        .add_child(text(")")));
 
     debug!(
         "Build info: FAMILY: \"{}\", OS: \"{}\", ARCH: \"{}\", BUILD: \"{}\"",
@@ -107,11 +96,12 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     );
     if cfg!(debug_assertions) {
-        warn!(
-            "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
+        let warning = text(
+            "This is an unoptimized debug build. Do not use it for performance testing; run `cargo run --release` or use a release binary.",
         );
+        warn!("{}", warning.flame().to_pretty_console());
     }
-    print_support_links_and_warning();
+    say(text("Report issues on ").add_child(value(ISSUES_URL)));
 
     let world_dir = exec_dir.join(config.basic.get_world_path());
     if options.force_upgrade {
@@ -120,7 +110,9 @@ pub async fn run(options: DedicatedServerOptions) {
             _ => pumpkin_config::chunk::AnvilChunkConfig::default(),
         };
         let upgrade_dir = world_dir.clone();
-        info!("Forcing world upgrade for {}...", upgrade_dir.display());
+        say(text("Forcing world upgrade for ")
+            .add_child(value(upgrade_dir.display()))
+            .add_child(text("...")));
         let upgrade_started = Instant::now();
         match tokio::task::spawn_blocking(move || {
             pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
@@ -128,21 +120,15 @@ pub async fn run(options: DedicatedServerOptions) {
         .await
         {
             Ok(Ok(stats)) => {
-                info!(
-                    "Force-upgraded {} chunk(s) across {} region(s) in {}ms",
-                    stats.chunks_converted,
-                    stats.regions_converted,
-                    upgrade_started.elapsed().as_millis()
-                );
+                say(text("Force-upgraded ")
+                    .add_child(value(stats.chunks_converted))
+                    .add_child(text(" chunk(s) across "))
+                    .add_child(value(stats.regions_converted))
+                    .add_child(text(" region(s) in "))
+                    .add_child(milliseconds(upgrade_started.elapsed())));
             }
-            Ok(Err(err)) => {
-                tracing::error!("World force-upgrade failed: {err}");
-                exit(1);
-            }
-            Err(err) => {
-                tracing::error!("World force-upgrade task panicked: {err}");
-                exit(1);
-            }
+            Ok(Err(err)) => fail(format!("World force-upgrade failed: {err}")),
+            Err(err) => fail(format!("World force-upgrade task panicked: {err}")),
         }
     } else {
         match tokio::task::spawn_blocking(move || {
@@ -151,20 +137,15 @@ pub async fn run(options: DedicatedServerOptions) {
         .await
         {
             Ok(Ok(stats)) if stats.chunks_converted > 0 => {
-                info!(
-                    "Upgraded {} legacy .pump chunk(s) across {} region(s) to PUMP 1.1",
-                    stats.chunks_converted, stats.regions_converted
-                );
+                say(text("Upgraded ")
+                    .add_child(value(stats.chunks_converted))
+                    .add_child(text(" legacy .pump chunk(s) across "))
+                    .add_child(value(stats.regions_converted))
+                    .add_child(text(" region(s) to PUMP 1.1")));
             }
             Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::error!("Failed to upgrade legacy .pump chunks: {err}");
-                exit(1);
-            }
-            Err(err) => {
-                tracing::error!("Legacy .pump upgrade task panicked: {err}");
-                exit(1);
-            }
+            Ok(Err(err)) => fail(format!("Failed to upgrade legacy .pump chunks: {err}")),
+            Err(err) => fail(format!("Legacy .pump upgrade task panicked: {err}")),
         }
     }
 
@@ -183,100 +164,63 @@ pub async fn run(options: DedicatedServerOptions) {
         true,
     )
     .await
-    .unwrap_or_else(|error| {
-        tracing::error!("{error}");
-        exit(1);
-    });
+    .unwrap_or_else(|error| fail(error.to_string()));
     let plugin_wait_time = pumpkin_server.init_plugins().await;
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
+    say(text("Started server; took ").add_child(milliseconds(time_elapsed)));
+    let networking = &pumpkin_server.server.advanced_config.networking;
+    let mut ports = Vec::new();
+    if networking.java.enabled {
+        ports.push(port("Java Edition: ", networking.java.address));
+    }
+    if networking.bedrock.enabled {
+        ports.push(port(
+            "Bedrock Edition: ",
+            networking.bedrock.nethernet.address,
+        ));
+    }
+    // Panels search the console for this text, so no colours may cut through it.
     info!(
-        "Started server; took {}",
-        TextComponent::text(format!("{}ms", time_elapsed.as_millis()))
-            .color_named(NamedColor::Gold)
-            .to_pretty_console()
-    );
-    let advanced_config = &pumpkin_server.server.advanced_config;
-    info!(
-        "Server is now running. Connect using port: {}{}{}",
-        if advanced_config.networking.java.enabled {
-            format!(
-                "{} {}",
-                TextComponent::text("Java Edition:")
-                    .color_named(NamedColor::Yellow)
-                    .to_pretty_console(),
-                TextComponent::text(format!("{}", advanced_config.networking.java.address))
-                    .color_named(NamedColor::DarkBlue)
-                    .to_pretty_console()
-            )
-        } else {
-            TextComponent::text(String::new()).to_pretty_console()
-        },
-        if advanced_config.networking.java.enabled && advanced_config.networking.bedrock.enabled {
-            " | " // Separator if both are enabled
-        } else {
-            ""
-        },
-        if advanced_config.networking.bedrock.enabled {
-            format!(
-                "{} {}",
-                TextComponent::text("Bedrock Edition:")
-                    .color_named(NamedColor::Gold)
-                    .to_pretty_console(),
-                TextComponent::text(format!(
-                    "{}",
-                    advanced_config.networking.bedrock.nethernet.address
-                ))
-                .color_named(NamedColor::DarkBlue)
-                .to_pretty_console()
-            )
-        } else {
-            TextComponent::text(String::new()).to_pretty_console()
-        }
+        "Server is now running. Connect using port: {}",
+        ports.join(" | ")
     );
 
     pumpkin_server.start().await;
 
-    info!(
-        "{}",
-        TextComponent::text("The server has stopped.")
-            .color_named(NamedColor::Red)
-            .to_pretty_console()
-    );
+    say(text("The server has stopped."));
 
     exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
 }
 
-fn print_support_links_and_warning() {
-    warn!(
+fn text(text: &'static str) -> TextComponent {
+    TextComponent::text(text)
+}
+
+fn value(value: impl Display) -> TextComponent {
+    TextComponent::text(value.to_string()).color_rgb(SPARK)
+}
+
+fn milliseconds(time: Duration) -> TextComponent {
+    value(format!("{}ms", time.as_millis()))
+}
+
+fn port(edition: &'static str, address: SocketAddr) -> String {
+    text(edition)
+        .add_child(value(address))
+        .flame()
+        .to_pretty_console()
+}
+
+fn say(message: TextComponent) {
+    info!("{}", message.flame().to_pretty_console());
+}
+
+fn fail(message: String) -> ! {
+    tracing::error!(
         "{}",
-        TextComponent::text("Pumpkin is currently under heavy development!")
-            .color_named(NamedColor::DarkRed)
-            .to_pretty_console(),
+        TextComponent::text(message).embers().to_pretty_console()
     );
-    info!(
-        "Report issues on {}",
-        TextComponent::text("https://github.com/Pumpkin-MC/Pumpkin/issues")
-            .color_named(NamedColor::DarkAqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Join our {} for community support: {}",
-        TextComponent::text("Discord")
-            .color_named(NamedColor::DarkBlue)
-            .to_pretty_console(),
-        TextComponent::text("https://discord.gg/wT8XjrjKkf")
-            .color_named(NamedColor::Aqua)
-            .to_pretty_console()
-    );
-    info!(
-        "Consider {} to {}",
-        TextComponent::text("Donating")
-            .color_named(NamedColor::DarkPurple)
-            .to_pretty_console(),
-        TextComponent::text("https://pumpkinmc.org/donate/")
-            .color_named(NamedColor::Gold)
-            .to_pretty_console()
-    );
+    exit(1);
 }

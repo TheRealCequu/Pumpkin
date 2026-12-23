@@ -1,4 +1,4 @@
-//! Configuration management and serialization for the Pumpkin Minecraft server.
+//! Configuration management and serialization for the Phynix Minecraft server.
 #![deny(missing_docs)]
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -85,7 +85,7 @@ use player_data::PlayerDataConfig;
 use resource_pack::ResourcePackConfig;
 use world::LevelConfig;
 
-/// Root configuration container for Pumpkin server settings.
+/// Root configuration container for the server settings.
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct PumpkinConfig {
@@ -122,7 +122,11 @@ pub const MAX_VIEW_DISTANCE: u8 = 64;
 
 impl LoadConfiguration for PumpkinConfig {
     fn get_path() -> &'static Path {
-        Path::new("pumpkin.toml")
+        Path::new("phynix.toml")
+    }
+
+    fn old_path() -> Option<&'static Path> {
+        Some(Path::new("pumpkin.toml"))
     }
 
     fn validate(&self) {
@@ -391,7 +395,19 @@ pub trait LoadConfiguration {
             let _ = fs::create_dir(config_dir);
         }
 
-        let path = config_dir.join(Self::get_path());
+        let mut path = config_dir.join(Self::get_path());
+        if let Some(old_path) = Self::old_path().map(|old| config_dir.join(old))
+            && !path.exists()
+            && old_path.exists()
+        {
+            match fs::rename(&old_path, &path) {
+                Ok(()) => println!("Renamed {} to {}", old_path.display(), path.display()),
+                Err(err) => {
+                    eprintln!("Couldn't rename {}: {err}", old_path.display());
+                    path = old_path;
+                }
+            }
+        }
 
         let config = if path.exists() {
             let file_content = match fs::read_to_string(&path) {
@@ -470,6 +486,12 @@ pub trait LoadConfiguration {
 
     /// Returns the path to the configuration file relative to the config directory.
     fn get_path() -> &'static Path;
+
+    /// The name the configuration file had in earlier versions, it is renamed on load.
+    #[must_use]
+    fn old_path() -> Option<&'static Path> {
+        None
+    }
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
@@ -563,7 +585,7 @@ mod tests {
 
     #[test]
     fn configuration_load_diagnostics() {
-        let path = std::path::Path::new("pumpkin.toml");
+        let path = std::path::Path::new("phynix.toml");
         for (source, diagnostic, expected_mode, field) in [
             (
                 "default_gamemode = Creative\n",
@@ -636,7 +658,7 @@ mod tests {
             assert_eq!(config.basic.tps, 12.5);
             assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
             let error = &diagnostics[0];
-            assert!(error.contains("pumpkin.toml"), "{error}");
+            assert!(error.contains("phynix.toml"), "{error}");
             assert!(error.contains(diagnostic), "{error}");
             assert!(
                 error.contains(&format!("Invalid setting `{field}`")),
@@ -655,7 +677,7 @@ mod tests {
     fn valid_configuration_has_no_diagnostics() {
         let source = "default_gamemode = \"Creative\"\nforce_gamemode = true\n";
         let (config, changed, diagnostics) =
-            parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
+            parse_configuration::<PumpkinConfig>(source, std::path::Path::new("phynix.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(changed);
         assert_eq!(config.basic.default_gamemode, GameMode::Creative);
@@ -666,7 +688,7 @@ mod tests {
     fn the_file_of_the_first_start_loads_again() {
         let source = toml::to_string_pretty(&PumpkinConfig::default()).unwrap();
         let (_, changed, diagnostics) =
-            parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+            parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("phynix.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(!changed);
     }
@@ -718,7 +740,7 @@ mod tests {
             let source =
                 format!("[networking.java]\nonline_mode = false\nencryption = false\n{extra}");
             let (config, _, diagnostics) =
-                parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+                parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("phynix.toml"));
             assert!(!config.advanced.networking.java.online_mode);
             assert!(!config.advanced.networking.java.encryption);
             assert_eq!(diagnostics.is_empty(), extra.is_empty());
@@ -736,7 +758,7 @@ mod tests {
         let expected = PumpkinConfig::default();
         let source = toml::to_string(&expected).unwrap();
         let (actual, changed, diagnostics) =
-            parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+            parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("phynix.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(!changed);
         assert_eq!(
@@ -786,7 +808,7 @@ packs = [{ uuid = "00000000-0000-0000-0000-000000000001", version = "1.0.0", siz
 "#;
         let expected: PumpkinConfig = toml::from_str(source).unwrap();
         let (actual, _, diagnostics) =
-            parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
+            parse_configuration::<PumpkinConfig>(source, std::path::Path::new("phynix.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             toml::Value::try_from(actual).unwrap(),
@@ -837,7 +859,7 @@ value = "invalid"
 enabled = true
 "#;
         let (config, _, diagnostics) =
-            parse_configuration::<FutureConfig>(source, std::path::Path::new("pumpkin.toml"));
+            parse_configuration::<FutureConfig>(source, std::path::Path::new("phynix.toml"));
         assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
         assert!(diagnostics[0].contains("Invalid setting `future.limit`"));
         assert!(diagnostics[1].contains("Invalid setting `future.strategy.value`"));

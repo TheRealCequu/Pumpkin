@@ -28,10 +28,7 @@ use pumpkin_core::{
 };
 
 use pumpkin::{StartupCommand, parse_startup_command};
-use pumpkin_util::text::{
-    TextComponent,
-    color::{Color, NamedColor},
-};
+use pumpkin_util::text::TextComponent;
 use tracing::warn;
 
 mod dedicated_server;
@@ -66,7 +63,10 @@ async fn main() {
         StartupCommand::DedicatedServer(options) => dedicated_server::run(options).await,
         StartupCommand::GameTestServer(options) => {
             if let Err(error) = game_test_server::run(options).await {
-                tracing::error!("{error}");
+                tracing::error!(
+                    "{}",
+                    TextComponent::text(error).embers().to_pretty_console()
+                );
                 exit(1);
             }
         }
@@ -111,9 +111,7 @@ fn handle_signal(action: SignalAction) {
             };
             warn!(
                 "{}",
-                TextComponent::text(message)
-                    .color_named(NamedColor::Red)
-                    .to_pretty_console()
+                TextComponent::text(message).embers().to_pretty_console()
             );
             stop_or_exit_server();
         }
@@ -125,7 +123,7 @@ fn handle_signal(action: SignalAction) {
             warn!(
                 "{}",
                 TextComponent::text("Received termination signal; stopping server...")
-                    .color_named(NamedColor::Red)
+                    .embers()
                     .to_pretty_console()
             );
             stop_server();
@@ -163,7 +161,7 @@ fn handle_panic(panic_info: &PanicHookInfo<'_>) {
             tracing::error!(
                 "{}",
                 TextComponent::text("Aborting due to the main thread panicking.")
-                    .color(Color::Named(NamedColor::Red))
+                    .embers()
                     .to_pretty_console()
             );
         } else {
@@ -173,7 +171,7 @@ fn handle_panic(panic_info: &PanicHookInfo<'_>) {
                 TextComponent::text(
                     "The main thread panicked while stopping the server; aborting."
                 )
-                .color(Color::Named(NamedColor::Red))
+                .embers()
                 .bold()
                 .to_pretty_console(),
                 payload
@@ -195,7 +193,7 @@ fn handle_panic(panic_info: &PanicHookInfo<'_>) {
         tracing::error!(
             "{}: {}",
             TextComponent::text("Encountered panic while shutting down")
-                .color(Color::Named(NamedColor::Red))
+                .embers()
                 .bold()
                 .to_pretty_console(),
             payload

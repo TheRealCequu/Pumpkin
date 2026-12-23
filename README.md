@@ -1,129 +1,86 @@
 <div align="center">
 
-# Pumpkin
+<img src="assets/phynix/logo.png" alt="Phynix" width="280">
 
-[![CI](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml/badge.svg)](https://github.com/Pumpkin-MC/Pumpkin/actions/workflows/rust.yml)
-[![Matrix](https://img.shields.io/matrix/pumpkin:pumpkinmc.org?server_fqdn=matrix.pumpkinmc.org&fetchMode=summary&label=Matrix&logo=matrix&logoColor=ffffff&color=0DBD8B)](https://matrix.to/#/#pumpkin:pumpkinmc.org)
-[![Discord](https://img.shields.io/discord/1268592337445978193.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/wT8XjrjKkf)
-[![License: GPL](https://img.shields.io/badge/License-GPLv3-yellow.svg)](https://opensource.org/licenses/gpl-3-0)
+# Phynix
 
-[Website](https://pumpkinmc.org/) • [Download](https://pumpkinmc.org/download/) • [Docs](https://docs.pumpkinmc.org/) • [Matrix](https://matrix.to/#/#pumpkin:pumpkinmc.org) • [Discord](https://discord.gg/wT8XjrjKkf)
+A Minecraft server in Rust that ticks distant parts of a world independently.
 
 </div>
 
-[Pumpkin](https://pumpkinmc.org/) is a Minecraft server built entirely in Rust, offering a fast, efficient,
-and customizable experience. It prioritizes performance and player enjoyment while adhering to the core mechanics of the game.
-<div align="center">
+Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It adds the region threading
+known from [Folia](https://github.com/PaperMC/Folia) and the optimisations of a fork of
+[Canvas](https://github.com/CraftCanvasMC/Canvas):
 
-![Pumpkin Chunk Loading](./assets/pumpkin-chunk-loading.webp)
+- **Regions:** nearby chunks form a region that ticks on its own schedule. One overloaded farm
+  slows down its surroundings, not the whole server.
+- **Load control:** entity limits per player, and entities and redstone tick less often when their
+  region can't keep up.
+- **Insight:** `/tps`, `/regionprofile`, `/tpsbar`, `/rambar` and `/regionbar` show what costs time.
 
-</div>
+It supports Minecraft: Java Edition 26.4.1. Bedrock Edition is work in progress.
 
-> [!IMPORTANT]
-> Pumpkin is currently under heavy development.
->
-> [See what needs to be done before the 1.0.0 Release](https://github.com/Pumpkin-MC/Pumpkin/issues/449)
+## Quick start
 
-## Quick Start
-
-Install on Linux / macOS:
+You need [Rust](https://rustup.rs). The first build downloads the vanilla data from Mojang.
 
 ```sh
-curl -sSfL https://pumpkinmc.org/install.sh | sh
+cargo build --release -p pumpkin
+./target/release/phynix
 ```
 
-Or grab a prebuilt binary from the [Download page](https://pumpkinmc.org/download/) (also available on [GitHub Releases](https://github.com/Pumpkin-MC/Pumpkin/releases)). See the [Quick Start guide](https://docs.pumpkinmc.org/#quick-start) and [Documentation](https://docs.pumpkinmc.org/) for setup details.
+The server writes `phynix.toml` and the world into the current directory. If there is only a
+`pumpkin.toml`, it is renamed. The most important section for region threading:
 
-Prebuilt Linux binaries require glibc. Alpine Linux uses musl, so the binaries do not run on a standard Alpine installation. On an Alpine host with Docker, use the [official Pumpkin container image](https://docs.pumpkinmc.org/#docker), which includes a glibc-based userspace.
+```toml
+[region_threading]
+enabled = true
+threads = 0 # 0 picks three quarters of the CPU cores
+```
 
-## Goals
+Turn it off if your players are always in one place: a region uses one thread for most of its
+work, while the shared tick spreads its work over all cores.
 
-- **Performance**: Leveraging multi-threading for maximum speed and efficiency.
-- **Compatibility**: Supports the latest Java & Bedrock Minecraft server version while adhering to vanilla game mechanics.
-- **Security**: Prioritizes security by preventing known security exploits.
-- **Flexibility**: Highly configurable, with the ability to disable unnecessary features.
-- **Extensibility**: Provides a foundation for plugin development.
+## Benchmarks
 
-## Features
+TPS that the players see, with 20 to 40 bots on 4 cores. "Before" is the Pumpkin commit this work
+started from.
 
-- [x] Configuration (toml)
-- [Tracking: Protocol](https://github.com/Pumpkin-MC/Pumpkin/issues/1401)
-  - [x] Server Status/Ping
-  - [x] Encryption
-  - [x] Packet Compression
-  - [x] Java Edition
-  - [x] Bedrock Edition (W.I.P)
-  - ...
-- [Tracking: World](https://github.com/Pumpkin-MC/Pumpkin/issues/1403)
-  - [x] Player Tab-list
-  - [x] Scoreboard
-  - [x] World Loading
-  - [x] World Time
-  - [x] World Borders
-  - [x] World Saving
-  - [x] Lighting
-  - [x] Entity Spawning
-  - [x] Bossbar
-  - [x] Chunk Loading (Vanilla, Linear, Pump)
-  - [Chunk Generation](https://github.com/Pumpkin-MC/Pumpkin/issues/36)
-  - [x] Chunk Saving (Vanilla, Linear, Pump)
-  - [Redstone](https://github.com/Pumpkin-MC/Pumpkin/issues/1402)
-  - [x] Liquid Physics
-  - ...
-- [Tracking: Player](https://github.com/Pumpkin-MC/Pumpkin/issues/1405)
-  - [x] Skins
-  - [x] Teleport
-  - [x] Movement
-  - [x] Animation
-  - [x] Inventory
-  - [Combat](https://github.com/Pumpkin-MC/Pumpkin/issues/1404)
-  - [x] Experience
-  - [x] Hunger
-  - [X] Off Hand
-  - [X] Advancements (W.I.P)
-  - [x] Eating
-  - ...
-- Entities
-  - [x] Non-Living (Minecart, Eggs...) (W.I.P)
-  - [x] Entity Effects
-  - [x] Players
-  - [x] Mobs (W.I.P)
-  - [x] Animals (W.I.P)
-  - [Entity AI](https://github.com/Pumpkin-MC/Pumpkin/issues/1406)
-  - [x] Boss (W.I.P)
-  - [x] Villagers (W.I.P)
-  - [X] Entity Saving
-- Server
-  - [Plugins](https://github.com/Pumpkin-MC/Pumpkin/issues/1407)
-  - [x] Query
-  - [x] [Minecraft Server Management Protocol (MSMP)](https://minecraft.wiki/w/Minecraft_Server_Management_Protocol)
-  - [x] Inventories
-  - [x] Particles
-  - [x] Chat
-  - [Commands](https://github.com/Pumpkin-MC/Pumpkin/issues/15)
-  - [x] Permissions
-  - [x] Translations
-- Proxy
-  - [x] [BungeeCord](https://github.com/SpigotMC/BungeeCord)
-  - [x] [BungeeGuard](https://github.com/lucko/BungeeGuard)
-  - [x] [Velocity](https://github.com/PaperMC/Velocity)
+| Scenario | Before | Regions off | Regions on |
+| --- | --- | --- | --- |
+| 40 players in one place | 20.0 | 20.0 | 20.0 |
+| 20 players far from each other | 9.9 | 19.8 | 20.0 |
+| the same, 406 villagers around one of them | 5.4 | 17.5 | 20.0 |
+| the same, 1506 villagers, no throttling: the other players | not measured | 4.7 | 20.0 |
+| the same, 1506 villagers, no throttling: the player next to them | not measured | 4.7 | 5.3 |
+| 40 players far from each other | 2.7 | 8.2 | 13.1 |
 
-<!-- Check out our [Github Project](https://github.com/orgs/Pumpkin-MC/projects/3) to see current progress. -->
+[docs/benchmarks.md](docs/benchmarks.md) has the setup, more numbers and the commands to repeat them.
 
-## Contributions
+## Documentation
 
-Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md)
+- [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
+- [Features of the Canvas fork](docs/fork-features.md): every option, and what is not ported
+- [Benchmarks](docs/benchmarks.md)
+- [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else
 
-## Communication
+## Limits
 
-Consider joining [our Matrix space](https://matrix.to/#/#pumpkin:pumpkinmc.org) (or alternatively [our Discord server](https://discord.gg/wT8XjrjKkf), which is bridged with Matrix) to stay up-to-date on events, updates, and connect with other members.
+- Java plugins (Bukkit, Paper, Folia) don't run. Phynix has Pumpkin's plugin API for WebAssembly
+  and native plugins.
+- Like Pumpkin, it is work in progress. Parts of the vanilla gameplay are missing or differ, so keep
+  backups of your worlds.
 
-## Funding
+## Credits and license
 
-If you want to fund me and help the project, check out the [Donation Page](https://pumpkinmc.org/donate/).
+Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) by its contributors and is
+licensed like it under the [GPL-3.0](LICENSE). The principle of the regions comes from Folia, many of
+the optimisations and options from Canvas and its fork.
 
-## License & Attribution
+The plugin API (`pumpkin-plugin-api`, `pumpkin-plugin-wit`) is licensed under
+[MIT](crates/pumpkin-plugin-api/LICENSE-MIT) or
+[Apache-2.0](crates/pumpkin-plugin-api/LICENSE-APACHE). [assets/NOTICE.md](assets/NOTICE.md) lists the
+licenses of third-party data.
 
-* **Pumpkin Server**: Licensed under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
-* **Plugin API (`pumpkin-plugin-api` & `pumpkin-plugin-wit`)**: Dual-licensed under [MIT](crates/pumpkin-plugin-api/LICENSE-MIT) OR [Apache-2.0](crates/pumpkin-plugin-api/LICENSE-APACHE) for maximum flexibility when writing plugins.
-* **Third-Party Assets & Data**: Bedrock mappings, protocol conversion data, and Minecraft assets are subject to their respective licenses and attribution terms. See [assets/NOTICE.md](assets/NOTICE.md) for full details.
+The crates, the `pumpkin:` namespace, the plugin API and the `.pump` world format keep their names,
+so that updates from Pumpkin can still be merged.

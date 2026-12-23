@@ -4,8 +4,6 @@ on:
   push:
     tags:
       - "*"
-      - "!nightly"
-      - "!nightly*"
       - "!canary"
       - "!canary*"
   workflow_dispatch:
@@ -24,7 +22,7 @@ env:
 
 jobs:
   build_release:
-    name: Build & Sign Release
+    name: Build Release
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -67,70 +65,14 @@ jobs:
           mkdir -p dist
           EXT=""
           if [ "${{ runner.os }}" == "Windows" ]; then EXT=".exe"; fi
-          cp "target/release/pumpkin$EXT" "dist/pumpkin-${{ matrix.arch }}-${{ runner.os }}$EXT"
-
-      - name: Upload unsigned Windows executable
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: unsigned-${{ matrix.arch }}-${{ runner.os }}
-          path: dist/pumpkin-*
-          retention-days: 14
+          cp "target/release/phynix$EXT" "dist/phynix-${{ matrix.arch }}-${{ runner.os }}$EXT"
 
       - name: Export executable
-        if: runner.os != 'Windows'
         uses: actions/upload-artifact@v7
         with:
-          name: pumpkin-${{ matrix.arch }}-${{ runner.os }}
+          name: phynix-${{ matrix.arch }}-${{ runner.os }}
           compression-level: 9
-          path: dist/pumpkin-*
-
-  sign_windows_release:
-    name: Sign Windows release
-    permissions:
-      actions: read
-    needs: build_release
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - os: windows-latest
-            arch: X64
-          - os: windows-latest
-            arch: X64-v3
-          - os: windows-11-arm
-            arch: ARM64
-    steps:
-      - name: Find unsigned artifact
-        id: artifact
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: unsigned-${{ matrix.arch }}-${{ runner.os }}
-        run: |
-          ARTIFACT_ID=$(gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
-            --jq '.artifacts | map(select(.name == env.ARTIFACT_NAME and .expired == false)) | first.id')
-          test -n "$ARTIFACT_ID"
-          echo "id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
-
-      - name: Submit SignPath signing request
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
-          organization-id: '${{ secrets.SIGNPATH_ORGANIZATION_ID }}'
-          project-slug: '${{ secrets.SIGNPATH_PROJECT_SLUG }}'
-          signing-policy-slug: '${{ secrets.SIGNPATH_RELEASE_SIGNING_POLICY_SLUG || secrets.SIGNPATH_SIGNING_POLICY_SLUG }}'
-          github-artifact-id: '${{ steps.artifact.outputs.id }}'
-          wait-for-completion: true
-          output-artifact-directory: dist/
-
-      - name: Export signed executable
-        uses: actions/upload-artifact@v7
-        with:
-          name: pumpkin-${{ matrix.arch }}-${{ runner.os }}
-          compression-level: 9
-          path: dist/pumpkin-*
+          path: dist/phynix-*
 
   build_android_release:
     name: Build project in release for Android (AArch64)
@@ -156,13 +98,13 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/aarch64-linux-android/release/pumpkin" "dist/pumpkin-aarch64-android"
+          cp "target/aarch64-linux-android/release/phynix" "dist/phynix-aarch64-android"
       - name: Export executable
         uses: actions/upload-artifact@v7
         with:
-          name: pumpkin-aarch64-android
+          name: phynix-aarch64-android
           compression-level: 9
-          path: dist/pumpkin-aarch64-android
+          path: dist/phynix-aarch64-android
 
   publish_release:
     name: Publish GitHub Release
@@ -170,7 +112,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    needs: [build_release, sign_windows_release, build_android_release]
+    needs: [build_release, build_android_release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -195,7 +137,7 @@ jobs:
       - name: Download prebuilt binary artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: "pumpkin-*"
+          pattern: "phynix-*"
           path: dist/
           merge-multiple: true
 
@@ -203,19 +145,23 @@ jobs:
         shell: bash
         run: |
           cd dist
-          sha256sum pumpkin-* > checksums.sha256
-          b2sum pumpkin-* > checksums.b2
+          sha256sum phynix-* > checksums.sha256
+          b2sum phynix-* > checksums.b2
           cat checksums.sha256 checksums.b2
 
+      # Attestations need a public repository, and cosign writes its name into a public log.
       - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: dist/pumpkin-*
+          subject-path: dist/phynix-*
 
       - name: Install cosign
+        if: ${{ !github.event.repository.private }}
         uses: sigstore/cosign-installer@v4.1.4
 
       - name: Sign checksums
+        if: ${{ !github.event.repository.private }}
         shell: bash
         run: |
           cd dist
@@ -229,7 +175,7 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag_name }}
           name: Release ${{ steps.tag.outputs.tag_name }}
           files: |
-            dist/pumpkin*
+            dist/phynix*
             dist/checksums.sha256
             dist/checksums.b2
             dist/checksums.*.sigstore.json

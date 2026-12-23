@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-/// Configuration for checking for new Pumpkin updates on startup.
+/// Configuration for checking for new Phynix updates on startup.
 #[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct UpdateCheckerConfig {
-    /// Whether to check for new Pumpkin updates on server startup.
+    /// Whether to check for new Phynix updates on server startup.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Whether to notify server operators in chat when they join if an update is available.

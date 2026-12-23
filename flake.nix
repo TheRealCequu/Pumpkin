@@ -28,7 +28,6 @@
           ...
         }:
         let
-          manifest = (lib.importTOML ./crates/pumpkin/Cargo.toml).package;
           workspace-manifest = (lib.importTOML ./Cargo.toml).workspace.package;
 
           # The vanilla datapack is not in the repository. The pumpkin-data build script
@@ -42,7 +41,7 @@
         in
         {
           packages.default = pkgs.rustPlatform.buildRustPackage {
-            pname = manifest.name;
+            pname = "phynix";
             inherit (workspace-manifest) version;
 
             src = lib.cleanSource ./.;
@@ -64,6 +63,8 @@
             PUMPKIN_MINECRAFT_SERVER_JAR = minecraft-server-jar;
 
             doCheck = false;
+
+            meta.mainProgram = "phynix";
           };
 
           devShells.default = pkgs.mkShell {

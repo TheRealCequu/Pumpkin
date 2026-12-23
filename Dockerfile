@@ -2,7 +2,7 @@ FROM ubuntu:26.04
 
 ARG TARGETARCH
 ARG TARGETVARIANT
-ARG PUMPKIN_TAG=nightly
+ARG PHYNIX_TAG=latest
 ARG USE_X64_V3=auto
 
 RUN apt-get -o Acquire::Retries=3 update && \
@@ -20,26 +20,26 @@ RUN apt-get -o Acquire::Retries=3 update && \
         "arm64") BIN_ARCH="ARM64" ;; \
         *) echo "Unsupported architecture: ${TARGETARCH}" && exit 1 ;; \
     esac && \
-    if [ "${PUMPKIN_TAG}" = "latest" ]; then \
-        DOWNLOAD_URL="https://github.com/Pumpkin-MC/Pumpkin/releases/latest/download/pumpkin-${BIN_ARCH}-Linux"; \
+    if [ "${PHYNIX_TAG}" = "latest" ]; then \
+        DOWNLOAD_URL="https://github.com/TheRealCequu/PhynixMC/releases/latest/download/phynix-${BIN_ARCH}-Linux"; \
     else \
-        DOWNLOAD_URL="https://github.com/Pumpkin-MC/Pumpkin/releases/download/${PUMPKIN_TAG}/pumpkin-${BIN_ARCH}-Linux"; \
+        DOWNLOAD_URL="https://github.com/TheRealCequu/PhynixMC/releases/download/${PHYNIX_TAG}/phynix-${BIN_ARCH}-Linux"; \
     fi && \
-    curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o /usr/local/bin/pumpkin && \
-    chmod +x /usr/local/bin/pumpkin && \
+    curl -fsSL --retry 3 "${DOWNLOAD_URL}" -o /usr/local/bin/phynix && \
+    chmod +x /usr/local/bin/phynix && \
     apt-get purge -y --auto-remove curl && \
     rm -rf /var/lib/apt/lists/* && \
-    groupadd -g 2613 pumpkin && \
-    useradd -u 2613 -g pumpkin -m -d /pumpkin pumpkin && \
-    chown -R pumpkin:pumpkin /pumpkin
+    groupadd -g 2613 phynix && \
+    useradd -u 2613 -g phynix -m -d /phynix phynix && \
+    chown -R phynix:phynix /phynix
 
-WORKDIR /pumpkin
-USER pumpkin:pumpkin
+WORKDIR /phynix
+USER phynix:phynix
 
 ENV RUST_BACKTRACE=1
 EXPOSE 25565 19132 19132/udp
 
-ENTRYPOINT [ "pumpkin" ]
+ENTRYPOINT [ "phynix" ]
 
 HEALTHCHECK --interval=30s --timeout=3s --retries=3 \
     CMD nc -z 127.0.0.1 25565 || exit 1
