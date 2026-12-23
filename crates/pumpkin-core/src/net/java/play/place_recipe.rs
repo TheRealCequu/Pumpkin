@@ -18,7 +18,11 @@ impl JavaClient {
             CookingRecipeType, CraftingRecipeTypes, RECIPES_COOKING, RECIPES_CRAFTING,
         };
         use pumpkin_data::screen::WindowType;
-        use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
+        use pumpkin_inventory::crafting::{
+            crafting_screen_handler::CraftingTableScreenHandler, recipe_provider::RecipeProvider,
+        };
+        use pumpkin_inventory::furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler;
+        use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
@@ -56,7 +60,16 @@ impl JavaClient {
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !handler.can_use(player.as_ref()) {
+            // Menus of plugins have the same window types, but other rules for their items.
+            let menu = handler.as_any();
+            let has_recipe_book = menu.is::<CraftingTableScreenHandler>()
+                || menu.is::<PlayerScreenHandler>()
+                || menu.is::<FurnaceLikeScreenHandler>();
+            if !has_recipe_book
+                || player.gamemode.load() == GameMode::Spectator
+                || !handler.can_use(player.as_ref())
+                || i32::from(packet.container_id) != i32::from(handler.sync_id())
+            {
                 return;
             }
             let win_type = handler.window_type();

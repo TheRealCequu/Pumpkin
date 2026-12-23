@@ -154,6 +154,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// Checks if the player is in creative mode.
     fn is_creative(&self) -> bool;
 
+    /// Whether the player is neither dead nor dying.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Checks if the player is in spectator mode.
     fn is_spectator(&self) -> bool {
         false
@@ -274,6 +279,13 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
+    if !player.is_alive() {
+        // The respawn clears the inventory.
+        if !stack.is_empty() {
+            player.drop_item(stack, false);
+        }
+        return;
+    }
     player.get_inventory().offer_or_drop_stack(stack, player);
 }
 
