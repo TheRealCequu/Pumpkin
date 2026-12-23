@@ -55,6 +55,9 @@ impl JavaClient {
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !handler.can_use(player.as_ref()) {
+                return;
+            }
             let win_type = handler.window_type();
             match win_type {
                 Some(WindowType::Crafting) => (

@@ -81,6 +81,7 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+            let can_use = screen_handler.can_use(player.as_ref());
             let mut responses = Vec::with_capacity(packet.requests.len());
 
             for mut request in packet.requests {
@@ -89,10 +90,11 @@ impl BedrockClient {
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
-                if request
-                    .actions
-                    .iter()
-                    .any(|action| touches_unroutable_slot(&*screen_handler, action))
+                if !can_use
+                    || request
+                        .actions
+                        .iter()
+                        .any(|action| touches_unroutable_slot(&*screen_handler, action))
                 {
                     tracing::debug!("Item stack request targets a slot outside the open screen");
                     result = 1;

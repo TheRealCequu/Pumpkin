@@ -313,9 +313,12 @@ pub trait ScreenHandler: Send + Sync {
         self.get_behaviour().sync_id
     }
 
-    /// Checks if the player can use this container.
-    fn can_use(&self, _player: &dyn InventoryPlayer) -> bool {
-        true
+    /// Checks if the player can still use this container.
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.get_behaviour()
+            .validity_checks
+            .iter()
+            .all(|check| check(player))
     }
 
     /// Gets a reference to the screen handler behaviour.
@@ -1401,6 +1404,9 @@ pub trait ScreenHandlerListener: Send + Sync {
 
 pub type SharedScreenHandler = Arc<Mutex<dyn ScreenHandler>>;
 
+/// Whether a player may go on using a menu.
+pub type ValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+
 pub trait ScreenHandlerFactory: Send + Sync {
     fn create_screen_handler(
         &self,
@@ -1447,6 +1453,8 @@ pub struct ScreenHandlerBehaviour {
     pub allow_put_items: bool,
     /// Number of slots that belong to the container (not the player inventory).
     pub container_slots: usize,
+    /// The menu closes as soon as one of these fails.
+    pub validity_checks: Vec<ValidityCheck>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1484,6 +1492,7 @@ impl ScreenHandlerBehaviour {
             allow_grab_items: true,
             allow_put_items: true,
             container_slots: 0,
+            validity_checks: Vec::new(),
         }
     }
 

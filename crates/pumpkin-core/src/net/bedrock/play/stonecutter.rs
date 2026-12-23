@@ -18,7 +18,9 @@ impl BedrockClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if screen_handler.window_type() != Some(pumpkin_data::screen::WindowType::Stonecutter) {
+        if screen_handler.window_type() != Some(pumpkin_data::screen::WindowType::Stonecutter)
+            || !screen_handler.can_use(player.as_ref())
+        {
             return;
         }
 

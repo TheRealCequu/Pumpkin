@@ -25,7 +25,7 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
+use pumpkin_inventory::screen_handler::{ScreenHandlerFactory, ValidityCheck};
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
@@ -531,6 +531,30 @@ pub struct BlockEvent {
     pub block: BlockId,
     pub r#type: u8,
     pub data: u8,
+}
+
+/// Vanilla `Container.stillValidBlockEntity`: the player is in reach of the block, and it still
+/// has the block entity from when the menu opened.
+#[must_use]
+pub fn still_valid_check(
+    world: &Arc<World>,
+    pos: BlockPos,
+    block_entity: Option<Arc<dyn entities::BlockEntity>>,
+) -> ValidityCheck {
+    let world = Arc::downgrade(world);
+    Box::new(move |player| {
+        let Some(player) = player.as_any().downcast_ref::<Player>() else {
+            return false;
+        };
+        let player_world = player.world();
+        std::ptr::eq(world.as_ptr(), Arc::as_ptr(&player_world))
+            && player.can_interact_with_block_at(&pos, 4.0)
+            && block_entity.as_ref().is_none_or(|opened| {
+                player_world
+                    .get_live_block_entity(&pos)
+                    .is_some_and(|live| Arc::ptr_eq(&live, opened))
+            })
+    })
 }
 
 /// Rolls the block's loot table and fires `BlockDropItemEvent`, without spawning anything.

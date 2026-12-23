@@ -1,20 +1,19 @@
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
-    InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+    InventoryPlayer, ScreenHandler, ScreenHandlerFactory, SharedScreenHandler, ValidityCheck,
 };
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::{Entity, player::Player};
+use crate::entity::{Entity, EntityBase, player::Player};
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
@@ -209,7 +208,23 @@ impl Clearable for MinecartInventory {
     }
 }
 
+/// Vanilla `ContainerEntity.isChestVehicleStillValid`.
+fn still_valid_check(vehicle: Weak<dyn EntityBase>) -> ValidityCheck {
+    Box::new(move |player| {
+        let Some(player) = player.as_any().downcast_ref::<Player>() else {
+            return false;
+        };
+        vehicle.upgrade().is_some_and(|vehicle| {
+            let entity = vehicle.get_entity();
+            !entity.is_removed()
+                && Arc::ptr_eq(&entity.world.load(), &player.world())
+                && player.can_interact_with_entity(vehicle.as_ref(), 4.0)
+        })
+    })
+}
+
 struct MinecartScreenFactory {
+    vehicle: Weak<dyn EntityBase>,
     inventory: Arc<MinecartInventory>,
     title: TextComponent,
     hopper: bool,
@@ -226,11 +241,15 @@ impl ScreenHandlerFactory for MinecartScreenFactory {
             return None;
         }
         let inventory: Arc<dyn Inventory> = self.inventory.clone();
-        let handler = if self.hopper {
+        let mut handler = if self.hopper {
             create_hopper(sync_id, player_inventory, inventory, player)
         } else {
             create_generic_9x3(sync_id, player_inventory, inventory, player)
         };
+        handler
+            .get_behaviour_mut()
+            .validity_checks
+            .push(still_valid_check(self.vehicle.clone()));
         Some(Arc::new(Mutex::new(handler)) as SharedScreenHandler)
     }
 
@@ -246,8 +265,11 @@ pub fn open(
     title: TextComponent,
     hopper: bool,
 ) -> bool {
+    let world = entity.world.load();
+    let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
+        return false;
+    };
     if !player.is_spectator() {
-        let world = entity.world.load();
         inventory.unpack_loot(&crate::world::loot::LootContextParameters {
             world: Some(&world),
             position: Some(entity.pos.load()),
@@ -263,6 +285,7 @@ pub fn open(
     player
         .open_handled_screen(
             &MinecartScreenFactory {
+                vehicle: Arc::downgrade(&vehicle),
                 inventory: inventory.clone(),
                 title: entity.custom_name.load().as_ref().clone().unwrap_or(title),
                 hopper,

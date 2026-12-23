@@ -20,7 +20,7 @@ use pumpkin_inventory::generic_container_screen_handler::{
 };
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
-    InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+    InventoryPlayer, ScreenHandler, ScreenHandlerFactory, SharedScreenHandler,
 };
 use pumpkin_inventory::window_property::PropertyDelegate;
 use pumpkin_macros::{pumpkin_block, pumpkin_block_from_tag};
@@ -35,7 +35,7 @@ use crate::block::{
     BlockBehaviour, BrokenArgs, EmitsRedstonePowerArgs, GetComparatorOutputArgs,
     GetRedstonePowerArgs, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs,
     NormalUseArgs, OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
-    RandomTickArgs, registry::BlockActionResult,
+    RandomTickArgs, registry::BlockActionResult, still_valid_check,
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::cat::CatEntity;
@@ -52,6 +52,9 @@ struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
     loot_pending: bool,
     jukebox_data: Option<Arc<dyn PropertyDelegate>>,
+    world: Arc<World>,
+    /// `open_handled_screen` only knows about the half that was clicked.
+    other_half: Option<(BlockPos, Arc<dyn BlockEntity>)>,
 }
 
 impl ScreenHandlerFactory for ChestScreenFactory {
@@ -65,7 +68,7 @@ impl ScreenHandlerFactory for ChestScreenFactory {
             return None;
         }
 
-        let concrete_handler = if self.inventory.size() > 27 {
+        let mut concrete_handler = if self.inventory.size() > 27 {
             create_generic_9x6(sync_id, player_inventory, self.inventory.clone(), player)
         } else if let Some(jukebox_data) = &self.jukebox_data {
             create_jukebox(
@@ -78,6 +81,17 @@ impl ScreenHandlerFactory for ChestScreenFactory {
         } else {
             create_generic_9x3(sync_id, player_inventory, self.inventory.clone(), player)
         };
+
+        if let Some((pos, block_entity)) = &self.other_half {
+            concrete_handler
+                .get_behaviour_mut()
+                .validity_checks
+                .push(still_valid_check(
+                    &self.world,
+                    *pos,
+                    Some(block_entity.clone()),
+                ));
+        }
 
         let concrete_arc = Arc::new(Mutex::new(concrete_handler));
 
@@ -365,6 +379,7 @@ fn get_chest_screen_handler_factory(
         .chain(&second)
         .any(|entity| entity.has_loot_table());
     let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
+    let other_half = other_pos.zip(second.clone());
 
     let inventory = match second.and_then(BlockEntity::get_inventory) {
         Some(second_inventory) => {
@@ -382,6 +397,8 @@ fn get_chest_screen_handler_factory(
         inventory,
         loot_pending,
         jukebox_data,
+        world: args.world.clone(),
+        other_half,
     }))
 }
 
@@ -955,5 +972,94 @@ impl ChestTypeExt for ChestType {
             Self::Left => Self::Right,
             Self::Right => Self::Left,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
+    use pumpkin_protocol::codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt};
+    use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_chest_stays_out_of_reach_after_a_teleport()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Reach")?;
+        let (left, right) = (BlockPos::new(8, 64, 8), BlockPos::new(9, 64, 8));
+        world
+            .level
+            .loaded_chunks
+            .insert(left.chunk_position(), ChunkData::empty_sync(0, 0));
+        for (pos, r#type) in [(left, ChestType::Left), (right, ChestType::Right)] {
+            let mut props = ChestLikeProperties::default(&Block::CHEST);
+            props.facing = HorizontalFacing::North;
+            props.r#type = r#type;
+            world.set_block_state(
+                &pos,
+                props.to_state_id(&Block::CHEST),
+                BlockFlags::NOTIFY_ALL,
+            );
+        }
+
+        let open = || {
+            player.get_entity().set_pos(left.to_centered_f64());
+            let factory = get_chest_screen_handler_factory(GetScreenHandlerFactoryArgs {
+                server: &server,
+                world: &world,
+                block: &Block::CHEST,
+                position: &left,
+                player: &player,
+            })?;
+            player.open_handled_screen(factory.as_ref(), Some(left))
+        };
+        let menu = || player.current_screen_handler.lock().unwrap().clone();
+        let can_use = || menu().lock().unwrap().can_use(player.as_ref());
+        let shift_click = |sync_id: u8, slot| {
+            let packet = SClickSlot {
+                sync_id: VarInt(i32::from(sync_id)),
+                revision: VarInt(0),
+                slot,
+                button: 0,
+                mode: SlotActionType::QuickMove,
+                length_of_array: VarInt(0),
+                array_of_changed_slots: Vec::new(),
+                carried_item: OptionalItemStackHash(None),
+            };
+            player.on_slot_click(packet, &server);
+            player.inventory().count_item(&Item::DIAMOND)
+        };
+
+        let id = open().ok_or("no chest menu")?;
+        let slots = menu().lock().unwrap().get_behaviour().slots.clone();
+        assert_eq!(slots.len(), 54 + 36);
+        slots[0].set_stack(ItemStack::new(5, &Item::DIAMOND));
+        slots[1].set_stack(ItemStack::new(5, &Item::DIAMOND));
+        assert_eq!(shift_click(id, 0), 5);
+
+        player.get_entity().set_pos(Vector3::new(1000.5, 64.0, 8.5));
+        assert_eq!(shift_click(id, 1), 5);
+        assert_eq!(slots[1].get_stack().item_count, 5);
+        player.tick(&server);
+        assert!(menu().lock().unwrap().as_any().is::<PlayerScreenHandler>());
+
+        // The chest that was opened can also be the one that leaves.
+        for gone in [left, right] {
+            open().ok_or("no chest menu")?;
+            assert!(can_use());
+            world.remove_block_entity(&gone);
+            assert!(!can_use());
+            world.add_block_entity(Arc::new(ChestBlockEntity::new(gone)));
+            assert!(!can_use());
+        }
+        Ok(())
     }
 }
