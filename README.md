@@ -41,6 +41,22 @@ threads = 0 # 0 picks three quarters of the CPU cores
 Turn it off if your players are always in one place: a region uses one thread for most of its
 work, while the shared tick spreads its work over all cores.
 
+## Hosting panels
+
+Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port of the panel, whatever
+`phynix.toml` says. There are two ways:
+
+- **With a Paper egg:** download `phynix-server.jar` from the
+  [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
+  start. The jar unpacks the server into `.phynix` and starts it. It needs Linux on x86_64 and a Docker
+  image with glibc 2.35 or newer. The Java in it only waits for the server and takes about 50 MB.
+  To update, replace the file. Don't press "Reinstall", that downloads Paper again.
+- **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
+  server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
+
+`tools/starter/build.sh target/release/phynix server.jar` packs a build of your own. It needs a JDK and
+binutils.
+
 ## Benchmarks
 
 TPS that the players see, with 20 to 40 bots on 4 cores. "Before" is the Pumpkin commit this work

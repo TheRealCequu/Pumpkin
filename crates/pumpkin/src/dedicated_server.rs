@@ -26,10 +26,19 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-    let config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir);
 
     if options.init_settings {
         exit(0);
+    }
+
+    if let Some(port) = options.port {
+        let networking = &mut config.advanced.networking;
+        // Panels publish one port, so a query service that shares it moves along.
+        if networking.query.address.port() == networking.java.address.port() {
+            networking.query.address.set_port(port);
+        }
+        networking.java.address.set_port(port);
     }
 
     let vanilla_data = VanillaData::load();
@@ -185,6 +194,11 @@ pub async fn run(options: DedicatedServerOptions) {
     info!(
         "Server is now running. Connect using port: {}",
         ports.join(" | ")
+    );
+    // Eggs for vanilla and Paper wait for this line.
+    info!(
+        "Done ({:.3}s)! For help, type \"help\"",
+        time_elapsed.as_secs_f64()
     );
 
     pumpkin_server.start().await;

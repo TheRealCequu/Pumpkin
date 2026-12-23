@@ -34,6 +34,21 @@ use tracing::warn;
 mod dedicated_server;
 mod game_test_server;
 
+// The headers of glibc 2.38 and newer rename these two in AWS-LC. Leading them back to the old
+// functions keeps glibc 2.35 (Ubuntu 22.04) enough to run a server that was built on a newer system.
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+std::arch::global_asm!(
+    ".globl __isoc23_strtol, __isoc23_sscanf",
+    "__isoc23_strtol: jmp strtol@PLT",
+    "__isoc23_sscanf: jmp sscanf@PLT",
+);
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64"))]
+std::arch::global_asm!(
+    ".globl __isoc23_strtol, __isoc23_sscanf",
+    "__isoc23_strtol: b strtol",
+    "__isoc23_sscanf: b sscanf",
+);
+
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 #[expect(
