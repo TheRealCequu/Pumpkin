@@ -3818,6 +3818,10 @@ impl LivingEntity {
 
         for hand in Hand::all() {
             let stack = self.get_stack_in_hand(caller, hand);
+            // A used up totem stays behind as a stack of zero, which still has its components.
+            if stack.is_empty() {
+                continue;
+            }
             let Some(death_protection) = stack.get_data_component::<DeathProtectionImpl>().cloned()
             else {
                 continue;
@@ -3841,9 +3845,14 @@ impl LivingEntity {
             updated_stack.decrement(1);
 
             if let Some(player) = caller.get_player() {
-                player
-                    .inventory
-                    .set_stack_in_hand(hand, updated_stack.clone());
+                if !player.inventory.replace_stack_in_hand(
+                    hand,
+                    &protection_item,
+                    updated_stack.clone(),
+                ) {
+                    // The player moved it away in this moment.
+                    continue;
+                }
                 let slot_index = match hand {
                     Hand::Right => player.inventory.get_selected_slot() as usize,
                     Hand::Left => PlayerInventory::OFF_HAND_SLOT,

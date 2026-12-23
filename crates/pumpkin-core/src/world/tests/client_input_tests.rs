@@ -68,11 +68,11 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
 }
 
 pub(super) struct Fixture {
-    _folder: tempfile::TempDir,
+    pub(super) _folder: tempfile::TempDir,
     pub(super) server: Arc<Server>,
     pub(super) world: Arc<World>,
     pub(super) player: Arc<Player>,
-    _peer: tokio::io::DuplexStream,
+    pub(super) _peer: tokio::io::DuplexStream,
 }
 
 pub(super) async fn fixture() -> TestResult<Fixture> {
@@ -224,7 +224,7 @@ async fn a_second_move_does_not_undo_where_a_listener_put_the_player() -> TestRe
     let fixture = fixture().await?;
     let (server, player) = (&fixture.server, &fixture.player);
     let start = player.get_entity().pos.load();
-    let elsewhere = start.add_raw(0.0, 1.0, 0.0);
+    let elsewhere = start.add_raw(0.0, 50.0, 0.0);
     let redirected = AtomicBool::new(false);
     listen(server, move |event: &mut PlayerMoveEvent| {
         if !redirected.swap(true, Ordering::Relaxed) {

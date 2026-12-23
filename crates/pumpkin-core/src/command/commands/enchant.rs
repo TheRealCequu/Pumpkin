@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use pumpkin_data::data_component_impl::EnchantmentsImpl;
 use pumpkin_data::{Enchantment, translation};
-use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::{Hand, PermissionLvl};
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::core::integer::IntegerArgumentType;
@@ -48,7 +48,8 @@ fn enchant_target(
         return Err(ERROR_FAILED.create_without_context());
     };
 
-    let mut item = player.inventory().held_item();
+    let held = player.inventory().held_item();
+    let mut item = held.clone();
 
     if item.is_empty() {
         return Err(ERROR_FAILED_ITEMLESS.create_without_context(target.get_display_name()));
@@ -66,7 +67,9 @@ fn enchant_target(
 
     item.enchant(enchantment, level);
     let inventory = player.inventory();
-    inventory.set_held_item(item.clone());
+    if !inventory.replace_stack_in_hand(Hand::Right, &held, item.clone()) {
+        return Err(ERROR_FAILED.create_without_context());
+    }
 
     player.sync_hand_slot(inventory.get_selected_slot() as usize, item);
 
