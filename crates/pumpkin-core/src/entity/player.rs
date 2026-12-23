@@ -385,7 +385,7 @@ use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause}
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
-use crate::server::Server;
+use crate::server::{Server, status::ShownBar};
 use crate::world::{BlockBreakingProgress, World, region::RegionJobs};
 use bytes::Bytes;
 
@@ -805,6 +805,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// The status bars the player switched on.
+    pub(crate) status_bars: Mutex<Vec<ShownBar>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1167,6 +1169,7 @@ impl Player {
                 // Since 1 is not possible in vanilla it is used as uninit
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
+            status_bars: Mutex::default(),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
