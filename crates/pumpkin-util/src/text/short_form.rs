@@ -105,6 +105,27 @@ impl<'de> Deserialize<'de> for Component {
     }
 }
 
+/// `UUIDUtil.LENIENT_CODEC`: four integers, or the text with hyphens.
+pub(super) fn uuid<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Cow<'static, str>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Form {
+        Text(String),
+        Integers([i32; 4]),
+    }
+    Ok(Cow::Owned(match Form::deserialize(deserializer)? {
+        Form::Text(text) => text,
+        Form::Integers(parts) => {
+            let id = parts
+                .iter()
+                .fold(0, |id, part| id << 32 | u128::from(part.cast_unsigned()));
+            uuid::Uuid::from_u128(id).to_string()
+        }
+    }))
+}
+
 /// A translation argument: a component, or a plain number or boolean.
 struct Argument(TextComponentBase);
 

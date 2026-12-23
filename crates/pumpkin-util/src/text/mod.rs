@@ -2768,6 +2768,16 @@ mod custom_name_nbt_tests {
     }
 
     #[test]
+    fn hovered_entity_has_its_id_as_integers() {
+        let json = r#"{"text":"Bob","hover_event":{"action":"show_entity","id":"minecraft:player","uuid":[-2020942377,1549614210,-2070107321,1194603729]}}"#;
+        let component: TextComponent = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            &component.0.style.hover_event,
+            Some(super::hover::HoverEvent::ShowEntity { uuid, .. }) if uuid == "878addd7-5c5d-3c82-849c-ab47473434d1"
+        ));
+    }
+
+    #[test]
     fn plain_string_tag_is_literal_text() {
         let tag = NbtTag::String("Bob".into());
         let component = TextComponent::from_nbt(&tag);
