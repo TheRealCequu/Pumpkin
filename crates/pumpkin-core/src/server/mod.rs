@@ -17,6 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::entities::entity_limits::ExemptionScope;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
 use crate::world::scoreboard::Scoreboard;
 use crate::{
@@ -599,6 +600,22 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Runs the command of a player. In a whole world that happens in the tick that handles the
+    /// packet, as in vanilla.
+    // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
+    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Player, command: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let world = player.world();
+        if world.regions.is_whole() && world.may_help_region() {
+            let _limits = ExemptionScope::suspend();
+            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+        } else {
+            self.spawn_task(command);
+        }
     }
 
     /// Finds the loaded dimension without falling back to the default world.

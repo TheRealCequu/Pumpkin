@@ -589,7 +589,7 @@ impl World {
 
     /// Whether this thread may do a part of the current region's tick ahead of time. In a whole
     /// world only its own thread may, so that nothing overtakes the tick.
-    pub(super) fn may_help_region(&self) -> bool {
+    pub(crate) fn may_help_region(&self) -> bool {
         !self.regions.is_whole()
             || CURRENT.with_borrow(|current| {
                 current

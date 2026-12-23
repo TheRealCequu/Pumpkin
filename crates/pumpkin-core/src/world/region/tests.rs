@@ -5,8 +5,11 @@ use std::{
 };
 
 use pumpkin_config::{performance::EntityLimitsConfig, region_threading::RegionThreadingConfig};
-use pumpkin_data::{dimension::Dimension, entity::EntityType};
+use pumpkin_data::{dimension::Dimension, entity::EntityType, packet::CURRENT_MC_VERSION};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::{
+    MultiVersionJavaPacket, RawPacket, java::server::play::SChatCommand, ser::NetworkWriteExt,
+};
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
@@ -19,9 +22,10 @@ use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
     plugin::{
-        BoxFuture, EventRoHandler,
+        BoxFuture, EventRoHandler, EventRwHandler,
         api::events::{
             EventPriority,
+            player::player_command_preprocess::PlayerCommandPreprocessEvent,
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
@@ -484,6 +488,64 @@ async fn only_one_thread_at_a_time_ticks_an_entity() {
     }
     drop(claim);
     assert!(cow.claim_tick().is_some());
+}
+
+fn list_command() -> RawPacket {
+    let mut payload = Vec::new();
+    payload.write_string("list").unwrap();
+    RawPacket {
+        id: SChatCommand::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    }
+}
+
+/// Remembers the threads that player commands start on. The first one brings the player into the
+/// arena, with another command waiting.
+#[derive(Default)]
+struct CommandThreads(Mutex<Vec<String>>);
+
+impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PlayerCommandPreprocessEvent,
+    ) -> BoxFuture<'a, ()> {
+        let name = std::thread::current().name().unwrap_or_default().to_owned();
+        lock(&self.0).push(name);
+        let arena = server.get_world_by_name("arena");
+        Box::pin(async move {
+            if let Some(arena) = arena
+                && !Arc::ptr_eq(&arena, &event.player.world())
+            {
+                event.player.inbound_packets.push(list_command());
+                let _ = arena.add_player(&event.player);
+                event.player.get_entity().set_world(arena);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["spawn", "arena"]).await?;
+    let threads = Arc::new(CommandThreads::default());
+    server
+        .plugin_manager
+        .register_blocking::<PlayerCommandPreprocessEvent, _>(
+            threads.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    let create =
+        |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
+    let (spawn, _arena) = (create("spawn")?, create("arena")?);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
+    player.inbound_packets.push(list_command());
+    wait_until("both commands", || lock(&threads.0).len() == 2)?;
+    assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
+    server.stop_regions();
+    Ok(())
 }
 
 struct FailingTick;

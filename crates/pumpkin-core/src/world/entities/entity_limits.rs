@@ -351,19 +351,27 @@ thread_local! {
 /// Spawns on this thread ignore the limits until this is dropped.
 #[must_use]
 pub struct ExemptionScope {
-    exemption: Exemption,
+    outer: (u32, u32),
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl ExemptionScope {
     pub fn enter(exemption: Exemption) -> Self {
         let (items, all) = EXEMPTIONS.get();
-        EXEMPTIONS.set(match exemption {
+        Self::replace(match exemption {
             Exemption::Items => (items + 1, all),
             Exemption::All => (items, all + 1),
-        });
+        })
+    }
+
+    /// The limits count again until this is dropped.
+    pub fn suspend() -> Self {
+        Self::replace((0, 0))
+    }
+
+    fn replace(exemptions: (u32, u32)) -> Self {
         Self {
-            exemption,
+            outer: EXEMPTIONS.replace(exemptions),
             _not_send: std::marker::PhantomData,
         }
     }
@@ -371,11 +379,7 @@ impl ExemptionScope {
 
 impl Drop for ExemptionScope {
     fn drop(&mut self) {
-        let (items, all) = EXEMPTIONS.get();
-        EXEMPTIONS.set(match self.exemption {
-            Exemption::Items => (items - 1, all),
-            Exemption::All => (items, all - 1),
-        });
+        EXEMPTIONS.set(self.outer);
     }
 }
 
@@ -761,6 +765,10 @@ mod tests {
         let exempt = ExemptionScope::enter(Exemption::Items);
         assert!(world.admits_spawn(&dirt));
         assert!(!world.admits_spawn(another_cow.as_ref()));
+        let suspended = ExemptionScope::suspend();
+        assert!(!world.admits_spawn(&dirt));
+        drop(suspended);
+        assert!(world.admits_spawn(&dirt));
         drop(exempt);
         assert!(!world.admits_spawn(&dirt));
         Ok(())
