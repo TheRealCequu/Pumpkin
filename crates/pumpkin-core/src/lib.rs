@@ -173,7 +173,8 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
                 fmt_layer.with_timer(fmt::time::OffsetTime::new(local_offset, timer_format));
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer)
+                .with(containment::ClientLogLimit::default());
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
@@ -183,7 +184,8 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             let fmt_layer = fmt_layer.without_time();
             let registry = tracing_subscriber::registry()
                 .with(env_filter)
-                .with(fmt_layer);
+                .with(fmt_layer)
+                .with(containment::ClientLogLimit::default());
             if let Some(file_logger) = file_logger {
                 registry.with(file_logger).init();
             } else {
