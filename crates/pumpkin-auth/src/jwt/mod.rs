@@ -307,13 +307,23 @@ pub async fn fetch_oidc_jwks(
     Ok((issuer, jwks))
 }
 
+/// Real tokens have a few KiB. Their JSON is parsed before the signature is known to be right.
+const MAX_TOKEN_LENGTH: usize = 64 * 1024;
+
+fn split_token(token: &str) -> Result<std::str::Split<'_, char>, AuthError> {
+    if token.len() > MAX_TOKEN_LENGTH {
+        return Err(AuthError::InvalidTokenFormat);
+    }
+    Ok(token.split('.'))
+}
+
 /// Verifies an OIDC token against a provided JWKS key set and expected issuer.
 pub fn verify_oidc_token(
     token: &str,
     expected_issuer: &str,
     jwks: &Jwks,
 ) -> Result<PlayerClaims, AuthError> {
-    let mut parts = token.split('.');
+    let mut parts = split_token(token)?;
     let header_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let payload_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let signature_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
@@ -357,7 +367,7 @@ pub fn verify_oidc_token(
 
 /// Verifies a self-signed OIDC token.
 pub fn verify_oidc_token_self_signed(token: &str) -> Result<PlayerClaims, AuthError> {
-    let mut parts = token.split('.');
+    let mut parts = split_token(token)?;
     let header_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let payload_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let signature_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
@@ -475,7 +485,7 @@ fn verify_oidc_claims(payload: &Value, expected_issuer: Option<&str>) -> Result<
 
 /// Extracts `PlayerClaims` from an unverified OIDC token payload.
 pub fn extract_oidc_token_player_claims(token: &str) -> Result<PlayerClaims, AuthError> {
-    let mut parts = token.split('.');
+    let mut parts = split_token(token)?;
     parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let payload_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
 
@@ -534,7 +544,7 @@ fn xuid_to_uuid(xuid: &str) -> String {
 
 /// Extracts the client public key (cpk) from an OIDC token payload.
 pub fn extract_cpk_from_token(token: &str) -> Result<PublicKey, AuthError> {
-    let mut parts = token.split('.');
+    let mut parts = split_token(token)?;
     parts.next().ok_or(AuthError::InvalidTokenFormat)?;
     let payload_b64 = parts.next().ok_or(AuthError::InvalidTokenFormat)?;
 
@@ -547,4 +557,20 @@ pub fn extract_cpk_from_token(token: &str) -> Result<PublicKey, AuthError> {
         .ok_or_else(|| AuthError::PublicKeyBuild("OIDC payload missing cpk".into()))?;
 
     build_public_key_from_b64(cpk_b64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_tokens_are_not_parsed() {
+        let claims = |filler: usize| {
+            let payload = format!(r#"{{"xname":"Steve","filler":[{}0]}}"#, "0,".repeat(filler));
+            format!("e30.{}.", general_purpose::URL_SAFE_NO_PAD.encode(payload))
+        };
+        let name = |token: &str| extract_oidc_token_player_claims(token).map(|c| c.display_name);
+        assert_eq!(name(&claims(1000)).unwrap(), "Steve");
+        assert!(name(&claims(1_000_000)).is_err());
+    }
 }

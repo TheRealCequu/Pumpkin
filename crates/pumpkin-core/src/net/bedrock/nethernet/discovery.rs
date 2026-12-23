@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     io::{Error, ErrorKind},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
@@ -28,7 +28,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace, warn};
 use webrtc::peer_connection::RTCIceCandidateInit;
 
-use super::{peer::negotiate, state::NetherNetState};
+use super::{
+    peer::{MAX_CANDIDATES, negotiate},
+    state::NetherNetState,
+};
+use crate::containment::contain_future;
 use crate::net::logged;
 use crate::server::Server;
 
@@ -161,7 +165,7 @@ pub struct NetherNetDiscovery {
     socket: Arc<UdpSocket>,
     network_id: u64,
     advertisement_id: u64,
-    candidates: Arc<Mutex<HashMap<ConnectionKey, mpsc::UnboundedSender<RTCIceCandidateInit>>>>,
+    candidates: Arc<Mutex<HashMap<ConnectionKey, mpsc::Sender<RTCIceCandidateInit>>>>,
     received: Mutex<HashMap<ReliableKey, Instant>>,
     reliable: ReliableSender,
 }
@@ -198,7 +202,7 @@ impl NetherNetDiscovery {
     ) -> Result<(), Error> {
         let (length, address) = self.socket.recv_from(buffer).await?;
         let peer = logged(address);
-        match decode_packet(&buffer[..length]) {
+        match decode_local_packet(&buffer[..length], address.ip()) {
             Some(Packet::Request) => {
                 trace!("Received NetherNet LAN discovery request from {peer}");
                 if let Some(server) = state.server.upgrade() {
@@ -289,8 +293,9 @@ impl NetherNetDiscovery {
                     );
                 }
             }
-            Some(Packet::Acknowledgement { .. }) => {}
-            None => trace!("Ignored invalid {length}-byte NetherNet LAN packet from {peer}"),
+            _ => {
+                trace!("Ignored invalid or foreign {length}-byte NetherNet LAN packet from {peer}");
+            }
         }
         Ok(())
     }
@@ -365,31 +370,33 @@ impl NetherNetDiscovery {
         match signal_type {
             "CONNECTREQUEST" => {
                 trace!(address = %logged(address), sender_id, connection_id, "Accepted NetherNet LAN connection request");
-                let (candidate_sender, candidate_receiver) = mpsc::unbounded_channel();
-                self.candidates.lock().await.insert(key, candidate_sender);
+                let (candidate_sender, candidate_receiver) = mpsc::channel(MAX_CANDIDATES);
+                match self.candidates.lock().await.entry(key) {
+                    Entry::Occupied(_) => return,
+                    Entry::Vacant(entry) => entry.insert(candidate_sender),
+                };
 
                 let state = state.clone();
                 let reliable = self.reliable.clone();
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 tokio::spawn(async move {
-                    let signal = match Box::pin(negotiate(
-                        &state,
-                        address,
-                        &offer,
-                        Some(candidate_receiver),
-                    ))
-                    .await
+                    let negotiation =
+                        Box::pin(negotiate(&state, address, &offer, Some(candidate_receiver)));
+                    let (signal, session) = match contain_future("a NetherNet login", negotiation)
+                        .await
+                        .unwrap_or_else(|_| Err("it panicked".to_owned()))
                     {
-                        Ok((answer, _session)) => {
-                            format!("CONNECTRESPONSE {connection_id} {answer}")
-                        }
+                        Ok((answer, session)) => (
+                            format!("CONNECTRESPONSE {connection_id} {answer}"),
+                            Some(session),
+                        ),
                         Err(error) => {
-                            warn!(
-                                "NetherNet LAN negotiation with {address} failed: {error}",
-                                address = logged(address)
+                            debug!(
+                                "NetherNet LAN negotiation with {} failed: {error}",
+                                logged(address)
                             );
-                            format!("CONNECTERROR {connection_id} 11")
+                            (format!("CONNECTERROR {connection_id} 11"), None)
                         }
                     };
                     if let Err(error) = reliable
@@ -403,9 +410,12 @@ impl NetherNetDiscovery {
                     } else {
                         trace!(address = %logged(address), sender_id, connection_id, "Sent NetherNet LAN connection response");
                     }
-                    tokio::select! {
-                        () = state.stop_token.cancelled() => {},
-                        () = tokio::time::sleep(Duration::from_secs(30)) => {},
+                    if let Some(session) = session {
+                        tokio::select! {
+                            () = state.stop_token.cancelled() => {},
+                            () = session.closed() => {},
+                            () = tokio::time::sleep(Duration::from_secs(30)) => {},
+                        }
                     }
                     candidates.lock().await.remove(&key);
                 });
@@ -417,7 +427,7 @@ impl NetherNetDiscovery {
                         ..Default::default()
                     });
                 if let Some(sender) = self.candidates.lock().await.get(&key) {
-                    let _ = sender.send(candidate);
+                    let _ = sender.try_send(candidate);
                     trace!(address = %logged(address), sender_id, connection_id, "Forwarded NetherNet LAN ICE candidate");
                 } else {
                     trace!(address = %logged(address), sender_id, connection_id, "Ignored NetherNet LAN ICE candidate for unknown connection");
@@ -429,6 +439,24 @@ impl NetherNetDiscovery {
 
     pub fn local_addr(&self) -> Result<SocketAddr, Error> {
         self.socket.local_addr()
+    }
+}
+
+/// The sender of a datagram can be forged, and an answer is longer than its question. So only the
+/// networks that the LAN port is for get one.
+fn decode_local_packet(packet: &[u8], sender: IpAddr) -> Option<Packet> {
+    is_local(sender).then(|| decode_packet(packet)).flatten()
+}
+
+/// Whether a sender can be in the same local network or VPN as the server.
+const fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            // 100.64.0.0/10 is what VPNs for LAN games use.
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || shared
+        }
+        IpAddr::V6(_) => false,
     }
 }
 

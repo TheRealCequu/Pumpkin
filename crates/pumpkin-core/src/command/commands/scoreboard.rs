@@ -74,7 +74,7 @@ const DISPLAY_SLOT_ALREADY_SET: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_DISPLAY_ALREADYSET,
 );
 
-const DISPLAY_SLOTS: &[(&str, ScoreboardDisplaySlot)] = &[
+pub const DISPLAY_SLOTS: &[(&str, ScoreboardDisplaySlot)] = &[
     ("list", ScoreboardDisplaySlot::List),
     ("sidebar", ScoreboardDisplaySlot::Sidebar),
     ("below_name", ScoreboardDisplaySlot::BelowName),

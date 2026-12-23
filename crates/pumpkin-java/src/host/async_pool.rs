@@ -4,6 +4,7 @@
 use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
+    mem,
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
 };
@@ -46,11 +47,15 @@ struct State {
     closed: bool,
 }
 
+/// What a job is and for which player. A chat listener that waits for the main thread must not
+/// hold up the packets of its player, because the main thread may be waiting for them.
+type Key = (&'static str, Uuid);
+
 /// Jobs in the order they may run. Those with the same key never run at the same time.
 struct Lanes<J> {
-    ready: VecDeque<(Option<Uuid>, J)>,
+    ready: VecDeque<(Option<Key>, J)>,
     /// What waits for the running or ready job of a key.
-    behind: HashMap<Uuid, VecDeque<J>>,
+    behind: HashMap<Key, VecDeque<J>>,
 }
 
 impl<J> Default for Lanes<J> {
@@ -64,7 +69,7 @@ impl<J> Default for Lanes<J> {
 
 impl<J> Lanes<J> {
     /// Returns whether the job can run right away.
-    fn push(&mut self, key: Option<Uuid>, job: J) -> bool {
+    fn push(&mut self, key: Option<Key>, job: J) -> bool {
         if let Some(key) = key {
             if let Some(behind) = self.behind.get_mut(&key) {
                 behind.push_back(job);
@@ -76,12 +81,12 @@ impl<J> Lanes<J> {
         true
     }
 
-    fn next(&mut self) -> Option<(Option<Uuid>, J)> {
+    fn next(&mut self) -> Option<(Option<Key>, J)> {
         self.ready.pop_front()
     }
 
     /// Call it after the job of a key ended.
-    fn done(&mut self, key: Uuid) {
+    fn done(&mut self, key: Key) {
         if let Some(behind) = self.behind.get_mut(&key) {
             if let Some(job) = behind.pop_front() {
                 self.ready.push_back((Some(key), job));
@@ -93,14 +98,14 @@ impl<J> Lanes<J> {
 }
 
 impl AsyncPool {
-    /// Runs `work` on a thread of the pool. Jobs with the same key, the id of a player for
-    /// example, keep their order. `what` names the job in the log, where every failure ends up.
+    /// Runs `work` on a thread of the pool. `what` names the job, also in the log, where every
+    /// failure ends up. Jobs with the same name keep their order for one `player`.
     ///
     /// Called on a Java thread of the bridge it runs at once: the main thread must never wait
     /// for the pool, because the pool may wait for the main thread.
     pub async fn run<T: Send + 'static>(
         &self,
-        key: Option<Uuid>,
+        player: Option<Uuid>,
         what: &'static str,
         work: impl FnOnce(&mut Env<'_>) -> Result<T, JobError> + Send + 'static,
     ) -> Result<T, JobError> {
@@ -111,7 +116,7 @@ impl AsyncPool {
         }
         let (answer, result) = oneshot::channel();
         self.push(
-            key,
+            player.map(|player| (what, player)),
             Box::new(move || {
                 // Nobody waits for it any more if this fails.
                 let _ = answer.send(work());
@@ -120,7 +125,7 @@ impl AsyncPool {
         wait_for_java(result).await.unwrap_or(Err(JobError::Closed))
     }
 
-    fn push(&self, key: Option<Uuid>, job: Box<dyn FnOnce() + Send>) -> Result<(), JobError> {
+    fn push(&self, key: Option<Key>, job: Box<dyn FnOnce() + Send>) -> Result<(), JobError> {
         let mut state = lock(&self.shared.state);
         if state.closed {
             return Err(JobError::Closed);
@@ -156,14 +161,28 @@ impl AsyncPool {
                     });
                 if let Err(error) = attached {
                     error!("Could not attach a thread to Java: {error}");
-                    lock(&pool.shared.state).threads -= 1;
+                    pool.lose_thread();
                 }
             });
         if let Err(error) = started {
             error!("Could not start a thread for asynchronous events: {error}");
-            lock(&self.shared.state).threads -= 1;
+            self.lose_thread();
         }
         Ok(())
+    }
+
+    /// Call it for a thread that never worked. Without any other thread its jobs are dropped,
+    /// because whoever waits for them, a tick for example, would wait forever.
+    fn lose_thread(&self) {
+        let mut state = lock(&self.shared.state);
+        state.threads -= 1;
+        let lost = if state.threads == 0 {
+            mem::take(&mut state.lanes)
+        } else {
+            Lanes::default()
+        };
+        drop(state);
+        drop(lost);
     }
 
     fn work(&self) {
@@ -208,11 +227,24 @@ impl AsyncPool {
 
 #[cfg(test)]
 mod tests {
+    use tokio::time::timeout;
+
     use super::*;
+
+    /// Without Java no thread can be attached, as when the machine has no threads left.
+    #[tokio::test]
+    async fn nobody_waits_for_a_thread_that_did_not_start() {
+        let pool = AsyncPool::default();
+        for _ in 0..2 {
+            let job = pool.run(Some(Uuid::nil()), "test", |_| Ok(()));
+            let answer = timeout(Duration::from_secs(20), job).await;
+            assert!(matches!(answer.expect("it froze"), Err(JobError::Closed)));
+        }
+    }
 
     #[test]
     fn jobs_of_one_player_keep_their_order() {
-        let [alice, bob] = [1, 2].map(Uuid::from_u128);
+        let [alice, bob] = [1, 2].map(|id| ("chat", Uuid::from_u128(id)));
         let mut lanes = Lanes::default();
         assert!(lanes.push(Some(alice), "alice 1"));
         assert!(
@@ -220,10 +252,13 @@ mod tests {
             "it waits for the first"
         );
         assert!(lanes.push(Some(bob), "bob"));
+        let packet = ("packet", alice.1);
+        assert!(lanes.push(Some(packet), "packet"), "chat never delays it");
         assert!(lanes.push(None, "nobody"));
 
         assert_eq!(lanes.next(), Some((Some(alice), "alice 1")));
         assert_eq!(lanes.next(), Some((Some(bob), "bob")));
+        assert_eq!(lanes.next(), Some((Some(packet), "packet")));
         assert_eq!(lanes.next(), Some((None, "nobody")));
         assert_eq!(lanes.next(), None);
 

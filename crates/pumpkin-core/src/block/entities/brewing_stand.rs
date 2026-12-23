@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::any::Any;
 use std::sync::{
     Arc, Mutex as StdMutex, RwLock,
@@ -119,7 +120,7 @@ impl BrewingStandBlockEntity {
         let ingredient_id = ingredient.get_item().id;
 
         // Check potion recipes (water bottle -> potions, potion upgrades, etc.)
-        let Ok(items) = self.items.read() else {
+        let Ok(items) = self.items.read().ignore_poison() else {
             return false;
         };
         for slot_idx in 0..3usize {
@@ -195,7 +196,7 @@ impl BrewingStandBlockEntity {
         let mut ingredient_used = false;
         let mut dropped_remainder = None;
         {
-            let Ok(mut items) = self.items.write() else {
+            let Ok(mut items) = self.items.write().ignore_poison() else {
                 return;
             };
 
@@ -316,7 +317,7 @@ impl BrewingStandBlockEntity {
         }
 
         // Check if remaining ingredient matches or clear it
-        if let Ok(items) = self.items.read() {
+        if let Ok(items) = self.items.read().ignore_poison() {
             let remaining = &items[3];
             if remaining.is_empty()
                 || !self
@@ -333,7 +334,7 @@ impl BrewingStandBlockEntity {
         }
 
         // Check if we can immediately start the next brew
-        if let Ok(items) = self.items.read() {
+        if let Ok(items) = self.items.read().ignore_poison() {
             let ingredient = items[3].clone();
             drop(items);
             if self.fuel.load(Ordering::Relaxed) > 0 && self.is_brewable(&ingredient, world) {
@@ -366,7 +367,7 @@ impl BrewingStandBlockEntity {
     fn try_refill_fuel(&self, world: &Arc<crate::world::World>) -> bool {
         let (expected_fuel, default_uses, speed_multiplier) = if self.fuel.load(Ordering::Relaxed)
             <= 0
-            && let Ok(items) = self.items.try_read()
+            && let Ok(items) = self.items.try_read().ignore_poison()
             && !items[4].is_empty()
             && let Some(fuel_comp) = items[4].get_data_component::<BrewingFuelImpl>()
         {
@@ -402,7 +403,7 @@ impl BrewingStandBlockEntity {
 
         let mut dropped_remainder = None;
         let refilled = if self.fuel.load(Ordering::Relaxed) <= 0
-            && let Ok(mut items) = self.items.try_write()
+            && let Ok(mut items) = self.items.try_write().ignore_poison()
             && !items[4].is_empty()
             && items[4].are_equal(&expected_fuel)
         {
@@ -723,7 +724,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
             "speed_multiplier",
             f32::from_bits(self.speed_multiplier_bits.load(Ordering::Relaxed)),
         );
-        if let Ok(items) = self.items.try_read() {
+        if let Ok(items) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(&*items, &mut nbt);
         }
         Some(nbt)
@@ -776,7 +777,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         let fuel_refilled = self.try_refill_fuel(world);
 
         // Get current ingredient and check brewing state
-        let Ok(items) = self.items.try_read() else {
+        let Ok(items) = self.items.try_read().ignore_poison() else {
             return;
         };
         let ingredient = items[3].clone();
@@ -836,7 +837,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
         // Ensure clients are notified when potion slot contents (and their data) change.
         // Compute current presence bits for the three bottle slots
         let mut current: [bool; 3] = [false; 3];
-        if let Ok(items_guard) = self.items.try_read() {
+        if let Ok(items_guard) = self.items.try_read().ignore_poison() {
             for (i, slot) in items_guard.iter().take(3).enumerate() {
                 // Consider a potion slot "present" when it has an item and a PotionContents component or is a glass bottle
                 current[i] = !slot.is_empty() && (slot.get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>().is_some() || slot.get_item().id == Item::GLASS_BOTTLE.id);

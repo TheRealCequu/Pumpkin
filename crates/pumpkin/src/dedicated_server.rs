@@ -8,6 +8,7 @@ use std::{
 
 use pumpkin::{
     DedicatedServerOptions,
+    benchmark::RunFolder,
     takeover::{self, Report},
 };
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
@@ -37,7 +38,7 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let takeover =
         takeover::run(&exec_dir, options.take_over).unwrap_or_else(|error| refuse(&error));
-    let mut config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir).unwrap_or_else(|error| refuse(&error));
 
     if options.init_settings {
         if let Some(report) = takeover {
@@ -260,6 +261,8 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     // These may wait for a tick while they load.
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+
+    RunFolder::remove_leftovers(&exec_dir);
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 

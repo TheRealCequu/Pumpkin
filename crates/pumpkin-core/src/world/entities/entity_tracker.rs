@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64,
@@ -700,7 +701,7 @@ impl TrackedEntity {
         entity: &Arc<dyn EntityBase>,
         result: &mut Vec<Arc<dyn EntityBase>>,
     ) {
-        if let Ok(passengers) = entity.get_entity().passengers.try_lock() {
+        if let Ok(passengers) = entity.get_entity().passengers.try_lock().ignore_poison() {
             for passenger in passengers.iter() {
                 result.push(passenger.clone());
                 Self::collect_indirect_passengers(passenger, result);
@@ -1106,7 +1107,7 @@ impl TrackedEntity {
                     let Some(_viewer) = lock_if_current() else {
                         return;
                     };
-                    if let Ok(gear) = living.entity_equipment.try_lock() {
+                    if let Ok(gear) = living.entity_equipment.try_lock().ignore_poison() {
                         let equipment: Vec<_> = gear
                             .equipment
                             .iter()
@@ -1127,7 +1128,7 @@ impl TrackedEntity {
                             self.enqueue_java_pairing(client, viewer, data, None);
                         }
                     }
-                    if let Ok(effects) = living.active_effects.try_lock() {
+                    if let Ok(effects) = living.active_effects.try_lock().ignore_poison() {
                         for effect in effects.values() {
                             let (packet, _) = crate::entity::effect::effect_update_packets(
                                 self.entity_id,
@@ -1154,6 +1155,7 @@ impl TrackedEntity {
         let vehicle = entity
             .vehicle
             .try_lock()
+            .ignore_poison()
             .ok()
             .and_then(|v| v.as_ref()?.upgrade());
         if let Some(vehicle) = vehicle {
@@ -1185,7 +1187,7 @@ impl TrackedEntity {
                 let Some(_guard) = self.lock_current_viewer(viewer) else {
                     return;
                 };
-                let Ok(passengers) = vehicle.passengers.try_lock() else {
+                let Ok(passengers) = vehicle.passengers.try_lock().ignore_poison() else {
                     return;
                 };
                 let ids: Vec<_> = passengers
@@ -1378,7 +1380,7 @@ impl TrackedEntity {
     ) {
         use pumpkin_data::data_component_impl::EquipmentSlot;
         use pumpkin_data::item_stack::ItemStack;
-        let Ok(guard) = living.entity_equipment.try_lock() else {
+        let Ok(guard) = living.entity_equipment.try_lock().ignore_poison() else {
             return;
         };
         let gear = guard.clone();

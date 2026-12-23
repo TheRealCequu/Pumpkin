@@ -3,7 +3,7 @@ use super::*;
 
 impl BedrockClient {
     pub fn handle_player_block_action(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         server: &Arc<Server>,
         packet: &pumpkin_protocol::bedrock::server::player_auth_input::PlayerBlockAction,

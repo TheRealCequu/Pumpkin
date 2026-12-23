@@ -26,10 +26,45 @@ pub fn read(source: &str) -> Result<PumpkinConfig, String> {
         Err(errors) => (None, errors),
     };
     match (config, errors.errors.first()) {
-        (Some(config), None) => Ok(config),
+        (Some(config), None) => check_guards(source).map(|()| config),
         (_, Some(error)) => Err(explain(source, error)),
         (None, None) => Err("it can't be read".to_string()),
     }
+}
+
+/// Settings that nobody may miss if they are spelled wrong or stand in the wrong section.
+const GUARDS: [&str; 3] = ["white_list", "enforce_whitelist", "op_permission_level"];
+
+/// Fails if one of the [`GUARDS`] is in the text, but where nothing reads it.
+pub fn check_guards(source: &str) -> Result<(), String> {
+    fn find<'a>(table: &'a Table<'a>, is_root: bool) -> Option<(&'a Key<'a>, &'static str)> {
+        let plain = |name: &str| name.replace(['-', '_'], "").to_ascii_lowercase();
+        table.iter().find_map(|(key, value)| {
+            GUARDS
+                .into_iter()
+                .find(|guard| plain(key.name) == plain(guard) && !(is_root && key.name == *guard))
+                .map(|guard| (key, guard))
+                .or_else(|| find(value.as_table()?, false))
+        })
+    }
+    let arena = Arena::new();
+    let document = toml_spanner::parse_recoverable(source, &arena);
+    find(document.table(), true).map_or(Ok(()), |(key, guard)| {
+        let start = source.floor_char_boundary((key.span.start as usize).min(source.len()));
+        let line = source[..start].matches('\n').count() + 1;
+        Err(format!(
+            "line {line} ({}): this has no effect, the setting is {guard} at the top of the file",
+            key.name
+        ))
+    })
+}
+
+/// Whether a setting at the top of the file is missing.
+pub fn lacks(source: &str, name: &str) -> bool {
+    let arena = Arena::new();
+    !toml_spanner::parse_recoverable(source, &arena)
+        .table()
+        .contains_key(name)
 }
 
 /// The mistake in half a sentence, without any secret.

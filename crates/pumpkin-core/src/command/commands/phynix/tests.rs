@@ -5,15 +5,17 @@ use pumpkin_config::settings::{Actor, Change, To};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
 use pumpkin_protocol::MultiVersionJavaPacket;
-use pumpkin_protocol::java::client::play::{CKeepAlive, CPlayClearDialog, CPlayShowDialog};
+use pumpkin_protocol::java::client::play::{
+    CKeepAlive, CPlayClearDialog, CPlayShowDialog, CSystemChatMessage,
+};
 use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
 use pumpkin_protocol::java::server::play::SChatCommand;
 use pumpkin_protocol::{ClientPacket, RawPacket};
-use pumpkin_util::PermissionLvl;
+use pumpkin_util::{PermissionLvl, text::TextComponent};
 use tokio::io::{BufReader, DuplexStream};
 
 use super::access::{Need, may};
-use super::{ALIASES, NAME, PARTS, config, menu};
+use super::{ALIASES, NAME, PARTS, benchmark, config, menu};
 use crate::command::CommandSender;
 use crate::command::context::command_source::{CommandSource, Origin};
 use crate::entity::ai::test_support::{
@@ -286,6 +288,38 @@ async fn nobody_but_operators_and_the_console_gets_in() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_highest_operators_change_plugins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |config| {
+        config.commands.default_op_level = PermissionLvl::Four;
+    })
+    .await?;
+    let client = Client::join(&server, "Somebody")?;
+    let id = client.player.gameprofile.id;
+    server
+        .permission_manager
+        .set_permission(id, "pumpkin:command.plugin", true);
+    let subcommands = |source: &CommandSource| {
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.suggest("plugin ", source).len()
+    };
+    let console = CommandSender::Console.into_source(&server);
+    let all = subcommands(&console);
+    assert_eq!(all, 4);
+
+    // The others still see the list.
+    let typed = client.source(&server, Origin::Typed);
+    assert_eq!(subcommands(&typed), 1);
+    set_operator(&server, &client.player, Some(PermissionLvl::Three));
+    assert_eq!(subcommands(&typed), 1);
+    set_operator(&server, &client.player, Some(PermissionLvl::Four));
+    assert_eq!(subcommands(&typed), all);
+    assert_eq!(subcommands(&client.source(&server, Origin::Program)), 1);
+    assert_eq!(subcommands(&console.with_origin(Origin::Function)), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_function_does_not_run_it_for_the_operator_who_starts_it() -> TestResult {
     let folder = tempfile::tempdir()?;
     let functions = folder.path().join("datapacks/pack/data/test/function");
@@ -333,6 +367,43 @@ async fn a_click_counts_only_from_the_menu_and_for_an_operator() -> TestResult {
     click(&server, &player, menu::payload(&player, "server"));
     let (dialogs, closed) = client.dialogs().await?;
     assert!(dialogs.is_empty() && closed);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_benchmark_asks_first_and_reports_only_to_operators() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |_| {}).await?;
+    let mut client = Client::join(&server, "Operator")?;
+    let player = client.player.clone();
+    let confirm = menu::payload(&player, "benchmark start confirm");
+
+    set_operator(&server, &player, Some(PermissionLvl::Three));
+    click(&server, &player, confirm.clone());
+    assert!(client.dialogs().await?.0.is_empty());
+
+    // Without a question before it, the confirmation only leads to the question.
+    set_operator(&server, &player, Some(PermissionLvl::Four));
+    click(&server, &player, confirm);
+    let (dialogs, _) = client.dialogs().await?;
+    assert_eq!(dialogs.len(), 1);
+    assert!(text_of(&NbtTag::Compound(dialogs[0].clone())).contains("will feel heavy lag"));
+    assert!(matches!(
+        crate::benchmark::status(),
+        crate::benchmark::Status::Idle(_)
+    ));
+
+    let tell = benchmark::reporter(&client.source(&server, Origin::Typed));
+    let chat = CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+    for (level, messages) in [(Some(PermissionLvl::Four), 1), (None, 0)] {
+        set_operator(&server, &player, level);
+        tell(TextComponent::text("Kept: 75 players"));
+        player.try_send_client_packet(&CKeepAlive::new(2));
+        let packets =
+            read_java_packets_through_marker(&mut client.decoder, CURRENT_MC_VERSION, 2).await?;
+        let got = packets.iter().filter(|packet| packet.id == chat).count();
+        assert_eq!(got, messages, "{level:?}");
+    }
     Ok(())
 }
 

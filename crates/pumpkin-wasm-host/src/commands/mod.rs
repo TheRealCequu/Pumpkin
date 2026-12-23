@@ -41,6 +41,7 @@ use pumpkin_core::command::{
         item_predicate::ItemPredicateArgumentType,
         time::TimeArgumentType,
     },
+    context::command_source::{CommandSource, Origin},
 };
 
 pub mod executor;
@@ -276,13 +277,22 @@ impl pumpkin::plugin::command::HostCommand for PluginHostState {
     }
 }
 
+/// Plugins trust the console with everything, so they must not take a function for it that the
+/// server itself runs, like one in `#minecraft:tick`.
+fn is_function_of_console(source: &CommandSource) -> bool {
+    source.origin == Origin::Function && source.output.is_console()
+}
+
 impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     fn get_command_sender_type(
         &mut self,
         res: Resource<CommandSender>,
     ) -> wasmtime::Result<CommandSenderType> {
-        let sender = self.get(&res)?.clone();
-        match sender {
+        let source = self.get(&res)?;
+        if is_function_of_console(source) {
+            return Ok(CommandSenderType::Dummy);
+        }
+        match source.output.clone() {
             pumpkin_core::command::CommandSender::Console
             | pumpkin_core::command::CommandSender::Plugin(..) => Ok(CommandSenderType::Console),
             pumpkin_core::command::CommandSender::Player(player) => {
@@ -296,7 +306,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     }
 
     fn get_name(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<String> {
-        Ok(self.get(&sender)?.to_string())
+        Ok(self.get(&sender)?.output.to_string())
     }
 
     fn send_message(
@@ -305,7 +315,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
         text: Resource<TextComponent>,
     ) -> wasmtime::Result<()> {
         let component = self.take(text)?;
-        self.get(&sender)?.send_message(component);
+        self.get(&sender)?.output.send_message(component);
         Ok(())
     }
 
@@ -315,7 +325,7 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
         text: Resource<TextComponent>,
     ) -> wasmtime::Result<()> {
         let component = self.take(text)?;
-        self.get(&sender)?.send_message(component);
+        self.get(&sender)?.output.send_message(component);
         Ok(())
     }
 
@@ -325,10 +335,9 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
         text: Resource<TextComponent>,
     ) -> wasmtime::Result<()> {
         let component = self.take(text)?;
-        self.get(&sender)?
-            .send_message(component.color(pumpkin_util::text::color::Color::Named(
-                pumpkin_util::text::color::NamedColor::Red,
-            )));
+        self.get(&sender)?.output.send_message(component.color(
+            pumpkin_util::text::color::Color::Named(pumpkin_util::text::color::NamedColor::Red),
+        ));
         Ok(())
     }
 
@@ -337,29 +346,24 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
         sender: Resource<CommandSender>,
         count: i32,
     ) -> wasmtime::Result<()> {
-        self.get_mut(&sender)?.set_success_count(count as u32);
+        self.get(&sender)?.output.set_success_count(count as u32);
         Ok(())
     }
 
     fn is_player(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<bool> {
-        Ok(matches!(
-            self.get(&sender)?,
-            pumpkin_core::command::CommandSender::Player(_)
-        ))
+        Ok(self.get(&sender)?.output.is_player())
     }
 
     fn is_console(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<bool> {
-        Ok(matches!(
-            self.get(&sender)?,
-            pumpkin_core::command::CommandSender::Console
-        ))
+        let source = self.get(&sender)?;
+        Ok(source.output.is_console() && !is_function_of_console(source))
     }
 
     fn as_player(
         &mut self,
         sender: Resource<CommandSender>,
     ) -> wasmtime::Result<Option<Resource<Player>>> {
-        if let pumpkin_core::command::CommandSender::Player(player) = &self.get(&sender)? {
+        if let pumpkin_core::command::CommandSender::Player(player) = &self.get(&sender)?.output {
             Ok(Some(self.add(player.clone()).map_err(|_| {
                 wasmtime::Error::msg("Failed to add player resource")
             })?))
@@ -397,14 +401,18 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     }
 
     fn position(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<Option<Position>> {
-        Ok(self.get(&sender)?.position().map(|p| (p.x, p.y, p.z)))
+        Ok(self
+            .get(&sender)?
+            .output
+            .position()
+            .map(|p| (p.x, p.y, p.z)))
     }
 
     fn world(
         &mut self,
         sender: Resource<CommandSender>,
     ) -> wasmtime::Result<Option<Resource<World>>> {
-        if let Some(world) = self.get(&sender)?.world() {
+        if let Some(world) = self.get(&sender)?.output.world() {
             Ok(Some(self.add(world).map_err(|_| {
                 wasmtime::Error::msg("Failed to add world resource")
             })?))
@@ -414,25 +422,27 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
     }
 
     fn get_locale(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<Locale> {
-        Ok(map_util_locale_to_wit(self.get(&sender)?.get_locale()))
+        Ok(map_util_locale_to_wit(
+            self.get(&sender)?.output.get_locale(),
+        ))
     }
 
     fn should_receive_feedback(
         &mut self,
         sender: Resource<CommandSender>,
     ) -> wasmtime::Result<bool> {
-        Ok(self.get(&sender)?.should_receive_feedback())
+        Ok(self.get(&sender)?.output.should_receive_feedback())
     }
 
     fn should_broadcast_console_to_ops(
         &mut self,
         sender: Resource<CommandSender>,
     ) -> wasmtime::Result<bool> {
-        Ok(self.get(&sender)?.should_broadcast_console_to_ops())
+        Ok(self.get(&sender)?.output.should_broadcast_console_to_ops())
     }
 
     fn should_track_output(&mut self, sender: Resource<CommandSender>) -> wasmtime::Result<bool> {
-        Ok(self.get(&sender)?.should_track_output())
+        Ok(self.get(&sender)?.output.should_track_output())
     }
 
     fn drop(&mut self, rep: Resource<CommandSender>) -> wasmtime::Result<()> {
@@ -449,9 +459,8 @@ impl pumpkin::plugin::command::HostCommandSenderWithStore<PluginHostState>
         node: String,
     ) -> wasmtime::Result<bool> {
         let sender = accessor.get_res(&sender)?;
-        let server = accessor.server()?;
 
-        run_blocking(accessor, move || sender.has_permission(&server, &node)).await
+        run_blocking(accessor, move || sender.has_permission(&node)).await
     }
 }
 
@@ -767,5 +776,37 @@ const fn map_util_locale_to_wit(locale: pumpkin_util::translation::Locale) -> Lo
         pumpkin_util::translation::Locale::ZhHk => Locale::ZhHk,
         pumpkin_util::translation::Locale::ZhTw => Locale::ZhTw,
         pumpkin_util::translation::Locale::ZlmArab => Locale::ZlmArab,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pumpkin::plugin::command::HostCommandSender;
+
+    #[test]
+    fn a_function_of_the_server_is_not_the_console_for_plugins() -> wasmtime::Result<()> {
+        let mut state = PluginHostState::new();
+        for (origin, is_console) in [(Origin::Program, true), (Origin::Function, false)] {
+            let mut source = crate::args::tests::source().as_ref().clone();
+            source.output = pumpkin_core::command::CommandSender::Console;
+            source.origin = origin;
+            let sender: Resource<CommandSender> = state.add(source)?;
+            let sender = sender.rep();
+            let sender = || Resource::<CommandSender>::new_borrow(sender);
+
+            assert_eq!(state.is_console(sender())?, is_console);
+            assert_eq!(
+                matches!(
+                    state.get_command_sender_type(sender())?,
+                    CommandSenderType::Console
+                ),
+                is_console
+            );
+            let three = PermissionLevel::Three;
+            assert_eq!(state.has_permission_level(sender(), three)?, is_console);
+            assert!(state.has_permission_level(sender(), PermissionLevel::Two)?);
+        }
+        Ok(())
     }
 }

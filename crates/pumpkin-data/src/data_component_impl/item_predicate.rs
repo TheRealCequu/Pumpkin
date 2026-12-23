@@ -419,7 +419,9 @@ mod tests {
             (vec![(0, spare), (1, hook.clone())], true),
             (vec![(0, hook.clone()), (1, hook)], false),
         ] {
-            box_stack.set_data_component(ContainerImpl { items });
+            box_stack.set_data_component(ContainerImpl {
+                items: items.into(),
+            });
             assert_eq!(lock.unlocks_with(&box_stack), expected);
         }
     }

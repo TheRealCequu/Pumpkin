@@ -682,14 +682,29 @@ pub struct AttackRangeImpl {
 impl AttackRangeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        Some(Self {
+        Self {
             min_reach: compound.get_float("min_reach").unwrap_or(0.0),
             max_reach: compound.get_float("max_reach").unwrap_or(3.0),
             min_creative_reach: compound.get_float("min_creative_reach").unwrap_or(0.0),
             max_creative_reach: compound.get_float("max_creative_reach").unwrap_or(5.0),
             hitbox_margin: compound.get_float("hitbox_margin").unwrap_or(0.3),
             mob_factor: compound.get_float("mob_factor").unwrap_or(1.0),
-        })
+        }
+        .validated()
+    }
+    /// `None` if a value is outside of the range that vanilla's codec allows.
+    #[must_use]
+    pub fn validated(self) -> Option<Self> {
+        let reaches = [
+            self.min_reach,
+            self.max_reach,
+            self.min_creative_reach,
+            self.max_creative_reach,
+        ];
+        (reaches.iter().all(|reach| (0.0..=64.0).contains(reach))
+            && (0.0..=1.0).contains(&self.hitbox_margin)
+            && (0.0..=2.0).contains(&self.mob_factor))
+        .then_some(self)
     }
     fn values(&self) -> [f32; 6] {
         [

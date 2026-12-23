@@ -12,7 +12,9 @@ impl JavaClient {
                 if player.finish_end_credits() {
                     return;
                 }
-                // Perform respawn
+                let Some(respawning) = player.begin_respawn() else {
+                    return;
+                };
                 if player.living_entity.health.load() > 0.0 {
                     return;
                 }
@@ -20,18 +22,13 @@ impl JavaClient {
                 let Some(server) = player.world().server.upgrade() else {
                     return;
                 };
-                // The client may ask again while listeners still decide about the place.
-                if player.respawning.swap(true, Ordering::AcqRel) {
-                    return;
-                }
                 let hardcore = server.basic_config.hardcore;
                 player.spawn_task(async move {
                     player_c
                         .world()
                         .clone()
-                        .respawn_player(&player_c, false)
+                        .respawn_player(&player_c, false, respawning)
                         .await;
-                    player_c.respawning.store(false, Ordering::Release);
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }

@@ -3197,23 +3197,22 @@ mod tests {
                 .expect("player");
         operator.permission_lvl.store(PermissionLvl::Four);
         let manager = &server.datapack_manager;
-        {
-            let mut functions = manager.functions.write().unwrap();
-            let mut add = |name: &str, lines: &[&str]| {
-                let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
-                functions.insert(name.to_string(), lines.into());
-            };
-            add("test:inner", &["op Eve", "execute run op Eve"]);
-            add(
-                "test:outer",
-                &[
-                    "op Eve",
-                    "execute as Operator run op Eve",
-                    "function test:inner",
-                    "defaultgamemode creative",
-                ],
-            );
-        }
+        let mut functions = manager.functions.write().unwrap();
+        let mut add = |name: &str, lines: &[&str]| {
+            let lines: Vec<_> = lines.iter().map(ToString::to_string).collect();
+            functions.insert(name.to_string(), lines.into());
+        };
+        add("test:inner", &["op Eve", "execute run op Eve"]);
+        add(
+            "test:outer",
+            &[
+                "op Eve",
+                "execute as Operator run op Eve",
+                "function test:inner",
+                "defaultgamemode creative",
+            ],
+        );
+        drop(functions);
 
         let gamemode = || server.defaultgamemode.lock().unwrap().gamemode;
         let console = crate::command::CommandSender::Console.into_source(&server);

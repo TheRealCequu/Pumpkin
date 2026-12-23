@@ -304,7 +304,8 @@ fn calculate_target_strength(world: &World, pos: &BlockPos) -> u8 {
         return 15;
     }
     let wire_signal = get_incoming_wire_signal(world, pos);
-    block_signal.max(wire_signal)
+    // Plugins and block entity data can hand a comparator more than a wire can carry.
+    block_signal.max(wire_signal).min(15)
 }
 
 fn get_block_signal(world: &World, pos: &BlockPos) -> u8 {

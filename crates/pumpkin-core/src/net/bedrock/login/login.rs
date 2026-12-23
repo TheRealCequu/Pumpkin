@@ -5,13 +5,30 @@ use pumpkin_util::text::TextComponent;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The longest player name in the packets of the Java Edition, in UTF-16 units.
+const MAX_NAME_LENGTH: usize = 16;
+
+/// Like the language in the settings of a Java client.
+const MAX_LOCALE_LENGTH: usize = 16;
+
 /// Builds the name a Bedrock player is known by on the server.
 ///
 /// Bedrock gamertags may contain spaces, which cannot be typed as a command argument,
 /// and may collide with a Java account name on a cross-play server. `prefix` is
 /// prepended as-is (empty means no prefix) and, when `replace_spaces` is set, spaces
-/// become underscores.
-fn build_username(display_name: &str, prefix: &str, replace_spaces: bool) -> String {
+/// become underscores. Java clients are disconnected by a name with more than
+/// [`MAX_NAME_LENGTH`] characters, so the prefix may push out the end of the name.
+fn build_username(
+    display_name: &str,
+    prefix: &str,
+    replace_spaces: bool,
+) -> Result<String, LoginError> {
+    if display_name.trim().is_empty()
+        || display_name.encode_utf16().count() > MAX_NAME_LENGTH
+        || display_name.chars().any(|c| c.is_control() || c == '§')
+    {
+        return Err(LoginError::InvalidUsername);
+    }
     let mut name = String::with_capacity(prefix.len() + display_name.len());
     name.push_str(prefix);
     if replace_spaces {
@@ -19,7 +36,10 @@ fn build_username(display_name: &str, prefix: &str, replace_spaces: bool) -> Str
     } else {
         name.push_str(display_name);
     }
-    name
+    while name.encode_utf16().count() > MAX_NAME_LENGTH {
+        name.pop();
+    }
+    Ok(name)
 }
 
 impl BedrockClient {
@@ -88,7 +108,7 @@ impl BedrockClient {
             },
             &bedrock_config.username_prefix,
             bedrock_config.replace_username_spaces,
-        );
+        )?;
 
         let profile = GameProfile {
             id: Uuid::parse_str(&player_data.uuid).map_err(|_| LoginError::InvalidUuid)?,
@@ -161,7 +181,11 @@ impl BedrockClient {
         self.enqueue_client_packet(&packs_info).await;
 
         let new_config = PlayerConfig {
-            locale: client_data.language_code.clone(),
+            locale: client_data
+                .language_code
+                .chars()
+                .take(MAX_LOCALE_LENGTH)
+                .collect(),
             ..Default::default()
         };
 
@@ -189,7 +213,11 @@ impl BedrockClient {
         self.enqueue_client_packet(&CPlayStatus::LoginSuccess).await;
 
         let new_config = PlayerConfig {
-            locale: client_data.language_code.clone(),
+            locale: client_data
+                .language_code
+                .chars()
+                .take(MAX_LOCALE_LENGTH)
+                .collect(),
             ..Default::default()
         };
 
@@ -204,13 +232,6 @@ impl BedrockClient {
         profile: &GameProfile,
         server: &Arc<Server>,
     ) -> bool {
-        server
-            .data
-            .user_cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upsert(profile.id, profile.name.clone());
-
         let max_players = server.advanced_config.networking.bedrock.max_players;
         let limit = (max_players > 0).then_some(max_players);
         if let Some((kind, reason)) =
@@ -264,31 +285,77 @@ impl BedrockClient {
             return false;
         }
 
+        server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upsert(profile.id, profile.name.clone());
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::build_username;
+    use super::*;
+    use crate::net::bedrock::nethernet::{test_client, test_server};
+    use pumpkin_config::AdvancedConfiguration;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn a_refused_player_is_not_remembered() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_server(folder.path(), AdvancedConfiguration::default()).await?;
+        server.white_list.store(true, Ordering::Relaxed);
+        let client = test_client(&server).await?;
+        client.start_outgoing_packet_task();
+        let profile = GameProfile {
+            id: Uuid::new_v4(),
+            name: "Stranger".into(),
+            properties: ArcSwap::default(),
+            profile_actions: None,
+        };
+
+        assert!(!client.can_complete_login(&profile, &server).await);
+
+        let mut users = server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(users.get_by_uuid(profile.id).is_none());
+        Ok(())
+    }
 
     #[test]
     fn spaces_become_underscores_by_default() {
-        assert_eq!(build_username("Some Player", "", true), "Some_Player");
+        let name = build_username("Some Player", "", true).unwrap();
+        assert_eq!(name, "Some_Player");
     }
 
     #[test]
     fn spaces_are_kept_when_replacement_is_disabled() {
-        assert_eq!(build_username("Some Player", "", false), "Some Player");
+        let name = build_username("Some Player", "", false).unwrap();
+        assert_eq!(name, "Some Player");
     }
 
     #[test]
     fn prefix_is_prepended() {
-        assert_eq!(build_username("Some Player", ".", true), ".Some_Player");
+        let name = build_username("Some Player", ".", true).unwrap();
+        assert_eq!(name, ".Some_Player");
     }
 
     #[test]
     fn empty_prefix_leaves_the_name_unchanged() {
-        assert_eq!(build_username("Steve", "", true), "Steve");
+        assert_eq!(build_username("Steve", "", true).unwrap(), "Steve");
+    }
+
+    #[test]
+    fn names_that_break_java_clients_or_the_log_are_refused() {
+        for name in ["", " ", "SeventeenLetters_", "New\nLine", "§4Admin"] {
+            assert!(build_username(name, "", true).is_err(), "{name:?}");
+        }
+        let name = build_username("SixteenLetters__", ".", true).unwrap();
+        assert_eq!(name, ".SixteenLetters_");
     }
 }

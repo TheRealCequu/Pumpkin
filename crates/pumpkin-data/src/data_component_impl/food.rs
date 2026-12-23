@@ -217,6 +217,12 @@ impl Hash for ConsumeEffect {
     }
 }
 impl ConsumeEffect {
+    /// Vanilla's `ExtraCodecs.POSITIVE_FLOAT`, which also refuses infinity and NaN here.
+    #[must_use]
+    pub fn is_valid_diameter(diameter: f32) -> bool {
+        diameter > 0.0 && diameter.is_finite()
+    }
+
     pub fn to_str(&self) -> &str {
         match self {
             ConsumeEffect::ApplyEffects(_) => "apply_effects",
@@ -244,10 +250,12 @@ impl ConsumeEffect {
                 Some(Self::RemoveEffects(idset))
             }
             "clear_all_effects" => Some(Self::ClearAllEffects),
-            "teleport_randomly" => Some(Self::TeleportRandomly(
-                compound.get_numeric_float("diameter").unwrap_or(16.0),
-                compound.get_bool("directional_particles").unwrap_or(true),
-            )),
+            "teleport_randomly" => {
+                let diameter = compound.get_numeric_float("diameter").unwrap_or(16.0);
+                let particles = compound.get_bool("directional_particles").unwrap_or(true);
+                Self::is_valid_diameter(diameter)
+                    .then_some(Self::TeleportRandomly(diameter, particles))
+            }
             "play_sound" => Some(Self::PlaySound(get_optional_idor(compound, "sound")?)),
             "apply_effects" => {
                 let effects = compound

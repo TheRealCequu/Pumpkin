@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::{GameMode, PermissionLvl};
@@ -48,7 +49,12 @@ impl CommandExecutor for DefaultGamemodeExecutor {
             true,
         );
 
-        server.defaultgamemode.lock().unwrap().gamemode = gamemode;
+        server
+            .defaultgamemode
+            .lock()
+            .ignore_poison()
+            .unwrap()
+            .gamemode = gamemode;
 
         Ok(successful_changes)
     }

@@ -71,7 +71,7 @@ mod saveoff;
 mod saveon;
 mod say;
 mod schedule;
-mod scoreboard;
+pub(crate) mod scoreboard;
 mod seed;
 mod setblock;
 mod setidletimeout;

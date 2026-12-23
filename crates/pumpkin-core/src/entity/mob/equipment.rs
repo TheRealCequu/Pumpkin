@@ -15,6 +15,7 @@
 //! Mobs not listed in the registry spawn with no equipment, matching vanilla
 //! (not all mob types have equipment definitions).
 
+use crate::containment::IgnorePoison;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -338,7 +339,11 @@ impl RegionalDifficulty {
     pub fn at(world: &Arc<crate::world::World>, pos: Vector3<f64>) -> Self {
         let level_info = world.level_info.load();
         let difficulty = level_info.difficulty;
-        let time_of_day = world.level_time.try_lock().map_or(0, |t| t.time_of_day);
+        let time_of_day = world
+            .level_time
+            .try_lock()
+            .ignore_poison()
+            .map_or(0, |t| t.time_of_day);
         let inhabited_time = {
             let chunk_x = (pos.x / 16.0).floor() as i32;
             let chunk_z = (pos.z / 16.0).floor() as i32;

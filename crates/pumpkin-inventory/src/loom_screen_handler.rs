@@ -231,9 +231,18 @@ impl LoomScreenHandler {
         }
     }
 
+    /// Selects one of the patterns that the current items offer, or none.
     pub fn select_pattern(&mut self, pattern: &str) {
-        let clean_pattern = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
-        self.setup_result_slot(clean_pattern);
+        let name = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
+        self.slots_changed();
+        let index = self
+            .selectable_patterns
+            .iter()
+            .position(|offered| offered.strip_prefix("minecraft:") == Some(name));
+        let index = index.map_or(Self::PATTERN_NOT_SET, |index| index as i32);
+        self.selected_banner_pattern_index
+            .store(index, Ordering::Relaxed);
+        self.slots_changed();
     }
 
     fn setup_result_slot(&self, pattern: &str) {

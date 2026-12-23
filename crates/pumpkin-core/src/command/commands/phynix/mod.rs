@@ -42,6 +42,7 @@ mod server;
 mod tests;
 mod worlds;
 
+pub use access::may_change_plugins;
 pub use config::hide_secret;
 
 const DESCRIPTION: &str = "Shows and changes everything about the server.";

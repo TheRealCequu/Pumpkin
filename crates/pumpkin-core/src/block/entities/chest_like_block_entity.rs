@@ -122,7 +122,9 @@ macro_rules! impl_block_entity_for_chest {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .is_some();
                 if !has_loot_table {
-                    if let Ok(items) = self.items.try_read() {
+                    if let Ok(items) =
+                        $crate::containment::IgnorePoison::ignore_poison(self.items.try_read())
+                    {
                         pumpkin_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
                     }
                 }

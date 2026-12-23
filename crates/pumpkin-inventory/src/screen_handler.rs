@@ -154,6 +154,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// Checks if the player is in creative mode.
     fn is_creative(&self) -> bool;
 
+    /// Whether the player is neither dead nor dying.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Checks if the player is in spectator mode.
     fn is_spectator(&self) -> bool {
         false
@@ -274,6 +279,13 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
+    if !player.is_alive() {
+        // The respawn clears the inventory.
+        if !stack.is_empty() {
+            player.drop_item(stack, false);
+        }
+        return;
+    }
     player.get_inventory().offer_or_drop_stack(stack, player);
 }
 
@@ -315,6 +327,11 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Checks if the player can still use this container.
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        !self.get_behaviour().is_closed && self.still_valid(player)
+    }
+
+    /// Whether what the menu belongs to is still there and within reach.
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.get_behaviour()
             .validity_checks
             .iter()
@@ -422,8 +439,9 @@ pub trait ScreenHandler: Send + Sync {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+            // Taken out first: a panic while giving it must not leave it in both places.
+            let stack = std::mem::replace(&mut *cursor_stack_lock, ItemStack::EMPTY.clone());
+            offer_or_drop_stack(player, stack);
         }
     }
 
@@ -613,11 +631,24 @@ pub trait ScreenHandler: Send + Sync {
         let slots_len = self.get_behaviour().slots.len();
 
         for i in 0..slots_len {
-            let slot = self.get_behaviour().slots[i].clone();
-            let stack = slot.get_cloned_stack();
+            let behaviour = self.get_behaviour_mut();
+            let slot = behaviour.slots[i].clone();
+            // Compared in place: this runs every tick, and a copy of a full container is large.
+            let mut changed = None;
+            slot.update_stack(&mut |stack| {
+                if !behaviour.tracked_stacks[i].are_equal(stack)
+                    || !behaviour.disable_sync
+                        && !behaviour.previous_tracked_stacks[i].is_in_sync(stack)
+                {
+                    changed = Some(stack.clone());
+                }
+                false
+            });
 
-            self.update_tracked_slot(i, stack.clone());
-            self.check_slot_updates(i, stack);
+            if let Some(stack) = changed {
+                self.update_tracked_slot(i, stack.clone());
+                self.check_slot_updates(i, stack);
+            }
         }
 
         self.check_cursor_stack_updates();
@@ -851,7 +882,9 @@ pub trait ScreenHandler: Send + Sync {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut to_pick_up = cursor_stack.get_max_stack_size() - cursor_stack.item_count;
+            let mut to_pick_up = cursor_stack
+                .get_max_stack_size()
+                .saturating_sub(cursor_stack.item_count);
 
             for (index, slot) in behavior.slots.iter().enumerate() {
                 if to_pick_up == 0 {
@@ -869,7 +902,9 @@ pub trait ScreenHandler: Send + Sync {
 
                 let taken_stack = slot.safe_take(
                     item_stack.item_count.min(to_pick_up),
-                    cursor_stack.get_max_stack_size() - cursor_stack.item_count,
+                    cursor_stack
+                        .get_max_stack_size()
+                        .saturating_sub(cursor_stack.item_count),
                     player,
                 );
                 to_pick_up -= add_to_cursor(&mut cursor_stack, taken_stack, player);
@@ -1509,6 +1544,8 @@ pub struct ScreenHandlerBehaviour {
     pub container_slots: usize,
     /// The menu closes as soon as one of these fails.
     pub validity_checks: Vec<ValidityCheck>,
+    /// The menu has given back its items, so whatever still goes into it would be lost.
+    pub is_closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1547,14 +1584,17 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
             validity_checks: Vec::new(),
+            is_closed: false,
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
     }
 

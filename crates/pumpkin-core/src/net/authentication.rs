@@ -371,24 +371,6 @@ pub async fn lookup_profile_by_name(
     }
 }
 
-/// Runs `lookup_profile_by_name` from synchronous code.
-pub fn lookup_profile_by_name_blocking(
-    name: &str,
-    auth_config: &AuthenticationConfig,
-    handle: Option<&tokio::runtime::Handle>,
-) -> Result<Option<(Uuid, String)>, AuthError> {
-    let current_handle = tokio::runtime::Handle::try_current().ok();
-    let Some(handle) = handle.or(current_handle.as_ref()) else {
-        return Err(AuthError::FailedParse);
-    };
-
-    if tokio::runtime::Handle::try_current().is_ok() {
-        tokio::task::block_in_place(|| handle.block_on(lookup_profile_by_name(name, auth_config)))
-    } else {
-        handle.block_on(lookup_profile_by_name(name, auth_config))
-    }
-}
-
 /// Fetches a full profile, including its properties, for a UUID.
 pub async fn fetch_profile_by_uuid(
     uuid: Uuid,

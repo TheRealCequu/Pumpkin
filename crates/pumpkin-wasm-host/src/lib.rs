@@ -792,7 +792,7 @@ mod resource_with {
         },
     };
     use pumpkin_core::{
-        command::CommandSender,
+        command::context::command_source::CommandSource,
         entity::{EntityBase, player::Player},
         plugin::{Context, QueuedEvent, api::gui::PluginGui},
         server::{RecipeManager, Server},
@@ -850,7 +850,7 @@ mod resource_with {
         type Internal = WasmCommand;
     }
     impl FromResource for plugin::command::CommandSender {
-        type Internal = CommandSender;
+        type Internal = CommandSource;
     }
     impl FromResource for plugin::command::ConsumedArgs {
         type Internal = HashMap<String, OwnedArg>;

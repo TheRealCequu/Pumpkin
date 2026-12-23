@@ -8,12 +8,10 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
-import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.patchbukkit.inventory.Mirrors;
@@ -28,17 +26,15 @@ public final class SchedulerBridge {
 
     private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
     private static final VarHandle TICK_COUNT;
-    private static final VarHandle TASK_TICK_COUNT;
     private static final MethodHandle RUN_ALL_TASKS;
 
     static {
         try {
-            TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
-                .findVarHandle(MinecraftServer.class, "tickCount", int.class);
-            TASK_TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
-                .findVarHandle(MinecraftServer.class, "tickTaskTickCount", AtomicInteger.class);
-            RUN_ALL_TASKS = MethodHandles.privateLookupIn(BlockableEventLoop.class, MethodHandles.lookup())
-                .findVirtual(BlockableEventLoop.class, "runAllTasks", MethodType.methodType(void.class));
+            MethodHandles.Lookup server = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup());
+            TICK_COUNT = server.findVarHandle(MinecraftServer.class, "tickCount", int.class);
+            // Unlike runAllTasks it also starts a new tick for the tasks. Without that they are never due.
+            RUN_ALL_TASKS = server.findVirtual(
+                MinecraftServer.class, "runAllTasksAtTickStart", MethodType.methodType(void.class));
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -78,10 +74,8 @@ public final class SchedulerBridge {
     }
 
     private static void runAllTasks(DedicatedServer server) {
-        // A task waits for the tick after the one in which it was queued.
-        ((AtomicInteger) TASK_TICK_COUNT.get(server)).incrementAndGet();
         try {
-            RUN_ALL_TASKS.invoke(server);
+            RUN_ALL_TASKS.invoke((MinecraftServer) server);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {

@@ -8,6 +8,8 @@ use pumpkin_util::PermissionLvl;
 use super::PERMISSION;
 use crate::command::CommandSender;
 use crate::command::context::command_source::{CommandSource, Origin};
+use crate::entity::player::Player;
+use crate::server::Server;
 
 /// What somebody wants to do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,16 +47,35 @@ pub fn may(source: &CommandSource, part: &str, need: Need) -> bool {
     let Some(server) = &source.server else {
         return false;
     };
-    let is_operator = server
+    is_operator(server, player, need)
+        && player.has_permission(server, PERMISSION)
+        && (part.is_empty() || player.has_permission(server, &node(part)))
+}
+
+/// Whether `/plugin` may change the plugins for this source. A plugin can do everything, so it
+/// takes a real operator like in `/phynix`. The console can also be a plugin here.
+pub fn may_change_plugins(source: &CommandSource, permission: &str) -> bool {
+    match &source.output {
+        CommandSender::Console => source.origin != Origin::Function,
+        CommandSender::Player(player) => {
+            matches!(source.origin, Origin::Typed | Origin::Menu)
+                && source.server.as_ref().is_some_and(|server| {
+                    is_operator(server, player, Need::Change)
+                        && player.has_permission(server, permission)
+                })
+        }
+        CommandSender::CommandBlock(..) | CommandSender::Plugin(..) | CommandSender::Dummy => false,
+    }
+}
+
+fn is_operator(server: &Server, player: &Player, need: Need) -> bool {
+    server
         .data
         .operator_config
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get_entry(&player.gameprofile.id)
-        .is_some_and(|operator| operator.level >= need.level());
-    is_operator
-        && player.has_permission(server, PERMISSION)
-        && (part.is_empty() || player.has_permission(server, &node(part)))
+        .is_some_and(|operator| operator.level >= need.level())
 }
 
 /// The permission that takes a part away when it is denied.

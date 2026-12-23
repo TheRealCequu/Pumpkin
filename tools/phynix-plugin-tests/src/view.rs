@@ -58,7 +58,7 @@ pub struct Entity {
     pub position: [f64; 3],
 }
 
-struct Listed {
+struct TabEntry {
     name: String,
     listed: bool,
     display_name: Option<String>,
@@ -95,7 +95,7 @@ pub struct View {
     chunks: HashMap<[i32; 2], Chunk>,
     inventory: Vec<Value>,
     cursor: Value,
-    players: HashMap<Uuid, Listed>,
+    players: HashMap<Uuid, TabEntry>,
     chat_types: Vec<ChatType>,
     /// Name and lowest block of the dimension types.
     dimension_types: Vec<i32>,
@@ -275,7 +275,7 @@ impl View {
                 self.commands = commands::read_names(read)?;
             }
             id if id == CSystemChatMessage::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 let kind = if read.get_bool()? {
                     "action_bar"
                 } else {
@@ -289,26 +289,26 @@ impl View {
                 events(json!({"event": "chat", "text": text, "from": from}));
             }
             id if id == CDisguisedChatMessage::to_id(*version) => {
-                let content = read.get_component(version)?.get_text();
-                let text = self.read_chat_type(read, content)?;
+                let content = read_text(read)?;
+                let text = self.read_chat_type(read, &content)?;
                 events(json!({"event": "chat", "text": text, "from": null}));
             }
             id if id == CPlayShowDialog::to_id(*version) => events(json!({"event": "dialog"})),
             id if id == CActionBar::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "action_bar", "text": text}));
             }
             id if id == CTitleText::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "title", "text": text}));
             }
             id if id == CSubtitle::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "subtitle", "text": text}));
             }
             id if id == CTabList::to_id(*version) => {
-                let header = read.get_component(version)?.get_text();
-                let footer = read.get_component(version)?.get_text();
+                let header = read_text(read)?;
+                let footer = read_text(read)?;
                 events(json!({"event": "tab_list", "header": header, "footer": footer}));
             }
             id if id == CChunkData::to_id(*version) => {
@@ -416,7 +416,7 @@ impl View {
             id if id == COpenScreen::to_id(*version) => {
                 let id = read.get_var_int()?.0;
                 let kind = read.get_var_int()?.0;
-                let title = read.get_component(version)?.get_text();
+                let title = read_text(read)?;
                 events(json!({"event": "window_opened", "id": id, "type": kind, "title": title}));
                 self.window = Some(Window {
                     id,
@@ -463,7 +463,6 @@ impl View {
 
     fn read_player_chat(&self, read: &mut &[u8]) -> Result<(Uuid, String), ReadingError> {
         const SIGNATURE_BYTES: usize = 256;
-        let version = &CURRENT_MC_VERSION;
         let _global_index = read.get_var_int()?;
         let sender = read.get_uuid()?;
         let _index = read.get_var_int()?;
@@ -479,7 +478,7 @@ impl View {
             }
         }
         let content = if read.get_bool()? {
-            read.get_component(version)?.get_text()
+            read_text(read)?
         } else {
             signed
         };
@@ -489,16 +488,15 @@ impl View {
                 read.get_i64_be()?;
             }
         }
-        Ok((sender, self.read_chat_type(read, content)?))
+        Ok((sender, self.read_chat_type(read, &content)?))
     }
 
     /// Reads a `ChatType.Bound` and decorates the content like the client does.
-    fn read_chat_type(&self, read: &mut &[u8], content: String) -> Result<String, ReadingError> {
-        let version = &CURRENT_MC_VERSION;
+    fn read_chat_type(&self, read: &mut &[u8], content: &str) -> Result<String, ReadingError> {
         let id = read.get_var_int()?.0;
-        let sender = read.get_component(version)?.get_text();
+        let sender = read_text(read)?;
         let target = if read.get_bool()? {
-            read.get_component(version)?.get_text()
+            read_text(read)?
         } else {
             String::new()
         };
@@ -508,10 +506,10 @@ impl View {
             .ok_or_else(|| ReadingError::Message(format!("Unknown chat type {id}")))?;
         let mut text = chat_type.pattern.clone();
         for parameter in &chat_type.parameters {
-            let value = match parameter.as_str() {
+            let value: &str = match parameter.as_str() {
                 "sender" => &sender,
                 "target" => &target,
-                _ => &content,
+                _ => content,
             };
             text = text.replacen("%s", value, 1);
         }
@@ -519,7 +517,6 @@ impl View {
     }
 
     fn read_player_info(&mut self, read: &mut &[u8]) -> Result<(), ReadingError> {
-        let version = &CURRENT_MC_VERSION;
         let flags = PlayerInfoFlags::from_bits_truncate(read.get_u8()?);
         for _ in 0..read.get_var_int()?.0 {
             let uuid = read.get_uuid()?;
@@ -532,7 +529,7 @@ impl View {
                         read.get_str_borrowed()?;
                     }
                 }
-                let player = Listed {
+                let player = TabEntry {
                     name,
                     listed: false,
                     display_name: None,
@@ -562,7 +559,7 @@ impl View {
             }
             if flags.contains(PlayerInfoFlags::UPDATE_DISPLAY_NAME) {
                 let name = if read.get_bool()? {
-                    Some(read.get_component(version)?.get_text())
+                    Some(read_text(read)?)
                 } else {
                     None
                 };
@@ -679,6 +676,36 @@ impl ChatType {
     }
 }
 
+/// A component as a player reads it. `TextComponent` only knows the ids of a `show_entity` as text,
+/// so the hover events are left out when it can't read them.
+pub fn read_text(read: &mut &[u8]) -> Result<String, ReadingError> {
+    let version = &CURRENT_MC_VERSION;
+    let mut again = *read;
+    if let Ok(component) = read.get_component(version) {
+        return Ok(component.get_text());
+    }
+    let nbt = again
+        .get_nbt(version)?
+        .ok_or_else(|| ReadingError::Message("a component without a value".into()))?;
+    *read = again;
+    let mut json = nbt_tag_to_json(&nbt);
+    remove_hover_events(&mut json);
+    serde_json::from_value::<TextComponent>(json)
+        .map(TextComponent::get_text)
+        .map_err(|err| ReadingError::Message(err.to_string()))
+}
+
+fn remove_hover_events(json: &mut Value) {
+    match json {
+        Value::Array(values) => values.iter_mut().for_each(remove_hover_events),
+        Value::Object(values) => {
+            values.remove("hover_event");
+            values.values_mut().for_each(remove_hover_events);
+        }
+        _ => {}
+    }
+}
+
 /// The block as in commands, `minecraft:chest[facing=north]`.
 pub fn block_text(state: BlockStateId) -> String {
     let block = Block::from_state_id(state);
@@ -723,4 +750,20 @@ fn item_json(stack: &ItemStack) -> Value {
         item["components"] = json!(components);
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_text;
+
+    /// `/tell` and the join message link the player's name to the player.
+    #[test]
+    fn the_id_of_an_entity_may_be_numbers() {
+        let mut read = &b"\x0a\x08\x00\x04text\x00\x05Admin\x0a\x00\x0bhover_event\
+            \x08\x00\x06action\x00\x0bshow_entity\x08\x00\x02id\x00\x10minecraft:player\
+            \x0b\x00\x04uuid\x00\x00\x00\x040123456789abcdef\x00\x00rest"[..];
+        let text = read_text(&mut read).map_err(|err| err.to_string());
+        assert_eq!(text.as_deref(), Ok("Admin"));
+        assert_eq!(read, b"rest");
+    }
 }
