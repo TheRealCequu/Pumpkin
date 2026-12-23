@@ -4023,14 +4023,13 @@ impl Player {
                     };
                     let region = world.current_region();
                     let foreign = world.foreign_flushes(&region, &batch.chunks);
-                    // Another region can change its chunks between two uses of the cache.
                     let encoded: Vec<_> = RegionJobs::new(&world, server, &region)
                         .map(&batch.chunks, 1, |chunk| {
-                            crate::net::ChunkSender::encode_shared(
-                                &batch,
-                                chunk,
-                                &region.encoded_chunks,
-                                foreign.iter().all(|other| other.pos != chunk.position),
+                            server.chunk_cache.get_or_encode(
+                                &chunk.chunk,
+                                &batch.loaded_chunks,
+                                batch.biome_zoom_seed,
+                                batch.has_skylight,
                             )
                         })
                         .into_iter()

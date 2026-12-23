@@ -33,7 +33,7 @@ use pumpkin_protocol::{
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
-        packet_encoder::TCPNetworkEncoder,
+        packet_encoder::{SharedFrame, TCPNetworkEncoder},
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
@@ -93,6 +93,7 @@ use pending::PendingConnection;
 use crate::command::{commands::phynix, context::command_source::Origin};
 use crate::containment::{contain_job, contain_task};
 use crate::entity::player::Player;
+use crate::net::chunk_cache::EncodedChunk;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
@@ -798,6 +799,7 @@ impl JavaClient {
                 transform: Some(transform),
                 completion: None,
                 chunk_batch: None,
+                frame: None,
             },
             reserved,
         );
@@ -851,23 +853,38 @@ impl JavaClient {
         let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
             return Enqueued::Dropped;
         };
-        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
+        self.try_enqueue_tracked(
+            end,
+            Some(ChunkBatchPacket::End(batch.clone(), queued)),
+            None,
+        )
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to
     /// `true` once written and `false` when cancelled or skipped.
-    pub(super) fn try_enqueue_packet_data_tracked(
+    pub(super) fn try_enqueue_packet_data_tracked(&self, packet_data: Bytes) -> Enqueued {
+        self.try_enqueue_tracked(packet_data, None, None)
+    }
+
+    /// Queues a chunk of `batch`. The writers of all clients share its compression.
+    pub(super) fn try_enqueue_chunk(
         &self,
-        packet_data: Bytes,
+        chunk: &EncodedChunk,
         batch: Option<&Arc<ChunkBatch>>,
     ) -> Enqueued {
         self.try_enqueue_tracked(
-            packet_data,
+            chunk.payload.clone(),
             batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
+            Some(chunk.frame.clone()),
         )
     }
 
-    fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
+    fn try_enqueue_tracked(
+        &self,
+        data: Bytes,
+        batch: Option<ChunkBatchPacket>,
+        frame: Option<Arc<SharedFrame>>,
+    ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
@@ -882,6 +899,7 @@ impl JavaClient {
                     Enqueued::Tracked(rx),
                 )
             };
+        packet = packet.with_frame(frame);
         if let Some(batch) = batch {
             packet = packet.with_chunk_batch(batch);
         }

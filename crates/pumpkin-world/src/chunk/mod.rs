@@ -19,6 +19,9 @@ use thiserror::Error;
 pub mod format;
 pub mod io;
 pub mod palette;
+mod tracked;
+
+pub use tracked::{TrackedMutex, TrackedRwLock, Version};
 
 // TODO
 pub const CHUNK_WIDTH: usize = BlockPalette::SIZE;
@@ -164,15 +167,15 @@ pub struct StructureSpawnBounds {
 pub struct ChunkData {
     pub section: ChunkSections,
     /// See `https://minecraft.wiki/w/Heightmap` for more info
-    pub heightmap: std::sync::Mutex<ChunkHeightmaps>,
+    pub heightmap: TrackedMutex<ChunkHeightmaps>,
     pub x: i32,
     pub z: i32,
     pub block_ticks: ChunkTickScheduler<&'static Block>,
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
     /// Incremented under the pending block entities lock when new live snapshots are installed.
     pub block_entity_snapshot_revision: AtomicU64,
-    pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
-    pub light_engine: std::sync::Mutex<ChunkLight>,
+    pub pending_block_entities: TrackedMutex<FxHashMap<BlockPos, NbtCompound>>,
+    pub light_engine: TrackedMutex<ChunkLight>,
     pub light_populated: AtomicBool,
     pub status: ChunkStatus,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
@@ -224,10 +227,10 @@ impl ChunkEntityData {
 /// - Subchunks: 24 separate subchunks are stored.
 pub struct ChunkSections {
     pub count: usize,
-    pub block_sections: RwLock<Box<[BlockPalette]>>,
+    pub block_sections: TrackedRwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
-    pub biome_sections: RwLock<Box<[BiomePalette]>>,
+    pub biome_sections: TrackedRwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
 
@@ -571,10 +574,10 @@ impl ChunkSections {
 
         Self {
             count: num_sections,
-            block_sections: RwLock::new(block_sections),
+            block_sections: TrackedRwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
-            biome_sections: RwLock::new(biome_sections),
+            biome_sections: TrackedRwLock::new(biome_sections),
             min_y,
         }
     }
@@ -596,10 +599,10 @@ impl ChunkSections {
 
         Self {
             count,
-            block_sections: RwLock::new(block_sections),
+            block_sections: TrackedRwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
-            biome_sections: RwLock::new(biome_sections),
+            biome_sections: TrackedRwLock::new(biome_sections),
             min_y,
         }
     }
@@ -883,14 +886,14 @@ impl ChunkData {
     pub fn empty(x: i32, z: i32) -> Self {
         Self {
             section: ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(ChunkHeightmaps::default()),
+            heightmap: TrackedMutex::new(ChunkHeightmaps::default()),
             x,
             z,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
-            light_engine: std::sync::Mutex::new(ChunkLight::default()),
+            pending_block_entities: TrackedMutex::new(FxHashMap::default()),
+            light_engine: TrackedMutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
             status: ChunkStatus::Full,
             blending_data: None,
@@ -907,11 +910,11 @@ impl ChunkData {
     /// scheduled ticks and structures.
     #[must_use]
     pub fn copy_to(&self, x: i32, z: i32) -> Self {
-        fn copy<T: Clone>(value: &std::sync::Mutex<T>) -> std::sync::Mutex<T> {
+        fn copy<T: Clone>(value: &TrackedMutex<T>) -> TrackedMutex<T> {
             let value = value
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::sync::Mutex::new(value.clone())
+            TrackedMutex::new(value.clone())
         }
         let sections = &self.section;
         let (dx, dz) = ((x - self.x) * 16, (z - self.z) * 16);
@@ -942,7 +945,7 @@ impl ChunkData {
                 sections.min_y,
             ),
             heightmap: copy(&self.heightmap),
-            pending_block_entities: std::sync::Mutex::new(block_entities),
+            pending_block_entities: TrackedMutex::new(block_entities),
             light_engine: copy(&self.light_engine),
             light_populated: AtomicBool::new(self.light_populated.load(Ordering::Relaxed)),
             status: self.status,

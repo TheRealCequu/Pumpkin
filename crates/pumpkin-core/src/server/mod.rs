@@ -10,6 +10,7 @@ use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::chunk_cache::ChunkCache;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -218,6 +219,8 @@ pub struct Server {
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -505,6 +508,7 @@ impl Server {
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
+            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),

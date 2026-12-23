@@ -702,7 +702,7 @@ mod tests {
     fn transcodes_chunk_data_between_nbt_and_pump_binary() {
         use crate::{
             chunk::{
-                ChunkHeightmaps, ChunkLight, ChunkSections,
+                ChunkHeightmaps, ChunkLight, ChunkSections, TrackedMutex,
                 format::anvil::SingleChunkDataSerializer,
             },
             tick::scheduler::ChunkTickScheduler,
@@ -728,14 +728,14 @@ mod tests {
 
         let chunk = ChunkData {
             section: sections,
-            heightmap: Mutex::new(ChunkHeightmaps::default()),
+            heightmap: TrackedMutex::new(ChunkHeightmaps::default()),
             x: chunk_pos.x,
             z: chunk_pos.y,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
             block_entity_snapshot_revision: AtomicU64::new(0),
-            pending_block_entities: Mutex::new(FxHashMap::default()),
-            light_engine: Mutex::new(ChunkLight::default()),
+            pending_block_entities: TrackedMutex::new(FxHashMap::default()),
+            light_engine: TrackedMutex::new(ChunkLight::default()),
             light_populated: AtomicBool::new(true),
             status: ChunkStatus::Full,
             dirty: AtomicBool::new(false),

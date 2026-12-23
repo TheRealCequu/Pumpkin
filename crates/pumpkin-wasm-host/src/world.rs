@@ -2664,12 +2664,16 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         z: i32,
     ) -> wasmtime::Result<i32> {
         let chunk_data = loaded_chunk_data(self, &chunk)?;
-        Ok(chunk_data.heightmap.lock_ignore_poison().get(
-            ChunkHeightmapType::WorldSurface,
-            x,
-            z,
-            chunk_data.section.min_y,
-        ))
+        Ok(chunk_data
+            .heightmap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(
+                ChunkHeightmapType::WorldSurface,
+                x,
+                z,
+                chunk_data.section.min_y,
+            ))
     }
 
     fn get_sky_light(
@@ -2681,7 +2685,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         let section_index = (pos.y - chunk_data.section.min_y) as usize / 16;
         Ok(chunk_data
             .light_engine
-            .lock_ignore_poison()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sky_light
             .get(section_index)
             .map_or(0, |c| {
@@ -2698,7 +2703,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         let section_index = (pos.y - chunk_data.section.min_y) as usize / 16;
         Ok(chunk_data
             .light_engine
-            .lock_ignore_poison()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .block_light
             .get(section_index)
             .map_or(0, |c| {

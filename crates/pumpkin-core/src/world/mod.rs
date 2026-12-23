@@ -3452,7 +3452,6 @@ impl World {
                 }
             }
         });
-        region.encoded_chunks.clear();
         // A player can teleport into another region at any time.
         let still_here = |player: &Player| {
             let entity = player.get_entity();
