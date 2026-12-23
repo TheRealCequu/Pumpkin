@@ -1,3 +1,4 @@
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -3500,6 +3501,7 @@ impl Player {
 
         let mut count = 0;
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         while let Some(mut packet) = self.inbound_packets.pop() {
             if self.client.closed() {
                 break;
@@ -7149,6 +7151,7 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             let (main_inv, equipment) = {
                 let inventory = self.inventory();
                 let mut main_inv = inventory
@@ -7445,6 +7448,7 @@ impl Player {
             item_stack.item_count as i32,
         );
         let item = self.create_dropped_item(item_stack);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         self.world().spawn_entity(Arc::new(item));
     }
 
@@ -7474,6 +7478,7 @@ impl Player {
     }
 
     fn refund_beacon_payment(&self, mut payment: ItemStack) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let item = self.create_dropped_item(payment.clone());
         let world = self.world();
         if world.fire_item_spawn_event(item.get_entity(), &payment)

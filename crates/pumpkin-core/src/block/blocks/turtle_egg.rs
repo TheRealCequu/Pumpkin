@@ -20,6 +20,7 @@ use crate::entity::EntityBase;
 use crate::entity::passive::turtle::TurtleEntity;
 use crate::entity::r#type::from_type;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 type TurtleEggProperties = TurtleEggLikeProperties;
 
@@ -210,6 +211,7 @@ impl BlockBehaviour for TurtleEggBlock {
                     if let Some(turtle) = turtle.cast_any().downcast_ref::<TurtleEntity>() {
                         turtle.set_home_pos(*args.position);
                     }
+                    let _exempt = ExemptionScope::enter(Exemption::All);
                     args.world.spawn_entity(turtle);
                 }
             }

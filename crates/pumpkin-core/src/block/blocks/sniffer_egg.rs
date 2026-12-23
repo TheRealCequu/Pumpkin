@@ -12,6 +12,7 @@ use crate::block::{
     BlockBehaviour, OnPlaceArgs, OnScheduledTickArgs, PathComputationType, PlacedArgs,
 };
 use crate::entity::r#type::from_type;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 #[pumpkin_block("minecraft:sniffer_egg")]
 pub struct SnifferEggBlock;
@@ -85,6 +86,7 @@ impl BlockBehaviour for SnifferEggBlock {
             if let Some(mob) = sniffer.get_mob() {
                 mob.spawn_as_baby();
             }
+            let _exempt = ExemptionScope::enter(Exemption::All);
             args.world.spawn_entity(sniffer);
         }
     }

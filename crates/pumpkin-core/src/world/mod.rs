@@ -4,6 +4,7 @@ use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -439,6 +440,7 @@ pub struct World {
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
+    entity_limiter: entities::entity_limits::EntityLimiter,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     /// Scheduled and random tick buffers, reused every tick.
@@ -668,6 +670,7 @@ impl World {
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
+            entity_limiter: entities::entity_limits::EntityLimiter::default(),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             active_chunks: RwLock::new(Arc::default()),
             tick_data: std::sync::Mutex::default(),
@@ -7111,7 +7114,8 @@ impl World {
         }
     }
 
-    /// Returns `false` when a plugin cancels the [`EntitySpawnEvent`].
+    /// Returns `false` when the entity limits leave no room or a plugin cancels the
+    /// [`EntitySpawnEvent`].
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
@@ -7124,6 +7128,9 @@ impl World {
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
+        if !self.admits_spawn(entity.as_ref()) {
+            return false;
+        }
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -8740,6 +8747,7 @@ impl World {
         const XZ_MODE: f64 = 0.0;
         const Y_MODE: f64 = 0.2;
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let width = f64::from(EntityType::ITEM.dimension[0]);
         let half_width = width / 2.0;
         let spawn_area = 1.0 - width;

@@ -78,7 +78,9 @@ impl ItemBehaviour for MinecartItem {
         {
             return BlockActionResult::Fail;
         }
-        world.spawn_entity(minecart);
+        if !world.spawn_entity(minecart) {
+            return BlockActionResult::Fail;
+        }
         let support = world.get_block_state(&location.down());
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),

@@ -1,5 +1,6 @@
 use super::Player;
 use crate::entity::{EntityBase, passive::parrot::ParrotEntity};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::{entity::EntityType, entity_variant::ParrotVariant, tracked_data::player};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -92,6 +93,7 @@ impl Player {
                 if let Some(tamable) = parrot.get_mob().and_then(|m| m.as_tamable()) {
                     tamable.set_owner(Some(self.gameprofile.id));
                 }
+                let _exempt = ExemptionScope::enter(Exemption::All);
                 if world.spawn_entity(parrot) {
                     self.sync_shoulder(side, None);
                 } else {

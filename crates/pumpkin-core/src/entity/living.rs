@@ -1,4 +1,5 @@
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3404,11 +3405,14 @@ impl LivingEntity {
                 self.entity.pose.store(EntityPose::Dying);
             }
 
-            if should_drop_loot && dyn_self.get_player().is_none() {
-                self.drop_equipment(looting_level);
-            }
-            if perished && let Some(mob) = dyn_self.get_mob() {
-                mob.drop_inventory();
+            {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
+                if should_drop_loot && dyn_self.get_player().is_none() {
+                    self.drop_equipment(looting_level);
+                }
+                if perished && let Some(mob) = dyn_self.get_mob() {
+                    mob.drop_inventory();
+                }
             }
             if emit_death_game_event {
                 world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);

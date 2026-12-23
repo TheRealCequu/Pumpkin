@@ -4220,6 +4220,11 @@ impl Entity {
                 caller,
                 caller.can_use_portal(),
             ) {
+                if !self.world.load().admits_transfer(caller, portal_processor) {
+                    // Tries again next tick.
+                    self.portal_cooldown.store(0, Ordering::Relaxed);
+                    return;
+                }
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
 

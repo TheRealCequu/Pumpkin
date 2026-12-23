@@ -3,6 +3,7 @@ use crate::entity::player::statistics::StatisticCategory;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use core::f32;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
@@ -438,6 +439,7 @@ impl ItemEntity {
 
         // no pickup delay.
         let pos = self.entity.pos.load();
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         for item in contents.into_iter().filter(|item| !item.is_empty()) {
             let spilled = Self::new(Entity::new(world.clone(), pos, &EntityType::ITEM), item);
             spilled.set_pickup_delay(0);

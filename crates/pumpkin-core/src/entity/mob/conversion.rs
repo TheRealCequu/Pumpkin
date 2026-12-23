@@ -10,6 +10,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use crate::entity::mob::Mob;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 #[derive(Clone, Copy)]
 pub struct ConversionParams {
@@ -48,7 +49,10 @@ pub fn convert_to(
     convert_single(from, to, params);
     after_conversion(to);
     let leash_holder = from_entity.get_leash_holder();
-    world.spawn_entity(converted.clone());
+    {
+        let _exempt = ExemptionScope::enter(Exemption::All);
+        world.spawn_entity(converted.clone());
+    }
     if let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }

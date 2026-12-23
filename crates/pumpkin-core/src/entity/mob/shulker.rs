@@ -924,7 +924,7 @@ impl Goal for ShulkerAttackGoal {
             if let Some(server) = world.server.upgrade() {
                 launch_event = server.plugin_manager.fire_blocking(&server, launch_event);
             }
-            if !launch_event.cancelled {
+            if !launch_event.cancelled && world.admits_spawn(&bullet) {
                 world.spawn_entity_non_save(Arc::new(bullet));
             }
 
