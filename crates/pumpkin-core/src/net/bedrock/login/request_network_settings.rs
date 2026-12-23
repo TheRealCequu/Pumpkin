@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::net::bedrock::BedrockVersions;
+use crate::net::logged;
 use std::sync::atomic::Ordering;
 
 const INCOMPATIBLE_PROTOCOL_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -33,7 +34,7 @@ impl BedrockClient {
             .await
         {
             debug!(
-                address = %self.address,
+                address = %logged(self.address),
                 %error,
                 "Failed to flush Bedrock version rejection"
             );
@@ -93,13 +94,12 @@ impl BedrockClient {
         self.set_prefixed_compression(protocol >= PREFIXED_COMPRESSION_MIN_PROTOCOL)
             .await;
 
-        let compression = server
-            .advanced_config
-            .networking
-            .bedrock
-            .compression
-            .info
-            .clone();
+        let config = &server.advanced_config.networking.bedrock.compression;
+        let mut compression = config.info.clone();
+        if !config.enabled {
+            // Every client understands this one, and it costs next to nothing.
+            compression.level = 0;
+        }
 
         self.send_packet(&CNetworkSettings {
             compression_threshold: compression.threshold as u16,

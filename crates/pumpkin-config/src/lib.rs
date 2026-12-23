@@ -292,8 +292,7 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().force_gamemode)]
     #[setting(live)]
     pub force_gamemode: bool,
-    /// Hides the IP address of players in the log line for new connections. Other lines can still
-    /// contain it.
+    /// Hides the IP addresses of players in the log. The answers of commands still show them.
     #[toml(default = Self::default().scrub_ips)]
     #[setting(live)]
     pub scrub_ips: bool,

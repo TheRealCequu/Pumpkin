@@ -190,35 +190,32 @@ fn open(context: &CommandContext, text: &str, new: bool) -> i32 {
     let server = context.server().clone();
     let source = context.source.clone();
     let (name, wanted) = name_and_dimension(&server, text);
-    let result = server.saved_dimensions(&name).and_then(|saved| {
-        if new {
-            let dimension = wanted.unwrap_or(Dimension::OVERWORLD);
-            return if saved.contains(&dimension) {
-                Err(format!("There is a world called {name} already."))
-            } else {
-                Ok(dimension)
-            };
-        }
-        saved
-            .into_iter()
-            .find(|dimension| wanted.as_ref().is_none_or(|wanted| wanted == dimension))
-            .ok_or_else(|| format!("There are no files of a world called {text}."))
-    });
-    let dimension = match result {
-        Ok(dimension) => dimension,
-        Err(problem) => {
-            fail(&source, problem, PART);
-            return 0;
-        }
-    };
+    let text = text.to_string();
     context.server().spawn_task(async move {
         let creating = tokio::task::spawn_blocking({
             let (server, name) = (server.clone(), name.clone());
-            move || server.create_world(name, dimension)
+            move || {
+                let saved = server.saved_dimensions(&name)?;
+                let dimension = if new {
+                    let dimension = wanted.unwrap_or(Dimension::OVERWORLD);
+                    if saved.contains(&dimension) {
+                        return Err(format!("There is a world called {name} already."));
+                    }
+                    dimension
+                } else {
+                    saved
+                        .into_iter()
+                        .find(|dimension| wanted.as_ref().is_none_or(|wanted| wanted == dimension))
+                        .ok_or_else(|| format!("There are no files of a world called {text}."))?
+                };
+                server
+                    .create_world(name.clone(), dimension)
+                    .map_err(|error| format!("{name} isn't loaded: {error}."))
+            }
         });
         match creating.await {
             Ok(Ok(world)) => tell(&source, done("Loaded", &server.name_of_world(&world)), PART),
-            Ok(Err(error)) => fail(&source, format!("{name} isn't loaded: {error}."), PART),
+            Ok(Err(problem)) => fail(&source, problem, PART),
             Err(error) => {
                 tracing::error!("Loading the world {name} failed: {error}");
                 fail(&source, format!("{name} isn't loaded, see the log."), PART);
