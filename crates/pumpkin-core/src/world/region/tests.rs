@@ -392,9 +392,17 @@ async fn only_its_own_thread_sends_the_block_changes_of_a_whole_world() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
+    unload_during_a_tick(&[]).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unloaded_whole_world_keeps_what_its_last_tick_did() -> TestResult {
+    unload_during_a_tick(&["arena"]).await
+}
+
+async fn unload_during_a_tick(whole_worlds: &[&str]) -> TestResult {
     let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
-    server.start_regions()?;
+    let server = server_with_whole_worlds(&folder, true, whole_worlds).await?;
     let create = || server.create_world("arena".into(), Dimension::OVERWORLD);
     let arena = create()?;
     let unloads = Arc::new(Unloads::default());
@@ -413,7 +421,11 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     let uuid = |cow: &dyn EntityBase| cow.get_entity().entity_uuid;
     let killed = spawn();
     let gate = probe.gate.lock().await;
-    arena.regions.update_active(&chunks([0]), &[]);
+    if arena.regions.is_whole() {
+        lock(&arena.forced_chunks).insert(chunk);
+    } else {
+        arena.regions.update_active(&chunks([0]), &[]);
+    }
     wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
 
     // Two calls at once must not end the world twice.

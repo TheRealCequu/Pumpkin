@@ -1028,7 +1028,7 @@ impl Server {
     async fn finish_unload(&self, world: &Arc<World>) {
         // The last region ticks came after the first save. What they moved between an entity and
         // a block would be in the files twice or not at all.
-        if world.regions.regionizer().is_some()
+        if (world.regions.is_split() || world.regions.is_whole())
             && let Err(err) = world.save_for_shutdown().await
         {
             error!("Failed to save {} again: {err}", world.get_world_name());
