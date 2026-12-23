@@ -33,11 +33,12 @@ pub fn pickup_area(player: &Player) -> BoundingBox {
 /// Vanilla `Player.aiStep` pickup: touches every entity in the area, then one random orb.
 /// Runs after the player moved and before entities tick, like `doTick` after the level tick.
 pub(in crate::world) fn touch_entities(world: &World, player: &Arc<Player>) {
-    // A player who left is saved already.
+    // A player who left is saved already, or will be.
     let Some(_claim) = player.get_entity().claim_tick() else {
         return;
     };
-    if player.living_entity.health.load() <= 0.0
+    if player.get_entity().is_removed()
+        || player.living_entity.health.load() <= 0.0
         || player.is_spectator()
         || player.world().uuid != world.uuid
     {

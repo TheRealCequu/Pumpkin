@@ -260,7 +260,7 @@ fn match_special_recipe(
             }
             let new_color =
                 apply_dyes_rgb(target_stack.get_data_component::<DyedColorImpl>(), &dyes);
-            let mut out = create_transmuted_stack(result, &target_stack, 0);
+            let mut out = create_transmuted_stack(result, target_stack, 0);
             out.set_data_component(new_color);
             Some(RecipeResult::from_stack(out, None))
         }
@@ -332,7 +332,7 @@ fn match_special_recipe(
             }
             let (banner_stack, base_color) = banner_stack?;
             let target_stack = target_stack?;
-            let mut out = create_transmuted_stack(result, &target_stack, 0);
+            let mut out = create_transmuted_stack(result, target_stack, 0);
             if let Some(patterns) = banner_stack.get_data_component::<BannerPatternsImpl>() {
                 out.set_data_component(patterns.clone());
             }
@@ -387,7 +387,7 @@ fn match_special_recipe(
             if !has_blank {
                 return None;
             }
-            let out = create_transmuted_stack(result, &source_stack, 0);
+            let out = create_transmuted_stack(result, source_stack, 0);
             let mut remainders = vec![None; inventory.size()];
             remainders[source_idx] = Some(source_stack.copy_with_count(1));
             Some(RecipeResult::from_stack(out, Some(remainders)))
@@ -430,7 +430,7 @@ fn match_special_recipe(
             }
             content.generation += 1;
             let mut out =
-                create_transmuted_stack(result, &source_stack, material_count.saturating_sub(1));
+                create_transmuted_stack(result, source_stack, material_count.saturating_sub(1));
             out.set_data_component(content);
             let mut remainders = vec![None; inventory.size()];
             remainders[source_idx] = Some(source_stack.copy_with_count(1));
@@ -533,7 +533,7 @@ fn match_special_recipe(
             if fade_colors.is_empty() {
                 return None;
             }
-            let mut out = create_transmuted_stack(result, &target_stack, 0);
+            let mut out = create_transmuted_stack(result, target_stack, 0);
             let mut explosion = out
                 .get_data_component::<FireworkExplosionImpl>()
                 .cloned()
@@ -616,7 +616,7 @@ fn match_special_recipe(
             }
             let center = inventory.get_stack(4);
             center.get_data_component::<MapIdImpl>()?;
-            let mut out = create_transmuted_stack(result, &center, 0);
+            let mut out = create_transmuted_stack(result, center, 0);
             out.set_data_component(MapPostProcessingImpl {
                 processing: Some(MapPostProcessing::Scale),
             });
@@ -915,7 +915,7 @@ fn recipe_matches(
             } else {
                 0
             };
-            let out = create_transmuted_stack(result, &found_input, extra);
+            let out = create_transmuted_stack(result, found_input, extra);
             if out.is_empty()
                 || (out.item_count == 1 && found_input.are_items_and_components_equal(&out))
             {

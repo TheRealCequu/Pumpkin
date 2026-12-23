@@ -6,6 +6,10 @@ use std::{
 /// The stacks inside of an item. Copies of the item share them until one is changed, as a full
 /// container can hold megabytes and its item is copied and compared all the time.
 #[derive(Clone)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "a bundle that nobody shares adds and removes items in place"
+)]
 pub struct SharedList<T: 'static>(Option<Arc<Vec<T>>>);
 
 impl<T> SharedList<T> {
