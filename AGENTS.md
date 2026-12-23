@@ -2,6 +2,8 @@
 
 Notes for coding agents working on Pumpkin. Humans are welcome to read it too. [CONTRIBUTING.md](CONTRIBUTING.md) still applies. If a maintainer or the person you're working for tells you something different from this file, do what they say, with one exception: agents never open pull requests, even when asked. See the last section.
 
+Phynix is a fork of Pumpkin with regions that tick on their own (see [docs/regions.md](docs/regions.md)). Crates and NBT keys keep Pumpkin's names, so that upstream changes still merge and worlds still load.
+
 ## What Pumpkin is
 
 Pumpkin is a Minecraft server written from scratch in Rust. It aims to behave like the official (vanilla) Java Edition server while running faster and on more threads. It isn't a fork of the Java code and it can't load Bukkit or Fabric plugins; it has its own native and Wasm plugin APIs.
