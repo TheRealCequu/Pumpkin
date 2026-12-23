@@ -1,4 +1,6 @@
+use crate::block::blocks::fire::FireBlockBase;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
 use pumpkin_data::dispense_behavior::{
@@ -1080,7 +1082,17 @@ impl DispenserBlock {
         } else {
             Ignition::ignite_block(
                 |world: Arc<World>, pos: BlockPos, new_state_id: BlockStateId| {
-                    world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                    // Lighting a campfire or a candle is no event here.
+                    if !world.get_block_state(&pos).is_air()
+                        || FireBlockBase::ignites_from_block(
+                            &world,
+                            &pos,
+                            IgniteCause::FlintAndSteel,
+                            *ctx.position,
+                        )
+                    {
+                        world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                    }
                 },
                 ctx.world,
                 front,

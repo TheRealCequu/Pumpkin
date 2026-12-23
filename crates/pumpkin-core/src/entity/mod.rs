@@ -369,8 +369,6 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
     }
 }
 
-/// How long lava sets on fire.
-const LAVA_FIRE_SECONDS: f32 = 15.0;
 
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {

@@ -37,12 +37,13 @@ fn melts_into(block: &Block) -> BlockStateId {
 }
 
 fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
-    let melted = if world.water_evaporates(position) {
+    let evaporates = block != &Block::BRITTLE_ICE && world.water_evaporates(position);
+    let new_state = if evaporates {
         BlockStateId::AIR
     } else {
         melts_into(block)
     };
-    if !world.may_fade(position, melted) {
+    if !world.may_fade(position, new_state) {
         return;
     }
     if block == &Block::BRITTLE_ICE {
@@ -54,7 +55,7 @@ fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
         return;
     }
     world.emit_game_event(GameEvent::BlockDestroy.name(), position.to_centered_f64());
-    world.set_block_state(position, melted, BlockFlags::NOTIFY_ALL);
+    world.set_block_state(position, new_state, BlockFlags::NOTIFY_ALL);
 }
 
 fn player_destroy(args: &BrokenArgs<'_>) {

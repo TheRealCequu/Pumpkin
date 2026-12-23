@@ -17,7 +17,8 @@ pub struct BlockFadeEvent {
 
     /// The block fading.
     pub block: &'static Block,
-    /// What is left.
+
+    /// What the block turns into.
     pub new_state_id: BlockStateId,
 }
 

@@ -115,6 +115,9 @@ impl BlockBehaviour for FarmlandBlock {
                 .world
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
+                && args
+                    .world
+                    .may_fade(args.position, Block::DIRT.default_state.id)
             {
                 dry_out(args.world, args.position);
             }

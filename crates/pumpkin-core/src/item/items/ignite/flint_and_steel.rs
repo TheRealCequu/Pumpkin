@@ -11,6 +11,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::item::items::ignite::ignition::Ignition;
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 
 pub struct FlintAndSteelItem;
 
@@ -32,19 +33,6 @@ impl ItemBehaviour for FlintAndSteelItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        let server_ref = world.server.upgrade();
-        if let Some(server_ref) = server_ref {
-            let player_arc = world.get_player_by_uuid(player.gameprofile.id);
-            let mut event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
-                location,
-                &pumpkin_data::Block::FIRE,
-                player_arc,
-            );
-            event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
-            if event.cancelled {
-                return BlockActionResult::Fail;
-            }
-        }
 
         let play_sound = |pos: BlockPos| {
             let pitch = rand::RngExt::random::<f32>(&mut rand::rng()).mul_add(0.4, 0.8);
@@ -63,6 +51,7 @@ impl ItemBehaviour for FlintAndSteelItem {
             location.offset(face.to_offset()),
             block,
             location,
+            IgniteCause::FlintAndSteel,
             |target| {
                 if target == location {
                     play_sound(target);

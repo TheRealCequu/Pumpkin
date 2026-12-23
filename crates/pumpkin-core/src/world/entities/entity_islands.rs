@@ -50,7 +50,7 @@ use crate::entity::{
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
     block::{
-        block_fade::BlockFadeEvent, block_form::BlockFormEvent,
+        block_fade::BlockFadeEvent, block_form::BlockFormEvent, block_ignite::BlockIgniteEvent,
         cauldron_level_change::CauldronLevelChangeEvent, entity_block_form::EntityBlockFormEvent,
     },
     entity::{
@@ -188,6 +188,8 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         // Hopper minecarts.
         || plugins.has_handlers::<InventoryMoveItemEvent>()
         || plugins.has_handlers::<InventoryPickupItemEvent>()
+        // Lightning, fireballs and the crystals of the dragon fight.
+        || plugins.has_handlers::<BlockIgniteEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()

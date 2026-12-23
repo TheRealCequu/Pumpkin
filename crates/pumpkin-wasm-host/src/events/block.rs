@@ -199,14 +199,13 @@ impl ToFromWasmEvent for BlockBurnEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            igniting_block: from_wasm_block_name(&data.igniting_block),
-            block: from_wasm_block_name(&data.block),
-            block_pos: from_wasm_block_position(data.block_pos),
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct BlockBurnEvent from WASM");
     }
 }
 
@@ -354,13 +353,13 @@ impl ToFromWasmEvent for BlockIgniteEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            igniting_block: &pumpkin_data::Block::FIRE,
-            player: None,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct BlockIgniteEvent from WASM");
     }
 }
 
@@ -442,20 +441,13 @@ impl ToFromWasmEvent for BlockFadeEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            block_pos: from_wasm_block_position(data.block_pos),
-            block: &pumpkin_data::Block::ICE,
-            new_state_id: pumpkin_data::BlockStateId::AIR,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 
-    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
-        self.world = consume_world(state, &data.target_world);
-        self.block_pos = from_wasm_block_position(data.block_pos);
-        self.cancelled = data.cancelled;
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct BlockFadeEvent from WASM");
     }
 }
 

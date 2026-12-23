@@ -18,6 +18,9 @@ use crate::block::{
     BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
     OnScheduledTickArgs, PlacedArgs,
 };
+use crate::plugin::api::events::block::{
+    block_burn::BlockBurnEvent, block_ignite::IgniteCause, block_spread::BlockSpreadEvent,
+};
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
 
@@ -105,6 +108,12 @@ impl FireBlock {
         total_burn_chance
     }
 
+    fn extinguish(world: &Arc<World>, pos: &BlockPos, flags: BlockFlags) {
+        if world.may_fade(pos, BlockStateId::AIR) {
+            world.set_block_state(pos, BlockStateId::AIR, flags);
+        }
+    }
+
     fn is_near_rain(world: &World, pos: &BlockPos) -> bool {
         world.is_raining_at(pos)
             || world.is_raining_at(&pos.west())
@@ -124,7 +133,14 @@ impl FireBlock {
             .get_value_bool(EnvironmentAttribute::GameplayIncreasedFireBurnout, pos)
     }
 
-    fn try_spreading_fire(&self, world: &Arc<World>, pos: &BlockPos, chance: i32, age: u8) {
+    fn try_spreading_fire(
+        &self,
+        world: &Arc<World>,
+        source: &BlockPos,
+        pos: &BlockPos,
+        chance: i32,
+        age: u8,
+    ) {
         let state_id = world.get_block_state_id(pos);
         let block = state_id.to_block();
         if block.is_waterlogged(state_id) {
@@ -132,9 +148,10 @@ impl FireBlock {
         }
         let odds = Self::get_burn_odds(block);
         if rand::rng().random_range(0..chance) < odds {
-            let event = crate::plugin::api::events::block::block_burn::BlockBurnEvent {
+            let event = BlockBurnEvent {
                 world: world.clone(),
-                igniting_block: &Block::FIRE,
+                igniting_block: world.get_block(source),
+                igniting_pos: *source,
                 block,
                 block_pos: *pos,
                 cancelled: false,
@@ -151,7 +168,11 @@ impl FireBlock {
                 let mut fire_props = FireProperties::from_state_id(state_id);
                 fire_props.age = new_age;
                 let new_state_id = fire_props.to_state_id(&Block::FIRE);
-                world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                let event = BlockSpreadEvent::new(*source, *pos, world.clone(), new_state_id);
+                let Some(event) = world.fire_block_event(pos, block, event) else {
+                    return;
+                };
+                world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_ALL);
             } else {
                 world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
             }
@@ -229,7 +250,8 @@ impl BlockBehaviour for FireBlock {
             direction: None,
             player: None,
             place_context: None,
-        }) {
+        }) || !args.world.may_fade(args.position, BlockStateId::AIR)
+        {
             let age = FireProperties::from_state_id(args.state_id).age;
             let state_id = self.get_state_for_position(args.world, args.block, args.position);
             let mut props = FireProperties::from_state_id(state_id);
@@ -272,11 +294,7 @@ impl BlockBehaviour for FireBlock {
             player: None,
             place_context: None,
         }) {
-            world.set_block_state(
-                pos,
-                Block::AIR.default_state.id,
-                BlockFlags::NOTIFY_NEIGHBORS,
-            );
+            Self::extinguish(world, pos, BlockFlags::NOTIFY_NEIGHBORS);
             return;
         }
 
@@ -304,11 +322,7 @@ impl BlockBehaviour for FireBlock {
         if !infiniburn && Self::is_near_rain(world.as_ref(), pos) {
             let rain_chance = 0.2 + (age as f32) * 0.03;
             if rand::random::<f32>() < rain_chance {
-                world.set_block_state(
-                    pos,
-                    Block::AIR.default_state.id,
-                    BlockFlags::NOTIFY_NEIGHBORS,
-                );
+                Self::extinguish(world, pos, BlockFlags::NOTIFY_NEIGHBORS);
                 return;
             }
         }
@@ -327,7 +341,7 @@ impl BlockBehaviour for FireBlock {
             if !Self::are_blocks_around_flammable(world.as_ref(), pos) {
                 let block_below_state = world.get_block_state(&pos.down());
                 if !block_below_state.is_side_solid(BlockDirection::Up) || new_age > 3 {
-                    world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                    Self::extinguish(world, pos, BlockFlags::NOTIFY_ALL);
                     return;
                 }
             }
@@ -337,7 +351,7 @@ impl BlockBehaviour for FireBlock {
                 && rand::rng().random_range(0..4) == 0
                 && !Self::is_flammable(world.get_block_state_id(&pos.down()))
             {
-                world.set_block_state(pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+                Self::extinguish(world, pos, BlockFlags::NOTIFY_ALL);
                 return;
             }
         }
@@ -369,36 +383,42 @@ impl BlockBehaviour for FireBlock {
 
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::East.to_offset()),
             300 + extra,
             new_age,
         );
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::West.to_offset()),
             300 + extra,
             new_age,
         );
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::Down.to_offset()),
             250 + extra,
             new_age,
         );
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::Up.to_offset()),
             250 + extra,
             new_age,
         );
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::North.to_offset()),
             300 + extra,
             new_age,
         );
         self.try_spreading_fire(
             world,
+            pos,
             &pos.offset(BlockDirection::South.to_offset()),
             300 + extra,
             new_age,
@@ -450,26 +470,31 @@ impl BlockBehaviour for FireBlock {
                                 let new_state_id = new_fire_props.to_state_id(&Block::FIRE);
 
                                 let target_state_id = world.get_block_state_id(&offset_pos);
-                                let event = crate::plugin::api::events::block::block_spread::BlockSpreadEvent::new(
+                                if !FireBlockBase::ignites_from_block(
+                                    world,
+                                    &offset_pos,
+                                    IgniteCause::Spread,
+                                    *pos,
+                                ) {
+                                    continue;
+                                }
+                                let event = BlockSpreadEvent::new(
                                     *pos,
                                     offset_pos,
                                     world.clone(),
                                     new_state_id,
                                 );
-                                if world
-                                    .fire_block_event(
-                                        &offset_pos,
-                                        Block::from_state_id(target_state_id),
-                                        event,
-                                    )
-                                    .is_none()
-                                {
+                                let Some(event) = world.fire_block_event(
+                                    &offset_pos,
+                                    Block::from_state_id(target_state_id),
+                                    event,
+                                ) else {
                                     continue;
-                                }
+                                };
 
                                 world.set_block_state_if(
                                     &offset_pos,
-                                    new_state_id,
+                                    event.new_state_id,
                                     BlockFlags::NOTIFY_NEIGHBORS,
                                     |id| id == target_state_id,
                                 );

@@ -30,7 +30,6 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Vindicator;
 import org.bukkit.entity.Zombie;
-import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockGrowEvent;
 import org.bukkit.event.block.MoistureChangeEvent;
 import org.bukkit.event.block.SpongeAbsorbEvent;
@@ -56,7 +55,6 @@ final class ProtectionEvents {
 
     static Fired build(Event event) {
         return switch (event.getDataCase()) {
-            case BLOCK_FADE -> fade(event.getBlockFade());
             case BLOCK_GROW -> grow(event.getBlockGrow());
             case ENTITY_CHANGE_BLOCK -> changeBlock(event.getEntityChangeBlock());
             case ENTITY_INTERACT -> new Fired(new EntityInteractEvent(
@@ -83,12 +81,6 @@ final class ProtectionEvents {
         List<BlockState> states = new ArrayList<>();
         for (NewBlock changed : blocks) states.add(state(changed));
         return states;
-    }
-
-    private static Fired fade(patchbukkit.events.BlockFadeEvent data) {
-        BlockState faded = state(data.getFaded());
-        return new Fired(new BlockFadeEvent(block(data.getFaded().getBlock()), faded),
-            answer -> answer.setBlockFade(data.toBuilder().setFaded(data.getFaded().toBuilder().setState(id(faded)))));
     }
 
     private static Fired grow(patchbukkit.events.BlockGrowEvent data) {

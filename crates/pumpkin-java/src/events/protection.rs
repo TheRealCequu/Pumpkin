@@ -11,8 +11,8 @@ use pumpkin_core::{
             structure_grow::StructureGrowEvent,
         },
         block::{
-            block_fade::BlockFadeEvent, block_grow::BlockGrowEvent,
-            moisture_change::MoistureChangeEvent, sponge_absorb::SpongeAbsorbEvent,
+            block_grow::BlockGrowEvent, moisture_change::MoistureChangeEvent,
+            sponge_absorb::SpongeAbsorbEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_interact::EntityInteractEvent,
@@ -41,7 +41,6 @@ use crate::{
 
 pub fn connect(class: &str) -> bool {
     match class {
-        "org.bukkit.event.block.BlockFadeEvent" => listen::<BlockFadeEvent>(),
         "org.bukkit.event.block.BlockGrowEvent" => listen::<BlockGrowEvent>(),
         "org.bukkit.event.block.MoistureChangeEvent" => listen::<MoistureChangeEvent>(),
         "org.bukkit.event.block.SpongeAbsorbEvent" => listen::<SpongeAbsorbEvent>(),
@@ -75,26 +74,6 @@ fn new_blocks(world: &World, blocks: &[(BlockPos, BlockStateId)]) -> Vec<NewBloc
 
 fn world_of(entity: &Arc<dyn EntityBase>) -> Arc<World> {
     entity.get_entity().world.load_full()
-}
-
-impl JavaEvent for BlockFadeEvent {
-    fn to_java(&self) -> Option<Event> {
-        Some(Event {
-            cancelled: self.cancelled,
-            data: Some(Data::BlockFade(events::BlockFadeEvent {
-                faded: Some(new_block(&self.world, self.block_pos, self.new_state_id)),
-            })),
-        })
-    }
-
-    fn apply(&mut self, cancelled: bool, data: Data) {
-        self.cancelled = cancelled;
-        if let Data::BlockFade(data) = data
-            && let Some(state) = data.faded.and_then(|block| state_id(block.state))
-        {
-            self.new_state_id = state;
-        }
-    }
 }
 
 impl JavaEvent for BlockGrowEvent {

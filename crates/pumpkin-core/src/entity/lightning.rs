@@ -17,6 +17,7 @@ use rand::RngExt;
 use crate::block::blocks::fire::FireBlockBase;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::server::Server;
 use crate::world::World;
 
@@ -108,7 +109,10 @@ impl LightningBoltEntity {
         let pos = self.entity.block_pos.load();
 
         let try_place = |p: BlockPos| {
-            if world.get_block_state(&p).is_air() && FireBlockBase::can_place_at(world, &p) {
+            if world.get_block_state(&p).is_air()
+                && FireBlockBase::can_place_at(world, &p)
+                && FireBlockBase::ignites_from_entity(world, &p, IgniteCause::Lightning, Some(self))
+            {
                 let fire_block = FireBlockBase::get_fire_type(world, &p);
                 world.set_block_state(&p, fire_block.default_state.id, BlockFlags::NOTIFY_ALL);
                 self.blocks_set_on_fire.fetch_add(1, Ordering::Relaxed);

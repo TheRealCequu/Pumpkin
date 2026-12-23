@@ -26,19 +26,24 @@ import org.bukkit.craftbukkit.block.CraftBlockStates;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.block.BlockExpEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
+import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockFormEvent;
 import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockIgniteEvent;
+import org.bukkit.event.block.BlockIgniteEvent.IgniteCause;
 import org.bukkit.event.block.BlockPhysicsEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockSpreadEvent;
 import org.bukkit.event.block.CauldronLevelChangeEvent;
 import org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason;
 import org.bukkit.event.block.EntityBlockFormEvent;
@@ -55,6 +60,7 @@ import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
 import patchbukkit.events.BlockAt;
+import patchbukkit.events.EntityAt;
 import patchbukkit.events.Event;
 
 /** Events of blocks, and of what players and explosions do with them. src/events/block.rs is the other half. */
@@ -65,15 +71,19 @@ final class BlockEvents {
     static Fired build(Event event) {
         return switch (event.getDataCase()) {
             case BLOCK_BREAK -> blockBreak(event.getBlockBreak());
+            case BLOCK_BURN -> new Fired(new BlockBurnEvent(
+                block(event.getBlockBurn().getBlock()), block(event.getBlockBurn().getIgniting())));
             case BLOCK_DAMAGE -> damage(event.getBlockDamage());
             case BLOCK_DISPENSE -> dispense(event.getBlockDispense());
             case BLOCK_DISPENSE_ARMOR -> dispenseArmor(event.getBlockDispenseArmor());
             case BLOCK_EXP -> experience(event.getBlockExp());
             case BLOCK_EXPLODE -> blockExplode(event.getBlockExplode());
+            case BLOCK_FADE -> fade(event.getBlockFade());
             case BLOCK_FERTILIZE -> fertilize(event.getBlockFertilize());
             case BLOCK_FORM -> form(event.getBlockForm());
             case BLOCK_FROM_TO -> new Fired(new BlockFromToEvent(
                 block(event.getBlockFromTo().getBlock()), block(event.getBlockFromTo().getTo())));
+            case BLOCK_IGNITE -> ignite(event.getBlockIgnite());
             case BLOCK_PISTON_EXTEND -> new Fired(new BlockPistonExtendEvent(
                 block(event.getBlockPistonExtend().getBlock()),
                 blocks(event.getBlockPistonExtend().getBlocksList()),
@@ -81,6 +91,7 @@ final class BlockEvents {
             case BLOCK_PISTON_RETRACT -> retract(event.getBlockPistonRetract());
             case BLOCK_PHYSICS -> physics(event.getBlockPhysics());
             case BLOCK_PLACE -> place(event.getBlockPlace());
+            case BLOCK_SPREAD -> spread(event.getBlockSpread());
             case CAULDRON_LEVEL_CHANGE -> cauldron(event.getCauldronLevelChange());
             case ENTITY_BLOCK_FORM -> entityForm(event.getEntityBlockForm());
             case ENTITY_EXPLODE -> entityExplode(event.getEntityExplode());
@@ -203,7 +214,13 @@ final class BlockEvents {
     private static Fired entityExplode(patchbukkit.events.EntityExplodeEvent data) {
         Vec3 position = data.getPosition();
         EntityExplodeEvent event = new EntityExplodeEvent(
-            exploding(data),
+            data.hasEntity() ? entity(data.getEntity()) : entity(EntityAt.newBuilder()
+            .setId(data.getEntityId())
+            .setUuid(data.getEntityUuid())
+            .setType(data.getEntityType())
+            .setWorldUuid(data.getWorldUuid())
+            .setPosition(data.getPosition())
+            .build()),
             new Location(Convert.world(data.getWorldUuid()), position.getX(), position.getY(), position.getZ()),
             blocks(data.getBlocksList()),
             data.getYieldRate(),
@@ -213,19 +230,6 @@ final class BlockEvents {
             .setYieldRate(event.getYield())
             .clearBlocks()
             .addAllBlocks(positions(event.blockList()))));
-    }
-
-    /** Some, like TNT, are gone from the world before they explode. */
-    private static Entity exploding(patchbukkit.events.EntityExplodeEvent data) {
-        if (data.hasEntity()) return entity(data.getEntity());
-        ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
-        net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getEntityType()))
-            .create(level, EntitySpawnReason.LOAD);
-        if (entity == null) throw new IllegalStateException("Java can't create a " + data.getEntityType());
-        entity.setId(data.getEntityId());
-        entity.setUUID(BridgeUtils.convertUuid(data.getEntityUuid()));
-        entity.setPos(data.getPosition().getX(), data.getPosition().getY(), data.getPosition().getZ());
-        return entity.getBukkitEntity();
     }
 
     private static Fired physics(patchbukkit.events.BlockPhysicsEvent data) {
@@ -258,6 +262,27 @@ final class BlockEvents {
         BlockState formed = state(block, data.getNewState());
         return new Fired(new BlockFormEvent(block, formed),
             answer -> answer.setBlockForm(data.toBuilder().setNewState(id(formed))));
+    }
+
+    private static Fired spread(patchbukkit.events.BlockSpreadEvent data) {
+        Block block = block(data.getBlock());
+        BlockState formed = state(block, data.getNewState());
+        return new Fired(new BlockSpreadEvent(block, block(data.getSource()), formed),
+            answer -> answer.setBlockSpread(data.toBuilder().setNewState(id(formed))));
+    }
+
+    private static Fired fade(patchbukkit.events.BlockFadeEvent data) {
+        Block block = block(data.getBlock());
+        return new Fired(new BlockFadeEvent(block, state(block, data.getNewState())));
+    }
+
+    private static Fired ignite(patchbukkit.events.BlockIgniteEvent data) {
+        IgniteCause cause = IgniteCause.valueOf(data.getCause());
+        if (data.hasIgnitingBlock()) {
+            return new Fired(new BlockIgniteEvent(block(data.getBlock()), cause, block(data.getIgnitingBlock())));
+        }
+        Entity entity = data.hasIgnitingEntity() ? entity(data.getIgnitingEntity()) : null;
+        return new Fired(new BlockIgniteEvent(block(data.getBlock()), cause, entity));
     }
 
     private static Fired entityForm(patchbukkit.events.EntityBlockFormEvent data) {
@@ -392,5 +417,20 @@ final class BlockEvents {
 
     static Entity entity(patchbukkit.entity.EntityState state) {
         return ShadowEntities.of(state).getBukkitEntity();
+    }
+
+    /** The entity, or one that is like it: it may be gone already, or not in Java's world yet. */
+    private static Entity entity(EntityAt data) {
+        if (data.getType().equals("player")) return Convert.player(data.getUuid());
+        ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
+        net.minecraft.world.entity.Entity known = level.getEntity(data.getId());
+        if (known != null) return known.getBukkitEntity();
+        net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getType()))
+            .create(level, EntitySpawnReason.LOAD);
+        if (entity == null) throw new IllegalStateException("Java can't create a " + data.getType());
+        entity.setId(data.getId());
+        entity.setUUID(BridgeUtils.convertUuid(data.getUuid()));
+        entity.setPos(data.getPosition().getX(), data.getPosition().getY(), data.getPosition().getZ());
+        return entity.getBukkitEntity();
     }
 }

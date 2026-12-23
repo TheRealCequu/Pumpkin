@@ -13,6 +13,7 @@ use soul_fire::SoulFireBlock;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::block::{BlockBehaviour, CanPlaceAtArgs, OnEntityCollisionArgs};
 use crate::entity::EntityBase;
+use crate::plugin::api::events::block::block_ignite::{BlockIgniteEvent, IgniteCause};
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
 use pumpkin_data::damage::DamageType;
@@ -26,6 +27,56 @@ pub mod soul_fire;
 pub struct FireBlockBase;
 
 impl FireBlockBase {
+    /// Whether the plugins let the block at `by` ignite the one at `pos`.
+    pub fn ignites_from_block(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        cause: IgniteCause,
+        by: BlockPos,
+    ) -> bool {
+        let event = BlockIgniteEvent::by_block(world.clone(), *pos, cause, by);
+        world
+            .fire_block_event(pos, world.get_block(pos), event)
+            .is_some()
+    }
+
+    /// Whether the plugins let `entity` ignite the block at `pos`.
+    pub fn ignites_from_entity(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        cause: IgniteCause,
+        entity: Option<&dyn EntityBase>,
+    ) -> bool {
+        let entity =
+            entity.and_then(|entity| world.get_entity_by_uuid(entity.get_entity().entity_uuid));
+        let event = BlockIgniteEvent::by_entity(world.clone(), *pos, cause, entity);
+        world
+            .fire_block_event(pos, world.get_block(pos), event)
+            .is_some()
+    }
+
+    /// Whether the plugins let `projectile` ignite the block at `pos`.
+    pub fn ignites_from_projectile(
+        world: &Arc<World>,
+        pos: &BlockPos,
+        projectile: &dyn EntityBase,
+    ) -> bool {
+        let cause = match projectile.get_entity().entity_type.id {
+            id if id == EntityType::FIREBALL.id || id == EntityType::SMALL_FIREBALL.id => {
+                IgniteCause::Fireball
+            }
+            id if id == EntityType::ARROW.id => IgniteCause::Arrow,
+            _ => IgniteCause::FlintAndSteel,
+        };
+        let owner = projectile.get_owner_entity();
+        Self::ignites_from_entity(
+            world,
+            pos,
+            cause,
+            Some(owner.as_deref().unwrap_or(projectile)),
+        )
+    }
+
     pub fn get_fire_type(world: &World, pos: &BlockPos) -> Block {
         let block = world.get_block(&pos.down());
         if SoulFireBlock::is_soul_base(block) {
