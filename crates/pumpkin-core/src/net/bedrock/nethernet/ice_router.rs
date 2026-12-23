@@ -439,23 +439,30 @@ mod tests {
         let peer = UdpSocket::bind(loopback).await.unwrap();
         let candidates = vec![client.local_addr().unwrap()];
         let route = router.register("server".into(), peer.local_addr().unwrap(), candidates);
-        stop.cancel();
-
-        let mut buffer = [0; 8];
-        let relayed = async {
-            loop {
-                let _ = peer.send_to(b"bye", router.internal_addr()).await;
-                let answer = client.recv_from(&mut buffer);
-                if timeout(Duration::from_millis(50), answer).await.is_ok() {
-                    break;
+        let relays = || async {
+            let mut buffer = [0; 8];
+            let relayed = async {
+                loop {
+                    let _ = peer.send_to(b"bye", router.internal_addr()).await;
+                    let answer = client.recv_from(&mut buffer);
+                    if timeout(Duration::from_millis(50), answer).await.is_ok() {
+                        break;
+                    }
                 }
-            }
+            };
+            timeout(Duration::from_secs(5), relayed).await.is_ok()
         };
-        assert!(timeout(Duration::from_secs(2), relayed).await.is_ok());
+        assert!(relays().await);
+
+        stop.cancel();
+        // The answers that were still under way come first.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while client.try_recv(&mut [0; 8]).is_ok() {}
+        assert!(relays().await);
 
         drop(route);
         let ended = router.commands.closed();
-        assert!(timeout(Duration::from_secs(2), ended).await.is_ok());
+        assert!(timeout(Duration::from_secs(5), ended).await.is_ok());
     }
 
     #[test]

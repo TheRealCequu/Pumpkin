@@ -424,7 +424,7 @@ async fn a_failed_request_sends_the_cursor_and_the_inventory() -> TestResult {
         .lock()
         .unwrap()
         .clone();
-    assert!(cursor.item.id == Item::DIAMOND.id);
+    assert_eq!(cursor.item.id, Item::DIAMOND.id);
     let packet = ItemStackSerializer::from(cursor);
     game.player
         .enqueue_cursor_packet(&CSetCursorItem::new(&packet));
