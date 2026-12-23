@@ -75,6 +75,18 @@ def block_entities_of_a_plugin(t):
     t.equal("with the data", "yes", ask(f"tile-data {place(chest)}").get("shop:touched"))
     ask(f"container-touch {place(chest)} 3 7")
 
+    ask(f"container-keep {place(chest)}")
+    t.console("item replace block {} {} {} container.3 with minecraft:dirt 2".format(*chest))
+    t.equal("a kept inventory shows what is there now", {"3": "2 dirt"}, ask("container-kept"))
+    time.sleep(0.2)
+    ask("container-kept-amount 3 6")
+    t.equal("and what a plugin changes in it arrives", {"3": "6 dirt"}, ask(f"container {place(chest)}"))
+    listener = t.server.when("BlockPhysicsEvent", f"block {place(chest)}")
+    ask(f"container-amount-between {place(chest)} {place(t.at(6, 6))} 3 5")
+    ask(f"stop {listener}")
+    t.like("an event in between loses nothing", "count: 5", t.query("data get block {} {} {}".format(*chest), "Items.*|has the following.*"))
+    ask("container-kept-amount 3 7")
+
     text = "" if t.broken_by("the sign is empty") else "written"
     t.console("setblock {} {} {} minecraft:oak_sign{{back_text:{{messages:[\"{}\",\"\",\"\",\"\"]}}}}".format(*sign, text))
     t.equal("a plugin reads what a command wrote", {"front": "", "back": "written"}, ask(f"sign {place(sign)}"))
@@ -115,8 +127,10 @@ def chunks_of_a_plugin(t):
     bot = t.bot("Viewer")
     here = [int(part) >> 4 for part in bot.position()[::2]]
     t.equal("one with a player does not", False, ask(f"unload-chunk world {here[0]} {here[1]}"))
-    time.sleep(3)
+    # First everything has to be there that the client gets anyway.
     mark = bot.mark()
+    while bot.wait("chunk", since=mark, seconds=3):
+        mark = bot.mark()
     t.equal("a chunk is sent again", [True, 1], [ask(f"refresh-chunk world {here[0]} {here[1]}"), bool(bot.wait("chunk", since=mark)) and len(bot.since(mark, "chunk"))])
     t.equal("but not one that is not loaded", False, ask("refresh-chunk world 950 950"))
 
@@ -126,8 +140,14 @@ def chunks_of_a_plugin(t):
         ask(f"container-set {place(far)} 0 diamond 3")
         ask(f"tile-data-set {place(far)} shop owner Alex")
         ask("chunk-data-set world 1000 1000 shop owner Alex")
+        ask("world-data-set world shop owner Alex")
     t.equal("how long players were in a chunk", 4000, ask("inhabited world 1000 1000 4000"))
     values = ask("chunk-values world 1000 1000 load")
+    # The light around the new chest takes a moment.
+    for _ in range(3):
+        if values.get("other than in the snapshot"):
+            time.sleep(0.5)
+            values = ask("chunk-values world 1000 1000 load")
     # How long a chunk stays that nobody needs is up to the server.
     t.same_as_paper("a whole chunk", {key: value for key, value in values.items() if key != "loaded"})
     t.equal("the snapshot says the same as the chunk", [], values.get("other than in the snapshot"))
@@ -137,6 +157,7 @@ def chunks_of_a_plugin(t):
     t.equal("the block far away is still there after a restart", {"0": "3 diamond"}, ask(f"container {place(far)}"))
     t.equal("with the data of the plugin", {"shop:owner": "Alex"}, ask(f"tile-data {place(far)}"))
     t.equal("and its data on the chunk", {"shop:owner": "Alex"}, ask("chunk-data world 1000 1000"))
+    t.equal("and on the world", {"shop:owner": "Alex"}, ask("world-data world"))
     t.equal("a bed is no block entity", [], (
         t.console("setblock {} {} {} minecraft:white_bed".format(*far)), ask("chunk-values world 1000 1000").get("tiles", []))[1])
 
@@ -180,6 +201,7 @@ def settings_of_a_plugin(t):
     ask = t.server.probe
     settings = lambda: ask("settings world")
     ask("record 8 TimeSkipEvent WeatherChangeEvent ThunderChangeEvent SpawnChangeEvent LightningStrikeEvent WorldSaveEvent")
+    t.same_as_paper("the sea level", ask("sea-level world"))
     t.same_as_paper("the border at first", settings()["border"])
 
     t.equal("a rule", True, ask("rule world advance_time false"))
@@ -274,6 +296,9 @@ def settings_of_a_plugin(t):
         # The time and the place where the world has begun.
         for line in lines:
             line.pop("getPreviousLocation", None)
+        # While a plugin still thinks about the rain, the thunder may end by itself.
+        if event == "ThunderChangeEvent":
+            lines = [line for line in lines if line.get("getCause") != "NATURAL"]
         # Rain that a plugin holds tries to end in every tick.
         lines = [line for line, before in zip(lines, [None, *lines]) if line != before]
         if event == "TimeSkipEvent":
