@@ -82,14 +82,19 @@ impl Connection {
         let DecryptionReader::None(reader) = reader else {
             return Err("The server encrypts, it has to run in offline mode".to_owned());
         };
-        let connection = Self {
-            stream: TcpStream::from_std(taken_over).map_err(lost)?,
+        let stream = TcpStream::from_std(taken_over).map_err(lost)?;
+        let connection = Self::new(stream, compression);
+        Ok((connection, pose, reader.buffer().to_vec()))
+    }
+
+    pub const fn new(stream: TcpStream, compression: bool) -> Self {
+        Self {
+            stream,
             compression,
             outgoing: Vec::new(),
             received: 0,
             sent: 0,
-        };
-        Ok((connection, pose, reader.buffer().to_vec()))
+        }
     }
 
     pub fn filter(&self, wanted: &[i32]) -> PacketFilter {

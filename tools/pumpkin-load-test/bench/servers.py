@@ -114,16 +114,14 @@ class Software:
 
     # name: pattern of the thread names, as far as the kernel keeps them (15 characters)
     thread_kinds = {}
+    # Those of them that work on the ticks.
+    tick_kinds = []
 
     def thread_kind(self, name):
         for kind, pattern in self.thread_kinds.items():
             if re.match(pattern, name):
                 return kind
         return "other"
-
-    def tps(self, bot):
-        """Ticks per second of a player, from the report of a bot that measures."""
-        return bot["tps"]
 
     def heap_mb(self, pid):
         """Memory in use inside of the process, if that isn't the same as what it takes."""
@@ -133,7 +131,7 @@ class Software:
 class Phynix(Software):
     name = "phynix"
     started = r"Server is now running"
-    tick_threads = "regions"
+    tick_kinds = ["regions", "server tick", "helpers of regions"]
     thread_kinds = {
         "regions": r"Region-Ticker",
         "server tick": r"Server-Ticker",
@@ -203,7 +201,7 @@ class Paper(Software):
 
     name = "paper"
     started = r"Done \([\d.]+s\)!"
-    tick_threads = "main thread"
+    tick_kinds = ["main thread"]
     thread_kinds = {
         "main thread": r"Server thread",
         "network": r"Netty",
@@ -290,10 +288,6 @@ class Paper(Software):
     def make_flat(self, world):
         """The settings in server.properties did it already."""
 
-    def tps(self, bot):
-        # Everything has the same tick, and the bots miss some when Paper catches up.
-        return bot["clock_tps"] or bot["tps"]
-
     def regions(self, server):
         """The whole server as one region."""
         ticks = server.tick_query() or {}
@@ -310,6 +304,10 @@ class Paper(Software):
         jcmd = Path(shutil.which(self.args.java) or self.args.java).resolve().parent / "jcmd"
         if not jcmd.exists():
             return None
-        info = subprocess.run([jcmd, str(pid), "GC.heap_info"], capture_output=True, text=True).stdout
+        try:
+            command = [jcmd, str(pid), "GC.heap_info"]
+            info = subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
+        except subprocess.TimeoutExpired:
+            return None
         used = re.findall(r"heap\s.*?used (\d+)K", info)
         return int(used[0]) // 1024 if used else None

@@ -37,7 +37,7 @@ RADIUS = 16
 MARGIN = 3
 
 # The first bots measure, which are in different groups. A fixed number, so that the additional
-# packets don't depend on the players.
+# packets don't depend on the players. More only if there are more groups.
 MEASURING = 250
 
 NATURAL_SPAWNS = "gamerule minecraft:spawn_mobs {}"
@@ -69,7 +69,7 @@ def unused_files(groups):
     used = {group_file(group) for group in range(groups)} | {(0, 0), (-1, 0), (0, -1), (-1, -1)}
 
     def skip(name):
-        match = re.fullmatch(r"r\.(-?\d+)\.(-?\d+)\.mca", name)
+        match = re.fullmatch(r"r\.(-?\d+)\.(-?\d+)\.(mca|pump)", name)
         return bool(match) and not any(
             abs(int(match[1]) - x) <= 1 and abs(int(match[2]) - z) <= 1 for x, z in used
         )
@@ -157,8 +157,8 @@ class Template:
 # --- a run ----------------------------------------------------------------------------------
 
 
-def run_name(args, players, groups, run):
-    return f"{args.label}-crowd-{players}x{groups}-{run}"
+def run_name(args, software, players, groups, run):
+    return f"{args.label}-{software.name}-crowd-{players}x{groups}-{run}"
 
 
 def machine():
@@ -173,7 +173,7 @@ def machine():
 
 
 def measure(args, software, players, groups, run):
-    name = run_name(args, players, groups, run)
+    name = run_name(args, software, players, groups, run)
     result = {
         "label": args.label,
         "scenario": "crowd",
@@ -207,7 +207,7 @@ def measure(args, software, players, groups, run):
         session.join_at(
             places(players, groups),
             f"--warm-up={args.warm_up}",
-            f"--measuring={MEASURING}",
+            f"--measuring={max(MEASURING, groups)}",
             join_rate=args.join_rate,
             behaviour=args.behaviour,
             duration=args.duration,
@@ -220,29 +220,34 @@ def measure(args, software, players, groups, run):
             raise RuntimeError("the bots did not start")
 
         first = CpuSample(server.pid, session.bots.pid)
-        ticks, free = [], []
-        # The numbers of the regions are about the last 15 seconds, so they come from the end.
-        deadline = time.monotonic() + args.duration - 4
-        while (left := deadline - time.monotonic()) > 0:
-            time.sleep(min(left, 5))
+        ticks, free = [], [free_memory_mb()]
+        deadline = time.monotonic() + args.duration + 60
+        while not session.bots.wait_line("^measured$", 5):
             session.check_alive()
+            if time.monotonic() > deadline:
+                raise RuntimeError("the bots did not finish")
             free.append(free_memory_mb())
-            if left > 5:
-                ticks.append(server.tick_query())
+            ticks.append(server.tick_query())
         last = CpuSample(server.pid, session.bots.pid)
+        # The players go on until they are told to leave, so the server still has all of its load.
         result["cores"] = first.cores_until(last, software.thread_kind)
         result["memory"] = memory_mb(server.pid)
         result["bot_memory"] = memory_mb(session.bots.pid)
         result["least_free_memory_mb"] = min(free)
         result["mspt"] = ticks
-        result["ticking"] = software.regions(server)
-        result["tick_thread"] = software.tick_threads
+        try:
+            result["ticking"] = software.regions(server)
+        except RuntimeError as error:  # what the players saw of such a server counts all the more
+            log(f"{name}: {error}")
+            result["ticking"] = None
+        result["tick_kinds"] = software.tick_kinds
         result["heap_mb"] = software.heap_mb(server.pid)
+        session.bots.send("leave")
         session.bots.process.wait(60)
         session.bot_reader.join(5)
         result["bots"] = json.loads(session.bot_output[0])
         result["bot_errors"] = [line for _, line in session.bots.lines if line.startswith("lost ")]
-        result["per_group"] = per_group(result, software)
+        result["per_group"] = per_group(result)
         result["limits"] = limits(result)
     except Exception as error:  # the other runs go on, the result says what happened
         log(f"{name} failed: {error!r}")
@@ -257,35 +262,43 @@ def measure(args, software, players, groups, run):
     return result
 
 
-def per_group(result, software):
+def per_group(result):
     """What the players of every group saw, and the region the server had for them."""
-    regions = result["ticking"]["regions"]
+    regions = (result["ticking"] or {}).get("regions", [])
     found = []
     for group in range(result["groups"]):
         bots = result["bots"]["per_bot"][group :: result["groups"]]
         measuring = [bot for bot in bots if "tps" in bot]
+        x, z = group_center(group)
+        reach = GROUP_SIZE / 2 + RADIUS + 1
         entry = {
-            "at": group_center(group),
+            "at": (x, z),
             "players": len(bots),
             "lost": sum(bot["disconnect"] is not None for bot in bots),
+            "astray": sum(
+                max(abs(bot["position"][0] - x), abs(bot["position"][2] - z)) > reach
+                for bot in bots
+                if bot["disconnect"] is None
+            ),
+            "clock_tps": statistics.median(bot["clock_tps"] for bot in measuring),
+            "tps": statistics.median(bot["tps"] for bot in measuring),
         }
-        if measuring:
-            entry["tps"] = statistics.mean(software.tps(bot) for bot in measuring)
-            for percentile in ("p50", "p95", "p99"):
-                entry[percentile] = statistics.mean(bot["tick_interval_ms"][percentile] for bot in measuring)
+        for percentile in ("p50", "p95", "p99"):
+            entry[percentile] = statistics.median(bot["tick_interval_ms"][percentile] for bot in measuring)
         near = [region for region in regions if math.dist(region["at"], entry["at"]) < REGION_FILE]
-        if near:
-            entry["region"] = max(near, key=lambda region: region["players"])
+        if len(near) == 1:
+            entry["region"] = near[0]
         found.append(entry)
     return found
 
 
 def limits(result):
     """What kept the server from doing better, or the numbers from being about the server."""
-    cores, bots = result["cores"], result["bots"]
+    cores, bots, groups = result["cores"], result["bots"], result["per_group"]
     own, others = cores["server"] + cores["bots"], cores["other"] + cores["steal"]
+    playing = [bot for bot in bots["per_bot"] if bot["disconnect"] is None]
     found = {}
-    if bots["client_tps"]["mean"] < 19.5 or bots["client_tick_delay_ms"]["p99"] > 25:
+    if playing and (bots["client_tps"]["mean"] < 19.5 or bots["client_tick_interval_ms"]["p99"] > 75):
         found["bots"] = "the bots did not get enough CPU, they are a part of the lag"
     if cores["server"] > 0.93 * result["server_cores"]:
         found["cores"] = f"the server used all of its {result['server_cores']} cores"
@@ -293,16 +306,23 @@ def limits(result):
         found["cores"] = f"the server and the bots together used all {len(CORES)} cores"
     if others > 0.1 * len(CORES):
         found["others"] = f"other programs used {others:.1f} cores"
-    views = [bot["view_chunks"] for bot in bots["per_bot"]]
-    if min(views) < 0.95 * view_chunks(result["view_distance"]):
+    if not found and any(group["tps"] < 19.5 for group in groups if group["lost"] < group["players"]):
+        found["server"] = f"the server lagged with cores to spare: its {result['tick_kinds'][0]} are the limit"
+    if lost := bots["disconnected"]:
+        found["lost"] = f"{lost} players lost the connection, the server had less to do"
+    if any(bot["view_chunks"] < 0.95 * view_chunks(result["view_distance"]) for bot in playing):
         found["chunks"] = "some players did not have all chunks around them"
-    if not found and worst_tps(result) < 19.5:
-        found["server"] = f"the server lagged with cores to spare: its {result['tick_thread']} are the limit"
+    if astray := sum(group["astray"] for group in groups):
+        found["places"] = f"{astray} players were not at their place"
+    if (result["ticking"] or {}).get("regions"):
+        shared = sum(group["lost"] < group["players"] and "region" not in group for group in groups)
+        if shared:
+            found["regions"] = f"{shared} groups did not have a region of their own"
     return found
 
 
 def worst_tps(result):
-    return min(group["tps"] for group in result["per_group"] if "tps" in group)
+    return min(group["tps"] for group in result["per_group"])
 
 
 def summary_line(result):

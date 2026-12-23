@@ -1,5 +1,6 @@
 mod bot;
 mod connection;
+mod measurement;
 mod movement;
 mod packet_filter;
 mod report;
@@ -56,7 +57,7 @@ struct Args {
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(i8).range(2..))]
     view_distance: i8,
     /// How many of the bots measure the ticks of the server, the first ones. All by default.
-    /// Every one of them sends another 28 packets per second, 48 on Paper.
+    /// Every one of them sends another 51 packets per second.
     #[arg(long)]
     measuring: Option<u32>,
     /// What the bots play on.
@@ -68,7 +69,8 @@ struct Args {
     /// Seconds the bots already move before the measurement.
     #[arg(long, default_value_t = 0)]
     warm_up: u64,
-    /// Start on a line on stdin instead of when all chunks have arrived.
+    /// Start on a line on stdin instead of when all chunks have arrived. Another one ends the
+    /// game after the measurement, so that the server can be examined with its players.
     #[arg(long)]
     wait_for_start: bool,
     /// Threads for all bots together.
@@ -157,8 +159,13 @@ async fn play(args: Args) -> Summary {
     let started = Instant::now();
     phase.send_replace(Phase::Measure);
     sleep(Duration::from_secs(args.duration)).await;
-    phase.send_replace(Phase::Stop);
+    phase.send_replace(Phase::Measured);
     let seconds = started.elapsed().as_secs_f64();
+    eprintln!("measured");
+    if args.wait_for_start {
+        let _ = start.next_line().await;
+    }
+    phase.send_replace(Phase::Stop);
 
     let mut reports = bots.join_all().await;
     while let Ok(event) = new_events.try_recv() {

@@ -124,11 +124,11 @@ class Server(Process):
         match = self.wait_line(pattern, timeout, since)
         return match.group(1) if match else None
 
-    def ask(self, command):
+    def ask(self, command, timeout=30):
         """The lines the server prints because of a command, and what else it has to say."""
         since = len(self.lines)
         self.send(command)
-        self.drain()
+        self.drain(timeout)
         time.sleep(0.5)
         return [line for _, line in self.lines[since:]]
 

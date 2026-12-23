@@ -219,6 +219,7 @@ def measure(args, scenario, run):
             result["game_time_tps"] = round(
                 (int(clock[1][1]) - int(clock[0][1])) / (clock[1][0] - clock[0][0]), 2
             )
+        session.bots.send("leave")
         session.bots.process.wait(60)
         session.bot_reader.join(5)
         result["bots"] = json.loads(session.bot_output[0])

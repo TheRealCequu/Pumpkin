@@ -13,6 +13,8 @@ pub struct PacketFilter {
     /// Whether every packet has the length of its uncompressed data in front.
     compression: bool,
     wanted: [bool; IDS],
+    /// Packets that were not compressed, by id.
+    counts: [u64; IDS],
     /// The start of a packet whose rest is still on the way.
     partial: Vec<u8>,
     /// What is still on the way of a packet that nobody wants.
@@ -40,11 +42,18 @@ impl PacketFilter {
         Self {
             compression,
             wanted: ids,
+            counts: [0; IDS],
             partial: Vec::new(),
             skip: 0,
             packets: 0,
             compressed: 0,
         }
+    }
+
+    /// How many packets with one of these ids came, except for compressed ones.
+    pub fn count(&self, ids: &[i32]) -> u64 {
+        let count = |id: &i32| self.counts.get(usize::try_from(*id).ok()?);
+        ids.iter().filter_map(count).sum()
     }
 
     /// Calls `handle` with id and payload of every wanted packet that is complete with `data`.
@@ -83,14 +92,17 @@ impl PacketFilter {
             let Some(header) = self.header(rest)? else {
                 return Ok(at);
             };
-            let id = header.id.filter(|id| {
-                usize::try_from(*id).is_ok_and(|id| self.wanted.get(id) == Some(&true))
-            });
-            if let Some(id) = id {
+            let index = header.id.and_then(|id| usize::try_from(id).ok());
+            if let Some(id) = header.id
+                && index.is_some_and(|index| self.wanted.get(index) == Some(&true))
+            {
                 let Some(payload) = rest.get(header.payload..header.end) else {
                     return Ok(at);
                 };
                 handle(id, payload)?;
+            }
+            if let Some(count) = index.and_then(|index| self.counts.get_mut(index)) {
+                *count += 1;
             }
             self.packets += 1;
             self.compressed += u64::from(header.id.is_none());
@@ -157,7 +169,7 @@ mod tests {
         framed(&body)
     }
 
-    fn wanted_of(chunks: &[&[u8]], compression: bool) -> (Vec<(i32, Vec<u8>)>, [u64; 2]) {
+    fn wanted_of(chunks: &[&[u8]], compression: bool) -> (Vec<(i32, Vec<u8>)>, [u64; 3]) {
         let mut filter = PacketFilter::new(compression, &[KEEP_ALIVE, LATE_ID]);
         let mut found = Vec::new();
         for chunk in chunks {
@@ -167,7 +179,8 @@ mod tests {
             };
             filter.feed(chunk, collect).unwrap();
         }
-        (found, [filter.packets, filter.compressed])
+        let moved = filter.count(&[MOVED]);
+        (found, [filter.packets, filter.compressed, moved])
     }
 
     #[test]
@@ -193,7 +206,7 @@ mod tests {
                 let found = wanted_of(&cuts, true);
                 assert_eq!(
                     found,
-                    (expected.clone(), [6, 1]),
+                    (expected.clone(), [6, 1, 2]),
                     "cut at {first} and {second}"
                 );
             }
@@ -209,6 +222,6 @@ mod tests {
         ]
         .concat();
         let expected = vec![(KEEP_ALIVE, vec![1, 2]), (KEEP_ALIVE, vec![])];
-        assert_eq!(wanted_of(&[&stream], false), (expected, [3, 0]));
+        assert_eq!(wanted_of(&[&stream], false), (expected, [3, 0, 1]));
     }
 }
