@@ -38,7 +38,7 @@ pub fn connect(class: &str) -> bool {
 }
 
 /// An entity by its id, in the world of the event or in any.
-fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
+pub(super) fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
     if let Some(world) = world {
         return world.get_entity_by_id(id);
     }

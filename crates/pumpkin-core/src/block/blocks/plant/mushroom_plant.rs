@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::block_properties::BrownMushroomBlockLikeProperties;
+use pumpkin_data::configured_feature::ConfiguredFeature;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
@@ -114,10 +115,11 @@ impl MushroomPlantBlock {
 
             if block == &Block::BROWN_MUSHROOM {
                 place_huge_brown_mushroom(world, pos, tree_height);
-            } else if block == &Block::RED_MUSHROOM {
+                Some(ConfiguredFeature::HugeBrownMushroom)
+            } else {
                 place_huge_red_mushroom(world, pos, tree_height);
+                Some(ConfiguredFeature::HugeRedMushroom)
             }
-            true
         })
     }
 }

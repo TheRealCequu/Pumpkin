@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::world::structure_grow::StructureGrowEvent;
 use crate::plugin::block::block_fertilize::BlockFertilizeEvent;
 use crate::server::Server;
 use crate::world::World;
@@ -93,15 +94,15 @@ pub(crate) fn fertilize(
             Fertilized::Nothing
         }
     };
-    let Some(server) = world
-        .server
-        .upgrade()
-        .filter(|server| server.plugin_manager.has_handlers::<BlockFertilizeEvent>())
-    else {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        let plugins = &server.plugin_manager;
+        plugins.has_handlers::<BlockFertilizeEvent>()
+            || plugins.has_handlers::<StructureGrowEvent>()
+    }) else {
         return result(grow());
     };
     world
-        .change_blocks_if_allowed(grow, |changed_blocks| {
+        .change_blocks_if_allowed(grow, |_, changed_blocks| {
             let event = server.plugin_manager.fire_blocking(
                 &server,
                 BlockFertilizeEvent::new(

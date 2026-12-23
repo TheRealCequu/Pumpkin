@@ -33,6 +33,8 @@ pub struct StructureGrowEvent {
 
     /// The type of structure growing.
     pub species: TreeType,
+    /// The name of the feature that grows, more exact than the species: a tall or bent oak.
+    pub feature: Option<&'static str>,
 
     /// Whether bone meal was used.
     pub bone_meal: bool,
@@ -50,6 +52,7 @@ impl StructureGrowEvent {
         world: Arc<World>,
         block_pos: BlockPos,
         species: TreeType,
+        feature: Option<&'static str>,
         bone_meal: bool,
         player: Option<Arc<Player>>,
         blocks: Vec<(BlockPos, BlockStateId)>,
@@ -57,6 +60,7 @@ impl StructureGrowEvent {
         Self {
             block_pos,
             species,
+            feature,
             bone_meal,
             world: Some(world),
             player,

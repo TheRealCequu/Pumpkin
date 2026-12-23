@@ -530,6 +530,8 @@ pub(crate) struct RecordedChanges {
     pub blocks: Vec<ChangedBlock>,
     /// The items that would lie there. Nothing has spawned them yet.
     pub drops: Vec<(Vector3<f64>, ItemStack)>,
+    /// Plugins were against a part of it.
+    pub refused: bool,
 }
 
 /// Puts back what was recorded outside, after a panic too.
@@ -8641,6 +8643,15 @@ impl World {
         CHANGES.with_borrow_mut(|outer| {
             if let Some(outer) = outer {
                 outer.blocks.extend(changes);
+            }
+        });
+    }
+
+    /// Lets an outer [`Self::recording_changes`] know that plugins were against a part of it.
+    pub(crate) fn record_refusal() {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.refused = true;
             }
         });
     }

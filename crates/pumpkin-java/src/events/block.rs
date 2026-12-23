@@ -80,7 +80,7 @@ pub fn connect(class: &str) -> bool {
     true
 }
 
-fn at(world: &World, pos: BlockPos) -> BlockAt {
+pub(super) fn at(world: &World, pos: BlockPos) -> BlockAt {
     BlockAt {
         world: Some(world.uuid.into()),
         x: pos.0.x,
@@ -117,7 +117,7 @@ const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
     }
 }
 
-fn state_id(id: i32) -> Option<BlockStateId> {
+pub(super) fn state_id(id: i32) -> Option<BlockStateId> {
     u16::try_from(id).ok().and_then(BlockStateId::new)
 }
 

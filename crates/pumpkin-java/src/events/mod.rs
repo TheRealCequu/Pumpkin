@@ -35,6 +35,7 @@ mod block;
 mod entity;
 mod inventory;
 mod player;
+mod protection;
 mod server;
 pub mod world;
 
@@ -128,6 +129,7 @@ pub fn listen_to(class: &str, plugin: &str) {
         entity::connect,
         inventory::connect,
         player::connect,
+        protection::connect,
         server::connect,
         world::connect,
     ];

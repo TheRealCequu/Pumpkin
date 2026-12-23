@@ -324,7 +324,7 @@ final class BlockEvents {
         });
     }
 
-    private static Block block(BlockAt at) {
+    static Block block(BlockAt at) {
         return Convert.world(at.getWorld()).getBlockAt(at.getX(), at.getY(), at.getZ());
     }
 
@@ -344,7 +344,7 @@ final class BlockEvents {
     }
 
     /** The state that {@code id} stands for, at this block. The block itself can be another one. */
-    private static BlockState state(Block block, int id) {
+    static BlockState state(Block block, int id) {
         return CraftBlockStates.getBlockState(
             (CraftWorld) block.getWorld(),
             new BlockPos(block.getX(), block.getY(), block.getZ()),
@@ -353,19 +353,19 @@ final class BlockEvents {
         );
     }
 
-    private static int id(BlockState state) {
+    static int id(BlockState state) {
         return net.minecraft.world.level.block.Block.getId(((CraftBlockState) state).getHandle());
     }
 
-    private static BlockFace face(int side) {
+    static BlockFace face(int side) {
         return CraftBlock.notchToBlockFace(Direction.from3DDataValue(side));
     }
 
-    private static EquipmentSlot hand(boolean offHand) {
+    static EquipmentSlot hand(boolean offHand) {
         return offHand ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
     }
 
-    private static ItemStack item(patchbukkit.itemstack.ItemStack item) {
+    static ItemStack item(patchbukkit.itemstack.ItemStack item) {
         return CraftItemStack.asBukkitMirror(Convert.item(item));
     }
 
@@ -375,7 +375,7 @@ final class BlockEvents {
         return material;
     }
 
-    private static Entity entity(patchbukkit.entity.EntityState state) {
+    static Entity entity(patchbukkit.entity.EntityState state) {
         return ShadowEntities.of(state).getBukkitEntity();
     }
 }

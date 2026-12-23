@@ -61,6 +61,7 @@ public final class Dispatch {
         if (fired == null) fired = EntityEvents.build(event);
         if (fired == null) fired = InventoryEvents.build(event);
         if (fired == null) fired = PlayerEvents.build(event);
+        if (fired == null) fired = ProtectionEvents.build(event);
         if (fired == null) fired = ServerEvents.build(event);
         if (fired == null) fired = WorldEvents.build(event);
         if (fired == null) throw new IllegalArgumentException("nothing builds it");

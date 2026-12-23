@@ -5,7 +5,7 @@
 
 use std::{cell::Cell, sync::Arc};
 
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockStateId, configured_feature::ConfiguredFeature};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 
@@ -187,22 +187,23 @@ impl World {
         species: TreeType,
         bone_meal: bool,
         player: Option<&Player>,
-        grow: impl FnOnce() -> bool,
+        grow: impl FnOnce() -> Option<ConfiguredFeature>,
     ) -> bool {
         let Some(server) = self
             .server
             .upgrade()
             .filter(|server| server.plugin_manager.has_handlers::<StructureGrowEvent>())
         else {
-            return grow();
+            return grow().is_some();
         };
-        self.change_blocks_if_allowed(grow, |blocks| {
+        self.change_blocks_if_allowed(grow, |feature, blocks| {
             let event = server.plugin_manager.fire_blocking(
                 &server,
                 StructureGrowEvent::new(
                     self.clone(),
                     *position,
                     species,
+                    feature.as_ref().map(ConfiguredFeature::to_name),
                     bone_meal,
                     player.and_then(|player| self.get_player_by_uuid(player.gameprofile.id)),
                     std::mem::take(blocks),
@@ -211,7 +212,8 @@ impl World {
             *blocks = event.blocks;
             !event.cancelled
         })
-        .unwrap_or(false)
+        .flatten()
+        .is_some()
     }
 
     /// Places the blocks of a nether portal, if the plugins allow it.
@@ -257,13 +259,13 @@ impl World {
 
     /// Runs `work` and shows the changed blocks to `ask`, which gets them while the old blocks are in
     /// the world. It may take some from the list, they are undone, and change or add others.
-    /// `None`: everything is undone.
+    /// `None`: everything is undone, or plugins were against what the work itself asked them about.
     ///
     /// Only for work that changes blocks and drops items, and does nothing else.
     pub(crate) fn change_blocks_if_allowed<R>(
         self: &Arc<Self>,
         work: impl FnOnce() -> R,
-        ask: impl FnOnce(&mut Vec<(BlockPos, BlockStateId)>) -> bool,
+        ask: impl FnOnce(&R, &mut Vec<(BlockPos, BlockStateId)>) -> bool,
     ) -> Option<R> {
         let (result, recorded) = Self::recording_changes(work);
         let changes = recorded.blocks;
@@ -273,6 +275,9 @@ impl World {
             }
         };
         if changes.is_empty() {
+            if recorded.refused {
+                return None;
+            }
             drop_items();
             return Some(result);
         }
@@ -291,11 +296,12 @@ impl World {
             self.take_changes_back(&changes);
         }
         let mut blocks = before.clone();
-        if !ask(&mut blocks) {
+        if !ask(&result, &mut blocks) {
             if !shows_old_blocks {
                 self.take_changes_back(&changes);
             }
             self.send_changes_back(&changes);
+            Self::record_refusal();
             return None;
         }
         let (kept, refused): (Vec<_>, Vec<_>) = changes

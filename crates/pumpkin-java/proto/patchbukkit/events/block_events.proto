@@ -15,6 +15,12 @@ message BlockAt {
   int32 z = 4;
 }
 
+// A block that something will become.
+message NewBlock {
+  BlockAt block = 1;
+  int32 state = 2;
+}
+
 enum ExplosionResult {
   KEEP = 0;
   DESTROY = 1;
@@ -150,10 +156,7 @@ message BlockExplodeEvent {
 }
 
 message BlockFadeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string block = 4;
+  NewBlock faded = 1;
 }
 
 message BlockFertilizeEvent {
@@ -175,14 +178,7 @@ message BlockFromToEvent {
 }
 
 message BlockGrowEvent {
-  patchbukkit.common.UUID world_uuid = 1;
-  string old_block = 2;
-  int32 old_state_id = 3;
-  string new_block = 4;
-  int32 new_state_id = 5;
-  int32 block_x = 6;
-  int32 block_y = 7;
-  int32 block_z = 8;
+  NewBlock grown = 1;
 }
 
 message BlockIgniteEvent {

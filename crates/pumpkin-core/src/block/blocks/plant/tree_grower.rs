@@ -257,6 +257,7 @@ impl TreeGrower {
         }
     }
 
+    /// Returns the feature that has grown.
     pub fn grow_tree(
         &self,
         world: &Arc<World>,
@@ -264,17 +265,17 @@ impl TreeGrower {
         block: &Block,
         state_id: BlockStateId,
         random: &mut RandomGenerator,
-    ) -> bool {
+    ) -> Option<FeatureKey> {
         if let Some(mega) = Self::pick(self.mega_trees, random)
             && let Some(two_by_two) = Self::find_two_by_two(world, block, pos)
         {
             Self::remove_saplings(world, &two_by_two.saplings);
             let origin = pos.offset(Vector3::new(two_by_two.offset_x, 0, two_by_two.offset_z));
             if Self::place(world, mega, origin, random) {
-                return true;
+                return Some(mega);
             }
             Self::reset_saplings(world, &two_by_two.saplings);
-            return false;
+            return None;
         }
 
         let has_flowers = Self::has_flowers(world, pos);
@@ -284,14 +285,14 @@ impl TreeGrower {
             self.trees
         };
         let Some(key) = Self::pick(list, random) else {
-            return false;
+            return None;
         };
         let sapling = [(*pos, state_id)];
         Self::remove_saplings(world, &sapling);
         if Self::place(world, key, *pos, random) {
-            return true;
+            return Some(key);
         }
         Self::reset_saplings(world, &sapling);
-        false
+        None
     }
 }
