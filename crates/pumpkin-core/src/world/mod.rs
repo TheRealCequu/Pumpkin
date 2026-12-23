@@ -3386,6 +3386,7 @@ impl World {
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.run_tick_work();
                     player.process_inbound_packets(|chunk| {
                         is_here(player) && self.owns(region, chunk)
                     });
@@ -3395,6 +3396,7 @@ impl World {
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
                 if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.run_tick_work();
                     player.process_inbound_packets(|_| is_here(player));
                 }
             }

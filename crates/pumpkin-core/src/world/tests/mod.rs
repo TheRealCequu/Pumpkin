@@ -4089,6 +4089,55 @@ async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// A tick can read a slot and write it back, and what came between would be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gift_waits_for_the_tick_of_the_player() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        command::CommandSender,
+        entity::{EntityBase, ai::test_support},
+    };
+    use pumpkin_data::{dimension::Dimension, item::Item};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gifted")?;
+    let gold = || player.inventory.count_item(&Item::GOLD_INGOT);
+    let run = |command: &str| {
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, command);
+    };
+    let give = || run("give Gifted gold_ingot 3");
+    give();
+    assert_eq!(gold(), 3, "nobody ticks the player");
+
+    std::thread::scope(|scope| {
+        let tick = player.get_entity().claim_tick();
+        scope.spawn(give);
+        while player.tick_work.is_empty() {
+            std::thread::yield_now();
+        }
+        assert_eq!(gold(), 3);
+        give();
+        assert_eq!(gold(), 6, "a command in the tick of the player");
+        player.run_tick_work();
+        assert_eq!(gold(), 9);
+
+        scope.spawn(|| {
+            give();
+            run("clear Gifted gold_ingot");
+        });
+        while player.tick_work.is_empty() {
+            std::thread::yield_now();
+        }
+        drop(tick);
+    });
+    assert_eq!(gold(), 0);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{

@@ -80,7 +80,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{
     Arc, Weak,
     atomic::{
-        AtomicBool, AtomicI32, AtomicU8, AtomicU32,
+        AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64,
         Ordering::{self, Relaxed},
     },
 };
@@ -1631,11 +1631,23 @@ impl RemovalReason {
 static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
 
 /// Ends when it is dropped, see [`Entity::claim_tick`].
-pub(crate) struct TickClaim<'a>(&'a AtomicBool);
+pub(crate) struct TickClaim<'a>(&'a AtomicU64);
+
+/// No thread has this number.
+const NOBODY: u64 = 0;
+
+/// A number for the current thread, for [`Entity::claim_tick`].
+fn thread_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(NOBODY + 1);
+    thread_local! {
+        static NUMBER: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    NUMBER.with(|number| *number)
+}
 
 impl Drop for TickClaim<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.store(NOBODY, Ordering::Release);
     }
 }
 
@@ -1984,7 +1996,7 @@ pub struct Entity {
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
     /// Held by the thread that ticks the entity right now. See [`Self::claim_tick`].
-    ticking: AtomicBool,
+    ticking: AtomicU64,
 
     pub current_biome: ArcSwap<&'static Biome>,
     pub last_biome_update_pos: SeqCell<BlockPos>,
@@ -2398,7 +2410,7 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
-            ticking: AtomicBool::new(false),
+            ticking: AtomicU64::new(NOBODY),
             current_biome: ArcSwap::new(Arc::new(current_biome)),
             last_biome_update_pos: SeqCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
@@ -6038,7 +6050,20 @@ impl Entity {
     /// once.
     pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
         // Not `then_some`: a claim made for nothing would end the one of the other thread.
-        (!self.ticking.swap(true, Ordering::Acquire)).then(|| TickClaim(&self.ticking))
+        self.ticking
+            .compare_exchange(
+                NOBODY,
+                thread_number(),
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+            .then(|| TickClaim(&self.ticking))
+    }
+
+    /// Whether [`Self::claim_tick`] succeeded on this thread and the claim still exists.
+    pub(crate) fn is_claimed_here(&self) -> bool {
+        self.ticking.load(Ordering::Relaxed) == thread_number()
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {

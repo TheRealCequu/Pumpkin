@@ -406,7 +406,9 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason, TickClaim,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -974,6 +976,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     inbound_packets: SegQueue<RawPacket>,
+    /// See [`Self::run_in_tick`].
+    pub(crate) tick_work: SegQueue<Box<dyn FnOnce(&Self) + Send>>,
     /// What the packets in `inbound_packets` take in memory.
     inbound_bytes: AtomicUsize,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1335,6 +1339,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            tick_work: SegQueue::new(),
             inbound_bytes: AtomicUsize::new(0),
         }
     }
@@ -1810,6 +1815,7 @@ impl Player {
             }
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
+                    self.run_tick_work();
                     std::mem::forget(claim);
                     return;
                 }
@@ -3700,6 +3706,47 @@ impl Player {
 
     const fn inbound_size(packet: &RawPacket) -> usize {
         size_of::<RawPacket>() + packet.payload.len()
+    }
+
+    /// Runs `work` while nobody else ticks the player, so that it can't get between a tick that
+    /// reads the inventory and writes it back. That is at once, or in the next tick of the player
+    /// if another thread has them.
+    pub(crate) fn run_in_tick(&self, work: impl FnOnce(&Self) + Send + 'static) {
+        if self.get_entity().is_claimed_here() {
+            work(self);
+            return;
+        }
+        self.tick_work.push(Box::new(work));
+        if let Some(_claim) = self.get_entity().claim_tick() {
+            self.run_tick_work();
+        }
+    }
+
+    /// Claims the tick of the player and does the work that waits for it. `None` in a tick of the
+    /// player on this thread, or if another one takes too long.
+    pub(crate) fn wait_for_tick(&self, limit: Duration) -> Option<TickClaim<'_>> {
+        let entity = self.get_entity();
+        let end = Instant::now() + limit;
+        while !entity.is_claimed_here() {
+            if let Some(claim) = entity.claim_tick() {
+                self.run_tick_work();
+                return Some(claim);
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    /// Only with a claim on the tick, see [`Self::run_in_tick`].
+    pub(crate) fn run_tick_work(&self) {
+        while let Some(work) = self.tick_work.pop() {
+            let _ = contain(format_args!("work for {}", self.gameprofile.name), || {
+                work(self)
+            });
+        }
     }
 
     /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
@@ -7813,6 +7860,16 @@ impl Player {
             sender_name,
             target_name,
         ));
+    }
+
+    /// Puts the stack into the inventory and drops what has no room there.
+    pub(crate) fn give_or_drop(&self, mut stack: ItemStack) {
+        self.run_in_tick(move |player| {
+            player.inventory().insert_stack_anywhere(&mut stack);
+            if !stack.is_empty() {
+                player.drop_item(stack);
+            }
+        });
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {

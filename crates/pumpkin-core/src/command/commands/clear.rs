@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -39,7 +40,12 @@ const ERROR_NOT_PLAYER: CommandErrorType<0> = CommandErrorType::new(
 const MAX_NO_UPPER_LIMIT: i32 = -1;
 const MAX_NO_CLEAR_BUT_SIMULATE: i32 = 0;
 
+/// How long to wait for the tick of the player. Two regions can wait for each other here.
+const TICK_WAIT: Duration = Duration::from_millis(100);
+
 fn clear_player(target: &Player, item: &ItemPredicate, max: i32) -> i32 {
+    // After what earlier commands gave them.
+    let _claim = target.wait_for_tick(TICK_WAIT);
     let inventory = target.inventory();
     let mut count: i32 = 0;
     let mut max: i32 = max;
