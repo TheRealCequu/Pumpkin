@@ -343,14 +343,25 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
         }
         let mut deflected = false;
         for (target, location) in hits {
+            let target_id = target.get_entity().entity_id;
             let hit = ProjectileHit::Entity {
                 entity: target,
                 hit_pos: location,
                 normal: entity.velocity.load().normalize() * -1.0,
             };
-            if hit_target_or_deflect_self(caller, hit, server) == HitOutcome::Deflected {
-                deflected = true;
-                break;
+            match hit_target_or_deflect_self(caller, hit, server) {
+                HitOutcome::Deflected => {
+                    deflected = true;
+                    break;
+                }
+                // Or the arrow would hit it over and over in this tick.
+                HitOutcome::Ignored if arrow.pierce_level() > 0 => arrow
+                    .flight()
+                    .pierced
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(target_id),
+                _ => {}
             }
             if !entity.is_alive() {
                 break;

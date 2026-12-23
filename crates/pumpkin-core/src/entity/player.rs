@@ -2213,11 +2213,14 @@ impl Player {
             } else {
                 let strength = knockback_strength / 2.0;
                 let yaw = attacker_entity.yaw.load().to_radians();
-                victim_entity.add_velocity(Vector3::new(
+                let push = Vector3::new(
                     -f64::from(pumpkin_util::math::sin(yaw)) * strength,
                     0.1,
                     f64::from(pumpkin_util::math::cos(yaw)) * strength,
-                ));
+                );
+                if let Some(push) = victim_entity.may_be_pushed(push, attacker_entity) {
+                    victim_entity.add_velocity(push);
+                }
                 let velocity = attacker_entity.velocity.load();
                 attacker_entity
                     .velocity

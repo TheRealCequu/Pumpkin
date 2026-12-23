@@ -6056,18 +6056,9 @@ impl LivingEntity {
         }
 
         let new_pos = Vector3::new(x, y, z);
-        if let Some(server) = world.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent::new(
-                    entity.entity_id,
-                    entity.pos.load(),
-                    new_pos,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return false;
-            }
-        }
+        let Some(new_pos) = entity.fire_teleport_event(new_pos) else {
+            return false;
+        };
         entity.teleport(new_pos, None, None, &world);
         if show_particles {
             world.send_entity_status(entity, EntityStatus::Teleport, ActorEventID::None);

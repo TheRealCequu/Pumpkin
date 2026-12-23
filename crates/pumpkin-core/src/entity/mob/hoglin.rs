@@ -123,10 +123,14 @@ impl HoglinEntity {
 
     fn convert_to_zoglin(&self) {
         self.make_sound(Sound::EntityHoglinConvertedToZombified);
-        conversion::convert_to(
+        let converted = conversion::convert_to(
             self,
             &EntityType::ZOGLIN,
             ConversionParams::single(true, false),
+            |into| {
+                self.get_entity()
+                    .may_transform(std::slice::from_ref(into), "PIGLIN_ZOMBIFIED")
+            },
             |zoglin| {
                 zoglin.get_mob_entity().living_entity.add_effect(Effect {
                     effect_type: &StatusEffect::NAUSEA,
@@ -139,6 +143,9 @@ impl HoglinEntity {
                 });
             },
         );
+        if converted.is_none() {
+            self.time_in_overworld.store(0, Ordering::Relaxed);
+        }
     }
 }
 

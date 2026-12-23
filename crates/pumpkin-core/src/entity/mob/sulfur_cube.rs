@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -1105,13 +1106,13 @@ impl Mob for SulfurCubeEntity {
         let vertical = vertical.clamp(-128.0, 128.0);
         let push =
             Vector3::new(f64::from(xd), 0.0, f64::from(zd)).normalize() * f64::from(horizontal);
-        let velocity = entity.velocity.load();
-        entity.velocity.store(Vector3::new(
-            velocity.x - push.x,
-            velocity.y + f64::from(vertical) * 1.2,
-            velocity.z - push.z,
-        ));
-        entity.velocity_dirty.store(true, Ordering::SeqCst);
+        let push = Vector3::new(-push.x, f64::from(vertical) * 1.2, -push.z);
+        if let Some(push) =
+            entity.fire_knockback_events(power, push, Some(source), KnockbackCause::EntityAttack)
+        {
+            entity.velocity.store(entity.velocity.load() + push);
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+        }
         if let Some(hit_sound) = hit_sound {
             self.play_sound(hit_sound);
         }

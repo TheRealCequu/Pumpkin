@@ -1,4 +1,6 @@
+use crate::entity::EntityBase;
 use pumpkin_macros::{Event, cancellable};
+use std::sync::Arc;
 
 /// An event that occurs when an entity transforms into another entity.
 #[cancellable]
@@ -12,6 +14,8 @@ pub struct EntityTransformEvent {
 
     /// The reason for transformation.
     pub transform_reason: String,
+    /// All new entities, none of them is in the world yet.
+    pub new_entities: Vec<Arc<dyn EntityBase>>,
 }
 
 impl EntityTransformEvent {
@@ -21,6 +25,7 @@ impl EntityTransformEvent {
             entity_id,
             new_entity_id,
             transform_reason,
+            new_entities: Vec::new(),
             cancelled: false,
         }
     }

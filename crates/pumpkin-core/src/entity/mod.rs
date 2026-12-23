@@ -1,12 +1,15 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::entity::entity_unleash::{EntityUnleashEvent, UnleashReason};
+use crate::plugin::api::events::player::player_portal::PlayerPortalEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::player::{
     player_leash_entity::PlayerLeashEntityEvent, player_unleash_entity::PlayerUnleashEntityEvent,
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Combuster;
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -142,6 +145,7 @@ struct SavedLeashHolder {
 }
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
+const LAVA_BURN_SECONDS: f32 = 15.0;
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
@@ -725,7 +729,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         lightning: &lightning::LightningBoltEntity,
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
-        self.set_on_fire_for(8.0);
+        self.set_on_fire_by(8.0, Combuster::Entity(lightning.get_entity()));
         // Nobody is to blame for the damage, not even who threw a trident with Channeling.
         self.damage_with_context(
             caller,
@@ -1257,10 +1261,30 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn set_on_fire_for(&self, seconds: f32) {
+        self.set_on_fire_by(seconds, Combuster::Unknown);
+    }
+
+    /// Returns whether the entity burns now.
+    fn set_on_fire_by(&self, seconds: f32, by: Combuster<'_>) -> bool {
         let entity = self.get_entity();
         // Exclude fire-immune entities (ex. certain items) from burn damage
-        if !entity.is_fire_immune() {
-            self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
+        if entity.is_fire_immune() {
+            return false;
+        }
+        let Some(seconds) = entity.may_burn(seconds, by) else {
+            return false;
+        };
+        self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
+        true
+    }
+
+    /// Vanilla `Entity.lavaIgnite`.
+    fn lava_ignite(&self, pos: BlockPos) {
+        let entity = self.get_entity();
+        if entity.fire_ticks.load(Ordering::Relaxed) <= 0 && self.get_living_entity().is_some() {
+            self.set_on_fire_by(LAVA_BURN_SECONDS, Combuster::Block(pos));
+        } else if !entity.is_fire_immune() {
+            self.set_on_fire_for_ticks((LAVA_BURN_SECONDS * 20.0) as u32);
         }
     }
 
@@ -1277,16 +1301,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             },
             |living| living.burning_ticks(ticks),
         );
-        let mut event = crate::plugin::api::events::entity::entity_combust::EntityCombustEvent::new(
-            entity.entity_id,
-            ticks as f32 / 20.0,
-        );
-        if let Some(server) = entity.world.load().server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
         if entity.fire_ticks.load(Ordering::Relaxed) < ticks as i32 {
             entity.fire_ticks.store(ticks as i32, Ordering::Relaxed);
         }
@@ -1443,6 +1457,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                     .push_impulse
                     .store(entity.push_impulse.load() + impulse);
             }
+        }
+    }
+
+    /// Like [`Self::push_by`] for a push that `pusher` deals on purpose.
+    fn push_by_entity(&self, impulse: Vector3<f64>, pusher: &Entity) {
+        if self.accepts_push_impulses()
+            && let Some(impulse) = self.get_entity().may_be_pushed(impulse, pusher)
+        {
+            self.push_by(impulse);
         }
     }
 
@@ -3429,10 +3452,15 @@ impl Entity {
     /// `combat::knockback_after_resistance` first; callers modelling vanilla's raw
     /// `Entity.push` (such as the ender dragon) pass `strength` unscaled.
     pub fn apply_knockback(&self, strength: f64, mut x: f64, mut z: f64, attacker: Option<&Self>) {
+        let cause = if attacker.is_some() {
+            KnockbackCause::EntityAttack
+        } else {
+            KnockbackCause::Damage
+        };
         if strength <= 0.0 {
             // No vanilla knockback, but plugins can still add one
             if let Some(knockback) =
-                self.fire_knockback_events(strength, Vector3::default(), attacker)
+                self.fire_knockback_events(strength, Vector3::default(), attacker, cause)
                 && knockback != Vector3::default()
             {
                 self.velocity_dirty.store(true, Ordering::SeqCst);
@@ -3461,7 +3489,8 @@ impl Entity {
             },
             velocity.z / 2.0 - var8.z,
         );
-        let Some(knockback) = self.fire_knockback_events(strength, target - velocity, attacker)
+        let Some(knockback) =
+            self.fire_knockback_events(strength, target - velocity, attacker, cause)
         else {
             return;
         };
@@ -3476,6 +3505,7 @@ impl Entity {
         strength: f64,
         knockback: Vector3<f64>,
         attacker: Option<&Self>,
+        cause: KnockbackCause,
     ) -> Option<Vector3<f64>> {
         let Some(server) = self.world.load().server.upgrade() else {
             return Some(knockback);
@@ -3485,6 +3515,8 @@ impl Entity {
                 entity_id: self.entity_id,
                 hit_by_id: attacker.map(|attacker| attacker.entity_id),
                 knockback,
+                force: strength,
+                cause,
                 cancelled: false,
             };
         event = server.plugin_manager.fire_blocking(&server, event);
@@ -3505,6 +3537,20 @@ impl Entity {
             cancelled = event.cancelled;
         }
         (!cancelled).then_some(knockback)
+    }
+
+    /// The push that the plugins let `pusher` give the entity, `None` if they are against it.
+    pub(crate) fn may_be_pushed(
+        &self,
+        impulse: Vector3<f64>,
+        pusher: &Self,
+    ) -> Option<Vector3<f64>> {
+        self.fire_knockback_events(
+            impulse.length(),
+            impulse,
+            Some(pusher),
+            KnockbackCause::Push,
+        )
     }
 
     // Part of LivingEntity.tickMovement() in yarn
@@ -4366,12 +4412,34 @@ impl Entity {
                     portal_processor
                         .gateway_request
                         .clone_from(&gateway_request);
+                    let cause = match portal_type {
+                        PortalType::Nether => TeleportCause::NetherPortal,
+                        PortalType::End => TeleportCause::EndPortal,
+                        PortalType::EndGateway => TeleportCause::EndGateway,
+                    };
+                    let plugins = server.clone();
                     server.spawn_task(async move {
-                        let entity = world_clone.get_entity_by_id(entity_id);
-                        let Some(entity_arc) = entity.filter(|entity| {
+                        let usable = |entity: &Arc<dyn EntityBase>| {
                             entity.can_use_portal()
                                 && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
-                        }) else {
+                        };
+                        let mut entity = world_clone.get_entity_by_id(entity_id).filter(usable);
+                        // Asked before a portal is built on the other side.
+                        if plugins.plugin_manager.has_handlers::<PlayerPortalEvent>()
+                            && let Some(player) = world_clone.get_player_by_id(entity_id)
+                        {
+                            let event = PlayerPortalEvent {
+                                player,
+                                from_pos: entry_pos,
+                                to_pos: None,
+                                to_world: Some(dest_world_opt.clone()),
+                                cause,
+                                cancelled: false,
+                            };
+                            let event = plugins.plugin_manager.fire(&plugins, event).await;
+                            entity = entity.filter(|entity| !event.cancelled && usable(entity));
+                        }
+                        let Some(entity_arc) = entity else {
                             // A suspended pearl also needs completion on an aborted lookup.
                             if let Some(request) = gateway_request {
                                 world_clone.queue_portal_teleport(
@@ -4394,11 +4462,6 @@ impl Entity {
                             .await;
 
                         if let Some(transition) = transition {
-                            let cause = match portal_type {
-                                PortalType::Nether => TeleportCause::NetherPortal,
-                                PortalType::End => TeleportCause::EndPortal,
-                                PortalType::EndGateway => TeleportCause::EndGateway,
-                            };
                             world_clone.queue_portal_teleport(entity_id, cause, transition);
                         }
                     });
@@ -4607,6 +4670,7 @@ impl Entity {
                 self.entity_id,
                 pos,
             );
+        portal_event.to_world = Some(portal_world.clone());
         if let Some(server) = self.world.load().server.upgrade() {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }

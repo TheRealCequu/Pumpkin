@@ -139,6 +139,7 @@ use pumpkin_core::plugin::entity::{
     villager_reputation_change::VillagerReputationChangeEvent,
     warden_anger_change::WardenAngerChangeEvent,
 };
+use pumpkin_data::item_stack::ItemStack;
 
 impl ToFromWasmEvent for EntityDamageEvent {
     type Wit = EntityDamageEventData;
@@ -511,10 +512,16 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             portal_pos: from_wasm_block_position(data.portal_pos),
+            to_world: None,
             cancelled: data.cancelled,
         }
     }
@@ -554,11 +561,20 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             weapon_name: data.weapon_name,
             force: data.force,
+            weapon: ItemStack::EMPTY.clone(),
+            ammunition: ItemStack::EMPTY.clone(),
+            projectile: None,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -713,11 +729,17 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             new_entity_id: data.new_entity_id,
             transform_reason: data.transform_reason,
+            new_entities: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -1052,6 +1074,9 @@ impl ToFromWasmEvent for EntityKnockbackEvent {
             entity_id: data.entity_id,
             hit_by_id: data.hit_by_id,
             knockback: from_wasm_position(data.knockback),
+            force: 0.0,
+            cause:
+                pumpkin_core::plugin::api::events::entity::entity_knockback::KnockbackCause::Unknown,
             cancelled: data.cancelled,
         }
     }
@@ -1454,6 +1479,8 @@ impl ToFromWasmEvent for ProjectileHitEvent {
             entity_id: data.entity_id,
             hit_position: from_wasm_position(data.hit_position),
             hit_entity_id: data.hit_entity_id,
+            hit_entity: None,
+            hit_block: None,
             cancelled: data.cancelled,
         }
     }
@@ -2104,6 +2131,7 @@ impl ToFromWasmEvent for LingeringPotionSplashEvent {
             entity_id: data.entity_id,
             location: from_wasm_block_position(data.location),
             potion_item: data.potion_item,
+            cloud: None,
             cancelled: data.cancelled,
         }
     }
@@ -2131,6 +2159,7 @@ impl ToFromWasmEvent for PigZapEvent {
             entity_id: data.entity_id,
             lightning_id: data.lightning_id,
             pig_zombie_id: data.pig_zombie_id,
+            pig_zombie: None,
             cancelled: data.cancelled,
         }
     }
@@ -2188,6 +2217,9 @@ impl ToFromWasmEvent for PotionSplashEvent {
             location: from_wasm_block_position(data.location),
             potion_item: data.potion_item,
             affected_entities: data.affected_entities,
+            intensities: std::collections::HashMap::new(),
+            hit_entity: None,
+            hit_block: None,
             cancelled: data.cancelled,
         }
     }

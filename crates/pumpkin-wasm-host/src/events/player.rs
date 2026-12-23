@@ -168,6 +168,7 @@ use pumpkin_core::plugin::player::{
     player_unregister_channel::PlayerUnregisterChannelEvent,
     player_velocity::PlayerVelocityEvent,
 };
+use pumpkin_data::item_stack::ItemStack;
 
 const fn to_wasm_fish_state(state: PlayerFishState) -> WasmPlayerFishState {
     match state {
@@ -1969,6 +1970,9 @@ impl ToFromWasmEvent for PlayerPortalEvent {
             player: consume_player(state, &data.player),
             from_pos: from_wasm_block_position(data.from_pos),
             to_pos: data.to_pos.map(from_wasm_block_position),
+            to_world: None,
+            cause:
+                pumpkin_core::plugin::api::events::player::player_teleport::TeleportCause::Unknown,
             cancelled: data.cancelled,
         }
     }

@@ -1,6 +1,32 @@
 //! Splits a tick's entities into islands that touch disjoint state. Each island ticks in list
 //! order on its own thread, which gives the same result as ticking the whole list in order.
 
+use crate::plugin::api::events::entity::area_effect_cloud_apply::AreaEffectCloudApplyEvent;
+use crate::plugin::api::events::entity::creeper_power::CreeperPowerEvent;
+use crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent;
+use crate::plugin::api::events::entity::entity_combust::EntityCombustEvent;
+use crate::plugin::api::events::entity::entity_combust_by_block::EntityCombustByBlockEvent;
+use crate::plugin::api::events::entity::entity_combust_by_entity::EntityCombustByEntityEvent;
+use crate::plugin::api::events::entity::entity_death::EntityDeathEvent;
+use crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent;
+use crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent;
+use crate::plugin::api::events::entity::entity_knockback::EntityKnockbackEvent;
+use crate::plugin::api::events::entity::entity_knockback_by_entity::EntityKnockbackByEntityEvent;
+use crate::plugin::api::events::entity::entity_portal::EntityPortalEvent;
+use crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent;
+use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
+use crate::plugin::api::events::entity::entity_transform::EntityTransformEvent;
+use crate::plugin::api::events::entity::entity_zap::EntityZapEvent;
+use crate::plugin::api::events::entity::lingering_potion_splash::LingeringPotionSplashEvent;
+use crate::plugin::api::events::entity::pig_zap::PigZapEvent;
+use crate::plugin::api::events::entity::potion_splash::PotionSplashEvent;
+use crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent;
+use crate::plugin::api::events::entity::projectile_launch::ProjectileLaunchEvent;
+use crate::plugin::api::events::entity::slime_split::SlimeSplitEvent;
+use crate::plugin::api::events::vehicle::VehicleCreateEvent;
+use crate::plugin::api::events::vehicle::VehicleDamageEvent;
+use crate::plugin::api::events::vehicle::VehicleDestroyEvent;
+use crate::plugin::api::events::vehicle::VehicleExitEvent;
 use std::collections::VecDeque;
 
 #[cfg(debug_assertions)]
@@ -173,6 +199,32 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<HangingBreakEvent>()
         || plugins.has_handlers::<HangingBreakByEntityEvent>()
         || plugins.has_handlers::<EntityUnleashEvent>()
+        || plugins.has_handlers::<EntityDismountEvent>()
+        || plugins.has_handlers::<EntityDeathEvent>()
+        || plugins.has_handlers::<EntityBreakDoorEvent>()
+        || plugins.has_handlers::<EntityEnterBlockEvent>()
+        || plugins.has_handlers::<ProjectileHitEvent>()
+        || plugins.has_handlers::<ProjectileLaunchEvent>()
+        || plugins.has_handlers::<EntityShootBowEvent>()
+        || plugins.has_handlers::<PotionSplashEvent>()
+        || plugins.has_handlers::<LingeringPotionSplashEvent>()
+        || plugins.has_handlers::<AreaEffectCloudApplyEvent>()
+        || plugins.has_handlers::<EntityKnockbackEvent>()
+        || plugins.has_handlers::<EntityKnockbackByEntityEvent>()
+        || plugins.has_handlers::<EntityCombustEvent>()
+        || plugins.has_handlers::<EntityCombustByBlockEvent>()
+        || plugins.has_handlers::<EntityCombustByEntityEvent>()
+        || plugins.has_handlers::<EntityTransformEvent>()
+        || plugins.has_handlers::<EntityZapEvent>()
+        || plugins.has_handlers::<PigZapEvent>()
+        || plugins.has_handlers::<CreeperPowerEvent>()
+        || plugins.has_handlers::<EntityTeleportEvent>()
+        || plugins.has_handlers::<EntityPortalEvent>()
+        || plugins.has_handlers::<SlimeSplitEvent>()
+        || plugins.has_handlers::<VehicleDamageEvent>()
+        || plugins.has_handlers::<VehicleDestroyEvent>()
+        || plugins.has_handlers::<VehicleExitEvent>()
+        || plugins.has_handlers::<VehicleCreateEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()

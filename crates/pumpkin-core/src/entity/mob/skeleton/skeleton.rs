@@ -55,6 +55,7 @@ impl Mob for SkeletonEntity {
             self.get_entity().is_in_powder_snow(),
             &EntityType::STRAY,
             WorldEvent::SoundSkeletonToStray,
+            "FROZEN",
             |_| {},
         );
     }

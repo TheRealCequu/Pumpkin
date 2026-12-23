@@ -1,4 +1,6 @@
+use crate::entity::projectile::ProjectileHit;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::potion_splash::PotionSplashEvent;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
@@ -24,6 +26,79 @@ pub struct SplashPotionEntity {
 }
 
 impl SplashPotionEntity {
+    /// Who the potion works on and how strong, `None` if the plugins are against it.
+    fn affected(
+        &self,
+        world: &Arc<World>,
+        hit: &ProjectileHit,
+        stack: &ItemStack,
+    ) -> Option<Vec<(Arc<dyn EntityBase>, f32)>> {
+        let hit_pos = hit.hit_pos();
+        let radius = 4.0f64;
+        let min = Vector3::new(hit_pos.x - radius, hit_pos.y - radius, hit_pos.z - radius);
+        let max = Vector3::new(hit_pos.x + radius, hit_pos.y + radius, hit_pos.z + radius);
+        let aabb = BoundingBox::new(min, max);
+
+        // Gather entity and player candidates
+        let mut candidates = world.get_entities_at_box(&aabb);
+        let players = world.get_players_at_box(&aabb);
+        for p in players {
+            candidates.push(p as Arc<dyn EntityBase>);
+        }
+
+        let mut affected: Vec<(Arc<dyn EntityBase>, f32)> = Vec::new();
+        for cand in candidates {
+            if cand.get_living_entity().is_some() {
+                let pos = cand.get_entity().pos.load();
+                let dx = pos.x - hit_pos.x;
+                let dy = pos.y - hit_pos.y;
+                let dz = pos.z - hit_pos.z;
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if dist <= radius {
+                    let scale = (1.0f32 - (dist as f32 / radius as f32)).max(0.0);
+                    affected.push((cand, scale));
+                }
+            }
+        }
+
+        let event = world.plugin_event(|| {
+            let mut event = PotionSplashEvent::new(
+                self.get_entity().entity_id,
+                BlockPos::floored_v(hit_pos),
+                stack.item.registry_key.to_string(),
+                affected
+                    .iter()
+                    .map(|(entity, _)| entity.get_entity().entity_id)
+                    .collect(),
+            );
+            event.intensities = affected
+                .iter()
+                .map(|(entity, scale)| (entity.get_entity().entity_id, f64::from(*scale)))
+                .collect();
+            match hit {
+                ProjectileHit::Block { pos, face, .. } => event.hit_block = Some((*pos, *face)),
+                ProjectileHit::Entity { entity, .. } => event.hit_entity = Some(entity.clone()),
+            }
+            event
+        });
+        let Some(event) = event else {
+            return Some(affected);
+        };
+        (!event.cancelled).then(|| {
+            event
+                .affected_entities
+                .iter()
+                .filter_map(|id| {
+                    let scale = event.intensities.get(id)?.min(1.0) as f32;
+                    (scale > 0.0)
+                        .then(|| world.get_entity_by_id(*id))
+                        .flatten()
+                        .map(|entity| (entity, scale))
+                })
+                .collect()
+        })
+    }
+
     pub fn new(entity: Entity) -> Self {
         entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
         let thrown = ThrownItemEntity {
@@ -267,6 +342,14 @@ impl EntityBase for SplashPotionEntity {
             .clone();
         extinguish_fire_if_water_potion(self.get_entity(), &world, hit_pos, &stack);
 
+        let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
+        let Some(affected) = self.affected(&world, &hit, &stack) else {
+            rehydrate_axolotls_around(&world, &stack, &search_box);
+            let owner = self.thrown.owner.get(&world);
+            affect_entities_around(self, &world, &stack, owner.as_deref());
+            return;
+        };
+
         // Send impact entity status (plays break particles)
         world.send_entity_status(
             self.get_entity(),
@@ -335,7 +418,6 @@ impl EntityBase for SplashPotionEntity {
         );
         play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
-        let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
         rehydrate_axolotls_around(&world, &stack, &search_box);
         let owner = self.thrown.owner.get(&world);
         affect_entities_around(self, &world, &stack, owner.as_deref());
@@ -343,52 +425,6 @@ impl EntityBase for SplashPotionEntity {
         // If no effects, just splash (like water bottles)
         if effects.is_empty() {
             return;
-        }
-
-        let radius = 4.0f64;
-        let min = Vector3::new(hit_pos.x - radius, hit_pos.y - radius, hit_pos.z - radius);
-        let max = Vector3::new(hit_pos.x + radius, hit_pos.y + radius, hit_pos.z + radius);
-        let aabb = BoundingBox::new(min, max);
-
-        // Gather entity and player candidates
-        let mut candidates = world.get_entities_at_box(&aabb);
-        let players = world.get_players_at_box(&aabb);
-        for p in players {
-            candidates.push(p as Arc<dyn EntityBase>);
-        }
-
-        let mut affected: Vec<(Arc<dyn EntityBase>, f32)> = Vec::new();
-        for cand in candidates {
-            if cand.get_living_entity().is_some() {
-                let pos = cand.get_entity().pos.load();
-                let dx = pos.x - hit_pos.x;
-                let dy = pos.y - hit_pos.y;
-                let dz = pos.z - hit_pos.z;
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                if dist <= radius {
-                    let scale = (1.0f32 - (dist as f32 / radius as f32)).max(0.0);
-                    affected.push((cand, scale));
-                }
-            }
-        }
-
-        let affected_ids: Vec<i32> = affected
-            .iter()
-            .map(|(c, _)| c.get_entity().entity_id)
-            .collect();
-        if let Some(server) = world.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::potion_splash::PotionSplashEvent::new(
-                    self.get_entity().entity_id,
-                    block_pos,
-                    stack.item.registry_key.to_string(),
-                    affected_ids,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-            affected.retain(|(c, _)| event.affected_entities.contains(&c.get_entity().entity_id));
         }
 
         let owner = self.thrown.owner.get(&world);

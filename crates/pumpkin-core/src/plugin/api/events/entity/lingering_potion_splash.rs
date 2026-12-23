@@ -1,5 +1,7 @@
+use crate::entity::EntityBase;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
+use std::sync::Arc;
 
 /// An event that occurs when a lingering potion splashes.
 #[cancellable]
@@ -11,6 +13,8 @@ pub struct LingeringPotionSplashEvent {
     pub location: BlockPos,
     /// Potion item name.
     pub potion_item: String,
+    /// The cloud that is about to appear.
+    pub cloud: Option<Arc<dyn EntityBase>>,
 }
 
 impl LingeringPotionSplashEvent {
@@ -20,6 +24,7 @@ impl LingeringPotionSplashEvent {
             entity_id,
             location,
             potion_item,
+            cloud: None,
             cancelled: false,
         }
     }

@@ -27,6 +27,7 @@ pub struct EndCrystalEntity {
     entity: Entity,
     beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
+    exploding: AtomicBool,
     pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
 }
 
@@ -38,6 +39,7 @@ impl EndCrystalEntity {
             entity,
             beam_target: Mutex::new(None),
             show_bottom: AtomicBool::new(true),
+            exploding: AtomicBool::new(false),
             summoning_crystal: AtomicCell::new(None),
         }
     }
@@ -162,10 +164,9 @@ impl EntityBase for EndCrystalEntity {
 
         let world = self.entity.world.load();
         let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
-        if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
-            return true;
-        }
-        if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
+        if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
+            && !self.exploding.swap(true, Ordering::Relaxed)
+        {
             let pos = self.entity.pos.load();
             let cause =
                 cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
@@ -175,8 +176,12 @@ impl EntityBase for EndCrystalEntity {
                 world.get_block_interaction(ExplosionInteraction::Block),
             )
             .with_source(self);
+            // Vanilla removes it first, but then the events of the explosion have no source.
             // Without an attacker nobody gets the credit.
             world.run_explosion(&explosion.with_indirect_source(cause));
+        }
+        if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
+            return true;
         }
 
         self.on_destroyed(cause);
