@@ -2653,7 +2653,7 @@ async fn block_changes_reach_a_route_started_with_the_rider()
         );
     };
     place(&Block::STONE);
-    assert!(world.entities.navigating_mobs().is_empty());
+    assert!(world.entities.navigating_near(chunk).is_empty());
 
     let target = BlockPos::new(8, 64, 0);
     let mut route = Path::new(

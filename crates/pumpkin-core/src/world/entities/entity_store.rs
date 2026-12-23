@@ -6,10 +6,10 @@
 //! 1. the entity's own lock on its index (`EntityBoundingBox`),
 //! 2. `Entry::placement`, one entry at a time,
 //! 3. shards in ascending index order, all shards of one operation together,
-//! 4. the maps and lists, one at a time, except that `navigating` is held to look at `entries`.
+//! 4. the maps and lists, one at a time.
 //!
 //! `EntityStore::ordered` is only taken on its own. No lock is held while entity code runs, apart
-//! from reading an entity's bounds and chunk.
+//! from reading an entity's bounds and chunk. A caller may hold a mob's navigator.
 
 use std::collections::{BTreeMap, hash_map::Entry as MapEntry};
 use std::ops::{Deref, DerefMut};
@@ -56,6 +56,8 @@ struct Placement {
     /// `None` when the entity is too big for the cells and listed in `EntityStore::oversized`.
     range: Option<CellRange>,
     home: Section,
+    /// Whether `SectionIndex::navigating` of `home` lists the entity too.
+    navigating: bool,
 }
 
 struct Entry {
@@ -97,6 +99,9 @@ struct Member {
 struct SectionIndex {
     /// Entities whose chunk lies in the section.
     homes: FxHashMap<i32, Arc<Entry>>,
+    /// Those of `homes` whose navigator has an unfinished path or is searching one, and maybe
+    /// others.
+    navigating: FxHashMap<i32, Arc<Entry>>,
     /// Entities whose bounds touch each cell of the section.
     cells: FxHashMap<Cell, Vec<Member>>,
 }
@@ -292,8 +297,6 @@ pub struct EntityStore {
     listeners: ArcSwap<Vec<Arc<Entry>>>,
     // Parts can extend beyond the parent box. Keep them out of ticking and saving.
     parts: ArcSwap<Vec<Part>>,
-    /// Every mob whose navigator has an unfinished path or is searching one, and maybe others.
-    navigating: DashSet<i32, FxBuildHasher>,
     next_order: AtomicU64,
     changes: SegQueue<Change>,
     /// Counts the entries ever pushed to `changes`, after the push.
@@ -312,7 +315,6 @@ impl Default for EntityStore {
             oversized: ArcSwap::default(),
             listeners: ArcSwap::default(),
             parts: ArcSwap::default(),
-            navigating: DashSet::default(),
             next_order: AtomicU64::new(0),
             changes: SegQueue::new(),
             version: AtomicU64::new(0),
@@ -450,7 +452,13 @@ impl EntityStore {
         entry.bounds.store(bounds);
         let range = CellRange::of_entity(&bounds);
         let home = section_of(base.chunk_pos.load());
-        *placement = Some(Placement { range, home });
+        // It may have searched a path before it joined the world.
+        let navigating = mob.is_some();
+        *placement = Some(Placement {
+            range,
+            home,
+            navigating,
+        });
         let mut shards = self.write_shards(
             range
                 .into_iter()
@@ -459,6 +467,9 @@ impl EntityStore {
         );
         shards.edit(home, |index| {
             index.homes.insert(entry.entity_id, entry.clone());
+            if navigating {
+                index.navigating.insert(entry.entity_id, entry.clone());
+            }
         });
         match range {
             Some(range) => shards.list(&entry, range),
@@ -475,10 +486,6 @@ impl EntityStore {
         for part in parts {
             push(&self.parts, &(entry.clone(), part));
         }
-        if mob.is_some() {
-            // It may have searched a path before it joined the world.
-            self.navigating.insert(entry.entity_id);
-        }
         self.record(Change {
             removed: None,
             added: Some((entry.order(), Arc::downgrade(&entry.entity))),
@@ -491,7 +498,7 @@ impl EntityStore {
     pub fn remove(&self, entity_id: i32) -> Option<Arc<dyn EntityBase>> {
         let (_, entry) = self.entries.remove(&entity_id)?;
         let mut placement = entry.placement();
-        let Placement { range, home } = placement.take()?;
+        let Placement { range, home, .. } = placement.take()?;
         let mut shards = self.write_shards(
             range
                 .into_iter()
@@ -500,6 +507,7 @@ impl EntityStore {
         );
         shards.edit(home, |index| {
             index.homes.remove(&entity_id);
+            index.navigating.remove(&entity_id);
         });
         match range {
             Some(range) => shards.unlist(&entry, range),
@@ -514,7 +522,6 @@ impl EntityStore {
         }
         remove(&self.listeners, |other| Arc::ptr_eq(other, &entry));
         remove(&self.parts, |(owner, _)| Arc::ptr_eq(owner, &entry));
-        self.navigating.remove(&entity_id);
         self.record(Change {
             removed: Some(entry.order()),
             added: None,
@@ -594,33 +601,36 @@ impl EntityStore {
             .find(|part| part.get_entity().entity_id == id)
     }
 
-    /// Lists a mob for [`Self::navigating_mobs`]. Called with its navigator locked, before the
-    /// path search reads the first block.
-    pub(crate) fn set_navigating(&self, entity_id: i32) {
-        if self.entries.contains_key(&entity_id) {
-            self.navigating.insert(entity_id);
+    /// Lists a mob for [`Self::navigating_near`], or takes it off the list. Called with its
+    /// navigator locked: before the path search reads the first block, and while the mob has no
+    /// unfinished path.
+    pub(crate) fn set_navigating(&self, entity_id: i32, navigating: bool) {
+        let Some(entry) = self.entry(entity_id) else {
+            return;
+        };
+        if let Some(placement) = entry.placement().as_mut()
+            && placement.navigating != navigating
+        {
+            placement.navigating = navigating;
+            let mut shards = self.write_shards(std::iter::once(placement.home));
+            shards.edit(placement.home, |index| {
+                if navigating {
+                    index.navigating.insert(entity_id, entry.clone());
+                } else {
+                    index.navigating.remove(&entity_id);
+                }
+            });
         }
     }
 
-    /// Takes a mob off the list. Called with its navigator locked, while it has no unfinished path.
-    pub(crate) fn clear_navigating(&self, entity_id: i32) {
-        self.navigating.remove(&entity_id);
-    }
-
-    /// The mobs whose route a block change can affect, and maybe others.
-    pub(in crate::world) fn navigating_mobs(&self) -> EntityList {
-        let entity_ids: Vec<i32> = self.navigating.iter().map(|id| *id).collect();
-        let mut found = Found::default();
-        for entity_id in entity_ids {
-            if let Some(entry) = self.entry(entity_id) {
-                found.push(&entry);
-            } else {
-                // Listed while it was being removed.
-                self.navigating
-                    .remove_if(&entity_id, |id| !self.entries.contains_key(id));
-            }
-        }
-        found.into_list()
+    /// The mobs whose route a block change in `chunk` can affect, and maybe others.
+    ///
+    /// A change matters within 1.5 times the length of the route. One section around the chunk
+    /// covers routes of up to 85 blocks, and no vanilla mob looks further than 64.
+    pub(in crate::world) fn navigating_near(&self, chunk: Vector2<i32>) -> EntityList {
+        let (x, z) = section_of(chunk);
+        let sections = [-1, 0, 1].map(|dx| [-1, 0, 1].map(|dz| (x + dx, z + dz)));
+        self.listed(sections.as_flattened(), |index| &index.navigating)
     }
 
     fn write_shards(
@@ -757,13 +767,13 @@ impl EntityStore {
         let mut sections = sections.to_vec();
         sections.sort_unstable();
         sections.dedup();
-        self.homes(&sections)
+        self.listed(&sections, |index| &index.homes)
     }
 
     /// All entities whose `chunk_pos` is `chunk`.
     #[must_use]
     pub fn in_chunk(&self, chunk: Vector2<i32>) -> EntityList {
-        let mut found = self.homes(&[section_of(chunk)]);
+        let mut found = self.listed(&[section_of(chunk)], |index| &index.homes);
         found.retain(|entity| entity.get_entity().chunk_pos.load() == chunk);
         found
     }
@@ -775,18 +785,22 @@ impl EntityStore {
         let area = BoundingBox::new(*center, *center).expand_all(radius.abs() + 1.0);
         match CellRange::of(&area).map(CellRange::sections) {
             Some(sections) if sections.count() <= SHARD_COUNT as u64 => {
-                self.homes(&sections.iter().collect::<Vec<_>>())
+                self.listed(&sections.iter().collect::<Vec<_>>(), |index| &index.homes)
             }
             _ => self.load().to_vec(),
         }
     }
 
-    fn homes(&self, sections: &[Section]) -> EntityList {
+    fn listed(
+        &self,
+        sections: &[Section],
+        list: impl Fn(&SectionIndex) -> &FxHashMap<i32, Arc<Entry>>,
+    ) -> EntityList {
         let mut found = Found::default();
         let shards = self.read_shards(sections.iter().copied());
         for &section in sections {
             if let Some(index) = shards.get(section) {
-                index.homes.values().for_each(|entry| found.push(entry));
+                list(index).values().for_each(|entry| found.push(entry));
             }
         }
         drop(shards);
@@ -873,9 +887,13 @@ impl EntityStore {
                 let mut shards = self.write_shards([previous, home].into_iter());
                 shards.edit(previous, |index| {
                     index.homes.remove(&entity_id);
+                    index.navigating.remove(&entity_id);
                 });
                 shards.edit(home, |index| {
                     index.homes.insert(entity_id, entry.clone());
+                    if placement.navigating {
+                        index.navigating.insert(entity_id, entry.clone());
+                    }
                 });
             },
         );
@@ -964,6 +982,39 @@ mod tests {
         assert!(ids(&world, &area).is_empty());
         drop(replacement);
         assert!(removed.upgrade().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_block_change_only_visits_the_navigating_mobs_around_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let store = &world.entities;
+        let cows = [0.0, 1000.0].map(|x| {
+            CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(x, 64.0, 0.0),
+                &EntityType::COW,
+            ))
+        });
+        let [near, far] = [0, 1].map(|index| cows[index].get_entity());
+        store.store(Arc::new(vec![cows[0].clone(), cows[1].clone()]));
+        let visited = || list_ids(store.navigating_near(Vector2::new(0, 0)));
+        assert_eq!(visited(), [near.entity_id]);
+
+        far.set_pos(Vector3::new(-100.0, 64.0, 100.0));
+        assert_eq!(visited(), [near.entity_id, far.entity_id]);
+        store.set_navigating(near.entity_id, false);
+        assert_eq!(visited(), [far.entity_id]);
+        near.set_pos(Vector3::new(200.0, 64.0, 0.0));
+        assert_eq!(visited(), [far.entity_id]);
+        store.set_navigating(near.entity_id, true);
+        assert_eq!(visited(), [near.entity_id, far.entity_id]);
+        near.set_pos(Vector3::new(300.0, 64.0, 0.0));
+        store.remove(far.entity_id);
+        assert!(visited().is_empty());
         world.level.shutdown().await;
         Ok(())
     }
