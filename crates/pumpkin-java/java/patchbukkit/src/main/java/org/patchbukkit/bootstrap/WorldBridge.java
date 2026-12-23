@@ -72,6 +72,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
+import org.spigotmc.AsyncCatcher;
 import patchbukkit.world.WorldCalls;
 import patchbukkit.world.CreateWorldExplosionRequest;
 import patchbukkit.world.GetBiomeRequest;
@@ -382,6 +383,7 @@ public final class WorldBridge {
     }
 
     public static boolean setBlock(Level level, BlockPos pos, BlockState state, int flags) {
+        AsyncCatcher.catchOp("block set");
         if (level.isOutsideBuildHeight(pos)) return false;
         return NativeFastPathFfi.setBlockStateId(
             level.getWorld().getUID(), pos.getX(), pos.getY(), pos.getZ(), Block.getId(state), flags);
