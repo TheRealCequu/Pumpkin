@@ -9898,7 +9898,7 @@ impl World {
         let players = self.players.load();
         for player in players.iter() {
             if player.open_container_pos.load() == Some(*position) {
-                player.close_handled_screen();
+                player.close_screen(crate::plugin::player::InventoryCloseReason::CantUse);
             }
         }
     }

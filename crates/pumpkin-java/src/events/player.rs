@@ -209,7 +209,7 @@ fn json(text: &TextComponent) -> String {
 }
 
 /// Takes over a text only if a plugin changed it, because Java reads some of them differently.
-fn take_text(text: &mut TextComponent, changed: &str) {
+pub(super) fn take_text(text: &mut TextComponent, changed: &str) {
     if json(text) == changed {
         return;
     }

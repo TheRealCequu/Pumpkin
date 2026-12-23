@@ -5,16 +5,34 @@ import java.util.Objects;
 import net.minecraft.core.NonNullList;
 import net.minecraft.world.item.ItemStack;
 
-/** The first slots of a mirror, as Minecraft's containers keep them. */
+/** Slots of a mirror, as Minecraft's containers keep them. */
 final class MirrorList extends NonNullList<ItemStack> {
+
+    /** A slot of a container that its menu does not show. It stays empty. */
+    static final int NOWHERE = -1;
 
     private final Mirror mirror;
     private final int size;
+    private final int[] slots;
 
     MirrorList(Mirror mirror, int size) {
         super(List.of(), ItemStack.EMPTY);
         this.mirror = mirror;
         this.size = size;
+        slots = null;
+    }
+
+    /** @param slots where the mirror has each slot */
+    MirrorList(Mirror mirror, int[] slots) {
+        super(List.of(), ItemStack.EMPTY);
+        this.mirror = mirror;
+        size = slots.length;
+        this.slots = slots;
+    }
+
+    private int slot(int index) {
+        Objects.checkIndex(index, size);
+        return slots == null ? index : slots[index];
     }
 
     Mirror mirror() {
@@ -23,12 +41,14 @@ final class MirrorList extends NonNullList<ItemStack> {
 
     @Override
     public ItemStack get(int index) {
-        return mirror.get(Objects.checkIndex(index, size));
+        int slot = slot(index);
+        return slot == NOWHERE ? ItemStack.EMPTY : mirror.get(slot);
     }
 
     @Override
     public ItemStack set(int index, ItemStack stack) {
-        return mirror.set(Objects.checkIndex(index, size), Objects.requireNonNull(stack));
+        int slot = slot(index);
+        return slot == NOWHERE ? ItemStack.EMPTY : mirror.set(slot, Objects.requireNonNull(stack));
     }
 
     @Override

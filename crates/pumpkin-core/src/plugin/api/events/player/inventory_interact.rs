@@ -4,6 +4,7 @@ use crate::entity::player::Player;
 use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use pumpkin_inventory::screen_handler::ClickType;
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_protocol::java::server::play::SlotActionType;
 
 use super::PlayerEvent;
 
@@ -35,6 +36,12 @@ pub struct InventoryClickEvent {
 
     /// If the `ClickType` is `NUMBER_KEY`, this field will return the index of the pressed key (0-8).
     pub hotbar_button: i32,
+
+    /// The number of the window.
+    pub sync_id: u8,
+    /// What the client did, as in its packet. Also each step of a drag comes here.
+    pub mode: SlotActionType,
+    pub button: i8,
 }
 
 impl InventoryClickEvent {
@@ -50,6 +57,8 @@ impl InventoryClickEvent {
     /// - `clicked_item`: The item stack that was in the slot being clicked.
     /// - `cursor`: The item stack on the cursor.
     /// - `hotbar_button`: The hotbar button pressed (0-8).
+    /// - `sync_id`: The number of the window.
+    /// - `mode`, `button`: The action as in the packet.
     ///
     /// # Returns
     ///
@@ -64,6 +73,9 @@ impl InventoryClickEvent {
         clicked_item: Option<ItemStack>,
         cursor: Option<ItemStack>,
         hotbar_button: i32,
+        sync_id: u8,
+        mode: SlotActionType,
+        button: i8,
     ) -> Self {
         Self {
             player: Arc::clone(player),
@@ -74,6 +86,9 @@ impl InventoryClickEvent {
             clicked_item,
             cursor,
             hotbar_button,
+            sync_id,
+            mode,
+            button,
             cancelled: false,
         }
     }

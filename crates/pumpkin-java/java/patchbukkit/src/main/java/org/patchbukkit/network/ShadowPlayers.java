@@ -58,6 +58,7 @@ import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.inventory.Screens;
 import patchbukkit.player.ClientOptions;
 import patchbukkit.player.PlayerAbilities;
 import patchbukkit.player.PlayerCalls;
@@ -140,6 +141,7 @@ public final class ShadowPlayers {
         if (player == null) player = create(id);
         player.isRealPlayer = true;
         player.joining = false;
+        player.valid = true;
         player.loginTime = System.currentTimeMillis();
 
         DedicatedServer server = HeadlessPaperServer.get();
@@ -165,6 +167,7 @@ public final class ShadowPlayers {
     public static void leave(UUID id) {
         ServerPlayer player = ONLINE.get(id);
         if (player == null) return;
+        Screens.leave(player);
         storeData(player);
         ONLINE.remove(id);
         player.valid = false;
@@ -173,6 +176,7 @@ public final class ShadowPlayers {
         PlayerList list = server.getPlayerList();
         CraftPlayer bukkit = player.getBukkitEntity();
         bukkit.disconnect();
+        player.valid = false;
         unlist(player);
         list.getPlayers().remove(player);
         ((Map<?, ?>) PLAYERS_BY_NAME.get(list)).remove(nameKey(player), player);
