@@ -312,7 +312,7 @@ record EntityProbe(Probe probe) {
         mob.setGravity(false);
         mob.setInvulnerable(true);
         mob.setFireTicks(200);
-        mob.setFreezeTicks(30);
+        mob.setFreezeTicks(130);
         mob.setPortalCooldown(400);
         mob.setFallDistance(2.5F);
         mob.addScoreboardTag("second");
@@ -329,7 +329,7 @@ record EntityProbe(Probe probe) {
         mob.getAttribute(Attribute.MAX_HEALTH).addModifier(BONUS);
         mob.setHealth(33);
         mob.setAbsorptionAmount(0);
-        mob.setNoDamageTicks(15);
+        mob.setNoDamageTicks(100);
         mob.setLastDamage(3);
         mob.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 6000, 1, false, false));
         mob.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, 6000, 0));

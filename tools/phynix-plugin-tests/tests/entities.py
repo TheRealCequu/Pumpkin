@@ -50,6 +50,27 @@ def during(t, event, words, work):
         t.server.probe(f"stop {run}")
 
 
+def relative(t, value):
+    """The value without the place and the number of the test, which are others in another run."""
+    if isinstance(value, dict):
+        return {relative(t, key): relative(t, entry) for key, entry in value.items()}
+    if isinstance(value, list):
+        return [relative(t, entry) for entry in value]
+    if not isinstance(value, str):
+        return value
+
+    def shift(match):
+        x, y, z = (int(number) for number in match.groups())
+        return f"at {x - t.x} {y - t.y} {z - t.z}"
+
+    value = re.sub(r"world (-?\d+) (-?\d+) (-?\d+)", shift, value)
+    return re.sub(rf"\b([A-Za-z_]+){t.number}\b", r"\1", value)
+
+
+def same(t, step, value):
+    t.same_as_paper(step, relative(t, value))
+
+
 def lost(answer):
     return answer.get("lost") if isinstance(answer, dict) else answer
 
@@ -80,7 +101,7 @@ def entity_values(t):
         values = t.server.probe(f"entity-values {tag}")
         if t.check(f"{kind} can be read", "values", str(values)[:200], isinstance(values, dict)):
             values = {name: value for name, value in values.items() if name not in NOT_THE_SAME}
-            t.same_as_paper(f"values of {kind}", values)
+            same(t, f"values of {kind}", values)
         t.console(f"kill @e[tag={tag}]")
     t.console("time set 1000")
 
@@ -119,7 +140,7 @@ def entity_change(t):
         time.sleep(0.3)
         changed = t.server.probe(f"entity-changed {tag}")
         if t.check(f"{kind} can be read", "values", str(changed)[:200], isinstance(changed, dict)):
-            t.same_as_paper(f"{kind} afterwards", changed)
+            same(t, f"{kind} afterwards", changed)
         for path, pattern in {
             "CustomName": "Probe", "Glowing": "1b", "Health": r"33(\.0)?f", "Tags": "second", "equipment.head.id": "iron_helmet",
             "active_effects[0].id": "speed",
@@ -162,14 +183,14 @@ def entity_damage(t):
     def hurt():
         for kind, amount in DAMAGE.items():
             t.console(f"data modify entity @e[tag={tag},limit=1] Health set value 20f")
-            t.same_as_paper(f"damage by {kind}", server.probe(f"entity-damage {tag} {amount} {kind}"))
+            same(t, f"damage by {kind}", server.probe(f"entity-damage {tag} {amount} {kind}"))
         for kind in ("mob_attack", "arrow", "thorns", "explosion", "player_attack"):
             t.console(f"data modify entity @e[tag={tag},limit=1] Health set value 20f")
-            t.same_as_paper(f"damage by an entity, {kind}", server.probe(f"entity-damage {tag} 4 {kind} {attacker}"))
+            same(t, f"damage by an entity, {kind}", server.probe(f"entity-damage {tag} 4 {kind} {attacker}"))
 
     parts = during(t, "EntityDamageEvent", "damage-parts", hurt)[1]
     t.equal("one event for each damage", len(DAMAGE) + 5, len(parts))
-    t.same_as_paper("the parts of the damage", parts)
+    same(t, "the parts of the damage", parts)
 
     plain = f"plain{t.number}"
     summon(t, "pig", plain, dx=-3)
@@ -199,25 +220,25 @@ def entity_death(t):
     t.equal("one event", 1, len(events))
     if events:
         events[0].pop("getDeathSoundPitch", None)
-        t.same_as_paper("what the event says", events[0])
+        same(t, "what the event says", events[0])
 
     summon(t, "cow", saved, dx=-3)
     alive = during(t, "EntityDeathEvent", "cancel", lambda: server.probe(f"entity-kill {saved}"))[0]
     t.equal("a plugin saves it", {"dead": False, "health": 10.0}, alive)
 
 
-@test(broken={"no zombie": "the server saves CustomName"})
+@test(broken={"no zombie": "the server saves Health"})
 def entity_spawn(t):
     """What a plugin spawns is on the server with everything the plugin gave it."""
     bot = t.bot("Near")
     tag = f"spawn{t.number}"
     x, y, z = t.at(3, 3)
     place = f"{tag} world {x} {y} {z}"
-    t.same_as_paper("spawning", t.server.probe(f"entity-spawn {place}"))
+    same(t, "spawning", t.server.probe(f"entity-spawn {place}"))
     if t.broken_by("no zombie"):
         t.console(f"kill @e[tag={tag}zombie]")
     time.sleep(0.5)
-    t.same_as_paper("afterwards", t.server.probe(f"entity-spawned {place}"))
+    same(t, "afterwards", t.server.probe(f"entity-spawned {place}"))
     for name, path, pattern in (
         ("zombie", "CustomName", "Guard"), ("zombie", "Health", r"35(\.0)?f"), ("zombie", "equipment.head.id", "iron_helmet"),
         ("zombie", "active_effects[0].id", "speed"), ("item", "Item.id", "diamond"), ("text", "text", "hello"),
@@ -225,7 +246,7 @@ def entity_spawn(t):
     ):
         step = f"the server saves {path}"
         t.like(step, pattern, t.query(f"data get entity @e[tag={tag}{name},limit=1] {path}", "entity data|No entity|Found no"))
-    t.same_as_paper("projectiles", t.server.probe(f"entity-shoot {bot.name}"))
+    same(t, "projectiles", t.server.probe(f"entity-shoot {bot.name}"))
 
     x, y, z = t.at(-6, -6)
     t.server.probe(f"entity-teleport-async {tag}pig world {x} {y} {z}")
@@ -263,7 +284,7 @@ def entity_spawn_events(t):
             entity = entity if isinstance(entity, str) else str(entity)
             if any(kind in entity for kind in ("pig", "arrow", "minecart", "tnt", "snow_golem", "cow", "sheep", "item")):
                 seen.setdefault(line["event"], set()).add(f"{entity} {values.get('getSpawnReason')}")
-    t.same_as_paper("why they spawn", {event: sorted(found) for event, found in sorted(seen.items())})
+    same(t, "why they spawn", {event: sorted(found) for event, found in sorted(seen.items())})
 
     summon_there = lambda name: t.console(f"summon husk {x} {y} {z} {{NoAI:1b,Tags:[\"{name}{t.number}\"]}}")
     answers = during(t, "CreatureSpawnEvent", "name-spawned", lambda: summon_there("named"))[1]
@@ -308,19 +329,10 @@ class Happenings:
             values = line.get("values", {})
             about = values.get("getEntity") or values.get("getVehicle")
             if line.get("event") in events and about in kinds and WATER not in values:
-                values = {key: self.relative(value) for key, value in values.items() if key not in RANDOM}
+                values = {key: relative(self.t, value) for key, value in values.items() if key not in RANDOM}
                 found.append([line["event"], line["cancelled"], line["primary"], values])
-        self.t.same_as_paper(name, found if times is None else found[:times])
+        same(self.t, name, found if times is None else found[:times])
         return found
-
-    def relative(self, value):
-        def shift(match):
-            x, y, z = (int(number) for number in match.groups())
-            return f"at {x - self.t.x} {y - self.t.y} {z - self.t.z}"
-
-        if isinstance(value, dict):
-            return {self.relative(key): self.relative(entry) for key, entry in value.items()}
-        return re.sub(r"world (-?\d+) (-?\d+) (-?\d+)", shift, value) if isinstance(value, str) else value
 
 
 def data(t, tag, path):
@@ -359,7 +371,7 @@ def entity_health_events(t):
 
     t.console("time set 6000")
     summon(t, "zombie", zombie, dx=-3)
-    happens.of("the sun", ["minecraft:zombie"], lambda: None, wait=4, times=1)
+    happens.of("the sun", ["minecraft:zombie"], lambda: None, until="EntityCombustEvent", times=1)
     t.console(f"data modify entity @e[tag={zombie},limit=1] Fire set value 0s")
     fire, halves = during(t, "EntityCombustEvent", "event-half", lambda: (time.sleep(8), data(t, zombie, "Fire"))[1])
     t.equal("a plugin halves the burning", 4.0, halves and halves[0])
