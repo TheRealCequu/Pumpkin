@@ -3897,6 +3897,16 @@ mod tests {
         }
     }
 
+    /// Whoever hands out a stack of nothing never gets done.
+    #[test]
+    fn a_stack_size_that_no_stack_can_have_is_refused() {
+        let read = |size: u8| deserialize(DataComponent::MaxStackSize, &mut [size].as_slice());
+        assert!(read(0).is_err());
+        assert!(read(1).is_ok());
+        assert!(read(99).is_ok());
+        assert!(read(100).is_err());
+    }
+
     #[test]
     fn deeply_nested_bundles_are_rejected_without_overflowing_the_stack() {
         let mut bytes = vec![1]; // one bundle entry

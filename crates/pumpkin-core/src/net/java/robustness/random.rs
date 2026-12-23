@@ -24,7 +24,7 @@ use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use uuid::Uuid;
 
-use super::{TestResult, take_panics, watch_panics};
+use super::{Client, TestResult, take_panics, watch_panics};
 use crate::{
     command::node::{
         attached::NodeId,
@@ -65,6 +65,32 @@ fn play_packets() -> Vec<(i32, &'static str)> {
         STestInstanceBlockAction "P6svvvvB2t", SUpdateSign "PSSSSv", SUseItem "1vff",
         SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SCloseContainer "I",
     ]
+}
+
+/// What a client can send before it is in a world, and where: 0 anywhere, 1 for the status, 2 for
+/// the login, 3 for the configuration.
+fn early_packets(state: i32) -> Vec<(i32, &'static str)> {
+    use pumpkin_protocol::java::server::{config, login, status};
+    macro_rules! packets {
+        ($($packet:path, $fields:literal;)*) => {
+            vec![$((<$packet>::to_id(CURRENT_MC_VERSION), $fields),)*]
+        };
+    }
+    match state {
+        1 => packets![status::SStatusRequest, ""; status::SStatusPingRequest, "l";],
+        2 => packets![
+            login::SLoginStart, "SU"; login::SEncryptionResponse, "CC"; login::SOptionsApplied, "";
+            login::SLoginPluginResponse, "vBR"; login::SLoginCookieResponse, "Sc";
+            login::SLoginAcknowledged, "";
+        ],
+        _ => packets![
+            config::SClientInformationConfig, "Sb2Bb1BB2"; config::SPluginMessage, "SR";
+            config::SAcknowledgeFinishConfig, ""; config::SKnownPacks, "1SSS";
+            config::SKeepAlive, "l"; config::SConfigResourcePack, "U7";
+            config::SConfigCookieResponse, "Sc"; config::SConfigPong, "i";
+            config::SCustomClickAction, "ST"; config::SAcceptCodeOfConduct, "";
+        ],
+    }
 }
 
 /// Random input, mostly close enough to the real thing to get past the decoder.
@@ -377,7 +403,7 @@ impl Input {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm for every kind of field")]
+    #[expect(clippy::too_many_lines, reason = "one arm per letter")]
     fn field(&mut self, field: char, out: &mut Vec<u8>) {
         match field {
             'v' => {
@@ -569,9 +595,8 @@ const TOO_LONG: Duration = Duration::from_secs(2);
 /// A tick also generates structures for the spawning, seconds of work on a busy machine.
 const TICK_TOO_LONG: Duration = Duration::from_secs(15);
 
-/// The start of a random test, and how many ticks or seconds it takes. More with `length`, from
-/// another `ROBUSTNESS_SEED`.
-fn random_input(length: &str, usual: u64) -> (u64, Input) {
+/// Seconds of a random test. More with `ROBUSTNESS_SECONDS`, from another `ROBUSTNESS_SEED`.
+fn random_input() -> (Duration, Input) {
     let number = |name| {
         std::env::var(name)
             .ok()
@@ -582,7 +607,10 @@ fn random_input(length: &str, usual: u64) -> (u64, Input) {
         container: 0,
         entities: Vec::new(),
     };
-    (number(length).unwrap_or(usual), input)
+    (
+        Duration::from_secs(number("ROBUSTNESS_SECONDS").unwrap_or(4)),
+        input,
+    )
 }
 
 /// A room of everything that has a screen or reacts to a click.
@@ -656,26 +684,41 @@ fn report(tried: &str) {
     eprintln!("{tried}");
 }
 
+/// What went wrong, with the first input that caused it.
+#[derive(Debug, Default)]
+struct Found(BTreeMap<String, String>);
+
+impl Found {
+    fn add(&mut self, problem: String, input: String) {
+        if !self.0.contains_key(&problem) {
+            // A long run can still get stuck.
+            report(&format!("{problem}\n  {input}"));
+            self.0.insert(problem, input);
+        }
+    }
+}
+
 /// Sends packets that no client would send, and ticks the world they leave behind.
-#[expect(clippy::too_many_lines, reason = "one loop over the state of a player")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(clippy::too_many_lines, reason = "one loop over the state of a player")]
 async fn random_play_packets_do_no_harm() -> TestResult {
     watch_panics();
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let packets = play_packets();
-    let (ticks, mut input) = random_input("ROBUSTNESS_TICKS", 20);
-    let mut found = BTreeMap::new();
+    let (duration, mut input) = random_input();
+    let mut found = Found::default();
     furnish(&world, &mut input);
     let mut player = Some(random_player(&server, &world, &mut input)?);
     // The first one around a player loads much that stays.
     tokio::task::block_in_place(|| server.tick());
+    let start = Instant::now();
     let mut round = 0;
     let mut handled = 0;
     let mut kicks = BTreeMap::<i32, usize>::new();
     let mut kinds = BTreeMap::<i32, usize>::new();
-    while round < ticks {
+    while handled < 3000 || start.elapsed() < duration {
         if round % 40 == 0 {
             furnish(&world, &mut input);
             for _ in 0..3 {
@@ -690,6 +733,9 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             }
         }
         round += 1;
+        if round % 1000 == 0 {
+            report(&format!("{round} ticks"));
+        }
         let mut sent = Vec::new();
         for step in 0..PACKETS_PER_TICK {
             let new = player.is_none();
@@ -725,13 +771,13 @@ async fn random_play_packets_do_no_harm() -> TestResult {
                 current.process_inbound_packets(|_| true);
             });
             if before.elapsed() > TOO_LONG {
-                found.insert(
+                found.add(
                     format!("slow {described}"),
                     format!("{:?}", before.elapsed()),
                 );
             }
             for panic in take_panics() {
-                found.entry(panic).or_insert_with(|| described.clone());
+                found.add(panic, described.clone());
             }
             handled += 1;
             *kinds.entry(id).or_default() += 1;
@@ -748,15 +794,13 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             tokio::task::block_in_place(|| server.tick());
         }));
         if before.elapsed() > TICK_TOO_LONG {
-            found.insert(
+            found.add(
                 format!("slow tick {round}"),
                 format!("{:?} after {sent:?}", before.elapsed()),
             );
         }
         for panic in take_panics() {
-            found
-                .entry(panic)
-                .or_insert_with(|| format!("tick {round} after {sent:?}"));
+            found.add(panic, format!("tick {round} after {sent:?}"));
         }
         if ticked.is_err()
             && let Some(player) = player.take()
@@ -767,7 +811,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     report(&format!(
         "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
     ));
-    assert!(found.is_empty(), "{found:#?}");
+    assert!(found.0.is_empty(), "{found:#?}");
     // Or this proved nothing. A few refused in a row say nothing about their kind.
     assert!(kicks.values().sum::<usize>() * 2 < handled, "{kicks:?}");
     for (id, _) in packets {
@@ -832,16 +876,17 @@ async fn random_commands_do_no_harm() -> TestResult {
     })
     .await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let (seconds, mut input) = random_input("ROBUSTNESS_SECONDS", 4);
+    let (duration, mut input) = random_input();
     furnish(&world, &mut input);
-    let mut found = BTreeMap::new();
+    let mut found = Found::default();
     let start = Instant::now();
     let (mut executed, mut worked, mut parsed) = (0, 0, 0);
-    while start.elapsed() < Duration::from_secs(seconds) {
+    while start.elapsed() < duration {
         let player = random_player(&server, &world, &mut input)?;
         player.permission_lvl.store(PermissionLvl::Four);
         equip(&player, &mut input);
         let dispatcher = server.command_dispatcher.load_full();
+        let mut done = Vec::new();
         for command in dispatcher.tree.get_root_children() {
             if LEFT_OUT.contains(&dispatcher.tree[NodeId(command.0)].name().as_str()) {
                 continue;
@@ -860,6 +905,7 @@ async fn random_commands_do_no_harm() -> TestResult {
                                 CommandDispatcher::send_error_to_source(&source, error, text);
                             } else {
                                 worked += 1;
+                                done.push(text.to_owned());
                             }
                         } else {
                             let _ = dispatcher.parse_input(text, &source);
@@ -867,10 +913,10 @@ async fn random_commands_do_no_harm() -> TestResult {
                     });
                 }));
                 if before.elapsed() > TOO_LONG {
-                    found.insert(format!("slow {text}"), format!("{:?}", before.elapsed()));
+                    found.add(format!("slow {text}"), format!("{:?}", before.elapsed()));
                 }
                 for panic in take_panics() {
-                    found.entry(panic).or_insert_with(|| text.to_owned());
+                    found.add(panic, text.to_owned());
                 }
             };
             run(&text, true);
@@ -883,13 +929,151 @@ async fn random_commands_do_no_harm() -> TestResult {
                 run(&broken, input.chance(5));
             }
         }
+        // What the commands left for later.
+        for _ in 0..3 {
+            let before = Instant::now();
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                tokio::task::block_in_place(|| server.tick());
+            }));
+            if before.elapsed() > TICK_TOO_LONG {
+                found.add(
+                    format!("slow tick after {done:?}"),
+                    format!("{:?}", before.elapsed()),
+                );
+            }
+            for panic in take_panics() {
+                found.add(panic, format!("a tick after {done:?}"));
+            }
+        }
         crate::end_session(&server, &player).await;
     }
     report(&format!(
         "{parsed} inputs, {executed} executed, {worked} succeeded"
     ));
-    assert!(found.is_empty(), "{found:#?}");
+    assert!(found.0.is_empty(), "{found:#?}");
     assert!(worked > 0);
     server.stop();
+    Ok(())
+}
+
+/// Bytes that are no frame, or one that lies about its length or its compression.
+fn broken_frame(input: &mut Input) -> Vec<u8> {
+    let mut content = Vec::new();
+    input.field('R', &mut content);
+    let mut frame = Vec::new();
+    match input.random.random_range(0..3) {
+        0 => {
+            let length = input.pick(&[-1, 0, 1, 2_097_151, 2_097_152, 268_435_455, i32::MAX]);
+            Input::var_int(&mut frame, length);
+        }
+        1 => {
+            let mut inner = Vec::new();
+            let length = input.pick(&[-1, 0, 1, 255, 256, 300, 2_097_152, 8_388_608, i32::MAX]);
+            Input::var_int(&mut inner, length);
+            // The start of every zlib stream.
+            inner.extend_from_slice(&[0x78, 0x9c]);
+            inner.append(&mut content);
+            Input::var_int(&mut frame, inner.len() as i32);
+            frame.append(&mut inner);
+        }
+        _ => {}
+    }
+    frame.append(&mut content);
+    frame
+}
+
+/// Connects again and again, and breaks off somewhere on the way into the world.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn random_connections_do_no_harm() -> TestResult {
+    watch_panics();
+    let folders = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let server = |encryption| {
+        move |config: &mut pumpkin_config::AdvancedConfiguration| {
+            config.networking.java.encryption = encryption;
+        }
+    };
+    let servers = [
+        test_support::server_with(&folders.0, server(false)).await?,
+        test_support::server_with(&folders.1, server(true)).await?,
+    ];
+    // The first one loads the world.
+    let (client, _) = Client::join(&servers[0], "Random").await?;
+    drop((client.read, client.write));
+    client.connection.await?;
+    let (duration, mut input) = random_input();
+    let start = Instant::now();
+    let (mut round, mut packets, mut joined) = (0, 0, 0);
+    let mut found = Found::default();
+    while round < 40 || start.elapsed() < duration {
+        round += 1;
+        let mut sent = Vec::new();
+        // Joining takes much longer than all else.
+        let state = if input.chance(3) {
+            4
+        } else {
+            input.random.random_range(0..4)
+        };
+        let encrypted = usize::from(state < 3 && input.chance(30));
+        let server = &servers[encrypted];
+        let mut client = match state {
+            0 => Client::connect(server)?,
+            1 | 2 => Client::start(server, state).await?,
+            3 => Client::login(server, "Random").await?,
+            _ => {
+                joined += 1;
+                Client::join(server, "Random").await?.0
+            }
+        };
+        let choices = match state {
+            0 => vec![(0, "vSh3"), (0, "vSh3"), (0, "RRR")],
+            4 => play_packets(),
+            _ => early_packets(state),
+        };
+        for _ in 0..input.random.random_range(1..30) {
+            let broken = input.chance(4);
+            let result = if broken {
+                let mut frame = broken_frame(&mut input);
+                sent.push(format!("broken {frame:02x?}"));
+                client
+                    .write
+                    .write_frame(&mut frame)
+                    .await
+                    .map_err(Into::into)
+            } else {
+                let packet = input.packet(&choices);
+                sent.push(describe(&packet));
+                client.send_raw(packet.id, &packet.payload).await
+            };
+            packets += 1;
+            // The server may have ended the connection.
+            if result.is_err() {
+                break;
+            }
+        }
+        if input.chance(50) {
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+        let Client {
+            read,
+            write,
+            connection,
+        } = client;
+        drop((read, write));
+        let ended = tokio::time::timeout(Duration::from_secs(20), connection).await;
+        if !matches!(ended, Ok(Ok(()))) {
+            found.add(format!("{ended:?}"), format!("state {state}, {sent:?}"));
+        }
+        for panic in take_panics() {
+            found.add(panic, format!("state {state}, {sent:?}"));
+        }
+    }
+    report(&format!(
+        "{round} connections, {packets} packets, {joined} joined"
+    ));
+    assert!(found.0.is_empty(), "{found:#?}");
+    for server in servers {
+        assert_eq!(server.get_all_players().len(), 0);
+        server.stop();
+    }
     Ok(())
 }

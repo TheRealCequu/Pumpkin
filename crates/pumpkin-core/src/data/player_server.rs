@@ -1,4 +1,5 @@
 use crate::{
+    containment::contain,
     entity::{
         NBTStorage,
         player::{Player, held_calls::HeldCalls},
@@ -46,15 +47,19 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        {
+        // The save has to follow, whatever happens in the menus.
+        let name = &player.gameprofile.name;
+        let _ = contain(format_args!("closing the inventory of {name}"), || {
             let _held = HeldCalls::start(player);
             player
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .on_closed(player.as_ref());
-        };
-        player.on_handled_screen_closed();
+        });
+        let _ = contain(format_args!("closing the menu of {name}"), || {
+            player.on_handled_screen_closed();
+        });
 
         self.extract_data_and_save_player(player)
     }
