@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -50,14 +48,13 @@ impl CommandExecutor for SetIntExecutor {
         let key = TextComponent::text(self.0.to_string());
         let arg_value = IntegerArgumentType::get(context, "value")? as i64;
 
-        let current_info = context.server().level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        context.server().level_info.store(Arc::new(new_info));
+        context.server().level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Int(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
 
         let value_component = TextComponent::text(arg_value.to_string());
         context.source.send_feedback(
@@ -80,14 +77,13 @@ impl CommandExecutor for SetBoolExecutor {
         let key = TextComponent::text(self.0.to_string());
         let arg_value = BoolArgumentType::get(context, "value")?;
 
-        let current_info = context.server().level_info.load();
-        let mut new_info = (**current_info).clone();
-
-        if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
-            *raw_value = arg_value;
-        }
-
-        context.server().level_info.store(Arc::new(new_info));
+        context.server().level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            if let GameRuleValue::Bool(raw_value) = new_info.game_rules.get_mut(&self.0) {
+                *raw_value = arg_value;
+            }
+            new_info
+        });
 
         if self.0 == GameRule::SpectatorsGenerateChunks {
             let server = context.server();
@@ -154,4 +150,67 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     }
 
     dispatcher.register(cmd);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use pumpkin_data::dimension::Dimension;
+
+    use super::*;
+    use crate::{command::CommandSender, entity::ai::test_support};
+
+    /// Command blocks of different regions run at the same time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rules_that_change_at_the_same_time_all_stay() -> Result<(), Box<dyn std::error::Error>>
+    {
+        const ROUNDS: i64 = 1000;
+        const RULES: [GameRule; 2] = [
+            GameRule::RandomTickSpeed,
+            GameRule::MaxSnowAccumulationHeight,
+        ];
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // The number of rounds after which one of the rules still had its old value.
+        let lost = |set: &(dyn Fn(&GameRule, i64) + Sync)| {
+            // Unlike a `Barrier` it releases both threads at once.
+            let arrived = AtomicUsize::new(0);
+            let meet = || {
+                let both = arrived.fetch_add(1, Ordering::SeqCst) | 1;
+                while arrived.load(Ordering::SeqCst) <= both {
+                    std::thread::yield_now();
+                }
+            };
+            let change = |rule: &GameRule| {
+                (0..ROUNDS)
+                    .filter(|round| {
+                        let value = round % 8;
+                        meet();
+                        set(rule, value);
+                        meet();
+                        !matches!(world.get_game_rule(rule), GameRuleValue::Int(now) if now == value)
+                    })
+                    .count()
+            };
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| change(&RULES[0]));
+                change(&RULES[1]) + first.join().unwrap_or(1)
+            })
+        };
+
+        let by_command = lost(&|rule, value| {
+            let source = CommandSender::Console.into_source(&server).with_silent();
+            let command = format!("gamerule {rule} {value}");
+            let dispatcher = server.command_dispatcher.load();
+            dispatcher.handle_command(&source, &command);
+        });
+        let directly = lost(&|rule, value| {
+            world.set_game_rule(rule, GameRuleValue::Int(value));
+        });
+        assert_eq!((by_command, directly), (0, 0));
+        Ok(())
+    }
 }

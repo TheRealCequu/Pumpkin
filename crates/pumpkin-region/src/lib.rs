@@ -18,5 +18,6 @@ pub use regionizer::{
     SectionMap, section_of,
 };
 pub use scheduler::{
-    Pause, RegionScheduler, RunningTick, TickHandle, TickOutcome, TickStats, Tickable,
+    MAX_CATCH_UP_TICKS, Pause, RegionScheduler, RunningTick, TickHandle, TickOutcome, TickStats,
+    Tickable,
 };

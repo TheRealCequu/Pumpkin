@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::position::BlockPos;
@@ -54,6 +52,7 @@ impl CommandExecutor for SetWorldSpawnExecutor {
         let new_position = pos;
         let previous_yaw = current_info.spawn_yaw;
         let previous_pitch = current_info.spawn_pitch;
+        drop(current_info);
         let new_yaw = yaw;
         let new_pitch = pitch;
         let event = SpawnChangeEvent::new(
@@ -69,16 +68,16 @@ impl CommandExecutor for SetWorldSpawnExecutor {
             server_arc.plugin_manager.fire_blocking(&server_arc, event);
         }
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.spawn_dimension = world.dimension.minecraft_name.to_string();
-        new_info.spawn_x = new_position.0.x;
-        new_info.spawn_y = new_position.0.y;
-        new_info.spawn_z = new_position.0.z;
-        new_info.spawn_yaw = new_yaw;
-        new_info.spawn_pitch = new_pitch;
-
-        world.level_info.store(Arc::new(new_info));
+        world.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.spawn_dimension = world.dimension.minecraft_name.to_string();
+            new_info.spawn_x = new_position.0.x;
+            new_info.spawn_y = new_position.0.y;
+            new_info.spawn_z = new_position.0.z;
+            new_info.spawn_yaw = new_yaw;
+            new_info.spawn_pitch = new_pitch;
+            new_info
+        });
         // Without this the new spawn point only lives in memory - it looks like it "worked" (the
         // in-session respawn/compass reads the same in-memory value) but silently reverts to the
         // old one on the next restart, since nothing actually reached level.dat.
@@ -126,4 +125,55 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                     ),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+
+    use super::*;
+    use crate::{
+        command::CommandSender,
+        entity::ai::test_support,
+        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        server::Server,
+    };
+
+    struct KeepsInventory;
+
+    impl EventRwHandler<SpawnChangeEvent> for KeepsInventory {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut SpawnChangeEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                let keep = GameRuleValue::Bool(true);
+                event.world.set_game_rule(&GameRule::KeepInventory, keep);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changes_by_event_handlers_stay() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        server
+            .plugin_manager
+            .register_blocking::<SpawnChangeEvent, _>(
+                Arc::new(KeepsInventory),
+                EventPriority::Normal,
+                None,
+            );
+        let source = CommandSender::Console.into_source(&server).with_silent();
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, "setworldspawn 12 70 -8");
+
+        let info = server.level_info.load();
+        assert_eq!((info.spawn_x, info.spawn_y, info.spawn_z), (12, 70, -8));
+        assert!(info.game_rules.keep_inventory);
+        Ok(())
+    }
 }
