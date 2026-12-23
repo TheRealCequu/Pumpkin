@@ -497,6 +497,17 @@ impl CommandSource {
         )
     }
 
+    /// The permission level of the output, but in a function not more than that of the function.
+    #[must_use]
+    pub fn permission_lvl(&self) -> PermissionLvl {
+        let level = self.output.permission_lvl();
+        match self.origin {
+            Origin::Nobody => PermissionLvl::Zero,
+            Origin::Function => level.min(PermissionLvl::Two),
+            Origin::Program | Origin::Typed | Origin::Menu => level,
+        }
+    }
+
     /// Vanilla compiles functions with permission level 2, so more isn't in them for anybody.
     fn function_may(server: &Server, permission: &str) -> bool {
         let default = server
