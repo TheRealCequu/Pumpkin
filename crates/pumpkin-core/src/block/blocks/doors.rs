@@ -139,10 +139,10 @@ fn get_hinge(
         if (!has_right_door || has_left_door) && score >= 0 {
             let offset = facing.to_offset();
             let hit = place_context.cursor_pos;
-            if (offset.x >= 0 || hit.z > 0.5)
-                && (offset.x <= 0 || hit.z < 0.5)
-                && (offset.z >= 0 || hit.x < 0.5)
-                && (offset.z <= 0 || hit.x > 0.5)
+            if (offset.x >= 0 || hit.z >= 0.5)
+                && (offset.x <= 0 || hit.z <= 0.5)
+                && (offset.z >= 0 || hit.x <= 0.5)
+                && (offset.z <= 0 || hit.x >= 0.5)
             {
                 DoorHinge::Left
             } else {
