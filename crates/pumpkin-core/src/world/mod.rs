@@ -185,7 +185,7 @@ use pumpkin_world::{
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
 use rand::seq::{IndexedRandom, SliceRandom};
 use rand::{RngExt, rng};
-use scoreboard::Scoreboard;
+use scoreboard::SharedScoreboard;
 use time::LevelTime;
 
 pub mod block_placer;
@@ -396,7 +396,7 @@ pub struct World {
     pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
     /// returns the server's.
-    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub scoreboard: Arc<SharedScoreboard>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.

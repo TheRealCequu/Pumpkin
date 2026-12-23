@@ -649,41 +649,20 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
+    fn get_team(&self) -> Option<Arc<crate::world::scoreboard::Team>> {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
+        let entity = self.get_entity();
+        entity
+            .world
+            .load()
             .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+            .entity_team(entity.entity_uuid)
     }
 
-    /// The team name alone, which is all the ally checks need. Worth having because
-    /// they run once per candidate of every target search, and a `Team` is expensive
-    /// to clone.
     fn get_team_name(&self) -> Option<String> {
-        if let Some(player) = self.get_player() {
-            return player.get_team_name();
-        }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+        self.get_team().map(|team| team.name.clone())
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
