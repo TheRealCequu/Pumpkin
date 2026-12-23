@@ -1596,11 +1596,11 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
-            // Older Bedrock sessions could persist HasPlayedBefore as false and mask a valid Pos.
-            // Without one, the player goes to the spawn like a new one.
+            // Older Bedrock sessions could persist HasPlayedBefore as false.
+            player.has_played_before.store(true, Ordering::Relaxed);
             player
-                .has_played_before
-                .store(nbt_data.get_list("Pos").is_some(), Ordering::Relaxed);
+                .joins_at_spawn
+                .store(nbt_data.get_list("Pos").is_none(), Ordering::Relaxed);
         }
 
         // Wrap in Arc after data is loaded

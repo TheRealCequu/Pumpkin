@@ -5641,7 +5641,7 @@ impl World {
             (weather.rain_level, weather.thunder_level)
         };
         let runtime_id = player.entity_id() as u64;
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.keeps_place() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -6193,7 +6193,7 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.keeps_place() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();

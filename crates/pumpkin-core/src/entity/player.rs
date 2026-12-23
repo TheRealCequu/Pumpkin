@@ -914,6 +914,8 @@ pub struct Player {
     /// How many teleports were requested.
     teleport_requests: AtomicU32,
     pub has_played_before: AtomicBool,
+    /// Set if the place they left is not there any more.
+    pub(crate) joins_at_spawn: AtomicBool,
     /// The last block that was clicked with an item, until the client uses the item too.
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
@@ -1288,6 +1290,7 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
+            joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
             first_played: AtomicI64::new(now_millis()),
@@ -7209,6 +7212,12 @@ impl Player {
     pub fn set_health(&self, health: f32) {
         self.living_entity.set_health(health);
         self.send_health();
+    }
+
+    /// Whether a player who logs in goes on where they left.
+    pub(crate) fn keeps_place(&self) -> bool {
+        self.has_played_before.load(Ordering::Relaxed)
+            && !self.joins_at_spawn.load(Ordering::Relaxed)
     }
 
     pub fn set_max_health(&self, max_health: f32) {
