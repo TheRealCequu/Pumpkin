@@ -10,6 +10,7 @@ use crate::entity::mob::warden::WardenEntity;
 use crate::entity::mob::warden_spawn_tracker::{MAX_WARNING_LEVEL, WardenSpawnTracker};
 use crate::entity::player::Player;
 use crate::entity::spawn_util::{SpawnStrategy, try_spawn_mob};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::{
@@ -185,6 +186,7 @@ impl SculkShriekerBlock {
             WARDEN_SPAWN_RANGE_Y,
             SpawnStrategy::OnTopOfCollider,
             false,
+            CreatureSpawnReason::Natural,
         )
         .is_some()
     }

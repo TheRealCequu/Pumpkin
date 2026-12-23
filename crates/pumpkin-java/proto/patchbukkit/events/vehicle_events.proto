@@ -25,7 +25,7 @@ message VehicleCreateEvent {
 
 message VehicleDamageEvent {
   patchbukkit.entity.EntityState vehicle = 1;
-  float damage = 2;
+  double damage = 2;
   DamageSource source = 3;
 }
 

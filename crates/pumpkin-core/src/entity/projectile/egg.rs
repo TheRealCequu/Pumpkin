@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use pumpkin_data::damage::DamageType;
 use std::sync::RwLock;
 
@@ -167,7 +168,7 @@ impl EntityBase for EggEntity {
                     mob.set_variant_name(name);
                 }
 
-                world.spawn_entity(mob);
+                world.spawn_entity_for(mob, CreatureSpawnReason::Egg);
             }
         }
     }

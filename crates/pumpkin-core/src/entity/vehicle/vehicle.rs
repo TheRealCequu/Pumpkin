@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::minecart::is_minecart;
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase, event_entity};
+use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::vehicle::{
     vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
 };
@@ -158,7 +158,7 @@ impl VehicleEntity {
                 vehicle_id: self.entity.entity_id,
                 damage: hit.amount,
                 attacker_id: attacker_id(hit),
-                causing_entity: event_entity(hit.cause),
+                cause_id: hit.cause.map(|cause| cause.get_entity().entity_id),
                 damage_type: Some(hit.damage_type),
                 cancelled: false,
             });
@@ -190,7 +190,7 @@ impl VehicleEntity {
             .cancelled_by_plugin(|| VehicleDestroyEvent {
                 vehicle_id: self.entity.entity_id,
                 attacker_id: attacker_id(hit),
-                causing_entity: event_entity(hit.cause),
+                cause_id: hit.cause.map(|cause| cause.get_entity().entity_id),
                 damage_type: Some(hit.damage_type),
                 cancelled: false,
             })

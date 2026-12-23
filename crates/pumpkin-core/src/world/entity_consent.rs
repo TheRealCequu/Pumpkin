@@ -15,7 +15,7 @@ use crate::{
     entity::{Entity, EntityBase, event_entity, player::Player},
     plugin::api::events::{
         entity::{
-            entity_combust::EntityCombustEvent,
+            entity_combust::{CombustedBy, EntityCombustEvent},
             entity_combust_by_block::EntityCombustByBlockEvent,
             entity_combust_by_entity::EntityCombustByEntityEvent,
             entity_damage::{DamageDefense, EntityDamageEvent},
@@ -143,7 +143,15 @@ impl Entity {
     pub(crate) fn may_burn(&self, mut seconds: f32, by: Combuster<'_>) -> Option<f32> {
         let world = self.world.load_full();
         let id = self.entity_id;
-        if let Some(event) = world.plugin_event(|| EntityCombustEvent::new(id, seconds)) {
+        if let Some(event) = world.plugin_event(|| {
+            let mut event = EntityCombustEvent::new(id, seconds);
+            event.by = match by {
+                Combuster::Unknown => None,
+                Combuster::Block(pos) => Some(CombustedBy::Block(pos)),
+                Combuster::Entity(by) => Some(CombustedBy::Entity(by.entity_id)),
+            };
+            event
+        }) {
             if event.cancelled {
                 return None;
             }

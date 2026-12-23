@@ -5,6 +5,7 @@ use crate::entity::ai::control::{Control, LookControlTrait};
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::{World, game_event::GameEventContext};
 use crossbeam::atomic::AtomicCell;
@@ -561,7 +562,7 @@ impl ShulkerEntity {
             &EntityType::SHULKER,
         ));
         clone.set_color(self.get_color());
-        world.spawn_entity(clone);
+        world.spawn_entity_for(clone, CreatureSpawnReason::Breeding);
     }
 }
 

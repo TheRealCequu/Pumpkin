@@ -477,6 +477,7 @@ mod tests {
     use crate::entity::ai::{goal::Goal, test_support};
     use crate::entity::item::ItemEntity;
     use crate::entity::r#type::from_type;
+    use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
     use pumpkin_data::{dimension::Dimension, effect::StatusEffect, potion::Effect};
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
@@ -565,15 +566,18 @@ mod tests {
         assert!(EntityBase::interact(&*creeper, &player, &mut charge));
         assert_eq!(charge.item_count, 1);
 
-        creeper.mob_entity.living_entity.add_effect(Effect {
-            effect_type: &StatusEffect::SPEED,
-            duration: 400,
-            amplifier: 1,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        creeper.mob_entity.living_entity.add_effect(
+            Effect {
+                effect_type: &StatusEffect::SPEED,
+                duration: 400,
+                amplifier: 1,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Unknown,
+        );
         // Exercise the fuse and discard path without destroying blocks around the fixture.
         let mut saved = NbtCompound::new();
         saved.put_bool("ignited", true);

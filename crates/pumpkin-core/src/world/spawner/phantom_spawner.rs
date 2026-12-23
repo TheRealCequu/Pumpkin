@@ -12,6 +12,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::equipment::RegionalDifficulty;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_valid_empty_spawn_block;
 
@@ -84,7 +85,7 @@ impl PhantomSpawner {
                 phantom.get_entity().set_rotation(0.0, 0.0);
                 group_data =
                     finalize_spawn(&phantom, world, EntitySpawnReason::Natural, group_data);
-                world.spawn_entity(phantom);
+                world.spawn_entity_for(phantom, CreatureSpawnReason::Natural);
             }
         }
     }

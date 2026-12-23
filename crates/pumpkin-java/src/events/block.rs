@@ -7,6 +7,7 @@ use pumpkin_core::{
             block_break::BlockBreakEvent,
             block_damage::BlockDamageEvent,
             block_dispense::BlockDispenseEvent,
+            block_dispense_armor::BlockDispenseArmorEvent,
             block_exp::BlockExpEvent,
             block_explode::BlockExplodeEvent,
             block_fertilize::BlockFertilizeEvent,
@@ -47,7 +48,12 @@ pub fn connect(class: &str) -> bool {
     match class {
         "org.bukkit.event.block.BlockBreakEvent" => listen::<BlockBreakEvent>(),
         "org.bukkit.event.block.BlockDamageEvent" => listen::<BlockDamageEvent>(),
-        "org.bukkit.event.block.BlockDispenseEvent" => listen::<BlockDispenseEvent>(),
+        // Whoever hears of what a dispenser throws also hears of what it puts on somebody.
+        "org.bukkit.event.block.BlockDispenseEvent" => {
+            listen::<BlockDispenseEvent>();
+            listen::<BlockDispenseArmorEvent>();
+        }
+        "org.bukkit.event.block.BlockDispenseArmorEvent" => listen::<BlockDispenseArmorEvent>(),
         // A break is also an event about experience.
         "org.bukkit.event.block.BlockExpEvent" => {
             listen::<BlockExpEvent>();
@@ -109,7 +115,7 @@ fn exploding(world: &World, blocks: &[BlockPos]) -> Vec<BlockAt> {
         .collect()
 }
 
-const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
+pub(super) const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
     common::Vec3 {
         x: vector.x,
         y: vector.y,
@@ -240,6 +246,28 @@ impl JavaEvent for BlockDispenseEvent {
             if let Some(velocity) = data.velocity {
                 self.velocity = Vector3::new(velocity.x, velocity.y, velocity.z);
             }
+        }
+    }
+}
+
+impl JavaEvent for BlockDispenseArmorEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockDispenseArmor(events::BlockDispenseArmorEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                item: Some(itemstack::to_java(&self.item)),
+                target: Some(state(self.target.as_ref())),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::BlockDispenseArmor(data) = data
+            && let Some(Ok(item)) = data.item.as_ref().map(itemstack::from_java)
+        {
+            self.item = item;
         }
     }
 }

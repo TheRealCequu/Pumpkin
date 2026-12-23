@@ -1,10 +1,12 @@
 use crate::entity::projectile::owner::ProjectileOwner;
-use crate::plugin::api::events::entity::lingering_potion_splash::LingeringPotionSplashEvent;
+use crate::plugin::api::events::entity::{
+    lingering_potion_splash::LingeringPotionSplashEvent, potion_splash::SplashHit,
+};
 use std::sync::RwLock;
 
 use crate::entity::projectile::splash_potion::{
-    affect_entities_around, extinguish_fire_if_water_potion, play_break_sound,
-    rehydrate_axolotls_around,
+    affect_entities_around, extinguish_fire_if_water_potion, play_break_sound, read_item,
+    rehydrate_axolotls_around, write_item,
 };
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
@@ -12,6 +14,7 @@ use crate::{
 };
 use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::java::client::play::CWorldEvent;
 use pumpkin_util::math::position::BlockPos;
@@ -74,6 +77,16 @@ impl EntityBase for LingeringPotionEntity {
         Some(&self.thrown.owner)
     }
 
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        write_item(&self.item_stack, nbt);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(item) = read_item(nbt) {
+            self.set_item_stack(item);
+        }
+    }
+
     fn init_data_tracker(&self) {
         let entity = self.get_entity();
         let stack = self
@@ -134,12 +147,14 @@ impl EntityBase for LingeringPotionEntity {
             -100,
             owner.as_deref().map(EntityBase::get_entity),
         );
-        if world.cancelled_by_plugin(|| LingeringPotionSplashEvent {
-            entity_id: self.get_entity().entity_id,
-            location: BlockPos::floored_v(hit_pos),
-            potion_item: stack.item.registry_key.to_string(),
-            cloud: Some(cloud.clone()),
-            cancelled: false,
+        if world.cancelled_by_plugin(|| {
+            LingeringPotionSplashEvent::new(
+                self.get_entity().entity_id,
+                BlockPos::floored_v(hit_pos),
+                stack.item.registry_key.to_string(),
+                Some(SplashHit::from(&hit)),
+                Some(cloud.clone()),
+            )
         }) {
             affect_entities_around(self, &world, &stack, owner.as_deref());
             let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);

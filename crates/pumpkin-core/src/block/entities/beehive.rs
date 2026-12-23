@@ -6,6 +6,7 @@ use crate::entity::mob::Mob;
 use crate::entity::passive::bee::BeeEntity;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
@@ -575,7 +576,7 @@ impl BeehiveBlockEntity {
             f64::from(facing.z) * exit_distance,
         );
         entity.set_pos(pos);
-        if !world.spawn_entity_with(bee.clone(), || {
+        if !world.spawn_entity_with(bee.clone(), CreatureSpawnReason::Beehive, || {
             if status == BeeReleaseStatus::HoneyDelivered
                 && block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
                 && props.honey_level < MAX_HONEY_LEVEL

@@ -1,9 +1,25 @@
-use crate::entity::EntityBase;
 use pumpkin_data::BlockDirection;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
-use std::collections::HashMap;
 use std::sync::Arc;
+
+use crate::entity::{EntityBase, projectile::ProjectileHit};
+
+/// What a thrown potion hit.
+#[derive(Clone)]
+pub enum SplashHit {
+    Block(BlockPos, BlockDirection),
+    Entity(Arc<dyn EntityBase>),
+}
+
+impl From<&ProjectileHit> for SplashHit {
+    fn from(hit: &ProjectileHit) -> Self {
+        match hit {
+            ProjectileHit::Block { pos, face, .. } => Self::Block(*pos, *face),
+            ProjectileHit::Entity { entity, .. } => Self::Entity(Arc::clone(entity)),
+        }
+    }
+}
 
 /// An event that occurs when a splash potion impacts and applies effects.
 #[cancellable]
@@ -17,13 +33,10 @@ pub struct PotionSplashEvent {
     pub potion_item: String,
     /// Affected entity IDs.
     pub affected_entities: Vec<i32>,
-    /// How strong the potion works on each of the affected entities, from 0 to 1. Entities that
-    /// are missing here get nothing.
-    pub intensities: HashMap<i32, f64>,
-    /// The entity the potion hit.
-    pub hit_entity: Option<Arc<dyn EntityBase>>,
-    /// The block the potion hit and the side of it.
-    pub hit_block: Option<(BlockPos, BlockDirection)>,
+    /// The part of the effects that each of them gets, from 0 to 1.
+    pub intensities: Vec<f64>,
+    /// What the potion hit.
+    pub hit: Option<SplashHit>,
 }
 
 impl PotionSplashEvent {
@@ -33,15 +46,16 @@ impl PotionSplashEvent {
         location: BlockPos,
         potion_item: String,
         affected_entities: Vec<i32>,
+        intensities: Vec<f64>,
+        hit: Option<SplashHit>,
     ) -> Self {
         Self {
             entity_id,
             location,
             potion_item,
             affected_entities,
-            intensities: HashMap::new(),
-            hit_entity: None,
-            hit_block: None,
+            intensities,
+            hit,
             cancelled: false,
         }
     }

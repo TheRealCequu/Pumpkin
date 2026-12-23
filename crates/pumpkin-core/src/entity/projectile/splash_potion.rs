@@ -1,6 +1,7 @@
-use crate::entity::projectile::ProjectileHit;
 use crate::entity::projectile::owner::ProjectileOwner;
-use crate::plugin::api::events::entity::potion_splash::PotionSplashEvent;
+use crate::entity::projectile::{ProjectileHit, compute_margin};
+use crate::plugin::api::events::entity::potion_splash::{PotionSplashEvent, SplashHit};
+use pumpkin_data::entity::EntityType;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
@@ -12,6 +13,7 @@ use crate::{
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockId};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::CWorldEvent;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2};
@@ -26,60 +28,49 @@ pub struct SplashPotionEntity {
 }
 
 impl SplashPotionEntity {
-    /// Who the potion works on and how strong, `None` if the plugins are against it.
+    /// Vanilla `ThrownSplashPotion.onHitAsPotion`: who the potion works on and how strong, `None`
+    /// if the plugins are against it.
     fn affected(
         &self,
         world: &Arc<World>,
         hit: &ProjectileHit,
         stack: &ItemStack,
-    ) -> Option<Vec<(Arc<dyn EntityBase>, f32)>> {
+    ) -> Option<Vec<(Arc<dyn EntityBase>, f64)>> {
         let hit_pos = hit.hit_pos();
-        let radius = 4.0f64;
-        let min = Vector3::new(hit_pos.x - radius, hit_pos.y - radius, hit_pos.z - radius);
-        let max = Vector3::new(hit_pos.x + radius, hit_pos.y + radius, hit_pos.z + radius);
-        let aabb = BoundingBox::new(min, max);
-
-        // Gather entity and player candidates
-        let mut candidates = world.get_entities_at_box(&aabb);
-        let players = world.get_players_at_box(&aabb);
-        for p in players {
-            candidates.push(p as Arc<dyn EntityBase>);
-        }
-
-        let mut affected: Vec<(Arc<dyn EntityBase>, f32)> = Vec::new();
-        for cand in candidates {
-            if cand.get_living_entity().is_some() {
-                let pos = cand.get_entity().pos.load();
-                let dx = pos.x - hit_pos.x;
-                let dy = pos.y - hit_pos.y;
-                let dz = pos.z - hit_pos.z;
-                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                if dist <= radius {
-                    let scale = (1.0f32 - (dist as f32 / radius as f32)).max(0.0);
-                    affected.push((cand, scale));
-                }
+        let potion = self.get_entity();
+        let potion_box = potion
+            .bounding_box
+            .load()
+            .shift(hit_pos.sub(&potion.pos.load()));
+        let margin = compute_margin(potion);
+        let mut affected: Vec<(Arc<dyn EntityBase>, f64)> = Vec::new();
+        for candidate in world.get_all_at_box(&potion_box.expand(4.0, 2.0, 4.0)) {
+            let base = candidate.get_entity();
+            if candidate.get_living_entity().is_none()
+                || candidate.is_spectator()
+                || base.entity_type == &EntityType::ARMOR_STAND
+            {
+                continue;
+            }
+            let distance =
+                potion_box.squared_distance(&base.bounding_box.load().expand_all(margin));
+            if distance < 16.0 {
+                affected.push((candidate, 1.0 - distance.sqrt() / 4.0));
             }
         }
 
         let event = world.plugin_event(|| {
-            let mut event = PotionSplashEvent::new(
-                self.get_entity().entity_id,
+            PotionSplashEvent::new(
+                potion.entity_id,
                 BlockPos::floored_v(hit_pos),
                 stack.item.registry_key.to_string(),
                 affected
                     .iter()
                     .map(|(entity, _)| entity.get_entity().entity_id)
                     .collect(),
-            );
-            event.intensities = affected
-                .iter()
-                .map(|(entity, scale)| (entity.get_entity().entity_id, f64::from(*scale)))
-                .collect();
-            match hit {
-                ProjectileHit::Block { pos, face, .. } => event.hit_block = Some((*pos, *face)),
-                ProjectileHit::Entity { entity, .. } => event.hit_entity = Some(entity.clone()),
-            }
-            event
+                affected.iter().map(|(_, intensity)| *intensity).collect(),
+                Some(SplashHit::from(hit)),
+            )
         });
         let Some(event) = event else {
             return Some(affected);
@@ -88,13 +79,8 @@ impl SplashPotionEntity {
             event
                 .affected_entities
                 .iter()
-                .filter_map(|id| {
-                    let scale = event.intensities.get(id)?.min(1.0) as f32;
-                    (scale > 0.0)
-                        .then(|| world.get_entity_by_id(*id))
-                        .flatten()
-                        .map(|entity| (entity, scale))
-                })
+                .zip(event.intensities)
+                .filter_map(|(id, intensity)| Some((world.get_entity_by_id(*id)?, intensity)))
                 .collect()
         })
     }
@@ -129,6 +115,21 @@ impl SplashPotionEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *write = item_stack;
     }
+}
+
+/// Vanilla `ThrowableItemProjectile.addAdditionalSaveData`
+pub(crate) fn write_item(item: &RwLock<ItemStack>, nbt: &mut NbtCompound) {
+    let item = item
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(item) = item.to_nbt() {
+        nbt.put_compound("Item", item);
+    }
+}
+
+pub(crate) fn read_item(nbt: &NbtCompound) -> Option<ItemStack> {
+    nbt.get_compound("Item")
+        .and_then(ItemStack::read_item_stack)
 }
 
 const SPLASH_RANGE_SQ: f64 = 16.0;
@@ -300,6 +301,16 @@ impl EntityBase for SplashPotionEntity {
         Some(&self.thrown.owner)
     }
 
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        write_item(&self.item_stack, nbt);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        if let Some(item) = read_item(nbt) {
+            self.set_item_stack(item);
+        }
+    }
+
     fn init_data_tracker(&self) {
         let entity = self.get_entity();
         let stack = self
@@ -434,8 +445,8 @@ impl EntityBase for SplashPotionEntity {
                 crate::item::potion::PotionContents::apply_effects_to(
                     living,
                     effects.clone(),
-                    scale,
-                    crate::item::potion::PotionApplicationSource::Normal,
+                    scale as f32,
+                    crate::item::potion::PotionApplicationSource::Splash,
                     Some(crate::entity::living::EffectSource {
                         direct: self,
                         owner: owner.as_deref(),

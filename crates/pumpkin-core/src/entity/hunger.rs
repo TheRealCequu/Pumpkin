@@ -1,4 +1,5 @@
 use super::{NBTStorage, NBTStorageInit, player::Player};
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
 use pumpkin_nbt::compound::NbtCompound;
@@ -41,6 +42,7 @@ impl HungerManager {
 
         let mut needs_sync = false;
         let mut heal_amount = 0.0;
+        let mut heal_reason = HealReason::Satiated;
         let mut damage_amount = 0.0;
 
         if exhaustion > EXHAUSTION_COST {
@@ -58,6 +60,7 @@ impl HungerManager {
             if timer >= 10 {
                 let cost = saturation.min(6.0);
                 heal_amount = cost / 6.0;
+                heal_reason = HealReason::FastSatiated;
                 exhaustion = (exhaustion + cost).min(MAX_EXHAUSTION);
                 timer = 0;
                 needs_sync = true;
@@ -98,7 +101,7 @@ impl HungerManager {
             player.send_health();
         }
         if heal_amount > 0.0 {
-            player.heal_naturally(heal_amount);
+            player.heal_naturally(heal_amount, heal_reason);
         }
         if damage_amount > 0.0 {
             player

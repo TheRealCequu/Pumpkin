@@ -106,14 +106,9 @@ impl ToFromWasmEvent for VehicleDamageEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            damage: data.damage,
-            attacker_id: data.attacker_id,
-            causing_entity: None,
-            damage_type: None,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(data.vehicle_id, data.damage, data.attacker_id, None, None);
+        event.cancelled = data.cancelled;
+        event
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
@@ -136,13 +131,9 @@ impl ToFromWasmEvent for VehicleDestroyEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            vehicle_id: data.vehicle_id,
-            attacker_id: data.attacker_id,
-            causing_entity: None,
-            damage_type: None,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(data.vehicle_id, data.attacker_id, None, None);
+        event.cancelled = data.cancelled;
+        event
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {

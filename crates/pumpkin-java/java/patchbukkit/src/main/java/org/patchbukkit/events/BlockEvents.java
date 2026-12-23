@@ -27,6 +27,7 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockDamageEvent;
+import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
 import org.bukkit.event.block.BlockExpEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
@@ -66,6 +67,7 @@ final class BlockEvents {
             case BLOCK_BREAK -> blockBreak(event.getBlockBreak());
             case BLOCK_DAMAGE -> damage(event.getBlockDamage());
             case BLOCK_DISPENSE -> dispense(event.getBlockDispense());
+            case BLOCK_DISPENSE_ARMOR -> dispenseArmor(event.getBlockDispenseArmor());
             case BLOCK_EXP -> experience(event.getBlockExp());
             case BLOCK_EXPLODE -> blockExplode(event.getBlockExplode());
             case BLOCK_FERTILIZE -> fertilize(event.getBlockFertilize());
@@ -139,6 +141,19 @@ final class BlockEvents {
     private static Fired experience(patchbukkit.events.BlockExpEvent data) {
         BlockExpEvent event = new BlockExpEvent(block(data.getBlock()), data.getExp());
         return new Fired(event, answer -> answer.setBlockExp(data.toBuilder().setExp(event.getExpToDrop())));
+    }
+
+    private static Fired dispenseArmor(patchbukkit.events.BlockDispenseArmorEvent data) {
+        BlockDispenseArmorEvent event = new BlockDispenseArmorEvent(
+            block(data.getBlock()), item(data.getItem()), (org.bukkit.entity.LivingEntity) entity(data.getTarget()));
+        ItemStack before = event.getItem();
+        return new Fired(event, answer -> {
+            patchbukkit.events.BlockDispenseArmorEvent.Builder changed = data.toBuilder();
+            if (!event.getItem().equals(before)) {
+                changed.setItem(Convert.item(CraftItemStack.asNMSCopy(event.getItem())));
+            }
+            answer.setBlockDispenseArmor(changed);
+        });
     }
 
     private static Fired dispense(patchbukkit.events.BlockDispenseEvent data) {

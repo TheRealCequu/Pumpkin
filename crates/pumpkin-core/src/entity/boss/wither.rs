@@ -27,6 +27,7 @@ use pumpkin_util::{
 };
 use pumpkin_world::world::BlockFlags;
 
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -442,7 +443,9 @@ impl WitherEntity {
 
         self.set_invulnerable_ticks(new_count);
         if tick_count % 10 == 0 {
-            self.mob_entity.living_entity.heal_naturally(10.0);
+            self.mob_entity
+                .living_entity
+                .heal_naturally(10.0, HealReason::WitherSpawn);
         }
     }
 
@@ -551,7 +554,7 @@ impl WitherEntity {
             }
 
             if tick_count % 20 == 0 {
-                living.heal_naturally(1.0);
+                living.heal_naturally(1.0, HealReason::Regen);
             }
             let max_health = living.get_max_health();
             let health = living.health.load();

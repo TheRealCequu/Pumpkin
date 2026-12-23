@@ -1,4 +1,5 @@
 use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -53,7 +54,6 @@ use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::shearable::Shearable;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::{Entity, EntityBase};
-use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::world::ExplosionInteraction;
 use crate::world::World;

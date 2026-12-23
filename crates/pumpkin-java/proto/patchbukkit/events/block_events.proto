@@ -116,13 +116,9 @@ message BlockDispenseEvent {
 }
 
 message BlockDispenseArmorEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID target_uuid = 5;
-  string item_name = 6;
-  int32 item_count = 7;
+  BlockAt block = 1;
+  patchbukkit.itemstack.ItemStack item = 2;
+  patchbukkit.entity.EntityState target = 3;
 }
 
 message BlockDispenseLootEvent {

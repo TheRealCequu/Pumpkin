@@ -35,6 +35,7 @@ use crate::entity::{
     },
     player::Player,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use pumpkin_data::data_component_impl::BucketEntityDataImpl;
 use pumpkin_data::environment_attribute::Activity;
 
@@ -131,7 +132,7 @@ impl TadpoleEntity {
         let converted = convert_to(
             self,
             &EntityType::FROG,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, CreatureSpawnReason::Metamorphosis),
             |into| {
                 self.get_entity()
                     .may_transform(std::slice::from_ref(into), "METAMORPHOSIS")

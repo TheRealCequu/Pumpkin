@@ -86,7 +86,7 @@ impl Goal for DefendVillageTargetGoal {
         self.track_target_goal.start_targeting(
             mob,
             self.potential_target.as_ref().and_then(Weak::upgrade),
-            TargetReason::Unknown,
+            TargetReason::DefendVillage,
         );
         self.track_target_goal.start(mob);
     }

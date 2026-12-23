@@ -32,6 +32,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::world::World;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_util::math::vector3::Vector3;
@@ -377,7 +378,7 @@ crate::impl_abstract_horse!(
             let living = &self.mob_entity.living_entity;
             let could_heal = living.health.load() < living.get_max_health();
             if could_heal {
-                living.heal(2.0);
+                living.heal(2.0, HealReason::Eating);
             }
             let could_set_in_love =
                 self.is_tamed() && self.get_age() == 0 && !self.mob_entity.is_in_love();

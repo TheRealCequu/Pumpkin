@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::world::dragon_fight::DragonFight;
 use crate::{
     enchantment::EnchantmentHelper,
@@ -191,7 +192,7 @@ impl EnderDragonEntity {
             } else if e.tick_count.load(Relaxed) % 10 == 0
                 && living.health.load() < living.get_max_health()
             {
-                living.set_health(living.health.load() + 1.0);
+                living.heal(1.0, HealReason::EnderCrystal);
             }
         }
         if self.get_random().random_range(0..10) == 0 {

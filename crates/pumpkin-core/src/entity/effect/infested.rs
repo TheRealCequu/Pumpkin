@@ -8,6 +8,7 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::entity::effect::MobEffect;
 use crate::entity::living::LivingEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 
 pub struct InfestedMobEffect;
 
@@ -60,7 +61,7 @@ impl MobEffect for InfestedMobEffect {
                     f64::from(rz),
                 ));
 
-                world.spawn_entity(silver);
+                world.spawn_entity_for(silver, CreatureSpawnReason::PotionEffect);
             }
 
             world.play_sound(Sound::EntitySilverfishHurt, SoundCategory::Hostile, &center);

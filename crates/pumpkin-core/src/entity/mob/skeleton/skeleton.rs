@@ -18,6 +18,7 @@ use crate::entity::{
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 /// Ticks in powder snow before the conversion starts.
@@ -55,7 +56,7 @@ impl Mob for SkeletonEntity {
             self.get_entity().is_in_powder_snow(),
             &EntityType::STRAY,
             WorldEvent::SoundSkeletonToStray,
-            "FROZEN",
+            CreatureSpawnReason::Frozen,
             |_| {},
         );
     }

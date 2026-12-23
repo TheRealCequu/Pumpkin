@@ -14,6 +14,7 @@ use pumpkin_world::{
 use rand::RngExt;
 use uuid::Uuid;
 
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::{
         BlockBehaviour, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
@@ -121,7 +122,8 @@ impl BlockBehaviour for FrogspawnBlock {
                     .persistence_required
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            args.world.spawn_entity(tadpole);
+            args.world
+                .spawn_entity_for(tadpole, CreatureSpawnReason::Metamorphosis);
         }
     }
 

@@ -2,11 +2,19 @@ use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
-use crate::plugin::api::events::entity::entity_unleash::{EntityUnleashEvent, UnleashReason};
 use crate::plugin::api::events::player::player_portal::PlayerPortalEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use crate::plugin::api::events::player::{
-    player_leash_entity::PlayerLeashEntityEvent, player_unleash_entity::PlayerUnleashEntityEvent,
+use crate::plugin::api::events::{
+    entity::{
+        entity_dismount::EntityDismountEvent,
+        entity_mount::EntityMountEvent,
+        entity_unleash::{EntityUnleashEvent, UnleashReason},
+    },
+    player::{
+        player_leash_entity::PlayerLeashEntityEvent,
+        player_unleash_entity::PlayerUnleashEntityEvent,
+    },
+    vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent},
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::entity_consent::Combuster;
@@ -360,6 +368,9 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
         other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 }
+
+/// How long lava sets on fire.
+const LAVA_FIRE_SECONDS: f32 = 15.0;
 
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -3531,6 +3542,7 @@ impl Entity {
                 knockback.y,
                 knockback.z,
             );
+            event.cause = cause;
             event.cancelled = cancelled;
             event = server.plugin_manager.fire_blocking(&server, event);
             knockback = Vector3::new(event.x, event.y, event.z);
@@ -6410,9 +6422,12 @@ impl Entity {
     ) -> Option<bool> {
         let world = self.world.load();
         let mut drop_leash = drop_leash;
-        if let Some(event) =
-            world.plugin_event(|| EntityUnleashEvent::new(self.entity_id, reason, drop_leash))
-        {
+        if let Some(event) = world.plugin_event(|| {
+            let player = by.map(|(player, _)| player.clone());
+            let mut event = EntityUnleashEvent::new(self.entity_id, reason, player, drop_leash);
+            event.hand = by.map_or(Hand::Right, |(_, hand)| hand);
+            event
+        }) {
             if event.cancelled {
                 return None;
             }
@@ -7259,22 +7274,23 @@ impl Entity {
         {
             return false;
         }
-        let mut mount_event =
-            crate::plugin::api::events::entity::entity_mount::EntityMountEvent::new(
-                passenger.get_entity().entity_id,
-                vehicle_entity.entity_id,
-            );
-        let mut vehicle_enter =
-            crate::plugin::api::events::vehicle::vehicle_enter::VehicleEnterEvent::new(
-                vehicle_entity.entity_id,
-                passenger.get_entity().entity_id,
-            );
         if let Some(server) = vehicle_entity.world.load().server.upgrade() {
-            mount_event = server.plugin_manager.fire_blocking(&server, mount_event);
-            vehicle_enter = server.plugin_manager.fire_blocking(&server, vehicle_enter);
-        }
-        if mount_event.cancelled || vehicle_enter.cancelled {
-            return false;
+            let event = VehicleEnterEvent::new(vehicle_entity.entity_id, passenger_id);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+            let event = EntityMountEvent::new(passenger_id, vehicle_entity.entity_id);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
         }
 
         let passenger_entity = passenger.get_entity();
@@ -7543,22 +7559,23 @@ impl Entity {
 
     #[allow(clippy::too_many_lines)]
     fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) -> bool {
-        let mut dismount_event =
-            crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
-                passenger_id,
-                self.entity_id,
-            );
-        let mut vehicle_exit =
-            crate::plugin::api::events::vehicle::vehicle_exit::VehicleExitEvent::new(
-                self.entity_id,
-                passenger_id,
-            );
         if let Some(server) = self.world.load().server.upgrade() {
-            dismount_event = server.plugin_manager.fire_blocking(&server, dismount_event);
-            vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
-        }
-        if dismount_event.cancelled || vehicle_exit.cancelled {
-            return false;
+            let event = VehicleExitEvent::new(self.entity_id, passenger_id);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+            let event = EntityDismountEvent::new(passenger_id, self.entity_id);
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
         }
 
         let (removed_passenger, passenger_ids, is_last_passenger) = {

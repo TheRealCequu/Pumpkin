@@ -24,7 +24,7 @@ pub struct EntityExplodeEvent {
     /// The position where the explosion occurred.
     pub position: Vector3<f64>,
 
-    /// The yield rate of blocks destroyed.
+    /// The part of the destroyed blocks that drops.
     pub yield_rate: f32,
 
     /// The list of block positions affected by the explosion.

@@ -5,7 +5,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -22,17 +24,59 @@ import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.CreatureSpawner;
 import org.bukkit.craftbukkit.damage.CraftDamageSource;
 import org.bukkit.craftbukkit.event.CraftEventFactory;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.AreaEffectCloud;
+import org.bukkit.entity.Creeper;
+import org.bukkit.entity.Item;
+import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.ThrownPotion;
+import org.bukkit.entity.Vehicle;
+import org.bukkit.event.entity.AreaEffectCloudApplyEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
+import org.bukkit.event.entity.CreeperPowerEvent;
+import org.bukkit.event.entity.CreeperPowerEvent.PowerCause;
+import org.bukkit.event.entity.EntityCombustByBlockEvent;
+import org.bukkit.event.entity.EntityCombustByEntityEvent;
+import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.event.entity.EntityDamageByBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityDamageEvent.DamageModifier;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityDismountEvent;
+import org.bukkit.event.entity.EntityMountEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.entity.EntityRegainHealthEvent;
+import org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason;
+import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.entity.EntityTargetEvent.TargetReason;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.entity.EntityUnleashEvent;
+import org.bukkit.event.entity.EntityUnleashEvent.UnleashReason;
+import org.bukkit.event.entity.ItemSpawnEvent;
+import org.bukkit.event.entity.LingeringPotionSplashEvent;
+import org.bukkit.event.entity.PlayerLeashEntityEvent;
+import org.bukkit.event.entity.PotionSplashEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
+import org.bukkit.event.entity.SpawnerSpawnEvent;
+import org.bukkit.event.player.PlayerUnleashEntityEvent;
+import org.bukkit.event.vehicle.VehicleCreateEvent;
+import org.bukkit.event.vehicle.VehicleDamageEvent;
+import org.bukkit.event.vehicle.VehicleDestroyEvent;
+import org.bukkit.event.vehicle.VehicleEnterEvent;
+import org.bukkit.event.vehicle.VehicleExitEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.events.DamageDefense;
@@ -63,6 +107,24 @@ final class EntityEvents {
         return switch (event.getDataCase()) {
             case ENTITY_DAMAGE -> damage(event.getEntityDamage());
             case ENTITY_DEATH -> death(event.getEntityDeath());
+            case ENTITY_SPAWN -> spawn(event.getEntitySpawn());
+            case ENTITY_REGAIN_HEALTH -> heal(event.getEntityRegainHealth());
+            case ENTITY_POTION_EFFECT -> effect(event.getEntityPotionEffect());
+            case ENTITY_TARGET -> target(event.getEntityTarget());
+            case ENTITY_COMBUST -> combust(event.getEntityCombust());
+            case CREEPER_POWER -> power(event.getCreeperPower());
+            case POTION_SPLASH -> splash(event.getPotionSplash());
+            case LINGERING_POTION_SPLASH -> linger(event.getLingeringPotionSplash());
+            case AREA_EFFECT_CLOUD_APPLY -> cloud(event.getAreaEffectCloudApply());
+            case SPAWNER_SPAWN -> spawner(event.getSpawnerSpawn());
+            case ENTITY_UNLEASH -> unleash(event.getEntityUnleash());
+            case PLAYER_LEASH_ENTITY -> leash(event.getPlayerLeashEntity());
+            case ENTITY_MOUNT -> mount(event.getEntityMount());
+            case ENTITY_DISMOUNT -> dismount(event.getEntityDismount());
+            case VEHICLE_ENTER -> enter(event.getVehicleEnter());
+            case VEHICLE_EXIT -> exit(event.getVehicleExit());
+            case VEHICLE_DAMAGE -> damageVehicle(event.getVehicleDamage());
+            case VEHICLE_DESTROY -> destroyVehicle(event.getVehicleDestroy());
             default -> null;
         };
     }
@@ -286,5 +348,211 @@ final class EntityEvents {
                 .setDroppedExp(event.getDroppedExp())
                 .setReviveHealth((float) event.getReviveHealth()));
         });
+    }
+
+    // ---- Health and effects ----
+
+    private static org.bukkit.entity.Entity bukkit(patchbukkit.entity.EntityState state) {
+        return ShadowEntities.of(state).getBukkitEntity();
+    }
+
+    private static org.bukkit.entity.LivingEntity living(patchbukkit.entity.EntityState state) {
+        return (org.bukkit.entity.LivingEntity) bukkit(state);
+    }
+
+    private static Fired heal(patchbukkit.events.EntityRegainHealthEvent data) {
+        EntityRegainHealthEvent event = new EntityRegainHealthEvent(
+            bukkit(data.getEntity()), data.getAmount(), RegainReason.valueOf(data.getReason()), data.getFast());
+        return new Fired(event, answer -> answer.setEntityRegainHealth(data.toBuilder().setAmount((float) event.getAmount())));
+    }
+
+    private static PotionEffect effect(boolean given, patchbukkit.entity.PotionEffect effect) {
+        if (!given) return null;
+        PotionEffectType type = Registry.MOB_EFFECT.getOrThrow(NamespacedKey.fromString(effect.getType()));
+        return new PotionEffect(
+            type, effect.getDuration(), effect.getAmplifier(), effect.getAmbient(), effect.getParticles(), effect.getIcon());
+    }
+
+    private static Fired effect(patchbukkit.events.EntityPotionEffectEvent data) {
+        PotionEffect old = effect(data.hasOldEffect(), data.getOldEffect());
+        PotionEffect added = effect(data.hasNewEffect(), data.getNewEffect());
+        EntityPotionEffectEvent.Action action;
+        if (added != null) {
+            action = old == null ? EntityPotionEffectEvent.Action.ADDED : EntityPotionEffectEvent.Action.CHANGED;
+        } else {
+            action = data.getCleared() ? EntityPotionEffectEvent.Action.CLEARED : EntityPotionEffectEvent.Action.REMOVED;
+        }
+        EntityPotionEffectEvent event = new EntityPotionEffectEvent(
+            living(data.getEntity()), old, added, data.hasSource() ? bukkit(data.getSource()) : null,
+            EntityPotionEffectEvent.Cause.valueOf(data.getCause()), action, data.getOverride());
+        return new Fired(event, answer ->
+            answer.setEntityPotionEffect(data.toBuilder().setOverride(event.isOverride())));
+    }
+
+    private static Fired combust(patchbukkit.events.EntityCombustEvent data) {
+        org.bukkit.entity.Entity entity = bukkit(data.getEntity());
+        EntityCombustEvent event;
+        if (data.hasByEntity()) {
+            event = new EntityCombustByEntityEvent(bukkit(data.getByEntity()), entity, data.getDuration());
+        } else if (data.hasByBlock()) {
+            event = new EntityCombustByBlockEvent(block(entity.getWorld(), data.getByBlock()), entity, data.getDuration());
+        } else {
+            event = new EntityCombustEvent(entity, data.getDuration());
+        }
+        return new Fired(event, answer -> answer.setEntityCombust(data.toBuilder().setDuration(event.getDuration())));
+    }
+
+    private static Fired power(patchbukkit.events.CreeperPowerEvent data) {
+        return new Fired(new CreeperPowerEvent(
+            (Creeper) bukkit(data.getEntity()), (LightningStrike) bukkit(data.getLightning()), PowerCause.LIGHTNING));
+    }
+
+    // ---- Targets ----
+
+    private static Fired target(patchbukkit.events.EntityTargetEvent data) {
+        EntityTargetLivingEntityEvent event = new EntityTargetLivingEntityEvent(
+            bukkit(data.getEntity()), data.hasTarget() ? living(data.getTarget()) : null, TargetReason.valueOf(data.getReason()));
+        return new Fired(event, answer -> {
+            patchbukkit.events.EntityTargetEvent.Builder changed = data.toBuilder().clearTarget();
+            if (event.getTarget() != null) changed.setTarget(id(event.getTarget()));
+            answer.setEntityTarget(changed);
+        });
+    }
+
+    /** Enough for the server to find the entity again. */
+    private static patchbukkit.entity.EntityState id(org.bukkit.entity.Entity entity) {
+        return patchbukkit.entity.EntityState.newBuilder().setId(entity.getEntityId()).build();
+    }
+
+    // ---- Explosions ----
+
+    private static Block block(org.bukkit.World world, patchbukkit.events.BlockPosition position) {
+        return world.getBlockAt(position.getX(), position.getY(), position.getZ());
+    }
+
+    // ---- Potions ----
+
+    /** What a potion hit. */
+    private record Hit(org.bukkit.entity.Entity entity, Block block, BlockFace face) {
+        static Hit of(org.bukkit.entity.Entity potion, patchbukkit.events.SplashHit hit) {
+            return new Hit(
+                hit.hasEntity() ? bukkit(hit.getEntity()) : null,
+                hit.hasBlock() ? EntityEvents.block(potion.getWorld(), hit.getBlock()) : null,
+                hit.hasBlock() ? BlockFace.valueOf(hit.getFace()) : null
+            );
+        }
+    }
+
+    private static Fired splash(patchbukkit.events.PotionSplashEvent data) {
+        ThrownPotion potion = (ThrownPotion) bukkit(data.getPotion());
+        Hit hit = Hit.of(potion, data.getHit());
+        Map<org.bukkit.entity.LivingEntity, Double> affected = new HashMap<>();
+        for (patchbukkit.events.Splashed splashed : data.getAffectedList()) {
+            affected.put(living(splashed.getEntity()), splashed.getIntensity());
+        }
+        PotionSplashEvent event = new PotionSplashEvent(potion, hit.entity(), hit.block(), hit.face(), affected);
+        return new Fired(event, answer -> {
+            patchbukkit.events.PotionSplashEvent.Builder changed = data.toBuilder().clearAffected();
+            for (org.bukkit.entity.LivingEntity entity : event.getAffectedEntities()) {
+                changed.addAffected(patchbukkit.events.Splashed.newBuilder()
+                    .setEntity(id(entity)).setIntensity(event.getIntensity(entity)));
+            }
+            answer.setPotionSplash(changed);
+        });
+    }
+
+    private static Fired linger(patchbukkit.events.LingeringPotionSplashEvent data) {
+        ThrownPotion potion = (ThrownPotion) bukkit(data.getPotion());
+        Hit hit = Hit.of(potion, data.getHit());
+        return new Fired(new LingeringPotionSplashEvent(
+            potion, hit.entity(), hit.block(), hit.face(), (AreaEffectCloud) bukkit(data.getCloud())));
+    }
+
+    private static Fired cloud(patchbukkit.events.AreaEffectCloudApplyEvent data) {
+        List<org.bukkit.entity.LivingEntity> affected = new ArrayList<>(data.getAffectedCount());
+        for (patchbukkit.entity.EntityState entity : data.getAffectedList()) affected.add(living(entity));
+        AreaEffectCloudApplyEvent event = new AreaEffectCloudApplyEvent((AreaEffectCloud) bukkit(data.getEntity()), affected);
+        return new Fired(event, answer -> {
+            patchbukkit.events.AreaEffectCloudApplyEvent.Builder changed = data.toBuilder().clearAffected();
+            for (org.bukkit.entity.LivingEntity entity : event.getAffectedEntities()) changed.addAffected(id(entity));
+            answer.setAreaEffectCloudApply(changed);
+        });
+    }
+
+    // ---- Leashes ----
+
+    private static Fired unleash(patchbukkit.events.EntityUnleashEvent data) {
+        org.bukkit.entity.Entity entity = bukkit(data.getEntity());
+        EntityUnleashEvent event = data.hasPlayer()
+            ? new PlayerUnleashEntityEvent(entity, Convert.player(data.getPlayer()), BlockEvents.hand(data.getOffHand()), data.getDropLeash())
+            : new EntityUnleashEvent(
+                entity, UnleashReason.valueOf(data.getReason().toUpperCase(Locale.ROOT)), data.getDropLeash());
+        return new Fired(event, answer -> answer.setEntityUnleash(data.toBuilder().setDropLeash(event.isDropLeash())));
+    }
+
+    private static Fired leash(patchbukkit.events.PlayerLeashEntityEvent data) {
+        return new Fired(new PlayerLeashEntityEvent(
+            bukkit(data.getEntity()), bukkit(data.getHolder()), Convert.player(data.getPlayerUuid()), BlockEvents.hand(data.getOffHand())));
+    }
+
+    // ---- Riding and vehicles ----
+
+    private static Fired mount(patchbukkit.events.EntityMountEvent data) {
+        return new Fired(new EntityMountEvent(bukkit(data.getEntity()), bukkit(data.getMount())));
+    }
+
+    private static Fired dismount(patchbukkit.events.EntityDismountEvent data) {
+        return new Fired(new EntityDismountEvent(bukkit(data.getEntity()), bukkit(data.getDismounted())));
+    }
+
+    private static Fired enter(patchbukkit.events.VehicleEnterEvent data) {
+        return bukkit(data.getVehicle()) instanceof Vehicle vehicle
+            && bukkit(data.getEntered()) instanceof org.bukkit.entity.LivingEntity entered
+            ? new Fired(new VehicleEnterEvent(vehicle, entered)) : Fired.NOT_FOR_PLUGINS;
+    }
+
+    private static Fired exit(patchbukkit.events.VehicleExitEvent data) {
+        return bukkit(data.getVehicle()) instanceof Vehicle vehicle
+            && bukkit(data.getExited()) instanceof org.bukkit.entity.LivingEntity exited
+            ? new Fired(new VehicleExitEvent(vehicle, exited)) : Fired.NOT_FOR_PLUGINS;
+    }
+
+    private static Fired damageVehicle(patchbukkit.events.VehicleDamageEvent data) {
+        Entity vehicle = ShadowEntities.of(data.getVehicle());
+        CraftDamageSource source = new CraftDamageSource(source(vehicle, data.getSource()));
+        VehicleDamageEvent event = new VehicleDamageEvent(
+            (Vehicle) vehicle.getBukkitEntity(), source, source.getCausingEntity(), data.getDamage());
+        return new Fired(event, answer -> answer.setVehicleDamage(data.toBuilder().setDamage(event.getDamage())));
+    }
+
+    private static Fired destroyVehicle(patchbukkit.events.VehicleDestroyEvent data) {
+        Entity vehicle = ShadowEntities.of(data.getVehicle());
+        CraftDamageSource source = new CraftDamageSource(source(vehicle, data.getSource()));
+        return new Fired(new VehicleDestroyEvent((Vehicle) vehicle.getBukkitEntity(), source, source.getCausingEntity()));
+    }
+
+    // ---- Spawning ----
+
+    private static Fired spawner(patchbukkit.events.SpawnerSpawnEvent data) {
+        Entity entity = ShadowEntities.of(data.getEntity());
+        ShadowEntities.setSpawnReason(entity, SpawnReason.SPAWNER);
+        org.bukkit.entity.Entity spawned = entity.getBukkitEntity();
+        return new Fired(new SpawnerSpawnEvent(
+            spawned, block(spawned.getWorld(), data.getSpawner()).getState() instanceof CreatureSpawner state ? state : null));
+    }
+
+    private static Fired spawn(patchbukkit.events.EntitySpawnEvent data) {
+        Entity entity = ShadowEntities.of(data.getEntity());
+        SpawnReason reason = SpawnReason.valueOf(data.getReason().toUpperCase(Locale.ROOT));
+        ShadowEntities.setSpawnReason(entity, reason);
+        // Like CraftEventFactory.doEntityAddEventCalling.
+        org.bukkit.event.Event event = switch (entity.getBukkitEntity()) {
+            case org.bukkit.entity.LivingEntity living -> new CreatureSpawnEvent(living, reason);
+            case Item item -> new ItemSpawnEvent(item);
+            case org.bukkit.entity.Projectile projectile -> new ProjectileLaunchEvent(projectile);
+            case Vehicle vehicle -> new VehicleCreateEvent(vehicle);
+            case org.bukkit.entity.Entity other -> new EntitySpawnEvent(other);
+        };
+        return new Fired(event, answer -> {});
     }
 }

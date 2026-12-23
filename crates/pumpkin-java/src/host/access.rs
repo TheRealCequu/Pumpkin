@@ -11,7 +11,7 @@ use std::{
     cell::RefCell,
     marker::PhantomData,
     ops::Deref,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex},
 };
 
 use pumpkin_core::{
@@ -190,32 +190,34 @@ pub fn claim_block(world: Uuid, block: &BlockPos, access: Access) -> CallResult<
     }
 }
 
-/// Entities that plugins hear of before they are in the world.
-static NEWCOMERS: Mutex<Vec<Weak<dyn EntityBase>>> = Mutex::new(Vec::new());
+/// The entities that a spawn event is about: plugins already use them, but no world has them yet.
+static SPAWNING: Mutex<Vec<Arc<dyn EntityBase>>> = Mutex::new(Vec::new());
 
-/// Lets plugins use an entity that an event is about and that isn't in the world yet.
-pub fn introduce(entity: &Arc<dyn EntityBase>) {
-    let mut newcomers = lock(&NEWCOMERS);
-    newcomers.retain(|known| known.strong_count() > 0);
-    newcomers.push(Arc::downgrade(entity));
+pub fn start_spawning(entity: Arc<dyn EntityBase>) {
+    lock(&SPAWNING).push(entity);
 }
 
-pub fn newcomer(id: Uuid) -> Option<Arc<dyn EntityBase>> {
-    lock(&NEWCOMERS)
+pub fn finish_spawning(entity: &dyn EntityBase) {
+    let id = entity.get_entity().entity_uuid;
+    lock(&SPAWNING).retain(|other| other.get_entity().entity_uuid != id);
+}
+
+#[must_use]
+pub fn find_spawning(id: Uuid) -> Option<Arc<dyn EntityBase>> {
+    lock(&SPAWNING)
         .iter()
-        .filter_map(Weak::upgrade)
-        .find(|entity| entity.get_entity().entity_uuid == id && !entity.get_entity().is_removed())
+        .find(|entity| entity.get_entity().entity_uuid == id)
+        .cloned()
 }
 
 /// An entity or a player.
 pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase>> {
     claim(access, || {
         let worlds = crate::server()?.worlds.load();
-        let entity = worlds
-            .iter()
-            .find_map(|world| world.get_entity_by_uuid(id))
-            .or_else(|| newcomer(id));
-        let entity = entity.ok_or_else(|| format!("there is no entity {id}"))?;
+        let entity = worlds.iter().find_map(|world| world.get_entity_by_uuid(id));
+        let entity = entity
+            .or_else(|| find_spawning(id))
+            .ok_or_else(|| format!("there is no entity {id}"))?;
         let (world, chunk) = place(entity.as_ref());
         Ok((entity, world, chunk))
     })

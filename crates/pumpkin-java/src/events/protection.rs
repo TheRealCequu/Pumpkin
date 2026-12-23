@@ -35,7 +35,7 @@ use super::{
 };
 use crate::{
     calls::{entity::state, itemstack},
-    host::access::introduce,
+    host::access::{finish_spawning, start_spawning},
     proto::patchbukkit::events::{self, Event, ItemContainer, NewBlock, event::Data},
 };
 
@@ -122,7 +122,7 @@ impl JavaEvent for EntityChangeBlockEvent {
     fn to_java(&self) -> Option<Event> {
         let entity = match &self.entity {
             Some(entity) => {
-                introduce(entity);
+                start_spawning(entity.clone());
                 entity.clone()
             }
             None => find(None, self.entity_id)?,
@@ -142,6 +142,12 @@ impl JavaEvent for EntityChangeBlockEvent {
 
     fn apply(&mut self, cancelled: bool, _data: Data) {
         self.cancelled = cancelled;
+    }
+
+    fn finish(&self) {
+        if let Some(entity) = &self.entity {
+            finish_spawning(entity.as_ref());
+        }
     }
 }
 

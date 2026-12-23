@@ -11,6 +11,7 @@ use pumpkin_util::{Difficulty, GameMode, math::vector3::Vector3};
 use rand::RngExt;
 use uuid::Uuid;
 
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::{
         BlockBehaviour, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnStateReplacedArgs,
@@ -116,7 +117,8 @@ impl BlockBehaviour for NetherPortalBlock {
             mob.get_entity()
                 .portal_cooldown
                 .store(300, Ordering::Relaxed);
-            args.world.spawn_entity(mob);
+            args.world
+                .spawn_entity_for(mob, CreatureSpawnReason::NetherPortal);
         }
     }
 

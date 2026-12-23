@@ -17,19 +17,31 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
+import org.bukkit.World;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.damage.DamageSource;
+import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Sheep;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.entity.Villager;
 import org.bukkit.entity.Zombie;
+import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.entity.EntityRegainHealthEvent;
+import org.bukkit.event.entity.EntityTargetEvent;
+import org.bukkit.event.entity.EntityUnleashEvent;
+import org.bukkit.event.entity.LingeringPotionSplashEvent;
+import org.bukkit.event.entity.PotionSplashEvent;
+import org.bukkit.event.vehicle.VehicleDamageEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
@@ -112,6 +124,81 @@ record EntityProbe(Probe probe) {
             entity.remove();
             return Map.of(
                 "valid", entity.isValid(), "dead", entity.isDead(), "found", Bukkit.getEntity(entity.getUniqueId()) != null);
+        });
+        // TAG X Y Z: many kinds in the ways that plugins use
+        actions.put("entity-spawn", call -> spawn(call.word(0), call.location(1)));
+        actions.put("entity-spawned", call -> spawned(call.word(0), call.location(1)));
+        actions.put("entity-shoot", call -> {
+            Player player = call.player(0);
+            return shoot(player);
+        });
+        actions.put("entity-teleport-async", call -> {
+            Entity entity = tagged(call.word(0));
+            boolean[] back = new boolean[1];
+            var done = entity.teleportAsync(call.location(1));
+            done.thenAccept(good -> entity.addScoreboardTag(
+                "teleported" + good + Bukkit.isPrimaryThread() + back[0] + (entity.getLocation().distance(call.location(1)) < 0.01)));
+            back[0] = true;
+            return "done";
+        });
+        actions.put("mark-player", call -> {
+            var data = call.player(0).getPersistentDataContainer();
+            if (call.has(1)) data.set(Journal.MARK, PersistentDataType.INTEGER, call.number(1));
+            return String.valueOf(data.get(Journal.MARK, PersistentDataType.INTEGER));
+        });
+        // In the events of spawning
+        actions.put("name-spawned", call -> {
+            LivingEntity entity = ((org.bukkit.event.entity.CreatureSpawnEvent) call.event()).getEntity();
+            entity.customName(Component.text("Named"));
+            entity.getEquipment().setHelmet(new ItemStack(Material.GOLDEN_HELMET));
+            return Map.of("name", String.valueOf(entity.getCustomName()), "helmet", entity.getEquipment().getHelmet());
+        });
+        // Halves the health, the time or the damage of the event.
+        actions.put("event-half", call -> switch (call.event()) {
+            case EntityRegainHealthEvent it -> {
+                it.setAmount(it.getAmount() / 2);
+                yield it.getAmount();
+            }
+            case EntityCombustEvent it -> {
+                it.setDuration(it.getDuration() / 2);
+                yield it.getDuration();
+            }
+            case VehicleDamageEvent it -> {
+                it.setDamage(it.getDamage() / 2);
+                yield it.getDamage();
+            }
+            default -> throw new IllegalArgumentException(call.event().getEventName());
+        });
+        actions.put("entity-target", call -> ((Mob) tagged(call.word(0))).getTarget());
+        // TAG: another target
+        actions.put("event-target", call -> {
+            EntityTargetEvent event = (EntityTargetEvent) call.event();
+            if (event.getTarget() != null) event.setTarget(tagged(call.word(0)));
+            return "done";
+        });
+        // Only the block below the explosion breaks.
+        actions.put("event-spare", call -> {
+            EntityExplodeEvent event = (EntityExplodeEvent) call.event();
+            var below = event.getLocation().getBlock().getRelative(org.bukkit.block.BlockFace.DOWN);
+            boolean hit = event.blockList().contains(below);
+            event.blockList().removeIf(block -> !block.equals(below));
+            event.setYield(0);
+            return hit;
+        });
+        actions.put("event-no-splash", call -> {
+            PotionSplashEvent event = (PotionSplashEvent) call.event();
+            for (LivingEntity entity : event.getAffectedEntities()) event.setIntensity(entity, 0);
+            return event.getAffectedEntities().size();
+        });
+        actions.put("event-cloud", call -> {
+            var cloud = ((LingeringPotionSplashEvent) call.event()).getAreaEffectCloud();
+            cloud.setRadius(1.5F);
+            cloud.addScoreboardTag(call.word(0));
+            return rounded(cloud.getRadius());
+        });
+        actions.put("event-keep-lead", call -> {
+            ((EntityUnleashEvent) call.event()).setDropLeash(false);
+            return call.event().getClass().getSimpleName();
         });
         // In the events of damage and death
         actions.put("damage-set", call -> {
@@ -225,7 +312,7 @@ record EntityProbe(Probe probe) {
         mob.setGravity(false);
         mob.setInvulnerable(true);
         mob.setFireTicks(200);
-        mob.setFreezeTicks(30);
+        mob.setFreezeTicks(130);
         mob.setPortalCooldown(400);
         mob.setFallDistance(2.5F);
         mob.addScoreboardTag("second");
@@ -242,7 +329,7 @@ record EntityProbe(Probe probe) {
         mob.getAttribute(Attribute.MAX_HEALTH).addModifier(BONUS);
         mob.setHealth(33);
         mob.setAbsorptionAmount(0);
-        mob.setNoDamageTicks(15);
+        mob.setNoDamageTicks(100);
         mob.setLastDamage(3);
         mob.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 6000, 1, false, false));
         mob.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, 6000, 0));
@@ -308,5 +395,95 @@ record EntityProbe(Probe probe) {
         steps.put("eject", vehicle.eject());
         steps.put("ejected", vehicle.getPassengers().isEmpty() && passenger.getVehicle() == null);
         return steps;
+    }
+
+    private static Map<String, Object> spawn(String tag, Location at) {
+        World world = at.getWorld();
+        Map<String, Object> steps = new LinkedHashMap<>();
+        Zombie zombie = world.spawn(at, Zombie.class, it -> {
+            it.addScoreboardTag(tag + "zombie");
+            it.customName(Component.text("Guard"));
+            it.setAI(false);
+            it.setPersistent(true);
+            it.setAdult();
+            it.getEquipment().clear();
+            it.getEquipment().setHelmet(new ItemStack(Material.IRON_HELMET));
+            it.getAttribute(Attribute.MAX_HEALTH).setBaseValue(40);
+            it.setHealth(35);
+            it.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, 6000, 1));
+            it.getPersistentDataContainer().set(Journal.MARK, PersistentDataType.INTEGER, 5);
+        });
+        steps.put("zombie", Map.of(
+            "valid", zombie.isValid(), "found", zombie == Bukkit.getEntity(zombie.getUniqueId()), "health", zombie.getHealth(),
+            "reason", zombie.getEntitySpawnReason(), "world", zombie.isInWorld()));
+        Item item = world.dropItem(at.clone().add(2, 0, 0), new ItemStack(Material.DIAMOND, 3), it -> it.setPickupDelay(32767));
+        item.addScoreboardTag(tag + "item");
+        item.setVelocity(new Vector());
+        world.spawn(at.clone().add(3, 0, 0), ArmorStand.class, it -> {
+            it.addScoreboardTag(tag + "stand");
+            it.setMarker(true);
+            it.setInvisible(true);
+            it.setGravity(false);
+        });
+        world.spawn(at.clone().add(4, 0, 0), TextDisplay.class, it -> {
+            it.addScoreboardTag(tag + "text");
+            it.text(Component.text("hello"));
+            it.setBillboard(org.bukkit.entity.Display.Billboard.CENTER);
+        });
+        world.spawn(at.clone().add(5, 0, 0), org.bukkit.entity.ExperienceOrb.class, it -> {
+            it.addScoreboardTag(tag + "orb");
+            it.setExperience(17);
+        });
+        world.spawn(at.clone().add(6, 0, 0), org.bukkit.entity.minecart.StorageMinecart.class, it -> {
+            it.addScoreboardTag(tag + "cart");
+            it.getInventory().setItem(3, new ItemStack(Material.EMERALD, 5));
+        });
+        // The rider is put on it before any world has the two.
+        world.spawn(at.clone().add(8, 0, 0), org.bukkit.entity.Pig.class, it -> {
+            it.addScoreboardTag(tag + "pig");
+            it.setAI(false);
+            Zombie rider = world.createEntity(at, Zombie.class);
+            rider.addScoreboardTag(tag + "rider");
+            rider.setAdult();
+            rider.setAI(false);
+            it.addPassenger(rider);
+        });
+        var bolt = world.strikeLightningEffect(at.clone().add(0, 0, 8));
+        steps.put("lightning", Map.of("valid", bolt.isValid(), "effect", bolt.isEffect()));
+        return steps;
+    }
+
+    private static Map<String, Object> spawned(String tag, Location at) {
+        Map<String, Object> found = new LinkedHashMap<>();
+        Zombie zombie = (Zombie) tagged(tag + "zombie");
+        found.put("zombie", Map.of(
+            "name", zombie.getCustomName(), "ai", zombie.hasAI(), "helmet", zombie.getEquipment().getHelmet(),
+            "hand", zombie.getEquipment().getItemInMainHand(), "max", zombie.getAttribute(Attribute.MAX_HEALTH).getBaseValue(),
+            "health", zombie.getHealth(), "speed", zombie.hasPotionEffect(PotionEffectType.SPEED),
+            "mark", zombie.getPersistentDataContainer().getOrDefault(Journal.MARK, PersistentDataType.INTEGER, -1),
+            "there", zombie.getLocation().distance(at) < 0.01, "adult", zombie.isAdult()));
+        Item item = (Item) tagged(tag + "item");
+        found.put("item", Map.of("stack", item.getItemStack(), "delay", item.getPickupDelay() > 1000));
+        ArmorStand stand = (ArmorStand) tagged(tag + "stand");
+        found.put("stand", Map.of("marker", stand.isMarker(), "invisible", stand.isInvisible(), "gravity", stand.hasGravity()));
+        TextDisplay text = (TextDisplay) tagged(tag + "text");
+        found.put("text", Map.of("text", text.getText(), "billboard", text.getBillboard()));
+        found.put("orb", ((org.bukkit.entity.ExperienceOrb) tagged(tag + "orb")).getExperience());
+        Entity pig = tagged(tag + "pig");
+        found.put("rider", pig.getPassengers().equals(List.of(tagged(tag + "rider"))));
+        return found;
+    }
+
+    private static Map<String, Object> shoot(Player player) {
+        Map<String, Object> shot = new LinkedHashMap<>();
+        for (var kind : List.of(
+            org.bukkit.entity.Snowball.class, org.bukkit.entity.Arrow.class, org.bukkit.entity.Egg.class,
+            org.bukkit.entity.SmallFireball.class, org.bukkit.entity.Trident.class, org.bukkit.entity.WindCharge.class)) {
+            org.bukkit.entity.Projectile projectile = player.launchProjectile(kind);
+            shot.put(kind.getSimpleName(), List.of(
+                projectile.isValid(), projectile.getShooter() == player, projectile.getVelocity().length() > 0.05));
+            projectile.remove();
+        }
+        return shot;
     }
 }

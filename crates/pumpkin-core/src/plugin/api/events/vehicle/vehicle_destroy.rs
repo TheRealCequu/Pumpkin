@@ -1,7 +1,5 @@
-use crate::entity::EntityBase;
 use pumpkin_data::damage::DamageType;
 use pumpkin_macros::{Event, cancellable};
-use std::sync::Arc;
 
 /// An event that occurs when a vehicle is destroyed.
 #[cancellable]
@@ -11,7 +9,26 @@ pub struct VehicleDestroyEvent {
     pub vehicle_id: i32,
     /// What hit the vehicle, for example an arrow.
     pub attacker_id: Option<i32>,
-    /// Who is behind that, for example the shooter.
-    pub causing_entity: Option<Arc<dyn EntityBase>>,
+    /// ID of the entity behind the attacker, such as the shooter of an arrow.
+    pub cause_id: Option<i32>,
+    /// `None` if the vehicle does not know it.
     pub damage_type: Option<DamageType>,
+}
+
+impl VehicleDestroyEvent {
+    #[must_use]
+    pub const fn new(
+        vehicle_id: i32,
+        attacker_id: Option<i32>,
+        cause_id: Option<i32>,
+        damage_type: Option<DamageType>,
+    ) -> Self {
+        Self {
+            vehicle_id,
+            attacker_id,
+            cause_id,
+            damage_type,
+            cancelled: false,
+        }
+    }
 }

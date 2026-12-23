@@ -42,6 +42,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use pumpkin_util::Difficulty;
 
@@ -345,7 +346,7 @@ impl Mob for PigEntity {
                 convert_to(
                     self,
                     &EntityType::ZOMBIFIED_PIGLIN,
-                    ConversionParams::single(false, true),
+                    ConversionParams::single(false, true, CreatureSpawnReason::Lightning),
                     |piglin| {
                         refused = world.cancelled_by_plugin(|| PigZapEvent {
                             entity_id: self.get_entity().entity_id,

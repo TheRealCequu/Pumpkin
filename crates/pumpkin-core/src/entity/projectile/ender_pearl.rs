@@ -1,6 +1,7 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_util::math::position::BlockPos;
 
@@ -231,7 +232,7 @@ impl PearlLanding {
                 EntitySpawnReason::Triggered,
                 None,
             );
-            world.spawn_entity(endermite);
+            world.spawn_entity_for(endermite, CreatureSpawnReason::EnderPearl);
         }
         // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
         if self.on_portal_cooldown {

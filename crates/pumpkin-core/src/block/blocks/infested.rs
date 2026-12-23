@@ -11,6 +11,7 @@ use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::{Difficulty, math::position::BlockPos};
 use uuid::Uuid;
 
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::{BlockBehaviour, BlockMetadata, OnPlaceArgs},
     entity::r#type::from_type,
@@ -43,7 +44,7 @@ impl InfestedBlock {
         }
 
         let silverfish = from_type(kind, pos.to_f64(), world, Uuid::new_v4());
-        if world.spawn_entity(silverfish.clone()) {
+        if world.spawn_entity_for(silverfish.clone(), CreatureSpawnReason::SilverfishBlock) {
             world.broadcast_entity_event(
                 silverfish.get_entity(),
                 EntityStatus::SilverfishMergeAnim,

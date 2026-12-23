@@ -20,13 +20,8 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Fish;
 import org.bukkit.entity.Hanging;
 import org.bukkit.entity.ItemFrame;
-import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import org.bukkit.entity.Vehicle;
 import org.bukkit.event.entity.EntityPlaceEvent;
-import org.bukkit.event.entity.EntityUnleashEvent;
-import org.bukkit.event.entity.EntityUnleashEvent.UnleashReason;
-import org.bukkit.event.entity.PlayerLeashEntityEvent;
 import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import org.bukkit.event.hanging.HangingBreakEvent;
 import org.bukkit.event.hanging.HangingBreakEvent.RemoveCause;
@@ -35,12 +30,6 @@ import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
 import org.bukkit.event.player.PlayerBucketEntityEvent;
 import org.bukkit.event.player.PlayerBucketFishEvent;
 import org.bukkit.event.player.PlayerShearEntityEvent;
-import org.bukkit.event.player.PlayerUnleashEntityEvent;
-import org.bukkit.event.vehicle.VehicleCreateEvent;
-import org.bukkit.event.vehicle.VehicleDamageEvent;
-import org.bukkit.event.vehicle.VehicleDestroyEvent;
-import org.bukkit.event.vehicle.VehicleEnterEvent;
-import org.bukkit.event.vehicle.VehicleExitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.events.Event;
@@ -53,29 +42,12 @@ final class InteractionEvents {
     static Fired build(Event event) {
         return switch (event.getDataCase()) {
             case ENTITY_PLACE -> place(event.getEntityPlace());
-            case ENTITY_UNLEASH -> unleash(event.getEntityUnleash());
             case HANGING_BREAK -> hangingBreak(event.getHangingBreak());
             case HANGING_PLACE -> hangingPlace(event.getHangingPlace());
             case PLAYER_ARMOR_STAND_MANIPULATE -> armorStand(event.getPlayerArmorStandManipulate());
             case PLAYER_BUCKET_ENTITY -> bucket(event.getPlayerBucketEntity());
             case PLAYER_ITEM_FRAME_CHANGE -> itemFrame(event.getPlayerItemFrameChange());
-            case PLAYER_LEASH_ENTITY -> new Fired(new PlayerLeashEntityEvent(
-                entity(event.getPlayerLeashEntity().getEntity()),
-                entity(event.getPlayerLeashEntity().getHolder()),
-                Convert.player(event.getPlayerLeashEntity().getPlayerUuid()),
-                hand(event.getPlayerLeashEntity().getOffHand())));
             case PLAYER_SHEAR_ENTITY -> shear(event.getPlayerShearEntity());
-            case PLAYER_UNLEASH_ENTITY -> playerUnleash(event.getPlayerUnleashEntity());
-            case VEHICLE_CREATE -> entity(event.getVehicleCreate().getVehicle()) instanceof Vehicle vehicle
-                ? new Fired(new VehicleCreateEvent(vehicle)) : Fired.NOTHING;
-            case VEHICLE_DAMAGE -> vehicleDamage(event.getVehicleDamage());
-            case VEHICLE_DESTROY -> vehicleDestroy(event.getVehicleDestroy());
-            // Not everything that carries somebody is a vehicle, a chicken with a zombie isn't.
-            case VEHICLE_ENTER -> entity(event.getVehicleEnter().getVehicle()) instanceof Vehicle vehicle
-                ? new Fired(new VehicleEnterEvent(vehicle, entity(event.getVehicleEnter().getEntered()))) : Fired.NOTHING;
-            case VEHICLE_EXIT -> entity(event.getVehicleExit().getVehicle()) instanceof Vehicle vehicle
-                ? new Fired(new VehicleExitEvent(vehicle, (LivingEntity) entity(event.getVehicleExit().getExited())))
-                : Fired.NOTHING;
             default -> null;
         };
     }
@@ -139,18 +111,6 @@ final class InteractionEvents {
         return Convert.item(CraftItemStack.asNMSCopy(item));
     }
 
-    private static Fired unleash(patchbukkit.events.EntityUnleashEvent data) {
-        EntityUnleashEvent event = new EntityUnleashEvent(
-            entity(data.getEntity()), UnleashReason.valueOf(data.getReason()), data.getDropLeash());
-        return new Fired(event, answer -> answer.setEntityUnleash(data.toBuilder().setDropLeash(event.isDropLeash())));
-    }
-
-    private static Fired playerUnleash(patchbukkit.events.PlayerUnleashEntityEvent data) {
-        PlayerUnleashEntityEvent event = new PlayerUnleashEntityEvent(
-            entity(data.getEntity()), Convert.player(data.getPlayerUuid()), hand(data.getOffHand()), data.getDropLeash());
-        return new Fired(event, answer -> answer.setPlayerUnleashEntity(data.toBuilder().setDropLeash(event.isDropLeash())));
-    }
-
     private static Fired shear(patchbukkit.events.PlayerShearEntityEvent data) {
         List<ItemStack> drops = new ArrayList<>();
         data.getDropsList().forEach(drop -> drops.add(item(drop)));
@@ -173,17 +133,5 @@ final class InteractionEvents {
             : new PlayerBucketEntityEvent(player, caught, before, after, hand(data.getOffHand()));
         return new Fired(event, answer -> answer.setPlayerBucketEntity(
             data.toBuilder().setEntityBucket(message(event.getEntityBucket()))));
-    }
-
-    private static Fired vehicleDamage(patchbukkit.events.VehicleDamageEvent data) {
-        Vehicle vehicle = (Vehicle) entity(data.getVehicle());
-        VehicleDamageEvent event = new VehicleDamageEvent(
-            vehicle, source(vehicle, data.getSource()), attacker(data.getSource()), data.getDamage());
-        return new Fired(event, answer -> answer.setVehicleDamage(data.toBuilder().setDamage((float) event.getDamage())));
-    }
-
-    private static Fired vehicleDestroy(patchbukkit.events.VehicleDestroyEvent data) {
-        Vehicle vehicle = (Vehicle) entity(data.getVehicle());
-        return new Fired(new VehicleDestroyEvent(vehicle, source(vehicle, data.getSource()), attacker(data.getSource())));
     }
 }

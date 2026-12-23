@@ -9,9 +9,27 @@ import "patchbukkit/itemstack.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
+message BlockPosition {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
+// Where a potion broke: at a block or at an entity.
+message SplashHit {
+  patchbukkit.entity.EntityState entity = 1;
+  BlockPosition block = 2;
+  string face = 3;
+}
+
+message Splashed {
+  patchbukkit.entity.EntityState entity = 1;
+  double intensity = 2;
+}
+
 message AreaEffectCloudApplyEvent {
-  int32 entity_id = 1;
-  repeated int32 affected_entities = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  repeated patchbukkit.entity.EntityState affected = 2;
 }
 
 message ArrowBodyCountChangeEvent {
@@ -36,8 +54,8 @@ message CreatureSpawnEvent {
 }
 
 message CreeperPowerEvent {
-  int32 entity_id = 1;
-  string cause = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState lightning = 2;
 }
 
 message EnderDragonChangePhaseEvent {
@@ -71,8 +89,10 @@ message EntityChangeBlockEvent {
 }
 
 message EntityCombustEvent {
-  int32 entity_id = 1;
-  float duration_secs = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  float duration = 2;
+  patchbukkit.entity.EntityState by_entity = 3;
+  BlockPosition by_block = 4;
 }
 
 message EntityCombustByBlockEvent {
@@ -145,8 +165,8 @@ message PlayerDeathEvent {
 }
 
 message EntityDismountEvent {
-  int32 entity_id = 1;
-  int32 dismounted_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState dismounted = 2;
 }
 
 message EntityDropItemEvent {
@@ -197,24 +217,25 @@ message EntityInteractEvent {
 }
 
 message EntityKnockbackEvent {
-  int32 entity_id = 1;
-  double knockback_x = 2;
-  double knockback_y = 3;
-  double knockback_z = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  // Missing if nobody did it.
+  patchbukkit.entity.EntityState by = 2;
+  string cause = 3;
+  double force = 4;
+  patchbukkit.common.Vec3 knockback = 5;
 }
 
 message EntityKnockbackByEntityEvent {
-  int32 entity_id = 1;
-  int32 hit_by_id = 2;
-  double force = 3;
-  double x = 4;
-  double z = 5;
-  double y = 6;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState by = 2;
+  string cause = 3;
+  double force = 4;
+  patchbukkit.common.Vec3 knockback = 5;
 }
 
 message EntityMountEvent {
-  int32 entity_id = 1;
-  int32 mount_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState mount = 2;
 }
 
 message EntityPickupItemEvent {
@@ -261,15 +282,22 @@ message EntityPoseChangeEvent {
 }
 
 message EntityPotionEffectEvent {
-  int32 entity_id = 1;
-  string effect_name = 2;
-  int32 duration = 3;
-  uint32 amplifier = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.PotionEffect old_effect = 2;
+  // Without it the old one goes.
+  patchbukkit.entity.PotionEffect new_effect = 3;
+  patchbukkit.entity.EntityState source = 4;
+  string cause = 5;
+  // All effects go.
+  bool cleared = 6;
+  bool override = 7;
 }
 
 message EntityRegainHealthEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float amount = 2;
+  string reason = 3;
+  bool fast = 4;
 }
 
 message EntityRemoveEvent {
@@ -282,18 +310,19 @@ message EntityResurrectEvent {
 }
 
 message EntityShootBowEvent {
-  int32 entity_id = 1;
-  string weapon_name = 2;
-  float force = 3;
+  patchbukkit.entity.EntityState shooter = 1;
+  patchbukkit.itemstack.ItemStack weapon = 2;
+  patchbukkit.itemstack.ItemStack ammunition = 3;
+  patchbukkit.entity.EntityState projectile = 4;
+  bool off_hand = 5;
+  float force = 6;
 }
 
 message EntitySpawnEvent {
-  int32 entity_id = 1;
-  string entity_type = 2;
-  double pos_x = 3;
-  double pos_y = 4;
-  double pos_z = 5;
-  patchbukkit.common.UUID world_uuid = 6;
+  // No world has it yet.
+  patchbukkit.entity.EntityState entity = 1;
+  // The name of the constant in Bukkit's SpawnReason, in lower case.
+  string reason = 2;
 }
 
 message EntitySpellCastEvent {
@@ -307,8 +336,8 @@ message EntityTameEvent {
 }
 
 message EntityTargetEvent {
-  int32 entity_id = 1;
-  int32 target_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState target = 2;
   string reason = 3;
 }
 
@@ -345,15 +374,18 @@ message EntityToggleSwimEvent {
 }
 
 message EntityTransformEvent {
-  int32 entity_id = 1;
-  int32 new_entity_id = 2;
-  string transform_reason = 3;
+  patchbukkit.entity.EntityState entity = 1;
+  repeated patchbukkit.entity.EntityState into = 2;
+  string reason = 3;
 }
 
 message EntityUnleashEvent {
   patchbukkit.entity.EntityState entity = 1;
   string reason = 2;
-  bool drop_leash = 3;
+  // The player who takes the leash off.
+  patchbukkit.common.UUID player = 3;
+  bool drop_leash = 4;
+  bool off_hand = 5;
 }
 
 message ExpBottleEvent {
@@ -403,17 +435,15 @@ message ItemSpawnEvent {
 }
 
 message LingeringPotionSplashEvent {
-  int32 entity_id = 1;
-  int32 location_x = 2;
-  int32 location_y = 3;
-  int32 location_z = 4;
-  string potion_item = 5;
+  patchbukkit.entity.EntityState potion = 1;
+  SplashHit hit = 2;
+  patchbukkit.entity.EntityState cloud = 3;
 }
 
 message PigZapEvent {
-  int32 entity_id = 1;
-  int32 lightning_id = 2;
-  int32 pig_zombie_id = 3;
+  patchbukkit.entity.EntityState pig = 1;
+  patchbukkit.entity.EntityState lightning = 2;
+  patchbukkit.entity.EntityState into = 3;
 }
 
 message PigZombieAngerEvent {
@@ -429,20 +459,16 @@ message PiglinBarterEvent {
 }
 
 message PotionSplashEvent {
-  int32 entity_id = 1;
-  int32 location_x = 2;
-  int32 location_y = 3;
-  int32 location_z = 4;
-  string potion_item = 5;
-  repeated int32 affected_entities = 6;
+  patchbukkit.entity.EntityState potion = 1;
+  SplashHit hit = 2;
+  repeated Splashed affected = 3;
 }
 
 message ProjectileHitEvent {
-  int32 entity_id = 1;
-  double hit_position_x = 2;
-  double hit_position_y = 3;
-  double hit_position_z = 4;
-  int32 hit_entity_id = 5;
+  patchbukkit.entity.EntityState projectile = 1;
+  patchbukkit.entity.EntityState hit_entity = 2;
+  BlockAt hit_block = 3;
+  int32 face = 4;
 }
 
 message ProjectileLaunchEvent {
@@ -470,10 +496,8 @@ message SlimeSplitEvent {
 }
 
 message SpawnerSpawnEvent {
-  int32 entity_id = 1;
-  int32 spawner_pos_x = 2;
-  int32 spawner_pos_y = 3;
-  int32 spawner_pos_z = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  BlockPosition spawner = 2;
 }
 
 message StriderTemperatureChangeEvent {
@@ -515,4 +539,10 @@ message WardenAngerChangeEvent {
   int32 target_id = 2;
   int32 old_anger = 3;
   int32 new_anger = 4;
+}
+
+message EntityZapEvent {
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState lightning = 2;
+  patchbukkit.entity.EntityState into = 3;
 }
