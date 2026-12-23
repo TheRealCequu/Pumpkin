@@ -1742,8 +1742,12 @@ impl World {
             }
             saved.push((entity, pos));
         }
+        let expected = unloading.then_some(RemovalReason::UnloadedToChunk);
         for (entity, pos) in saved {
-            if saving_vehicle(entity.as_ref()).is_none() {
+            // It can leave the world while a save writes the ones before it.
+            if entity.get_entity().removal_reason.load() == expected
+                && saving_vehicle(entity.as_ref()).is_none()
+            {
                 let mut nbt = NbtCompound::new();
                 entity.write_nbt(&mut nbt);
                 groups.entry(pos).or_default().1.push(nbt);

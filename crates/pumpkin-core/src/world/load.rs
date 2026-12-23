@@ -16,7 +16,7 @@ impl World {
         let Some(server) = self.server.upgrade() else {
             return 0.0;
         };
-        let tick = if self.regions.regionizer().is_some() || self.regions.is_whole() {
+        let tick = if self.regions.is_threaded() {
             self.current_region().average_tick().as_nanos() as f64
         } else {
             // The worlds share one tick.

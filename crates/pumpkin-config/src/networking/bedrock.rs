@@ -153,7 +153,8 @@ mod tests {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct BedrockConfig {
-    /// Whether players with Minecraft Bedrock Edition can join.
+    /// Whether players with Minecraft Bedrock Edition can join. This is work in progress, so don't
+    /// turn it on for a public server.
     #[toml(default = Self::default().enabled)]
     #[setting(restart)]
     pub enabled: bool,
@@ -209,7 +210,7 @@ impl Default for BedrockConfig {
         let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         Self {
-            enabled: true,
+            enabled: false,
             online_mode: true,
             max_players: 1000,
             view_distance,

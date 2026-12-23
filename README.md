@@ -16,7 +16,8 @@ Phynix is based on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). What it add
   region can't keep up.
 - **Insight:** `/tps`, `/regionprofile`, `/tpsbar`, `/rambar` and `/regionbar` show what costs time.
 
-It supports Minecraft: Java Edition 26.4.1. Bedrock Edition is work in progress.
+It supports Minecraft: Java Edition 26.4.1. Bedrock Edition is work in progress and turned off. To try
+it, set `enabled = true` under `[networking.bedrock]` in `phynix.toml`, but not on a public server.
 
 ## Quick start
 
@@ -53,8 +54,6 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
     Pterodactyl's images for Java 8, 11 and 16 are too old.
   - The Java in it only waits for the server and takes about 50 MB. `-Xmx` does not limit the server.
     Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
-  - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
-    `phynix.toml` (`[networking.bedrock]`) for all but one of them.
   - From `server.properties` it only takes `server-port` and `server-ip`. **A folder in which
     another server ran before starts without its whitelist, bans and operators, and does not read `world_nether` and
     `world_the_end` either.** Set `white_list = true` in `phynix.toml` before you let players in.
