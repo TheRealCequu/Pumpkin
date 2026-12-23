@@ -50,8 +50,13 @@ fn watch(threads: &Weak<RegionThreads>) {
                 None => stuck.push((tick.id, tick.running_for)),
             }
             error!(
-                "A region tick has been running for {:.1?}: {}",
+                "A region tick has been running for {:.1?}{}: {}",
                 tick.running_for,
+                if tick.is_waiting {
+                    " and waits for a plugin"
+                } else {
+                    ""
+                },
                 threads.describe(tick.id)
             );
         }

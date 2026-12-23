@@ -63,6 +63,13 @@ pub struct EnchantingTableScreenHandler {
     pub bookshelf_count: i32,
 }
 
+/// An enchantment of the table that a player can afford.
+pub struct OfferedEnchantment {
+    pub item: ItemStack,
+    pub level_requirement: i32,
+    pub enchantments: Vec<(&'static Enchantment, i32)>,
+}
+
 impl EnchantingTableScreenHandler {
     pub fn new(
         sync_id: u8,
@@ -159,6 +166,94 @@ impl EnchantingTableScreenHandler {
             }
         }
         self.send_property_updates();
+    }
+
+    /// What button `id` gives the item in the table, if `player` can afford it.
+    pub fn offered_enchantment(
+        &self,
+        player: &dyn InventoryPlayer,
+        id: i32,
+    ) -> Option<OfferedEnchantment> {
+        if !(0..3).contains(&id) {
+            return None;
+        }
+
+        let level_requirement = self.level_requirements[id as usize];
+        if player.experience_level() < level_requirement && !player.is_creative() {
+            return None;
+        }
+
+        let lapis_stack = self.inventory.get_stack(1);
+        if !player.is_creative()
+            && (lapis_stack.is_empty()
+                || !is_lapis(&lapis_stack)
+                || i32::from(lapis_stack.item_count) < id + 1)
+        {
+            return None;
+        }
+
+        let item = self.inventory.get_stack(0);
+        if item.is_empty() || item.has_enchantments() {
+            return None;
+        }
+
+        let mut random = self.create_enchantment_random(id as usize);
+        let enchantments = Self::get_enchantment_list(&mut random, &item, level_requirement);
+        (!enchantments.is_empty()).then_some(OfferedEnchantment {
+            item,
+            level_requirement,
+            enchantments,
+        })
+    }
+
+    /// Enchants the item, unless the table no longer offers this since `offer` was asked for.
+    pub fn enchant(
+        &mut self,
+        player: &dyn InventoryPlayer,
+        id: i32,
+        offer: OfferedEnchantment,
+    ) -> bool {
+        let is_current = self.offered_enchantment(player, id).is_some_and(|current| {
+            current.level_requirement == offer.level_requirement
+                && current.item.are_equal(&offer.item)
+        });
+        if !is_current || offer.enchantments.is_empty() {
+            return false;
+        }
+
+        let mut item_stack = offer.item;
+        if !player.is_creative() {
+            player.add_experience_levels(-(id + 1));
+            let mut lapis_stack = self.inventory.get_stack(1);
+            lapis_stack.decrement((id + 1) as u8);
+            self.inventory.set_stack(1, lapis_stack);
+        }
+
+        for (enchant, level) in offer.enchantments {
+            item_stack.add_enchantment(enchant, level as u16);
+        }
+        self.inventory.set_stack(0, item_stack);
+
+        // Update seed
+        player.set_enchantment_seed(rand::random());
+        self.enchantment_seed = player.enchantment_seed();
+
+        self.update_enchantments(player);
+        self.send_content_updates();
+
+        // Vanilla plays the table use sound at a random pitch in [0.9, 1.0)
+        let pitch = rand::random::<f32>().mul_add(0.1, 0.9);
+        player.play_block_sound(Sound::BlockEnchantmentTableUse, pitch);
+
+        player.increment_stat(
+            StatisticCategory::Custom,
+            CustomStatistic::EnchantItem as i32,
+            1,
+        );
+
+        player.on_enchanted_item(offer.level_requirement);
+
+        true
     }
 
     fn calculate_level_requirement(&self, random: &mut LegacyRand, slot: usize) -> i32 {
@@ -264,7 +359,7 @@ impl EnchantingTableScreenHandler {
         result
     }
 
-    fn send_property_updates(&self) {
+    pub fn send_property_updates(&self) {
         if let Some(sync_handler) = self.behaviour.sync_handler.as_ref() {
             for i in 0..3 {
                 let (id, val) = WindowProperty::new(
@@ -329,77 +424,15 @@ impl ScreenHandler for EnchantingTableScreenHandler {
     }
 
     fn on_button_click(&mut self, player: &dyn InventoryPlayer, id: i32) -> bool {
-        if !(0..3).contains(&id) {
+        let Some(mut offer) = self.offered_enchantment(player, id) else {
             return false;
-        }
-
-        let level_req = self.level_requirements[id as usize];
-        if player.experience_level() < level_req && !player.is_creative() {
-            return false;
-        }
-
-        let mut lapis_stack = self.inventory.get_stack(1);
-        let lapis_cost = (id + 1) as u8;
-
-        if !player.is_creative()
-            && (lapis_stack.is_empty()
-                || !is_lapis(&lapis_stack)
-                || lapis_stack.item_count < lapis_cost)
-        {
-            return false;
-        }
-
-        // Perform enchantment
-        let mut item_stack = self.inventory.get_stack(0);
-
-        if item_stack.is_empty() || item_stack.has_enchantments() {
-            return false;
-        }
-
-        let mut random = self.create_enchantment_random(id as usize);
-        let mut enchantments = Self::get_enchantment_list(&mut random, &item_stack, level_req);
-
-        if enchantments.is_empty() {
-            return false;
-        }
-
-        if player.fire_enchant_item_event(&item_stack, id, level_req, &mut enchantments)
-            || enchantments.is_empty()
-        {
-            return false;
-        }
-
-        if !player.is_creative() {
-            player.add_experience_levels(-(id + 1));
-            lapis_stack.decrement(lapis_cost);
-            self.inventory.set_stack(1, lapis_stack);
-        }
-
-        for (enchant, level) in enchantments {
-            item_stack.add_enchantment(enchant, level as u16);
-        }
-        self.inventory.set_stack(0, item_stack);
-
-        // Update seed
-        player.set_enchantment_seed(rand::random());
-        self.enchantment_seed = player.enchantment_seed();
-
-        self.update_enchantments(player);
-        self.send_content_updates();
-
-        // Vanilla plays the table use sound at a random pitch in [0.9, 1.0)
-        let pitch = rand::random::<f32>().mul_add(0.1, 0.9);
-        player.play_block_sound(Sound::BlockEnchantmentTableUse, pitch);
-
-        player.increment_stat(
-            StatisticCategory::Custom,
-            CustomStatistic::EnchantItem as i32,
-            1,
-        );
-
-        player.on_enchanted_item(level_req);
-
-        true
+        };
+        !player.fire_enchant_item_event(
+            &offer.item,
+            id,
+            offer.level_requirement,
+            &mut offer.enchantments,
+        ) && self.enchant(player, id, offer)
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

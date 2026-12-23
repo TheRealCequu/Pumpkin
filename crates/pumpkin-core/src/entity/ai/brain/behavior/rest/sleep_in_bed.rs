@@ -4,7 +4,7 @@ use pumpkin_data::tag::{Block as BlockTag, Taggable};
 
 use super::super::super::BrainTick;
 use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
-use super::super::door::close_doors_that_i_have_opened_or_passed_through;
+use super::super::door::{close_doors_that_i_have_opened_or_passed_through, defer_set_open};
 use super::super::timed::Behavior;
 use super::wake_up::{defer_wake_up, is_sleeping};
 use crate::entity::passive::villager::VillagerEntity;
@@ -101,7 +101,7 @@ impl Behavior for SleepInBed {
                     .state
                     .get(types::NEAREST_LIVING_ENTITIES)
                     .map(Vec::as_slice);
-                close_doors_that_i_have_opened_or_passed_through(
+                let doors_to_close = close_doors_that_i_have_opened_or_passed_through(
                     tick.world,
                     tick.mob,
                     None,
@@ -109,6 +109,9 @@ impl Behavior for SleepInBed {
                     &mut doors,
                     nearest_entities,
                 );
+                for pos in doors_to_close {
+                    defer_set_open(tick, pos, false);
+                }
                 tick.state.set_optional(types::DOORS_TO_CLOSE, Some(doors));
             }
 

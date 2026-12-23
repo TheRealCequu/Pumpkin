@@ -1232,8 +1232,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
-                server.spawn_task(async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1255,8 +1254,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write; run them in the tick
-                server.spawn_task(async move {
+                server.run_player_command(player, async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
@@ -1277,7 +1275,8 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.spawn_task(async move {
+                let is_command = msg.starts_with('/');
+                let handle = async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatMessage {
                             message: &msg,
@@ -1292,7 +1291,12 @@ impl JavaClient {
                             .handle_chat_message(&server_c, &player_c, packet)
                             .await;
                     }
-                });
+                };
+                if is_command {
+                    server.run_player_command(player, handle);
+                } else {
+                    server.spawn_task(handle);
+                }
             }
             id if id == SClientInformationPlay::to_id(version) => {
                 self.handle_client_information(

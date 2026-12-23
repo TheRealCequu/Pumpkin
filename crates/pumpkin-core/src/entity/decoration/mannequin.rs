@@ -275,7 +275,7 @@ impl EntityBase for MannequinEntity {
             .get_string("pose")
             .and_then(parse_valid_pose)
             .unwrap_or(EntityPose::Standing);
-        self.living_entity.entity.set_pose(pose);
+        self.living_entity.entity.load_pose(pose);
 
         self.set_immovable(nbt.get_bool("immovable").unwrap_or(false));
 

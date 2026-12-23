@@ -1,5 +1,8 @@
 use crate::{
-    entity::{NBTStorage, player::Player},
+    entity::{
+        NBTStorage,
+        player::{Player, held_calls::HeldCalls},
+    },
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
@@ -43,11 +46,14 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn handle_player_leave(&self, player: &Arc<Player>) -> Result<(), PlayerDataError> {
-        player
-            .player_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .on_closed(player.as_ref());
+        {
+            let _held = HeldCalls::start(player);
+            player
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .on_closed(player.as_ref());
+        };
         player.on_handled_screen_closed();
 
         self.extract_data_and_save_player(player)

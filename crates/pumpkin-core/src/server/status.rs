@@ -258,17 +258,19 @@ fn regions_text(server: &Server) -> (TextComponent, f64) {
     (text, ratio)
 }
 
-/// How busy the region threads are.
-#[derive(Clone, Copy)]
+/// How busy the threads that tick are.
+#[derive(Clone, Copy, Default)]
 pub struct RegionLoad {
     pub regions: usize,
+    /// The region threads and those of the whole worlds.
     pub threads: usize,
     /// Threads' worth of work, `1.0` is one full thread.
     pub used: f64,
 }
 
 impl Server {
-    /// The tick speed of a region. The root region shares the server tick.
+    /// The tick speed of a region. The root region shares the server tick, unless it is a whole
+    /// world.
     pub(crate) fn tick_stats(
         &self,
         world: &World,
@@ -291,23 +293,15 @@ impl Server {
 
     #[must_use]
     pub fn region_load(&self, window: Duration) -> RegionLoad {
-        let target = f64::from(self.tick_rate_manager.tickrate());
-        let server_tick = self.get_mspt() * target / 1000.0;
-        self.region_threads().map_or(
-            RegionLoad {
-                regions: 0,
-                threads: 1,
-                used: server_tick,
-            },
-            |threads| {
-                let (regions, used) = threads.load(window);
-                RegionLoad {
-                    regions,
-                    threads: threads.thread_count(),
-                    used,
-                }
-            },
-        )
+        let threads = self.region_threads();
+        let mut load = threads.map_or_else(RegionLoad::default, |threads| threads.load(window));
+        if !self.splits_worlds() {
+            // The worlds that share the server tick.
+            let target = f64::from(self.tick_rate_manager.tickrate());
+            load.threads += 1;
+            load.used += self.get_mspt() * target / 1000.0;
+        }
+        load
     }
 }
 

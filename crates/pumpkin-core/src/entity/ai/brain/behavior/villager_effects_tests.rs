@@ -24,7 +24,7 @@ use super::{
     interact::villager_make_love::VillagerMakeLove,
     job_site::{acquire_poi, assign_profession_from_job_site},
     timed::Timed,
-    work::harvest_farmland::HarvestFarmland,
+    work::{harvest_farmland::HarvestFarmland, use_bonemeal::use_bonemeal},
 };
 use crate::{
     entity::{
@@ -44,8 +44,10 @@ use crate::{
     plugin::{
         BoxFuture, EventRwHandler, Payload,
         api::events::{
-            EventPriority, block::block_break::BlockBreakEvent,
-            entity::entity_spawn::EntitySpawnEvent, world::generic_game::GenericGameEvent,
+            EventPriority,
+            block::{block_break::BlockBreakEvent, block_fertilize::BlockFertilizeEvent},
+            entity::entity_spawn::EntitySpawnEvent,
+            world::generic_game::GenericGameEvent,
         },
         server::packet::PacketSentEvent,
     },
@@ -685,6 +687,49 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
         }
     }
 
+    server.shutdown().await;
+    Ok(())
+}
+
+/// The listener empties the inventory, so whatever is still in there grows nothing for free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn villager_bone_meal_is_used_up_or_given_back() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    prepare_world(&world);
+    let crop = BlockPos::new(8, 64, 8);
+    let villager = villager(&world, 8, 8);
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    server.plugin_manager.register_blocking(
+        Arc::new(Listener({
+            let (villager, taken) = (villager.clone(), taken.clone());
+            move |event: &mut BlockFertilizeEvent| {
+                let mut taken = lock(&taken);
+                event.cancelled = !taken.is_empty();
+                taken.append(&mut lock(&villager.inventory));
+            }
+        })),
+        EventPriority::Normal,
+        None,
+    );
+
+    for grows in [true, false] {
+        world.set_block_state(
+            &crop.down(),
+            Block::FARMLAND.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(&crop, Block::WHEAT.default_state.id, BlockFlags::empty());
+        lock(&villager.inventory).push(ItemStack::new(3, &Item::BONE_MEAL));
+        assert_eq!(use_bonemeal(&world, crop, &villager), grows);
+        assert_eq!(
+            villager.inventory_count(&Item::BONE_MEAL),
+            i32::from(!grows)
+        );
+    }
+    let count: u8 = lock(&taken).iter().map(|stack| stack.item_count).sum();
+    assert_eq!(count, 4);
     server.shutdown().await;
     Ok(())
 }
