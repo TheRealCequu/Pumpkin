@@ -3,7 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_data::{Block, BlockDirection, dimension::Dimension, entity::EntityType};
+use pumpkin_data::{
+    Block, BlockDirection, damage::DamageType, data_component_impl::EquipmentSlot,
+    dimension::Dimension, enchantment::Enchantment, entity::EntityType, item::Item,
+    item_stack::ItemStack,
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
@@ -11,6 +15,7 @@ use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use super::{threads::RegionThreads, *};
 use crate::{
     block::entities::BlockEntity,
+    enchantment::EnchantmentHelper,
     entity::{
         Entity, EntityBase,
         ai::test_support,
@@ -296,7 +301,7 @@ async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
     let state = || (owner.position(), owner.living_entity.health.load());
     let tick = |region| {
         let _scope = RegionScope::enter(&world, region);
-        world.apply_pearl_effects(region);
+        world.apply_remote_effects(region);
         state()
     };
 
@@ -440,5 +445,52 @@ async fn a_traveller_waits_for_the_chunks_of_the_end_platform() -> TestResult {
     assert_eq!(end.get_block(&spawn.add(0, -2, 0)), &Block::OBSIDIAN);
     overworld.level.shutdown().await;
     end.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    split_by_hand(&world, &chunks([0, 100]));
+    let [home, away] = [0, 100].map(|x| world.region_at(Vector2::new(x, 0)));
+    let (shooter, _peer) = test_support::java_sound_recipient(&server, &world, "Shooter")?;
+    shooter.set_client_loaded(true);
+    shooter.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+
+    let there = Vector3::new(1608.5, 64.0, 8.5);
+    let victim = from_type(&EntityType::ZOMBIE, there, &world, Uuid::new_v4());
+    assert!(world.add_entity_silent(victim.clone()));
+    let mut armor = ItemStack::new(1, &Item::DIAMOND_CHESTPLATE);
+    // At this level every hit counts.
+    armor.add_enchantment(&Enchantment::THORNS, 7);
+    lock(&victim.get_living_entity().unwrap().entity_equipment).put(&EquipmentSlot::CHEST, armor);
+    let hit_from = |region| {
+        let _scope = RegionScope::enter(&world, region);
+        let shooter: &dyn EntityBase = shooter.as_ref();
+        EnchantmentHelper::on_post_attack_with_item_source(
+            victim.as_ref(),
+            None,
+            Some(shooter),
+            Some(shooter),
+            DamageType::ARROW,
+        );
+        shooter.get_living_entity().unwrap().health.load()
+    };
+
+    assert_eq!(hit_from(&away), 20.0);
+    {
+        let _scope = RegionScope::enter(&world, &home);
+        world.apply_remote_effects(&home);
+    }
+    let health = shooter.living_entity.health.load();
+    assert!(health < 20.0);
+    shooter
+        .living_entity
+        .hurt_cooldown
+        .store(0, Ordering::Relaxed);
+    assert!(hit_from(&home) < health);
+    server.shutdown().await;
     Ok(())
 }

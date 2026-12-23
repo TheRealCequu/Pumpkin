@@ -35,7 +35,7 @@ use std::{
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use pumpkin_data::BlockStateId;
+use pumpkin_data::{BlockStateId, damage::DamageType};
 use pumpkin_region::{Region, RegionData, Regionizer, Section, SectionMap, section_of};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_world::{chunk::ChunkData, tick::TickClock};
@@ -48,7 +48,7 @@ use super::{
     PendingPortalTeleport, World, entities::entity_islands, natural_spawner::SpawnState,
 };
 use crate::{
-    entity::projectile::ender_pearl::PearlEffect,
+    entity::{EntityBase, projectile::ender_pearl::PearlLanding},
     net::chunk_sender::{EncodedChunk, PreparedChunk},
 };
 
@@ -68,8 +68,8 @@ pub struct Mailbox {
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
     pub end_arrivals: Vec<PendingEndArrival>,
-    /// Owner id and what the pearl does to it.
-    pub pearl_effects: Vec<(i32, PearlEffect)>,
+    /// Entity id and what happens to it.
+    pub remote_effects: Vec<(i32, RemoteEffect)>,
     /// Vehicle id and rider.
     pub mounts: Vec<(i32, Uuid)>,
 }
@@ -84,8 +84,44 @@ impl Mailbox {
         self.wet_vein_retries.extend(other.wet_vein_retries);
         self.portal_teleports.extend(other.portal_teleports);
         self.end_arrivals.extend(other.end_arrivals);
-        self.pearl_effects.extend(other.pearl_effects);
+        self.remote_effects.extend(other.remote_effects);
         self.mounts.extend(other.mounts);
+    }
+}
+
+/// What a region does to an entity that another one ticks. A death takes the inventory, and only
+/// there no packet of the player uses it at the same time.
+pub(crate) enum RemoteEffect {
+    /// For the owner of the pearl.
+    PearlLanding(PearlLanding),
+    Damage {
+        amount: f32,
+        damage_type: DamageType,
+        source: Option<Arc<dyn EntityBase>>,
+    },
+}
+
+impl RemoteEffect {
+    /// Call it from the region that owns the target, with the target's claim.
+    pub(crate) fn apply(self, target: &Arc<dyn EntityBase>) {
+        match self {
+            Self::PearlLanding(landing) => landing.teleport(target),
+            Self::Damage {
+                amount,
+                damage_type,
+                source,
+            } => {
+                let source = source.as_deref();
+                target.damage_with_context(
+                    target.as_ref(),
+                    amount,
+                    damage_type,
+                    None,
+                    source,
+                    source,
+                );
+            }
+        }
     }
 }
 
