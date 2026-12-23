@@ -6001,6 +6001,12 @@ impl Entity {
         self.removal_reason.load().is_some()
     }
 
+    /// Whether the record of the vehicle holds this passenger. If only one of them leaves the
+    /// world, or both for different reasons, each is on its own.
+    pub(crate) fn is_saved_with(&self, vehicle: &Self) -> bool {
+        self.removal_reason.load() == vehicle.removal_reason.load()
+    }
+
     pub fn is_alive(&self) -> bool {
         !self.is_removed()
     }
@@ -7226,7 +7232,7 @@ impl Entity {
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
-                passenger.get_player().is_none() && !passenger.get_entity().is_removed()
+                passenger.get_player().is_none() && passenger.get_entity().is_saved_with(self)
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();
