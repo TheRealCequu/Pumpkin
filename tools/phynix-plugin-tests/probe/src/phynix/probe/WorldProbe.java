@@ -137,6 +137,8 @@ record WorldProbe(Probe probe, List<String> arrived) {
         values.put("seed", world.getSeed());
         values.put("spawn", world.getSpawnLocation().toVector().toString() + " " + world.getSpawnLocation().getYaw());
         values.put("pvp", world.getPVP());
+        values.put("auto save", world.isAutoSave());
+        values.put("distances", List.of(world.getViewDistance(), world.getSimulationDistance()));
         values.put("forced", world.getForceLoadedChunks().stream().map(chunk -> chunk.getX() + " " + chunk.getZ()).sorted().toList());
         WorldBorder border = world.getWorldBorder();
         values.put("border", Arrays.asList(border.getCenter().getX(), border.getCenter().getZ(), border.getSize(),

@@ -164,6 +164,10 @@ public final class Probe extends JavaPlugin {
         } else {
             line.addProperty("error", error.toString());
             line.addProperty("where", String.valueOf(Arrays.stream(error.getStackTrace()).limit(6).toList()));
+            if (error.getCause() != null) {
+                line.addProperty("cause", error.getCause() + " "
+                    + Arrays.stream(error.getCause().getStackTrace()).limit(6).toList());
+            }
         }
         journal.write(line);
     }
