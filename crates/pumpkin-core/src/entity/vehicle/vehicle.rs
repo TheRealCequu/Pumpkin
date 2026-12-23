@@ -221,6 +221,7 @@ impl VehicleEntity {
 }
 
 /// Whether it is a boat or minecart.
+#[must_use]
 pub fn is_vehicle(entity_type: &EntityType) -> bool {
     entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT) || is_minecart(entity_type)
 }

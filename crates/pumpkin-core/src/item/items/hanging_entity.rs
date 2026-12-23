@@ -25,24 +25,26 @@ use pumpkin_util::math::vector3::Vector3;
 
 pub struct HangingEntityItem;
 
-fn may_place(
-    world: &World,
+/// Spawns the entity unless the plugins are against it.
+fn place(
+    world: &Arc<World>,
     entity: Arc<dyn EntityBase>,
     player: &Player,
     position: BlockPos,
     face: BlockDirection,
     item: &ItemStack,
 ) -> bool {
-    !world.cancelled_by_plugin(|| {
+    let refused = world.cancelled_by_plugin(|| {
         HangingPlaceEvent::new(
-            entity,
+            entity.clone(),
             world.get_player_by_uuid(player.gameprofile.id),
             position,
             Some(face),
             player.hand_with(item),
             Some(item.clone()),
         )
-    })
+    });
+    !refused && world.spawn_entity(entity)
 }
 
 impl ItemMetadata for HangingEntityItem {
@@ -112,9 +114,7 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
-            if !may_place(&world, painting.clone(), player, target_pos, face, item)
-                || !world.spawn_entity(painting)
-            {
+            if !place(&world, painting, player, target_pos, face, item) {
                 return BlockActionResult::Fail;
             }
             world.play_sound(
@@ -163,10 +163,7 @@ impl ItemBehaviour for HangingEntityItem {
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));
             frame.set_facing(face);
             let sound = frame.get_place_sound();
-            let frame = Arc::new(frame);
-            if !may_place(&world, frame.clone(), player, target_pos, face, item)
-                || !world.spawn_entity(frame)
-            {
+            if !place(&world, Arc::new(frame), player, target_pos, face, item) {
                 return BlockActionResult::Fail;
             }
             world.play_sound(sound, SoundCategory::Blocks, &frame_pos);
