@@ -1,7 +1,7 @@
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
-use crate::containment::{contain_job, uncontained};
+use crate::containment::{self, contain_job, uncontained};
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
@@ -145,6 +145,27 @@ impl Default for SimulatedPlayerOptions {
             persistent: false,
             counts_toward_sleep: true,
         }
+    }
+}
+
+/// Ends the session of a player when this is dropped.
+struct SessionEnd<'a> {
+    server: &'a Server,
+    player: &'a Player,
+}
+
+impl Drop for SessionEnd<'_> {
+    fn drop(&mut self) {
+        self.server.forget_player(self.player);
+        // Break the Arc cycle between the player and its client.
+        self.player.client.clear_player();
+        self.server.sessions.send_modify(|sessions| {
+            sessions.retain(|_, other| {
+                other
+                    .as_ref()
+                    .is_none_or(|other| !std::ptr::eq(other.as_ref(), self.player))
+            });
+        });
     }
 }
 
@@ -1604,6 +1625,28 @@ impl Server {
         self.admit_new_player(player, world, config)
     }
 
+    /// [`Self::add_player`] for data that may be broken: a panic only ends this connection.
+    pub(crate) async fn add_player_contained(
+        self: &Arc<Self>,
+        client: Arc<ClientPlatform>,
+        profile: GameProfile,
+        config: PlayerConfig,
+    ) -> Option<(Arc<Player>, Arc<World>)> {
+        let id = profile.id;
+        let cause = format!("{} joining", profile.name);
+        let join = || self.add_player(client.clone(), profile, Some(config));
+        if let Ok(added) = containment::contain(cause, join) {
+            return added;
+        }
+        containment::disconnect(&client);
+        let admitted = self.sessions.borrow().get(&id).cloned().flatten();
+        if let Some(player) = admitted.filter(|player| Arc::ptr_eq(&player.client, &client)) {
+            crate::end_session(self, &player).await;
+        }
+        client.clear_player();
+        None
+    }
+
     fn admit_new_player(
         self: &Arc<Self>,
         player: Arc<Player>,
@@ -1795,6 +1838,11 @@ impl Server {
     }
 
     pub fn remove_player(&self, player: &Player) {
+        // Also after a panic below, or this player could not join again.
+        let _end = SessionEnd {
+            server: self,
+            player,
+        };
         if self.telemetry_config.enabled {
             self.telemetry_sessions.record_leave(player);
         }
@@ -1814,16 +1862,6 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
-        self.forget_player(player);
-        // Break the Arc cycle between the player and its client.
-        player.client.clear_player();
-        self.sessions.send_modify(|sessions| {
-            sessions.retain(|_, other| {
-                other
-                    .as_ref()
-                    .is_none_or(|other| !std::ptr::eq(other.as_ref(), player))
-            });
-        });
     }
 
     /// Reserves the data of the player with this UUID for a login, until the player is admitted
