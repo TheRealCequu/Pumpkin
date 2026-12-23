@@ -76,6 +76,12 @@ class Bot:
         except BotError:
             return False
 
+    def online(self):
+        try:
+            return bool(self.state())
+        except BotError:
+            return False
+
     def sync(self):
         """Everything sent before has been handled, and its results have arrived."""
         self.do("sync")

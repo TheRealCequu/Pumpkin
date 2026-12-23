@@ -1,5 +1,6 @@
 """Starts a server with plugins: Phynix with today's bridge, Phynix with its own Java plugins, or Paper."""
 
+import fcntl
 import json
 import os
 import pty
@@ -7,7 +8,9 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
+import termios
 import threading
 import time
 from pathlib import Path
@@ -89,7 +92,7 @@ BAD_LINES = (
     r"Could not pass event|NoSuchMethodError|NoClassDefFoundError|NoSuchFieldError|AbstractMethodError"
     r"|not connected yet|could not be built|Error occurred while enabling|Could not load plugin"
     r"|panicked at|A region tick (has been running|failed)|has not responded for|generated an exception"
-    r"|An internal error occurred|still waiting"
+    r"|An internal error occurred|still waiting|failed main thread check"
 )
 
 
@@ -211,7 +214,8 @@ class Server:
     def _learn_prefix(self):
         since = self.mark()
         self.process.send("minecraft:say prefix-works")
-        self.process.wait_line("prefix-works", 30, since)
+        # A terminal also shows what was typed.
+        self.process.wait_line(r"incomplete command|\] prefix-works", 30, since)
         works = not any("incomplete command" in line for line in self.said(since))
         self.prefix = "minecraft:" if works else ""
 
@@ -244,7 +248,7 @@ class Server:
         for command in commands:
             self.process.send(command)
         self.process.send(self.vanilla(f"say {marker}"))
-        if not self.process.wait_line(marker, 60, since):
+        if not self.process.wait_line(rf"\] {marker}", 60, since):
             raise RuntimeError(f"The console does not answer: {commands}")
         return self.said(since)
 
@@ -326,7 +330,10 @@ class TerminalProcess(Process):
 
     def __init__(self, command, log_path, **options):
         ours, theirs = pty.openpty()
+        # Wide enough that no line is broken.
+        fcntl.ioctl(ours, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 1000, 0, 0))
         self.terminal = ours
+        self.asks = False
         self.lines = []
         self.changed = threading.Condition()
         self.writing = threading.Lock()
@@ -339,6 +346,7 @@ class TerminalProcess(Process):
 
     def _read(self, log_path):
         rest = ""
+        prompt = re.compile(r"(^|\$ )\$ $")
         with open(log_path, "a") as log:
             while True:
                 try:
@@ -348,13 +356,23 @@ class TerminalProcess(Process):
                 if not data:
                     break
                 *lines, rest = (rest + data.decode(errors="replace")).split("\n")
+                # Before the lines: whoever waits for one of them asks for this next.
+                self.asks = bool(prompt.search(ANSI.sub("", rest)))
                 for line in lines:
                     self.received(ANSI.sub("", line))
                     log.write(ANSI.sub("", line) + "\n")
                     log.flush()
+                with self.changed:
+                    self.changed.notify_all()
         with self.changed:
             self.changed.notify_all()
 
     def send(self, line):
+        """Types a line and waits until the server asks for the next one."""
         with self.writing:
-            os.write(self.terminal, (line + "\r").encode())
+            since = len(self.lines)
+            self.type(line)
+            self.wait_until(lambda: self.asks and any(line in said for said in self.lines[since:]), 5)
+
+    def type(self, *lines):
+        os.write(self.terminal, "".join(f"{line}\r" for line in lines).encode())

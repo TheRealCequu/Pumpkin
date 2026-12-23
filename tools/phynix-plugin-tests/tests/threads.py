@@ -17,7 +17,7 @@ def dig(t, bot, dx=1, dz=0):
 @test(broken={"the async task is none": "an async task is not on the main thread"})
 def thread_primary(t):
     """isPrimaryThread in a command, a task, an event and an async task."""
-    bot = t.bot("Main")
+    bot, later = t.bot("Main"), t.bot("Later")
     t.equal("a command is on the main thread", True, t.server.probe("primary"))
     t.equal("a task is on the main thread", True, t.server.probe("primary", "later 1"))
     how = "later 1" if t.broken_by("the async task is none") else "async"
@@ -27,7 +27,8 @@ def thread_primary(t):
     t.equal("an event is on the main thread", True, t.server.probe_answer(run, 5))
     x, _, z = t.at()
     t.equal("a region task is on the main thread", True, t.server.probe("primary", f"at world {x} {z}"))
-    t.equal("an entity's task is on the main thread", True, t.server.probe("primary", f"with {bot.name}"))
+    answers = [t.server.probe("primary", f"with {player.name}") for player in (bot, later)]
+    t.equal("the task of an entity is on the main thread", [True, True], answers)
     t.server.probe(f"stop {run}")
 
 
@@ -153,3 +154,14 @@ def thread_commands(t):
     said = t.server.probe(f"command minecraft:setblock {x} {y} {z} minecraft:stone")
     t.equal("a vanilla command answers the plugin", {"found": True, "said": [f"Changed the block at {x}, {y}, {z}"]}, said)
     t.equal("and does its work", "minecraft:stone", bot.wait_block(x, y, z, "minecraft:stone"))
+
+
+@test(alone=True, tty=True, only="phynix", broken={"the second line isn't there": "both lines are run"})
+def terminal_lines(t):
+    """Two lines that arrive in a terminal at once, as when somebody pastes them."""
+    since = t.server.mark()
+    lines = ["say first-line", "say second-line"]
+    t.server.process.type(*lines[: 1 if t.broken else 2])
+    t.server.process.wait_line(r"\] second-line", 5, since)
+    ran = [word for word in ("first", "second") if any(f"] {word}-line" in line for line in t.server.said(since))]
+    t.equal("both lines are run", ["first", "second"], ran)

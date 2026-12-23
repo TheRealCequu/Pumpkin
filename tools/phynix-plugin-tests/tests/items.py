@@ -2,6 +2,7 @@
 
 import random
 import re
+import shutil
 import threading
 import time
 from dataclasses import dataclass, field
@@ -9,7 +10,6 @@ from dataclasses import dataclass, field
 from bots import SHIFT_CLICK, SWAP, BotError, add_marks, count_marks, mark_of
 from testing import test
 
-PLUGINS = ("LuckPerms", "EssentialsX")
 CHEST_SLOTS = 27
 SHARE = 128  # Marked items in each chest and in each bot at the start
 APART = 2000  # Blocks between two bots that are in regions of their own
@@ -49,7 +49,9 @@ class Trader:
         self.where = self.chest
 
     def loop(self, stop):
-        jobs = [self.trade, self.trade, self.trade, self.swap, self.drop, self.plugin_window, self.look_into_partner]
+        jobs = [self.trade, self.trade, self.trade, self.swap, self.drop, self.plugin_window]
+        if self.traffic.invsee:
+            jobs.append(self.look_into_partner)
         while not stop.is_set():
             job = self.random.choice(jobs)
             try:
@@ -58,8 +60,9 @@ class Trader:
             except BotError as error:
                 if stop.is_set():
                     return
-                self.counter.errors.append(f"{job.__name__}: {error}")
-                if "ended" in str(error) or "not on the server" in str(error):
+                kicked = [] if self.bot.online() else self.bot.since(0, "disconnected")
+                self.counter.errors.append(f"{job.__name__}: {kicked[-1]['text'] if kicked else error}")
+                if not self.bot.online():
                     return
 
     def click(self, slots, **how):
@@ -133,8 +136,10 @@ class Trader:
 class Traffic:
     """Pairs of traders. Each pair is together for a while and then in two regions again."""
 
-    def __init__(self, t, players):
+    def __init__(self, t, invsee=False):
         self.t = t
+        self.invsee = invsee
+        players = t.options.players
         places = [(t.x + pair * SPACING, t.y, t.z + side * APART) for pair in range(players // 2) for side in (0, 1)]
         self.traders = [Trader(self, number, place) for number, place in enumerate(places)]
         self.whole = {trader.mark: 2 * SHARE for trader in self.traders}
@@ -194,8 +199,10 @@ class Traffic:
             thread.join(60)
 
     def collect(self):
-        """Everybody closes the window and picks up what lies around."""
+        """Everybody closes the window and picks up what lies around. Who was kicked comes back."""
         for trader in self.traders:
+            if not trader.bot.online():
+                self.t.rejoin(trader.bot)
             trader.bot.close()
             self.t.put(trader.bot, trader.place)
         for trader in self.traders:
@@ -206,9 +213,9 @@ class Traffic:
         t, parts = self.t, []
         for trader in self.traders:
             t.put(trader.bot, trader.place)
-            window = trader.bot.open(*trader.chest)
+            window = trader.bot.open(*trader.chest, seconds=20)
             if window is None:
-                raise BotError(f"The chest at {trader.chest} does not open")
+                raise BotError(f"{trader.bot.name} can't open {trader.bot.block(*trader.chest)} at {trader.chest}")
             parts.append(count_marks(window["slots"][:CHEST_SLOTS]))
             trader.bot.close()
             parts.append(trader.bot.marks())
@@ -234,7 +241,7 @@ def check_traffic(t, traffic, release):
     moved = sum(trader.counter.moved for trader in traffic.traders)
     kinds = add_marks(*(trader.counter.done for trader in traffic.traders))
     errors = [error for trader in traffic.traders for error in trader.counter.errors]
-    jobs = {"trade", "swap", "drop", "plugin_window", "look_into_partner"}
+    jobs = {"trade", "swap", "drop", "plugin_window"} | ({"look_into_partner"} if traffic.invsee else set())
     t.check("every kind of work was done", sorted(jobs), kinds, set(kinds) == jobs)
     t.check("the clicks have moved something", f"90 % of at least {20 * len(traffic.traders)}", f"{moved} of {clicks}",
             clicks >= 20 * len(traffic.traders) and moved >= MOVED_CLICKS * clicks)
@@ -245,18 +252,8 @@ def check_traffic(t, traffic, release):
         t.check("regions have merged and split", f"at least {wanted} times", [joined, split], min(joined, split) >= wanted)
 
 
-@test(
-    plugins=PLUGINS,
-    alone=True,
-    broken={
-        "one item disappears": "the sum of the items is the same",
-        "one item is doubled": "the sum of the items is the same",
-        "the clicks don't arrive": "the clicks have moved something",
-    },
-)
-def items_count(t):
-    """Bots trade between chests, plugin windows, the ground and /invsee while regions merge and split."""
-    traffic = Traffic(t, t.options.players)
+def count_items(t, invsee=False):
+    traffic = Traffic(t, invsee)
     t.need(t.equal("the count works", traffic.whole, traffic.count()))
     if t.broken_by("the clicks don't arrive"):
         for trader in traffic.traders:
@@ -267,6 +264,7 @@ def items_count(t):
     traffic.collect()
     first = traffic.traders[0]
     if t.broken_by("one item disappears"):
+        # The bot still carries as many, but one of them has no number.
         t.console(f"clear {first.bot.name} minecraft:stone 1", f"give {first.bot.name} minecraft:stone")
     if t.broken_by("one item is doubled"):
         t.give(first.bot, first.mark, 1)
@@ -276,21 +274,43 @@ def items_count(t):
     traffic.rejoin()
     t.equal("and after a new login too", {}, difference(traffic.whole, traffic.count()))
     check_traffic(t, traffic, t.options.minutes >= 20)
-    t.equal("every region ticks", t.ticking(*(x.bot for x in traffic.traders)), t.ticks(*(x.bot for x in traffic.traders)))
+    bots = [trader.bot for trader in traffic.traders]
+    t.equal("every region ticks", t.ticking(*bots), t.ticks(*bots))
+
+
+@test(
+    alone=True,
+    broken={
+        "one item disappears": "the sum of the items is the same",
+        "one item is doubled": "the sum of the items is the same",
+        "the clicks don't arrive": "the clicks have moved something",
+    },
+)
+def items_count(t):
+    """Bots trade between chests, plugin windows and the ground while regions merge and split."""
+    count_items(t)
+
+
+@test(plugins=["EssentialsX"], alone=True, broken={"one item is doubled": "the sum of the items is the same"})
+def items_count_invsee(t):
+    """The same with /invsee between two regions."""
+    count_items(t, invsee=True)
+
+
+BEFORE = {"the players are from before": "the sum of the items is the same"}
 
 
 def stop_in_traffic(t, how):
     """The server is stopped during the traffic. After the restart the sum is exactly the same."""
-    traffic = Traffic(t, t.options.players)
-    first = traffic.traders[0].bot
-    t.server.ask(f"lp user {first.name} permission set phynix.stop true", r"\[LP\].*Set")
-    first.command("sethome a", "Home set")
+    traffic = Traffic(t)
     traffic.start()
     time.sleep(25)
     seconds = t.server.stop(how, 60)
     traffic.end()
     t.at_most("the server has ended", 60, seconds and round(seconds, 1), " s")
-    if t.broken_by("the worlds are from before"):
+    saved = "All dimensions are saved" if t.server.is_paper else "Completed save!"
+    t.equal("and it has saved", True, any(saved in line for line in t.server.said(0)))
+    if t.broken_by("the players are from before"):
         for file in t.server.directory.glob("world/players/data/*"):
             file.unlink()
     t.need(t.equal("the server starts again", True, t.server.start()))
@@ -298,40 +318,49 @@ def stop_in_traffic(t, how):
     for trader in traffic.traders:
         traffic.wait_ground(trader.bot, 5)
     t.equal("the sum of the items is the same", {}, difference(traffic.whole, traffic.count()))
-    clicks = sum(trader.counter.moved for trader in traffic.traders)
-    t.at_least("items were moving", 5 * len(traffic.traders), clicks)
-    t.equal("LuckPerms has its data", True, t.server.probe(f"permission {first.name} phynix.stop"))
-    mark = first.mark()
-    first.command("home a")
-    t.equal("EssentialsX has its data", True, first.wait("teleport", since=mark) is not None)
+    t.at_least("items were moving", 5 * len(traffic.traders), sum(x.counter.moved for x in traffic.traders))
     t.equal("nothing bad in the log after the restart", [], t.server.bad_lines()[:3])
 
 
-BEFORE = {"the worlds are from before": "the sum of the items is the same"}
-
-
-@test(plugins=PLUGINS, alone=True, broken=BEFORE)
+@test(alone=True, broken=BEFORE)
 def stop_command(t):
     """/stop in the console during the traffic."""
     stop_in_traffic(t, "stop")
 
 
-@test(plugins=PLUGINS, alone=True)
+@test(alone=True, broken=BEFORE)
 def stop_sigterm(t):
     """SIGTERM during the traffic, as a service or a container is stopped."""
     stop_in_traffic(t, "SIGTERM")
 
 
-@test(plugins=PLUGINS, alone=True, tty=True, only="phynix")
+@test(alone=True, tty=True, only="phynix", broken=BEFORE)
 def stop_panel(t):
     """`stop` typed into a terminal during the traffic, as a panel does it."""
     stop_in_traffic(t, "stop")
 
 
-@test(plugins=PLUGINS, alone=True, broken={"the last save is thrown away": "nothing is older than the last save"})
+@test(plugins=["LuckPerms"], alone=True, broken={"nothing is set": "LuckPerms has its data after the stop"})
+def stop_plugin_data(t):
+    """What LuckPerms was told just before /stop and SIGTERM is there after the restart. Homes: essentials_home."""
+    bot = t.bot("Keep")
+    give = r"\[LP\].*Set"
+    t.server.ask(f"lp user {bot.name} permission set phynix.works true", give)
+    t.equal("LuckPerms gives permissions", True, t.server.probe(f"permission {bot.name} phynix.works"))
+    for how in ("stop", "SIGTERM"):
+        node = f"phynix.{how.lower()}"
+        if not t.broken_by("nothing is set"):
+            t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
+        t.need(t.equal("the server starts again", True, t.server.start()))
+        t.rejoin(bot)
+        t.equal("LuckPerms has its data after the stop", True, t.server.probe(f"permission {bot.name} {node}"))
+
+
+@test(alone=True, broken={"the last save is thrown away": "nothing is older than the last save"})
 def stop_kill(t):
     """kill -9 during the traffic. Paper too may lose what moved after the last save, but nothing from before."""
-    traffic = Traffic(t, t.options.players)
+    traffic = Traffic(t)
     old, new, folder = 900, 901, t.server.directory / "world"
     for trader in traffic.traders:
         x, y, z = trader.chest
@@ -340,8 +369,7 @@ def stop_kill(t):
                   f"item replace entity {trader.bot.name} hotbar.8 with minecraft:stick[minecraft:custom_data={{epoch:{old}}}]")
     save(t)
     if t.broken_by("the last save is thrown away"):
-        import shutil
-
+        time.sleep(10)  # The console may answer before everything is written.
         shutil.copytree(folder, folder.parent / "earlier")
     for trader in traffic.traders:
         x, y, z = trader.chest
@@ -360,7 +388,7 @@ def stop_kill(t):
     epochs = []
     for trader in traffic.traders:
         t.put(trader.bot, trader.place)
-        window = trader.bot.open(*trader.chest)
+        window = trader.bot.open(*trader.chest, seconds=20)
         t.need(t.equal("every chest is there", True, window is not None))
         epochs += [slots[slot] and (slots[slot].get("data") or {}).get("epoch")
                    for slots, slot in ((window["slots"], 26), (window["slots"], CHEST_SLOTS + 27 + 8))]
@@ -405,15 +433,15 @@ def items_same_chest(t):
         bot.close()
         # The hopper held up to 64 when it was removed, its items were killed on the ground.
         wanted = summary["sum"] + (1 if t.broken_by("the plugin counts less") else 0)
-        t.equal("no count of the plugin is lost", wanted, found.get(plugin))
+        t.check("no count of the plugin is lost", wanted, found, found.get(plugin) == wanted)
         t.at_least("the hopper worked at the same time", 30, found.get(hoppers))
     t.equal("both regions tick", t.ticking(near, far), t.ticks(near, far))
 
 
-@test(plugins=PLUGINS, alone=True, slow=True)
+@test(alone=True, slow=True, broken={"one item is doubled": "the sum of the items is the same"})
 def soak(t):
     """Traffic and foreign writes for --minutes, 360 before a release: no watchdog, stable memory."""
-    traffic = Traffic(t, t.options.players)
+    traffic = Traffic(t)
     first, second = traffic.traders[:2]
     runs = [
         t.server.probe_start("flip-block world {} {} {}".format(x, y, z + 3), "every 1")
@@ -430,6 +458,8 @@ def soak(t):
     t.check("the plugin wrote all the time", "no error", summaries,
             all(isinstance(s, dict) and s["errors"] == 0 and s["sum"] > 60 * t.options.minutes for s in summaries))
     traffic.collect()
+    if t.broken_by("one item is doubled"):
+        t.give(first.bot, first.mark, 1)
     t.equal("the sum of the items is the same", {}, difference(traffic.whole, traffic.count()))
     check_traffic(t, traffic, t.options.minutes >= 20)
     third = len(memory) // 3

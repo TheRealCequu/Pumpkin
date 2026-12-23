@@ -226,8 +226,9 @@ def freeze_login(t):
         thread.start()
     for thread in joins:
         thread.join()
-    t.check("everybody joins within 20 s", "5 times", took,
-            len(took) == 5 and all(isinstance(value, float) and value < 20 for value in took.values()))
+    # A client gives up after 30 s.
+    t.check("everybody joins within 30 s", "5 times", took,
+            len(took) == 5 and all(isinstance(value, float) and value < 30 for value in took.values()))
     summaries = [t.server.probe(f"stop {run}") for run in runs]
     t.check("the plugin writes into both regions", "at least 20 writes, no error", summaries,
             all(isinstance(s, dict) and s["sum"] >= 20 and s["errors"] == 0 for s in summaries))
