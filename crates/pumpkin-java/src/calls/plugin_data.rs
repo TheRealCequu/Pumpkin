@@ -34,6 +34,34 @@ pub fn write(ours: &NbtCompound) -> Vec<u8> {
     Nbt::from(data).write().to_vec()
 }
 
+/// Changes only what a plugin changed. Others may have written in the meantime.
+pub fn change(data: &mut NbtCompound, set: NbtCompound, removed: &[String]) {
+    for name in removed {
+        data.child_tags.remove(name.as_str());
+        if let Some((plugin, key)) = name.split_once(':')
+            && let Some(NbtTag::Compound(keys)) = data.child_tags.get_mut(plugin)
+        {
+            keys.child_tags.remove(key);
+            if keys.is_empty() {
+                data.child_tags.remove(plugin);
+            }
+        }
+    }
+    for (plugin, value) in set.child_tags {
+        let NbtTag::Compound(new) = value else {
+            continue;
+        };
+        for key in new.child_tags.keys() {
+            data.child_tags.remove(format!("{plugin}:{key}").as_str());
+        }
+        if let Some(NbtTag::Compound(keys)) = data.child_tags.get_mut(&plugin) {
+            keys.child_tags.extend(new.child_tags);
+        } else {
+            data.put(&plugin, NbtTag::Compound(new));
+        }
+    }
+}
+
 pub fn read(bytes: &[u8]) -> CallResult<NbtCompound> {
     let mut data = NbtCompound::new();
     if bytes.is_empty() {
@@ -56,4 +84,30 @@ pub fn read(bytes: &[u8]) -> CallResult<NbtCompound> {
         }
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_leaves_the_data_of_others_alone() {
+        let mut shared = NbtCompound::new();
+        shared.put_int("kills", 3);
+        shared.put_int("coins", 5);
+        let mut data = NbtCompound::new();
+        data.put_compound("shop", shared);
+        data.put_int("other", 1);
+
+        let mut new = NbtCompound::new();
+        new.put_int("coins", 6);
+        let mut set = NbtCompound::new();
+        set.put_compound("shop", new);
+        change(&mut data, set, &["shop:kills".to_owned()]);
+
+        assert_eq!(data.get_int("other"), Some(1));
+        let shop = data.get_compound("shop").expect("the data of the shop");
+        assert_eq!(shop.get_int("coins"), Some(6));
+        assert_eq!(shop.get_int("kills"), None);
+    }
 }

@@ -42,12 +42,12 @@ mod tests {
 
     #[test]
     fn an_item_keeps_what_is_stored_on_it() {
-        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        let mut sword = ItemStack::new(3, &Item::DIAMOND_SWORD);
         sword.set_custom_name("Excalibur".to_owned());
         sword.set_damage(7);
 
         let back = from_java(&to_java(&sword)).expect("the item");
-        assert!(back.are_items_and_components_equal(&sword));
+        assert!(back.are_equal(&sword));
         assert!(from_java(&to_java(ItemStack::EMPTY)).is_ok_and(|item| item.is_empty()));
     }
 

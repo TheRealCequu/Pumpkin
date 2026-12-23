@@ -479,3 +479,42 @@ def advancements_and_beds(t):
     # Who sleeps does not answer a sync.
     time.sleep(1)
     t.equal("asleep", True, t.server.probe(f"asleep {bot.name}"))
+
+
+@test(broken={"nobody interferes": "kept through the rejoin"})
+def deaths_and_hunger_of_plugins(t):
+    """What a plugin kept is still there after a rejoin on the death screen."""
+    def carried(bot):
+        return sum((item or {}).get("count", 0) for item in bot.state()["inventory"] if "stone" in str(item))
+
+    bot = t.bot("Reborn")
+    t.console(f"item replace entity {bot.name} hotbar.0 with minecraft:stone 8")
+    if not t.broken_by("nobody interferes"):
+        run = t.server.when("PlayerDeathEvent", "die-with 4")
+    mark = bot.mark()
+    t.console(f"kill {bot.name}")
+    bot.heard("pity|killed", mark)
+    if not t.broken_by("nobody interferes"):
+        t.server.probe(f"stop {run}")
+    bot.leave()
+    bot.join()
+    for _ in range(3):
+        bot.do("respawn")
+    time.sleep(2)
+    t.equal("kept through the rejoin", (8, 4), (carried(bot), bot.state()["level"]))
+
+    # A stack that can't be saved does not undo the rest of the answer.
+    if not t.broken_by("nobody interferes"):
+        run = t.server.when("PlayerDeathEvent", "too-many")
+    mark = bot.mark()
+    t.console(f"kill {bot.name}")
+    t.equal("the message", "so much gold", bot.heard("gold|killed", mark))
+    bot.do("respawn")
+    time.sleep(2)
+
+    # Listeners who feed the player, the answer of the event does not undo it.
+    if not t.broken_by("nobody interferes"):
+        t.server.when("FoodLevelChangeEvent", "feed")
+    t.console(f"effect give {bot.name} minecraft:hunger 4 255")
+    time.sleep(3)
+    t.equal("fed while hungry", 20, bot.state()["food"])

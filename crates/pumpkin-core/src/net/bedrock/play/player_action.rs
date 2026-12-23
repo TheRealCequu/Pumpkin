@@ -229,9 +229,13 @@ impl BedrockClient {
                 if player.living_entity.dead.load(Ordering::Relaxed)
                     || player.living_entity.health.load() <= 0.0 =>
             {
+                if player.respawning.swap(true, Ordering::AcqRel) {
+                    return;
+                }
                 let player_c = player.clone();
                 player.spawn_task(async move {
                     player_c.world().respawn_player(&player_c, false).await;
+                    player_c.respawning.store(false, Ordering::Release);
                 });
             }
             // TODO

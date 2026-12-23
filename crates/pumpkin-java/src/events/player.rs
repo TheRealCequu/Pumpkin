@@ -191,6 +191,14 @@ impl JavaEvent for PlayerLoginEvent {
 impl JavaEvent for PlayerJoinEvent {
     fn to_java(&self) -> Option<Event> {
         players::join(&self.player);
+        // If the player is gone already, nobody heard of the join, and nobody will of the quit.
+        let online = crate::server()
+            .ok()?
+            .get_player_by_uuid(self.player.gameprofile.id);
+        if online.is_none_or(|online| !Arc::ptr_eq(&online, &self.player)) {
+            players::leave(&self.player);
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerJoin(events::PlayerJoinEvent {

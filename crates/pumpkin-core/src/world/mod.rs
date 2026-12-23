@@ -114,9 +114,9 @@ use pumpkin_data::{
     world::{RAW, WorldEvent},
 };
 use pumpkin_data::{BlockDirection, BlockId, BlockState, HorizontalFacingExt, translation};
+use pumpkin_inventory::Inventory;
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CCreakingPropertySchema, CSetActorData, PropertySyncData,
@@ -6929,10 +6929,7 @@ impl World {
                 player.set_experience(after.level, 0.0, 0);
                 player.add_experience_points(after.exp);
             }
-            None if !keep_inventory => {
-                player.set_experience(0, 0.0, 0);
-                player.inventory.clear();
-            }
+            None if !keep_inventory => player.set_experience(0, 0.0, 0),
             _ => {}
         }
 
