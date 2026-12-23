@@ -242,6 +242,9 @@ async fn tab_list_cleanup_keeps_a_reconnected_players_entry()
             .await
             .is_some()
     );
+    // The data of the one who left may still have to be saved.
+    assert!(spawn_player().await.is_err());
+    server.remove_player(previous.player());
     let successor = spawn_player().await?;
     assert_eq!(
         previous.player().gameprofile.id,

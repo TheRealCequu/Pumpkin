@@ -31,11 +31,7 @@ impl ToggleExecutor {
         let mut count = 0;
         for player in players {
             count += 1;
-            let on = context
-                .source
-                .server()
-                .status_bars
-                .toggle(player, self.bar, self.placement);
+            let on = player.toggle_status_bar(self.bar, self.placement);
             let state = if on { "on" } else { "off" };
             let name = player.gameprofile.name.clone();
             context.source.send_feedback(

@@ -385,7 +385,7 @@ use crate::plugin::player::player_teleport::{PlayerTeleportEvent, TeleportCause}
 use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
-use crate::server::Server;
+use crate::server::{Server, status::ShownBar};
 use crate::world::{BlockBreakingProgress, World, region::RegionJobs};
 use bytes::Bytes;
 
@@ -820,6 +820,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// The status bars the player switched on.
+    pub(crate) status_bars: Mutex<Vec<ShownBar>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1182,6 +1184,7 @@ impl Player {
                 // Since 1 is not possible in vanilla it is used as uninit
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
+            status_bars: Mutex::default(),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
@@ -1772,7 +1775,7 @@ impl Player {
             return;
         }
 
-        let cylindrical = self.watched_section.load();
+        let cylindrical = self.take_watched_section();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
         }
@@ -1794,20 +1797,7 @@ impl Player {
         self.clean_up_chunk_tickets(&world.level);
 
         // Decrement the value of watched chunks
-        let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-        // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
-        // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = world.entity_chunks_to_clean();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
+        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -1816,7 +1806,28 @@ impl Player {
             level.loaded_chunk_count(),
         );
 
-        //self.world().level.list_cached();
+        // The player still has to be saved, which must not wait for a save of the world.
+        if let Some(server) = world.server.upgrade() {
+            server.spawn_task(async move {
+                // Remove chunks with no watchers from the cache
+                world.unload_unwatched_entities(chunks_to_clean).await;
+                // Remove left over entries from all possiblily loaded chunks
+                let left_over = world.entity_chunks_to_clean();
+                world.unload_unwatched_entities(left_over).await;
+            });
+        }
+    }
+
+    /// The chunks the player watched. Taken, so that nobody else unwatches them again. Only for a
+    /// player who is out of the world's list already, see `chunker::update_position`.
+    fn take_watched_section(&self) -> Cylindrical {
+        let _tickets = self
+            .held_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A view distance of 1 holds no chunks.
+        self.watched_section
+            .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN))
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -5591,27 +5602,18 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
-        let radial_chunks = self.watched_section.load().all_chunks_within();
-        let level = &world.level;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
-        }
+    pub fn unload_watched_chunks(&self, world: &Arc<World>) {
+        let radial_chunks = self.take_watched_section().all_chunks_within();
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
         for chunk in &chunks_to_clean {
-            self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
-                .await;
+            self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
-
-        self.watched_section.store(Cylindrical::new(
-            Vector2::new(0, 0),
-            NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
-        ));
+        // The player is between two worlds, and must not stay there for a whole save.
+        if let Some(server) = world.server.upgrade() {
+            let world = world.clone();
+            server
+                .spawn_task(async move { world.unload_unwatched_entities(chunks_to_clean).await });
+        }
     }
 
     /// Moves the player to another world with an unknown teleport cause. A `None`
@@ -5760,7 +5762,7 @@ impl Player {
         };
         let dest_world = server.find_respawn_dimension();
         let player = self.clone();
-        server.spawn_task(async move {
+        self.spawn_task(async move {
             let transition = crate::world::portal::PortalType::end_destination(
                 &world,
                 dest_world,
@@ -5958,7 +5960,7 @@ impl Player {
                     new_list
                 });
                 new_world.update_sleeping_player_list();
-                self.unload_watched_chunks(&current_world).await;
+                self.unload_watched_chunks(&current_world);
 
                 self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
