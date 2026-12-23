@@ -13,10 +13,18 @@ impl JavaClient {
             return;
         }
         let world = player.world();
-        let edit = world
-            .command_block_edit_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Held over block events, so a tick that waits here must not keep a plugin waiting that
+        // stops all ticks from such an event.
+        let lock = || {
+            world
+                .command_block_edit_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let edit = match world.server.upgrade() {
+            Some(server) => server.gate.parked(lock),
+            None => lock(),
+        };
         let pos = packet.pos;
         let Some(block_entity) = world.get_block_entity(&pos) else {
             return;
