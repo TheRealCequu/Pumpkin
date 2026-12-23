@@ -476,18 +476,10 @@ impl ShulkerEntity {
                 f64::from(candidate.0.y),
                 f64::from(candidate.0.z) + 0.5,
             );
-            if let Some(server) = world.server.upgrade() {
-                let mut event =
-                    crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent::new(
-                        entity.entity_id,
-                        entity.pos.load(),
-                        new_pos,
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return false;
-                }
-            }
+            let Some(new_pos) = entity.fire_teleport_event(new_pos) else {
+                return false;
+            };
+            let candidate = BlockPos::floored_v(new_pos);
             let passengers = entity
                 .passengers
                 .lock()

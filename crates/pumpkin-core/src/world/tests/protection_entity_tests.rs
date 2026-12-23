@@ -23,7 +23,7 @@ use pumpkin_world::world::BlockFlags;
 
 use super::protection_tests::{TestResult, listen, put, test_world};
 use crate::{
-    block::BlockHitResult,
+    block::{BlockHitResult, entities::end_gateway::EndGatewayBlockEntity},
     entity::{
         Entity, EntityBase,
         ai::test_support,
@@ -33,7 +33,7 @@ use crate::{
         mob::conversion::{ConversionParams, convert_to},
         player::Player,
         projectile::{
-            HitOutcome, ProjectileHit, hit_target_or_deflect_self,
+            HitOutcome, ProjectileHit, ender_pearl::EnderPearlEntity, hit_target_or_deflect_self,
             lingering_potion::LingeringPotionEntity, splash_potion::SplashPotionEntity,
         },
         r#type::from_type,
@@ -66,7 +66,9 @@ use crate::{
             player_item_frame_change::{ItemFrameChangeAction, PlayerItemFrameChangeEvent},
             player_leash_entity::PlayerLeashEntityEvent,
             player_name_entity::PlayerNameEntityEvent,
+            player_portal::PlayerPortalEvent,
             player_shear_entity::PlayerShearEntityEvent,
+            player_teleport::{PlayerTeleportEvent, TeleportCause},
         },
         vehicle::{
             vehicle_create::VehicleCreateEvent, vehicle_damage::VehicleDamageEvent,
@@ -75,7 +77,7 @@ use crate::{
         },
     },
     server::Server,
-    world::{World, entity_consent::Combuster},
+    world::{World, entity_consent::Combuster, portal::PortalType},
 };
 
 const CENTER: BlockPos = BlockPos::new(8, 65, 8);
@@ -1063,5 +1065,86 @@ async fn a_refused_transformation_leaves_the_mob_as_it_was() -> TestResult {
     assert_eq!(act(), [true; 3]);
     assert!(new.iter().all(|kind| all(&world, kind).len() == 1));
     assert!(holds_sword(&all(&world, &EntityType::DROWNED)[0]));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_pearl_neither_moves_nor_hurts() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let player = player(&server, &world)?;
+    let (refuse, refused) = switch();
+    listen::<PlayerTeleportEvent>(&server, move |event| {
+        assert_eq!(event.cause, TeleportCause::EnderPearl);
+        event.cancelled = refused();
+    });
+    let start = player.position();
+    let land = || {
+        let pearl = EnderPearlEntity::new_shot(
+            bare(&world, &EntityType::ENDER_PEARL, start),
+            player.get_entity(),
+        );
+        pearl.get_entity().set_pos(start.add_raw(4.0, 0.0, 0.0));
+        pearl.get_entity().update_last_pos();
+        pearl
+            .get_entity()
+            .portal_cooldown
+            .store(5, Ordering::Relaxed);
+        pearl.on_hit(top_hit());
+        (
+            player.position().x - start.x,
+            player.living_entity.health.load(),
+            player.get_entity().portal_cooldown.load(Ordering::Relaxed) > 0,
+        )
+    };
+    assert_eq!(land(), (0.0, 20.0, false));
+    refuse.store(false, Ordering::Relaxed);
+    assert_eq!(land(), (4.0, 15.0, true));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_portal_keeps_the_player() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let player = player(&server, &world)?;
+    let exit = CENTER.add(6, 0, 0);
+    let gateway = Arc::new(EndGatewayBlockEntity::new(CENTER));
+    gateway.set_exit_position(exit, true);
+    world.add_block_entity(gateway);
+    let (refuse, refused) = switch();
+    let nether = world.clone();
+    listen::<PlayerPortalEvent>(&server, move |event| {
+        assert_eq!(event.cause, TeleportCause::EndGateway);
+        assert!(
+            event
+                .to_world
+                .as_ref()
+                .is_some_and(|to| Arc::ptr_eq(to, &nether))
+        );
+        event.cancelled = refused();
+    });
+    let start = player.position();
+    let entity = player.get_entity();
+    for (refuses, target) in [(true, start), (false, exit.to_f64())] {
+        refuse.store(refuses, Ordering::Relaxed);
+        entity.portal_cooldown.store(0, Ordering::Relaxed);
+        assert!(entity.try_use_portal(
+            player.as_ref(),
+            world.clone(),
+            CENTER,
+            PortalType::EndGateway
+        ));
+        entity.base_tick(player.as_ref());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let root = &world.regions.root;
+            while !root.take(|mail| !mail.portal_teleports.is_empty()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        world.drain_pending_portal_teleports(&world.regions.root);
+        assert_eq!(player.position(), target);
+    }
     Ok(())
 }

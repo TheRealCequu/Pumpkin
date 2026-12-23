@@ -521,6 +521,7 @@ impl ToFromWasmEvent
         Self {
             entity_id: data.entity_id,
             portal_pos: from_wasm_block_position(data.portal_pos),
+            to_world: None,
             cancelled: data.cancelled,
         }
     }

@@ -3,6 +3,7 @@ use crate::block::entities::piston;
 use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::entity::entity_unleash::{EntityUnleashEvent, UnleashReason};
+use crate::plugin::api::events::player::player_portal::PlayerPortalEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::player::{
     player_leash_entity::PlayerLeashEntityEvent, player_unleash_entity::PlayerUnleashEntityEvent,
@@ -4411,12 +4412,34 @@ impl Entity {
                     portal_processor
                         .gateway_request
                         .clone_from(&gateway_request);
+                    let cause = match portal_type {
+                        PortalType::Nether => TeleportCause::NetherPortal,
+                        PortalType::End => TeleportCause::EndPortal,
+                        PortalType::EndGateway => TeleportCause::EndGateway,
+                    };
+                    let plugins = server.clone();
                     server.spawn_task(async move {
-                        let entity = world_clone.get_entity_by_id(entity_id);
-                        let Some(entity_arc) = entity.filter(|entity| {
+                        let usable = |entity: &Arc<dyn EntityBase>| {
                             entity.can_use_portal()
                                 && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
-                        }) else {
+                        };
+                        let mut entity = world_clone.get_entity_by_id(entity_id).filter(usable);
+                        // Asked before a portal is built on the other side.
+                        if plugins.plugin_manager.has_handlers::<PlayerPortalEvent>()
+                            && let Some(player) = world_clone.get_player_by_id(entity_id)
+                        {
+                            let event = PlayerPortalEvent {
+                                player,
+                                from_pos: entry_pos,
+                                to_pos: None,
+                                to_world: Some(dest_world_opt.clone()),
+                                cause,
+                                cancelled: false,
+                            };
+                            let event = plugins.plugin_manager.fire(&plugins, event).await;
+                            entity = entity.filter(|entity| !event.cancelled && usable(entity));
+                        }
+                        let Some(entity_arc) = entity else {
                             // A suspended pearl also needs completion on an aborted lookup.
                             if let Some(request) = gateway_request {
                                 world_clone.queue_portal_teleport(
@@ -4439,11 +4462,6 @@ impl Entity {
                             .await;
 
                         if let Some(transition) = transition {
-                            let cause = match portal_type {
-                                PortalType::Nether => TeleportCause::NetherPortal,
-                                PortalType::End => TeleportCause::EndPortal,
-                                PortalType::EndGateway => TeleportCause::EndGateway,
-                            };
                             world_clone.queue_portal_teleport(entity_id, cause, transition);
                         }
                     });
@@ -4652,6 +4670,7 @@ impl Entity {
                 self.entity_id,
                 pos,
             );
+        portal_event.to_world = Some(portal_world.clone());
         if let Some(server) = self.world.load().server.upgrade() {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }

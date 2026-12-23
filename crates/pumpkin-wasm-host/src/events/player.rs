@@ -1967,6 +1967,9 @@ impl ToFromWasmEvent for PlayerPortalEvent {
             player: consume_player(state, &data.player),
             from_pos: from_wasm_block_position(data.from_pos),
             to_pos: data.to_pos.map(from_wasm_block_position),
+            to_world: None,
+            cause:
+                pumpkin_core::plugin::api::events::player::player_teleport::TeleportCause::Unknown,
             cancelled: data.cancelled,
         }
     }
