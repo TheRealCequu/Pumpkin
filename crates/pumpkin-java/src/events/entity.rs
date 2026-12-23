@@ -371,10 +371,6 @@ const fn position(block: BlockPos) -> events::BlockPosition {
     }
 }
 
-const fn block_pos(position: &events::BlockPosition) -> BlockPos {
-    BlockPos::new(position.x, position.y, position.z)
-}
-
 const fn heal_reason(reason: HealReason) -> &'static str {
     match reason {
         HealReason::Regen => "REGEN",

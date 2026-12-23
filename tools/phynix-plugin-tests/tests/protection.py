@@ -275,3 +275,138 @@ def protection_things(t):
           lambda: not field.has("farmland[moisture=7]"), lambda: field.has("farmland[moisture=7]"))
     values_like_paper(t, [event for event in THINGS if event != "HangingBreakByEntityEvent"])
 
+
+
+FIGHTS = [
+    "ProjectileHitEvent", "EntityShootBowEvent", "ExplosionPrimeEvent", "EntityTransformEvent", "EntityZapEvent", "PigZapEvent",
+    "BlockDispenseArmorEvent", "EntityKnockbackEvent", "EntityKnockbackByEntityEvent", "EntityDamageByEntityEvent", "PlayerTeleportEvent",
+]
+
+
+@test(alone=True, broken={"no plugin is against it": "a cow is hit: nothing happens when a plugin is against it"})
+def protection_fights(t):
+    """Shots, blasts, lightning, hits and pearls."""
+    bot = t.bot("Builder", op=True)
+    t.console(f"effect give {bot.name} minecraft:resistance infinite 255 true", "gamerule minecraft:random_tick_speed 0", "gamerule minecraft:spawn_mobs false")
+    t.server.probe(f"record 200 {' '.join(FIGHTS)}")
+    x, y, z = t.at(0, 3)
+
+    def there(kind, more=""):
+        return "passed" in t.query(f"execute if entity @e[type={kind},distance=..64,x={t.x},y={t.y},z={t.z}{more}]", "Test (passed|failed)")
+
+    def clear():
+        for _ in range(4):  # Slimes split, and what is killed leaves items.
+            t.console(f"kill @e[type=!player,distance=..64,x={t.x},y={t.y},z={t.z}]")
+            time.sleep(0.2)
+
+    def with_mobs(*commands):
+        return lambda: (clear(), t.console(*commands), time.sleep(0.5))
+
+    def run(*commands, wait=1.5):
+        return lambda: (t.console(*commands), time.sleep(wait))
+
+    # A shot at a block, and what it does there.
+    pot = Place(t, 0, 3)
+    arrow = f"summon minecraft:arrow {x - 1}.5 {y + 0.5} {z}.5 {{Motion:[1.0,0.1,0.0]}}"
+    check(t, "an arrow breaks a pot", "ProjectileHitEvent", lambda: (clear(), pot.set("air"), pot.set("decorated_pot")), run(arrow),
+          lambda: not pot.has("decorated_pot"), lambda: pot.has("decorated_pot"))
+    check(t, "and changes the block", "EntityChangeBlockEvent", lambda: (clear(), pot.set("air"), pot.set("decorated_pot")), run(arrow),
+          lambda: not pot.has("decorated_pot"), lambda: pot.has("decorated_pot"))
+    pot.set("air")
+
+    cow = f"summon minecraft:cow {x}.5 {y} {z}.5 {{NoAI:1b,Health:10f}}"
+    healthy = lambda: there("cow", ",nbt={Health:10f}")
+    check(t, "an arrow hits a cow", "ProjectileHitEvent", with_mobs(cow), run(arrow), lambda: not healthy(), healthy)
+    for event in ("EntityDamageByEntityEvent", "EntityDamageEvent"):
+        name = "BlockGrowEvent" if t.broken_by("no plugin is against it") else event
+        def hit():
+            slot(t, bot, "stone_sword")
+            time.sleep(1)
+            bot.sync()
+            bot.do("attack", entity=min(bot.entities("cow"), key=lambda one: abs(one["position"][0] - x) + abs(one["position"][2] - z))["id"])
+            time.sleep(0.5)
+        check(t, "a cow is hit", name, with_mobs(cow), hit, lambda: not healthy(), healthy)
+
+    # A bow in the hand of a player.
+    def shoot():
+        bot.do("look", yaw=0, pitch=-30)
+        bot.do("use", ticks=25)
+        for _ in range(20):
+            if there("arrow"):
+                break
+            time.sleep(0.1)
+    def arm():
+        clear()
+        t.console(f"clear {bot.name}")
+        slot(t, bot, "bow")
+        t.console(f"item replace entity {bot.name} hotbar.1 with minecraft:arrow 5")
+        time.sleep(0.5)
+    used = []
+    has = lambda count: "passed" in t.query(
+        f"execute if items entity {bot.name} hotbar.1 minecraft:arrow[minecraft:count={count}]", "Test (passed|failed)")
+    check(t, "a bow", "EntityShootBowEvent", arm, shoot, lambda: there("arrow"), lambda: (used.append(has(4)), not there("arrow"))[1])
+    t.same_as_paper("a refused shot costs the arrow", used)
+    t.console(f"clear {bot.name}")
+
+    # Whatever explodes asks first. The block beside it shows it.
+    dirt = Place(t, 1, 3)
+    def ready(*commands):
+        def prepare():
+            clear()
+            t.console(f"fill {x - 5} {y - 5} {z - 5} {x + 5} {y - 1} {z + 5} minecraft:bedrock", f"fill {x - 5} {y} {z - 5} {x + 5} {y + 4} {z + 5} minecraft:air")
+            dirt.set("dirt")
+            t.console(*commands)
+        return prepare
+    ghast = f"summon minecraft:fireball {x}.5 {y + 2} {z}.5 {{Motion:[0.0,-0.5,0.0],acceleration_power:0.1,ExplosionPower:4}}"
+    for kind, setup, act in (
+        ("tnt", (), run(f"summon minecraft:tnt {x}.5 {y} {z}.5 {{fuse:1}}")),
+        ("a creeper", (), run(f"summon minecraft:creeper {x}.5 {y} {z}.5 {{NoAI:0b,ignited:1b,Fuse:3s}}")),
+        ("a fireball", (), run(ghast)),
+        ("a cart with tnt", (f"setblock {x} {y} {z} minecraft:rail", f"summon minecraft:tnt_minecart {x}.5 {y} {z}.5 {{fuse:20}}"), lambda: time.sleep(2)),
+        ("a crystal", (f"summon minecraft:end_crystal {x}.5 {y} {z}.5",), run(f"damage @e[type=end_crystal,limit=1,distance=..64,x={x},y={y},z={z}] 5")),
+    ):
+        check(t, f"{kind} explodes", "ExplosionPrimeEvent", ready(*setup), act, lambda: not dirt.has("dirt"), lambda: dirt.has("dirt"))
+    skull = run(f"summon minecraft:wither_skull {x + 1}.5 {y + 2} {z}.5 {{Motion:[0.0,-0.5,0.0],acceleration_power:0.1}}")
+    check(t, "a wither skull explodes", "ExplosionPrimeEvent", ready(), skull, lambda: not dirt.has("dirt"), lambda: dirt.has("dirt"))
+    clear()
+    t.console(f"fill {x - 5} {y - 5} {z - 5} {x + 5} {y - 2} {z + 5} minecraft:dirt", f"fill {x - 5} {y - 1} {z - 5} {x + 5} {y - 1} {z + 5} minecraft:grass_block",
+              f"fill {x - 5} {y} {z - 5} {x + 5} {y + 4} {z + 5} minecraft:air")
+
+    bolt = f"summon minecraft:lightning_bolt {x}.5 {y} {z}.5"
+    sturdy = "{NoAI:1b,Health:20f,active_effects:[{id:\"minecraft:resistance\",amplifier:4,duration:-1},{id:\"minecraft:fire_resistance\",duration:-1}]}"
+    for kind, other, event in (("pig", "zombified_piglin", "PigZapEvent"), ("villager", "witch", "EntityTransformEvent"), ("villager", "witch", "EntityZapEvent")):
+        check(t, f"lightning turns a {kind}, {event}", event, with_mobs(f"summon minecraft:{kind} {x}.5 {y} {z}.5 {sturdy}"), run(bolt),
+              lambda: there(other) and not there(kind), lambda: there(kind) and not there(other))
+    slime = f"summon minecraft:slime {x}.5 {y} {z}.5 {{Size:1,NoAI:1b}}"
+    check(t, "a slime splits", "EntityTransformEvent", with_mobs(slime), run(f"damage @e[type=slime,limit=1,distance=..64,x={x},y={y},z={z}] 100", wait=2.5),
+          lambda: there("slime"), lambda: not there("slime"))
+
+    dispenser = Place(t, 0, 3)
+    wears = lambda: there("armor_stand", ",nbt={equipment:{head:{}}}")
+    def load():
+        clear()
+        dispenser.set("air")
+        Place(t, 0, 3, 1).set("air")
+        dispenser.set('dispenser[facing=west]{Items:[{Slot:0b,id:"minecraft:diamond_helmet",count:1}]}')
+        t.console(f"summon minecraft:armor_stand {x - 1}.5 {y} {z}.5")
+        time.sleep(0.5)
+    power = lambda: (Place(t, 0, 3, 1).set("redstone_block"), time.sleep(1))
+    check(t, "a dispenser puts armour on", "BlockDispenseArmorEvent", load, power, wears, lambda: not wears())
+    Place(t, 0, 3, 1).set("air")
+    dispenser.set("air")
+    clear()
+
+    def aim():
+        t.put(bot, t.at())
+        slot(t, bot, "ender_pearl")
+        bot.do("look", yaw=0, pitch=0)
+        time.sleep(0.5)
+    def far():
+        return "passed" in t.query(f"execute if entity @a[name={bot.name},distance=3..64,x={t.x}.5,y={t.y},z={t.z}.5]", "Test (passed|failed)")
+    check(t, "a pearl", "PlayerTeleportEvent", aim, lambda: (bot.do("use"), time.sleep(2.5)), far, lambda: not far())
+    t.put(bot, t.at())
+    for event in FIGHTS:
+        t.equal(f"{event} comes", True, bool(t.server.probe("counts").get(event)))
+    for event in ("ExplosionPrimeEvent", "EntityZapEvent", "PigZapEvent", "BlockDispenseArmorEvent"):
+        seen = {str(sorted(normal(t, line).items())) for line in t.server.journal() if line.get("event") == event}
+        t.same_as_paper(f"{event}, all values", sorted(seen))
