@@ -603,10 +603,15 @@ impl Server {
 
     /// Finds the loaded dimension without falling back to the default world.
     pub fn get_loaded_world(&self, dimension: &Dimension) -> Option<Arc<World>> {
+        self.loaded_world_named(dimension.minecraft_name)
+    }
+
+    /// Leaves out a world that is about to go: who enters it now is lost.
+    pub(crate) fn loaded_world_named(&self, dimension_name: &str) -> Option<Arc<World>> {
         self.worlds
             .load()
             .iter()
-            .find(|world| world.dimension.minecraft_name == dimension.minecraft_name)
+            .find(|world| world.dimension.minecraft_name == dimension_name && !world.is_unloading())
             .cloned()
     }
 
@@ -615,12 +620,8 @@ impl Server {
     }
 
     fn world_for_dimension_name(&self, name: &str) -> Arc<World> {
-        let worlds = self.worlds.load();
-        worlds
-            .iter()
-            .find(|w| w.dimension.minecraft_name == name)
-            .cloned()
-            .or_else(|| worlds.first().cloned())
+        self.loaded_world_named(name)
+            .or_else(|| self.worlds.load().first().cloned())
             .unwrap_or_else(|| {
                 error!("No default world exists");
                 std::process::exit(1);
@@ -629,31 +630,17 @@ impl Server {
 
     /// Returns the world holding the shared world spawn, falling back to the overworld.
     pub fn find_respawn_dimension(&self) -> Arc<World> {
-        let level_info = self.level_info.load();
-        self.worlds
-            .load()
-            .iter()
-            .find(|w| w.dimension.minecraft_name == level_info.spawn_dimension)
-            .cloned()
+        self.loaded_world_named(&self.level_info.load().spawn_dimension)
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 
-    pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
-        self.create_world_with_seed(name, dimension, None)
-    }
-
-    pub fn create_world_with_seed(
+    /// Creates or returns the world. Fails while a world of that name is still unloading.
+    pub fn create_world(
         self: &Arc<Self>,
         name: String,
         dimension: Dimension,
-        seed: Option<i64>,
-    ) -> Arc<World> {
-        let dimension_name = dimension.minecraft_name;
-        self.try_create_world_with_seed(name, dimension, seed)
-            .unwrap_or_else(|err| {
-                error!("Failed to create world: {err}");
-                self.world_for_dimension_name(dimension_name)
-            })
+    ) -> Result<Arc<World>, String> {
+        self.try_create_world_with_seed(name, dimension, None)
     }
 
     pub fn try_create_world_with_seed(
@@ -936,6 +923,20 @@ impl Server {
         self.region_threads.get()?.pause()
     }
 
+    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
+    /// on in the meantime.
+    pub(crate) fn age_worlds(&self, ticks: i64) {
+        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+            return;
+        }
+        for world in self.worlds.load().iter() {
+            world
+                .regions
+                .dropped_ticks
+                .fetch_add(ticks, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
         self.region_threads.get()
     }
@@ -1006,24 +1007,31 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        if tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
+        let stopped = tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
             .await
-            .is_ok()
-        {
+            .is_ok();
+        // Another call for the same world can have started the task below already.
+        if stopped && !world_to_unload.is_unloading() {
             self.finish_unload(&world_to_unload).await;
-            return Ok(());
+        } else if !world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+            let server = self.clone();
+            self.spawn_task(async move {
+                world_to_unload.stop_regions().await;
+                server.finish_unload(&world_to_unload).await;
+            });
         }
-        world_to_unload.unloading.store(true, Ordering::Release);
-        let server = self.clone();
-        self.spawn_task(async move {
-            world_to_unload.stop_regions().await;
-            server.finish_unload(&world_to_unload).await;
-        });
         Ok(())
     }
 
     /// Saves and closes a world whose regions have stopped.
     async fn finish_unload(&self, world: &Arc<World>) {
+        // The last region ticks came after the first save. What they moved between an entity and
+        // a block would be in the files twice or not at all.
+        if world.regions.regionizer().is_some()
+            && let Err(err) = world.save_for_shutdown().await
+        {
+            error!("Failed to save {} again: {err}", world.get_world_name());
+        }
         world.close_storage().await;
         world.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
@@ -1155,7 +1163,18 @@ impl Server {
             }
         }
 
-        match self.player_data_storage.save_in_background(self).await {
+        // Both take their snapshots before they wait for a file, so they fit together.
+        let players = self.player_data_storage.save_in_background(self);
+        let worlds = self.worlds.load_full();
+        let saves = worlds.iter().map(|world| world.save());
+        for saved in futures::future::join_all(saves).await {
+            if let Err(err) = saved {
+                error!("{err}");
+                result = result.and(Err(err));
+            }
+        }
+
+        match players.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
                 result = result.and(Err(format!("Failed to save player data: {err}")));
@@ -1173,13 +1192,6 @@ impl Server {
         {
             error!("Failed to save player advancements: {err}");
             result = result.and(Err(format!("Failed to save player advancements: {err}")));
-        }
-
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
-                error!("{err}");
-                result = result.and(Err(err));
-            }
         }
 
         if result.is_ok() {
@@ -1730,22 +1742,24 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            Arc::new(new_info)
+        });
+        let locked = previous_info.difficulty_locked;
+        if locked && !force_update {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1760,11 +1774,12 @@ impl Server {
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            new_info
+        });
+        let difficulty = previous_info.difficulty;
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(
@@ -2070,7 +2085,14 @@ impl Server {
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);
-        if self.tick_rate_manager.runs_game_elements() {
+        let manager = &self.tick_rate_manager;
+        let runs_game = if self.region_threads().is_some() {
+            // The regions only run the ticks of a sprint that this one was counted for.
+            manager.runs_normally() || manager.is_sprint_tick()
+        } else {
+            manager.runs_game_elements()
+        };
+        if runs_game {
             self.tick_worlds();
             // Always run player and network ticking, even when game is frozen
         } else {
@@ -2090,7 +2112,8 @@ impl Server {
     }
 
     /// Vanilla `MinecraftServer.autoSave`: saves everything at once, so a crash finds players and
-    /// worlds in about the same state.
+    /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
+    /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
         if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
@@ -2379,7 +2402,7 @@ mod worldgen_tests {
                     },
                 )?;
                 let alias = "maps/arena/dimensions/minecraft/overworld";
-                let existing = server.create_world(alias.into(), dimension.clone());
+                let existing = server.create_world(alias.into(), dimension.clone())?;
                 assert!(Arc::ptr_eq(&existing, &nested));
                 let mut built = false;
                 assert!(
@@ -2391,8 +2414,8 @@ mod worldgen_tests {
                         .is_err()
                 );
                 assert!(!built);
-                let top = server.create_world("./arena".into(), dimension.clone());
-                let same = server.create_world("maps/../maps/arena".into(), dimension);
+                let top = server.create_world("./arena".into(), dimension.clone())?;
+                let same = server.create_world("maps/../maps/arena".into(), dimension)?;
                 assert!(Arc::ptr_eq(&same, &nested));
                 Ok::<_, String>((nested, top))
             }
@@ -2545,7 +2568,7 @@ mod worldgen_tests {
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
-        .await?;
+        .await??;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
         let conflict = server.create_world_with_generator(
             "worker".into(),
@@ -2722,7 +2745,9 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+            let world = server
+                .create_world("arena".to_owned(), Dimension::OVERWORLD)
+                .unwrap();
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);

@@ -652,21 +652,29 @@ mod tests {
     use super::*;
     use crate::{
         block::{
-            BlockHitResult, OnScheduledTickArgs, blocks::composter::ComposterBlock,
-            entities::campfire::CampfireBlockEntity,
+            BlockHitResult, OnScheduledTickArgs,
+            blocks::composter::ComposterBlock,
+            entities::{brewing_stand::BrewingStandBlockEntity, campfire::CampfireBlockEntity},
         },
+        command::CommandSender,
         entity::{
-            ai::test_support, decoration::item_frame::ItemFrameEntity,
-            mob::enderman::EndermanEntity, r#type::from_type,
+            ai::test_support,
+            decoration::{item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity},
+            mob::enderman::EndermanEntity,
+            r#type::from_type,
         },
     };
     use pumpkin_data::{
-        Block, BlockDirection, BlockStateId, block_properties::DriedGhastLikeProperties,
-        data_component_impl::EquipmentSlot,
+        Block, BlockDirection, BlockStateId,
+        block_properties::DriedGhastLikeProperties,
+        damage::DamageType,
+        data_component_impl::{EquipmentSlot, PotionContentsImpl},
+        potion::Potion,
     };
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use std::sync::atomic::Ordering;
 
     impl World {
         /// Keeps the entities from being counted, so only what the limits let through counts.
@@ -896,6 +904,37 @@ mod tests {
         world.spawn_structure_entity(vindicator, None, false);
         note("mob of a structure");
 
+        LeashKnotEntity::create_knot(&world, pos);
+        note("leash knot");
+        let boat = from_type(&EntityType::OAK_BOAT, center, &world, Uuid::new_v4());
+        boat.damage_with_context(boat.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
+        note("boat");
+        server.command_dispatcher.load().handle_command(
+            &CommandSender::Dummy.into_source(&server),
+            "summon item 8 64 8 {Item:{id:\"minecraft:dirt\",count:1}}",
+        );
+        note("summoned item");
+        set(Block::BREWING_STAND.default_state.id);
+        let stand = world.get_block_entity(&pos).ok_or("no block entity")?;
+        let inventory = stand.clone().get_inventory().ok_or("no inventory")?;
+        let mut potion = ItemStack::new(1, &Item::SPLASH_POTION);
+        potion.set_data_component(PotionContentsImpl {
+            potion_id: Some(i32::from(Potion::AWKWARD.id)),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: None,
+        });
+        inventory.set_stack(0, potion);
+        inventory.set_stack(3, ItemStack::new(2, &Item::DRAGON_BREATH));
+        stand
+            .as_any()
+            .downcast_ref::<BrewingStandBlockEntity>()
+            .ok_or("no brewing stand")?
+            .brew_time
+            .store(1, Ordering::Relaxed);
+        stand.tick(&world);
+        note("brewing stand");
+
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
             ("an item dropped by a plugin", vec!["dirt"]),
@@ -910,6 +949,10 @@ mod tests {
             ("frogspawn", vec!["tadpole"]),
             ("copper golem statue", vec!["copper_golem"]),
             ("mob of a structure", vec!["vindicator"]),
+            ("leash knot", vec!["leash_knot"]),
+            ("boat", vec!["oak_boat"]),
+            ("summoned item", vec!["dirt"]),
+            ("brewing stand", vec!["glass_bottle"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())

@@ -824,7 +824,6 @@ async fn check_sonic_boom(move_target: bool) -> TestResult {
                 viewer.get_entity().chunk_pos.load(),
                 std::num::NonZeroU8::new(8).unwrap(),
             ));
-        world.add_player(viewer)?;
     }
     let body = warden(&world);
     let target = cow(&world, 8.0);
@@ -1416,6 +1415,7 @@ async fn bedrock_viewer(
         GameMode::Survival,
     ));
     client.set_player(player.clone());
+    world.add_player(&player)?;
     Ok(player)
 }
 

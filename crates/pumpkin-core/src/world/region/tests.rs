@@ -16,8 +16,8 @@ use super::{
     *,
 };
 use crate::{
-    block::entities::BlockEntity,
-    entity::{EntityBase, ai::test_support, r#type::from_type},
+    block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
+    entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
     plugin::{
         BoxFuture, EventRoHandler,
         api::events::{
@@ -25,10 +25,14 @@ use crate::{
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
+            world::world_load::WorldUnloadEvent,
         },
     },
     server::{Server, ticker::Ticker},
-    world::portal::{PortalProcessor, PortalType},
+    world::{
+        portal::{PortalProcessor, PortalType},
+        tests::set_test_ticket,
+    },
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -86,7 +90,9 @@ impl Probe {
 }
 
 impl BlockEntity for Probe {
-    fn write_nbt(&self, _nbt: &mut NbtCompound) {}
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("ticks", self.ticks() as i32);
+    }
 
     fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
         Self::new(position, Duration::ZERO)
@@ -114,7 +120,8 @@ impl BlockEntity for Probe {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:probe"
+        // One that ticks under every load.
+        "minecraft:bell"
     }
 
     fn get_position(&self) -> BlockPos {
@@ -220,8 +227,14 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     server.start_regions()?;
-    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    // No other world of the server has this dimension.
+    let nether = Dimension::THE_NETHER;
+    let create = || server.create_world("arena".into(), nether.clone());
     let arena = create()?;
+    assert!(Arc::ptr_eq(
+        &server.get_world_from_dimension(&nether),
+        &arena
+    ));
     let probe = Probe::add(&arena, 0, Duration::ZERO);
     let gate = probe.gate.lock().await;
     arena.regions.update_active(&chunks([0]), &[]);
@@ -230,6 +243,10 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     tokio::time::timeout(Duration::from_secs(5), server.unload_world("arena")).await??;
     assert!(server.get_world_by_name("arena").is_none());
     assert!(create().is_err(), "the old world still has its files open");
+    assert!(server.get_loaded_world(&nether).is_none());
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let instead = server.get_world_from_dimension(&nether);
+    assert!(Arc::ptr_eq(&instead, &overworld), "a portal leads there");
 
     drop(gate);
     wait_until("the end of the world", || {
@@ -369,6 +386,69 @@ async fn only_its_own_thread_sends_the_block_changes_of_a_whole_world() {
     assert_eq!(waiting(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let create = || server.create_world("arena".into(), Dimension::OVERWORLD);
+    let arena = create()?;
+    let unloads = Arc::new(Unloads::default());
+    server
+        .plugin_manager
+        .register_nonblocking::<WorldUnloadEvent, _>(unloads.clone(), EventPriority::Normal, None);
+    let probe = Probe::add(&arena, 0, Duration::ZERO);
+    let chunk = Vector2::new(0, 0);
+    arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
+    let spawn = || {
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let cow = CowEntity::new(Entity::new(arena.clone(), position, &EntityType::COW));
+        arena.spawn_entity_non_save(cow.clone());
+        cow
+    };
+    let uuid = |cow: &dyn EntityBase| cow.get_entity().entity_uuid;
+    let killed = spawn();
+    let gate = probe.gate.lock().await;
+    arena.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
+
+    // Two calls at once must not end the world twice.
+    let (first, second) = tokio::join!(server.unload_world("arena"), server.unload_world("arena"));
+    first.and(second)?;
+    // The rest of the tick.
+    arena.remove_entity(killed.as_ref());
+    let born = spawn();
+    drop(gate);
+    wait_until("the end of the world", || {
+        let worlds = server.worlds.load();
+        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
+    })?;
+    sleep(Duration::from_millis(200));
+    assert_eq!(unloads.0.load(Ordering::SeqCst), 1);
+
+    let arena = create()?;
+    let cows = arena.activate_entity_chunk(&arena.level.get_entity_chunk(chunk).await);
+    let cows = cows.ok_or("already active")?;
+    let cows: Vec<_> = cows.iter().map(|cow| uuid(cow.as_ref())).collect();
+    assert_eq!(cows, [uuid(born.as_ref())]);
+    server.stop_regions();
+    Ok(())
+}
+
+#[derive(Default)]
+struct Unloads(AtomicU64);
+
+impl EventRoHandler<WorldUnloadEvent> for Unloads {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a WorldUnloadEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+}
+
 struct FailingTick;
 
 impl EventRoHandler<ServerTickStartEvent> for FailingTick {
@@ -482,6 +562,223 @@ async fn no_region_ticks_during_a_datapack_function() -> TestResult {
     Ok(())
 }
 
+/// The ticks of the probe that its chunk has on record.
+fn saved_ticks(chunk: &ChunkData, probe: &Probe) -> Option<u64> {
+    let saved = lock(&chunk.pending_block_entities);
+    let ticks = saved.get(&probe.position)?.get_int("ticks")?;
+    u64::try_from(ticks).ok()
+}
+
+/// What a region still ticks must not be saved and dropped: an item it moves then would be saved
+/// twice or never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn entities_unload_only_after_the_tick_that_has_them() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    let pos = Vector2::new(0, 0);
+    let entity = from_type(
+        &EntityType::ITEM_DISPLAY,
+        Vector3::new(8.5, 64.0, 8.5),
+        &world,
+        Uuid::new_v4(),
+    );
+    assert!(world.add_entity_silent(entity.clone()));
+    let id = entity.get_entity().entity_id;
+
+    let gate = probe.gate.lock().await;
+    *world.active_chunks.write().map_err(|_| "poisoned")? = Arc::new([pos].into_iter().collect());
+    world.regions.update_active(&[pos], &[]);
+    wait_until("a tick", || probe.running.load(Ordering::SeqCst))?;
+    // The last player leaves, as in `update_tickets`.
+    *world.active_chunks.write().map_err(|_| "poisoned")? = Arc::default();
+    world.regions.update_active(&[], &[pos]);
+    world.remove_entities_in_chunks([pos]).await;
+    let kept = (
+        world.entities.by_id(id).is_some() && !entity.get_entity().is_removed(),
+        world.block_entities.contains_key(&pos),
+    );
+    drop(gate);
+    assert_eq!(kept, (true, true), "unloaded in the middle of a tick");
+
+    wait_until("the region to end", || world.region_at(pos).is_root())?;
+    world.remove_entities_in_chunks([pos]).await;
+    threads.stop();
+    assert!(world.entities.by_id(id).is_none());
+    assert!(!world.block_entities.contains_key(&pos));
+    let records = world.level.get_entity_chunk(pos).await;
+    assert_eq!(lock(&records.data).len(), 1);
+    let saved = world
+        .level
+        .read_chunk_sync(&pos, |chunk| saved_ticks(chunk, &probe));
+    assert_eq!(saved.flatten(), Some(probe.ticks()));
+    Ok(())
+}
+
+/// The same for whole chunks, which the chunk scheduler unloads on its own thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    world.attach_level_hooks();
+    let (near, far) = (Vector2::new(0, 0), Vector2::new(100, 0));
+    for pos in [near, far] {
+        set_test_ticket(&world, pos, true);
+        world.level.get_or_fetch_chunk(pos, |_| ()).await;
+    }
+    let probe = Arc::new(Probe::new(BlockPos::new(0, 64, 0), Duration::ZERO));
+    world.add_block_entity(probe.clone());
+    let chunk = world.level.read_chunk_sync(&near, Arc::clone);
+    let chunk = chunk.ok_or("the chunk is not loaded")?;
+    let unload = || {
+        world.level.should_unload.store(true, Ordering::Relaxed);
+        world.level.level_channel.notify();
+    };
+
+    let gate = probe.gate.lock().await;
+    world.regions.update_active(&[near], &[]);
+    wait_until("a tick", || probe.running.load(Ordering::SeqCst))?;
+    for pos in [near, far] {
+        set_test_ticket(&world, pos, false);
+    }
+    unload();
+    wait_until("the far chunk to unload", || {
+        !world.level.is_chunk_loaded(&far)
+    })?;
+    // Both chunks were in the same pass.
+    sleep(Duration::from_millis(100));
+    let kept = world.level.is_chunk_loaded(&near) && world.block_entities.contains_key(&near);
+    drop(gate);
+    assert!(kept, "unloaded in the middle of a tick");
+
+    world.regions.update_active(&[], &[near]);
+    unload();
+    wait_until("the near chunk to unload", || {
+        !world.level.is_chunk_loaded(&near) && !world.block_entities.contains_key(&near)
+    })?;
+    wait_until("the region to end", || world.region_at(near).is_root())?;
+    threads.stop();
+    assert_eq!(saved_ticks(&chunk, &probe), Some(probe.ticks()));
+    Ok(())
+}
+
+/// Runs the server tick during `test`.
+fn with_ticker(server: &Arc<Server>, test: impl FnOnce() -> TestResult) -> TestResult {
+    let ticker = std::thread::spawn({
+        let server = server.clone();
+        move || Ticker::run(&server)
+    });
+    let result = test();
+    server.stop();
+    assert!(ticker.join().is_ok());
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_region_runs_the_ticks_of_a_step_and_a_sprint_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let manager = &server.tick_rate_manager;
+    manager.set_frozen(&server, true);
+    server.start_regions()?;
+    let slow = Probe::add(&world, 0, Duration::from_millis(100));
+    Probe::add(&world, 100, Duration::ZERO);
+    // The game ticks and the world age of both regions, and the age of the world.
+    let ticks = || {
+        let [slow, quick] = [0, 100].map(|x| {
+            let region = world.region_at(Vector2::new(x, 0));
+            (region.clock().now, region.world_age.load(Ordering::Relaxed))
+        });
+        (slow, quick, world.shared_world_age())
+    };
+    let ran = |ticks| ((ticks, ticks), (ticks, ticks), ticks);
+
+    with_ticker(&server, || {
+        wait_until("the freeze", || !manager.runs_normally())?;
+        world.regions.update_active(&chunks([0, 100]), &[]);
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(0));
+
+        assert!(manager.step_game_if_paused(&server, 3));
+        wait_until("three steps", || ticks() == ran(3))?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(3));
+
+        manager.request_game_to_sprint(&server, 20);
+        wait_until("the sprint", || ticks() == ran(23))?;
+        wait_until("the freeze after it", || manager.is_frozen())?;
+        sleep(Duration::from_millis(200));
+        assert_eq!(ticks(), ran(23));
+
+        manager.set_frozen(&server, false);
+        wait_until("normal ticks", || slow.ticks() > 25)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regions_do_not_stay_ahead_of_a_server_tick_that_hung() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    server.start_regions()?;
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    world.regions.update_active(&chunks([0]), &[]);
+    let ahead = || {
+        let region = world.region_at(Vector2::new(0, 0));
+        region.world_age.load(Ordering::Relaxed) - world.shared_world_age()
+    };
+    with_ticker(&server, || {
+        wait_until("the region to tick", || probe.ticks() > 2)?;
+        // Only the server tick takes this lock. It drops ticks from two seconds on.
+        let held = lock(&world.forced_chunks);
+        wait_until("the region to run ahead", || ahead() > 45)?;
+        drop(held);
+        wait_until("the world to follow", || ahead().abs() < 5)
+    })
+}
+
+#[test]
+fn the_world_age_of_a_region_follows_the_world() {
+    let region = RegionState::new(1, 100, 100);
+    let start = |turn, world_age| {
+        region.start_world_age(turn, world_age);
+        region.world_age.load(Ordering::Relaxed)
+    };
+    for _ in 0..5 {
+        assert_eq!(start(RegionTurn::Frozen, 100), 100);
+    }
+    // The ticks a region makes up for after a lag spike are not ahead of the world.
+    let made_up: Vec<_> = (0..10).map(|_| start(RegionTurn::Free, 110)).collect();
+    assert_eq!(made_up, (101..=110).collect::<Vec<_>>());
+    assert_eq!(start(RegionTurn::Free, 200), 200);
+    assert_eq!(start(RegionTurn::Counted, 300), 201);
+}
+
+/// The age of a region is not the one of the world, so a timer needs one of them for both ends.
+#[tokio::test]
+async fn timers_end_by_the_clock_they_started_with() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world, threads) = threaded_world(&folder).await?;
+    let position = BlockPos::new(0, 64, 0);
+    let region = Arc::new(RegionState::new(1, 1000, 1000));
+    let _scope = RegionScope::enter(&world, &region);
+    assert_eq!((world.get_world_age(), world.shared_world_age()), (1000, 0));
+
+    // The spawner ticks in the region.
+    let spawner = TrialSpawnerBlockEntity::new(position);
+    let mut spawner = lock(&spawner.trial_spawner);
+    spawner.apply_ominous(&world, position);
+    assert!(spawner.data.next_mob_spawns_at >= 1000);
+
+    // The root region ends the tickets.
+    world.place_portal_ticket(position);
+    let expires = lock(&world.portal_tickets)[&position.chunk_position()];
+    assert_eq!(expires, World::PORTAL_TICKET_TIMEOUT);
+    threads.stop();
+    Ok(())
+}
+
 struct RootInherits(Arc<RegionState>);
 
 impl RegionHooks<RegionCell> for RootInherits {
@@ -545,6 +842,60 @@ async fn a_chunk_that_changes_its_region_on_the_way_is_sent_again() -> TestResul
     }
     assert_ne!(owner()?.id, large.id);
     assert!(chunk.flushed(&world), "split");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everyone_belongs_to_the_region_of_their_chunk() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    attach_idle_regions(&world);
+    world.regions.update_active(&chunks([0, 100]), &[]);
+    // The last chunk belongs to no region, so to the root.
+    let positions = chunks([0, 100, 1000]);
+    let owners = [
+        world.region_at(positions[0]),
+        world.region_at(positions[1]),
+        world.regions.root.clone(),
+    ];
+    let mut ids = Vec::new();
+    let mut peers = Vec::new();
+    for chunk in &positions {
+        let pos = Vector3::new(f64::from(chunk.x * 16 + 8), 64.0, 8.0);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Resident")?;
+        player.get_entity().set_pos(pos);
+        let cow = from_type(&EntityType::COW, pos, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(cow.clone()));
+        ids.push((player.entity_id(), cow.get_entity().entity_id));
+        peers.push(peer);
+    }
+
+    let check = |place: &str| {
+        for (region, id) in owners.iter().zip(&ids) {
+            for (chunk, owner) in positions.iter().zip(&owners) {
+                assert_eq!(world.owns(region, *chunk), owner.id == region.id, "{place}");
+            }
+            let players = world.players_of(region);
+            let players: Vec<_> = players.iter().map(|player| player.entity_id()).collect();
+            assert_eq!(players, [id.0], "{place}");
+            let entities = world.entities_of(region);
+            let entities: Vec<_> = entities
+                .iter()
+                .map(|cow| cow.get_entity().entity_id)
+                .collect();
+            assert_eq!(entities, [id.1], "{place}");
+        }
+    };
+    check("before the first tick");
+    for region in world.regions.regionizer().ok_or("no regions")?.regions() {
+        world.regions.refresh(&region);
+    }
+    check("outside of the regions");
+    let scope = RegionScope::enter(&world, &owners[0]);
+    check("inside of a region");
+    drop(scope);
+    server.shutdown().await;
     Ok(())
 }
 

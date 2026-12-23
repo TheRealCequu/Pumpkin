@@ -524,6 +524,7 @@ impl EntityStore {
     }
 
     /// Removes the entities that pass `matches` and returns them.
+    #[cfg(test)]
     pub fn remove_where(&self, matches: impl Fn(&dyn EntityBase) -> bool) -> EntityList {
         self.load()
             .iter()
@@ -758,6 +759,21 @@ impl EntityStore {
         sections.sort_unstable();
         sections.dedup();
         self.homes(&sections)
+    }
+
+    /// The chunks that entities are in, without those in the sections to `skip`.
+    pub fn occupied_chunks(&self, skip: impl Fn(Section) -> bool) -> FxHashSet<Vector2<i32>> {
+        let mut chunks = FxHashSet::default();
+        for shard in &self.shards {
+            let shard = shard.read().unwrap_or_else(PoisonError::into_inner);
+            for (section, index) in shard.iter() {
+                if !index.homes.is_empty() && !skip(*section) {
+                    let homes = index.homes.values();
+                    chunks.extend(homes.map(|entry| entry.entity.get_entity().chunk_pos.load()));
+                }
+            }
+        }
+        chunks
     }
 
     /// All entities whose `chunk_pos` is `chunk`.

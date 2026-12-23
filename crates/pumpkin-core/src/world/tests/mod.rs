@@ -2930,6 +2930,42 @@ async fn passive_cadence_selects_persistent_categories_by_world_age()
     Ok(())
 }
 
+/// Every region reads the world age when its tick starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chunk_cleanup_does_not_hold_up_readers_of_the_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let world_age = || world.level_time.try_lock().ok().map(|time| time.world_age);
+    world
+        .level_time
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .world_age = 99;
+    // The cleanup of world age 100 waits for this lock.
+    let loading = world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tick = std::thread::spawn({
+        let world = world.clone();
+        move || world.tick_environment()
+    });
+    let start = std::time::Instant::now();
+    while world_age() != Some(100) && start.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::yield_now();
+    }
+    let seen = world_age();
+    let still_cleaning = !tick.is_finished();
+    drop(loading);
+    assert!(tick.join().is_ok());
+    world.level.shutdown().await;
+    assert_eq!(seen, Some(100));
+    assert!(still_cleaning);
+    Ok(())
+}
+
 async fn wait_until(
     timeout: std::time::Duration,
     mut condition: impl FnMut() -> bool,
@@ -2944,7 +2980,7 @@ async fn wait_until(
     Ok(())
 }
 
-fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
+pub(super) fn set_test_ticket(world: &super::World, chunk_pos: Vector2<i32>, add: bool) {
     use pumpkin_world::chunk_system::ChunkLoading;
 
     let mut loading = world
@@ -3458,6 +3494,191 @@ async fn a_mob_that_leaves_an_unloading_chunk_stays_in_the_world()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
     );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// The last player stops watching a chunk that still ticks, and the server stops without another
+/// save of the mobs.
+#[tokio::test]
+async fn a_written_chunk_keeps_the_records_of_its_live_mobs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{Entity, ai::test_support::world as test_world, passive::cow::CowEntity};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let position = Vector3::new(8.5, 64.0, 8.5);
+    let entity = Entity::new(world.clone(), position, &EntityType::COW);
+    let chunk = entity.chunk_pos.load();
+    world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    world.spawn_entity_non_save(CowEntity::new(entity));
+    world.save().await?;
+
+    let world = test_world(&folder);
+    world
+        .level
+        .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    *world.active_chunks.write().map_err(|_| "poisoned")? =
+        Arc::new(std::iter::once(chunk).collect());
+    world.level.mark_chunks_as_newly_watched(&[chunk]);
+    world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    let unwatched = world.level.mark_chunks_as_not_watched([chunk]);
+    assert_eq!(unwatched, [chunk]);
+    world.remove_entities_in_chunks(&unwatched).await;
+    world.level.clean_entity_chunks(&unwatched);
+    assert_eq!(world.entities.load().len(), 1);
+    world.level.shutdown().await;
+
+    let world = test_world(&folder);
+    let loaded = world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    assert_eq!(loaded.ok_or("already active")?.len(), 1);
+    Ok(())
+}
+
+/// Items that move while a save runs double or vanish in a crash, so the containers don't wait
+/// for the files of players and entities.
+#[test]
+fn a_save_writes_containers_without_waiting() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{block::entities::chest::ChestBlockEntity, entity::ai::test_support};
+    use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+    use std::sync::{Mutex, PoisonError};
+
+    const THREADS: usize = 4;
+    // The player files are written on this one.
+    let files = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(THREADS)
+        .enable_all()
+        .build()?;
+    let folder = tempfile::tempdir()?;
+    let pos = BlockPos::new(2, 64, 3);
+    let chunk = pos.chunk_position();
+    let (server, worlds) = files.block_on(async {
+        let server = test_support::server(&folder).await?;
+        let worlds = [
+            server.get_world_from_dimension(&Dimension::OVERWORLD),
+            server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None)?,
+        ];
+        for world in &worlds {
+            set_test_ticket(world, chunk, true);
+            world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+            let chest = Arc::new(ChestBlockEntity::new(pos));
+            world.add_block_entity(chest.clone());
+            chest.set_stack(0, ItemStack::new(12, &Item::DIAMOND));
+        }
+        Ok::<_, Box<dyn std::error::Error>>((server, worlds))
+    })?;
+    let saved = || {
+        worlds.iter().all(|world| {
+            let items = world.level.read_chunk_sync(&chunk, |chunk| {
+                let saved = chunk.pending_block_entities.lock();
+                let saved = saved.unwrap_or_else(PoisonError::into_inner);
+                let chest = saved.get(&pos).and_then(|chest| chest.get_list("Items"));
+                chest.is_some_and(|items| !items.is_empty()) && !chunk.is_dirty()
+            });
+            items == Some(true)
+        })
+    };
+
+    let disk = Arc::new(Mutex::new(()));
+    let slow_disk = disk.lock().unwrap_or_else(PoisonError::into_inner);
+    for _ in 0..THREADS {
+        let disk = disk.clone();
+        files.spawn_blocking(move || drop(disk.lock()));
+    }
+    let result = tokio::runtime::Runtime::new()?.block_on(async {
+        // The entities of the first world wait as well.
+        let _entities = worlds[0].dimension_data_save_lock.lock().await;
+        tokio::select! {
+            saved = wait_until(std::time::Duration::from_secs(30), saved) => saved,
+            _ = server.save_all() => Err("the save did not wait"),
+        }
+    });
+    drop(slow_disk);
+    files.block_on(server.shutdown());
+    Ok(result?)
+}
+
+/// Every region locks the time to start its tick.
+#[tokio::test]
+async fn the_time_is_free_while_the_world_looks_for_chunks_to_unload()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world as test_world;
+    use std::time::{Duration, Instant};
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    world.level_time.lock().map_err(|_| "poisoned")?.world_age = 99;
+    let free = std::thread::scope(|scope| {
+        // The search needs these.
+        let active = world.active_chunks.write();
+        scope.spawn(|| world.tick_environment());
+        let ticked = || {
+            let time = world.level_time.try_lock();
+            time.is_ok_and(|time| time.world_age == 100)
+        };
+        let start = Instant::now();
+        while !ticked() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let free = ticked();
+        drop(active);
+        free
+    });
+    assert!(free);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// The unload only looks at the entities near the chunk, but a passenger can sit further away.
+#[tokio::test]
+async fn a_passenger_across_the_border_unloads_with_its_vehicle()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{ai::test_support::world as test_world, r#type::from_type};
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    // The border of a region section
+    let rider_position = Vector3::new(128.3, 64.0, 8.5);
+    let [cart, rider, far] = [
+        (&EntityType::MINECART, Vector3::new(127.7, 64.0, 8.5)),
+        (&EntityType::COW, rider_position),
+        (&EntityType::COW, Vector3::new(1000.5, 64.0, 8.5)),
+    ]
+    .map(|(kind, position)| {
+        let entity = from_type(kind, position, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(entity.clone()));
+        entity
+    });
+    let vehicle = cart.get_entity();
+    assert!(vehicle.add_passenger_forced(cart.clone(), rider.clone()));
+    rider.get_entity().set_pos(rider_position);
+    let chunk = vehicle.chunk_pos.load();
+    assert_ne!(rider.get_entity().chunk_pos.load(), chunk);
+
+    world.remove_entities_in_chunks([chunk]).await;
+    let left: Vec<_> = world
+        .entities
+        .load()
+        .iter()
+        .map(|entity| entity.get_entity().entity_id)
+        .collect();
+    assert_eq!(left, [far.get_entity().entity_id]);
+    let records = world.level.get_entity_chunk(chunk).await;
+    let records = records
+        .data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(records.len(), 1);
+    let passengers = records[0].get_list("Passengers");
+    assert_eq!(passengers.map(<[_]>::len), Some(1));
     world.level.shutdown().await;
     Ok(())
 }

@@ -86,6 +86,10 @@ macro_rules! plugin_log {
 const LOG_DIR: &str = "logs";
 const MAX_ATTEMPTS: u32 = 1000;
 
+/// Panels search the raw console output for these texts to see that the server is up, so no color
+/// code may cut through them.
+const PANEL_TEXTS: [&str; 2] = ["Server is now running", ")! For help, type "];
+
 /// Puts a log line into the colors of the server.
 fn paint_line(line: &str) -> Cow<'_, str> {
     for (level, color) in [
@@ -101,9 +105,10 @@ fn paint_line(line: &str) -> Cow<'_, str> {
         if message.contains('\x1b') {
             return format!("{before}{name}{message}").into();
         }
+        let for_panels = PANEL_TEXTS.iter().any(|text| message.contains(text));
         let text = TextComponent::text(message.trim_end().to_owned());
         let text = match color {
-            SPARK => text.flame(),
+            SPARK if !for_panels => text.flame(),
             INFERNO => text.embers(),
             _ => text.color_rgb(color),
         };
@@ -553,7 +558,21 @@ impl Completer for PumpkinCommandCompleter {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_log_message;
+    use super::{paint_line, sanitize_log_message};
+
+    #[test]
+    fn colors_do_not_cut_the_lines_panels_wait_for() {
+        // Without a terminal there would be no color codes to check.
+        colored::control::set_override(true);
+        let line = |message| format!("\x1b[32m INFO\x1b[0m {message}\n");
+        let done = "Done (1.234s)! For help, type \"help\"";
+        let running = "Server is now running. Connect using port:";
+        let painted = [done, running, "Saving"].map(|text| paint_line(&line(text)).into_owned());
+        colored::control::unset_override();
+        assert!(painted[0].contains(done));
+        assert!(painted[1].contains(running));
+        assert!(!painted[2].contains("Saving"));
+    }
 
     #[test]
     fn a_message_cannot_start_another_log_record() {

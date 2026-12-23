@@ -650,7 +650,7 @@ mod tests {
             server.create_world(
                 "other-world".into(),
                 pumpkin_data::dimension::Dimension::THE_NETHER.clone(),
-            ),
+            )?,
         ));
         server
             .plugin_manager

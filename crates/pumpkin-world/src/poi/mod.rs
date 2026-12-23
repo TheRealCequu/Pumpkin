@@ -1,6 +1,8 @@
 use rustc_hash::FxHashMap;
-use std::io::{Cursor, Read, Write};
+use std::collections::BTreeMap;
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use tracing::{info, warn};
 
 use flate2::Compression;
@@ -12,6 +14,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
+
+use crate::chunk::io::write_file_atomically;
 
 mod record;
 mod section_pos;
@@ -197,33 +201,30 @@ impl PoiRegion {
         self.dirty_chunks.clear();
     }
 
-    /// Group entries by chunk, then create chunk NBT data
-    fn get_chunk_data(&self, chunk_x: i32, chunk_z: i32) -> Option<PoiChunkData> {
-        let mut sections: FxHashMap<String, PoiSectionData> = FxHashMap::default();
-
-        for (section_pos, entries) in &self.sections {
-            if section_pos.x != chunk_x || section_pos.z != chunk_z {
-                continue;
-            }
-
-            let section_key = section_pos.y.to_string();
-            let section = sections
-                .entry(section_key)
-                .or_insert_with(|| PoiSectionData {
-                    valid: 1,
-                    records: Vec::new(),
+    /// Marks the region clean and returns the records of its chunks by chunk index. Nothing when
+    /// the region is empty.
+    fn take_changes(&mut self) -> BTreeMap<usize, PoiChunkData> {
+        self.mark_clean();
+        let mut chunks = BTreeMap::new();
+        if self.sections.values().all(FxHashMap::is_empty) {
+            return chunks;
+        }
+        for (section, entries) in &self.sections {
+            let chunk = chunks
+                .entry(Self::chunk_index(section.x, section.z))
+                .or_insert_with(|| PoiChunkData {
+                    data_version: DATA_VERSION,
+                    sections: FxHashMap::default(),
                 });
-            section.records.extend(entries.values().cloned());
+            chunk.sections.insert(
+                section.y.to_string(),
+                PoiSectionData {
+                    valid: 1,
+                    records: entries.values().cloned().collect(),
+                },
+            );
         }
-
-        if sections.is_empty() {
-            None
-        } else {
-            Some(PoiChunkData {
-                data_version: DATA_VERSION,
-                sections,
-            })
-        }
+        chunks
     }
 
     /// Compress chunk data to bytes
@@ -305,99 +306,35 @@ impl PoiRegion {
         })
     }
 
-    pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        if !self.dirty {
-            return Ok(());
+    /// Replaces the file with these chunks, or removes it when there are none.
+    fn write(path: &Path, chunks: &BTreeMap<usize, PoiChunkData>) -> std::io::Result<()> {
+        if chunks.is_empty() {
+            return match std::fs::remove_file(path) {
+                Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
         }
-
-        if self.sections.values().all(FxHashMap::is_empty) {
-            // Don't save empty regions, delete the file if it exists
-            if path.exists() {
-                std::fs::remove_file(path)?;
-            }
-            self.dirty = false;
-            self.dirty_chunks.clear();
-            return Ok(());
-        }
-
-        // Build all chunk data
-        let mut chunk_data_map: FxHashMap<usize, Vec<u8>> = FxHashMap::default();
-
-        // Collect all unique chunks that have entries
-        let mut chunks_with_data: rustc_hash::FxHashSet<(i32, i32)> =
-            rustc_hash::FxHashSet::default();
-        for section in self.sections.keys() {
-            chunks_with_data.insert((section.x, section.z));
-        }
-
-        for (chunk_x, chunk_z) in &chunks_with_data {
-            if let Some(chunk_data) = self.get_chunk_data(*chunk_x, *chunk_z) {
-                let compressed = Self::compress_chunk_data(&chunk_data)?;
-                let index = Self::chunk_index(*chunk_x, *chunk_z);
-                chunk_data_map.insert(index, compressed);
-            }
-        }
-
-        // Build MCA file
-        let mut location_table = [0u32; CHUNK_COUNT];
-        let mut timestamp_table = [0u32; CHUNK_COUNT];
-        let mut sector_data: Vec<Vec<u8>> = Vec::new();
 
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as u32);
+        let mut file = vec![0; HEADER_SIZE];
+        for (index, chunk) in chunks {
+            let compressed = Self::compress_chunk_data(chunk)?;
+            let sector = file.len() / SECTOR_SIZE;
+            let length = (compressed.len() + 1) as u32; // +1 for compression byte
+            file.extend_from_slice(&length.to_be_bytes());
+            file.push(COMPRESSION_ZLIB);
+            file.extend_from_slice(&compressed);
+            file.resize(file.len().next_multiple_of(SECTOR_SIZE), 0);
 
-        // Start after header (2 sectors)
-        let mut current_sector: u32 = 2;
-
-        for index in 0..CHUNK_COUNT {
-            if let Some(compressed) = chunk_data_map.get(&index) {
-                // Calculate sector count needed
-                let data_len = compressed.len() + 5; // 4 bytes length + 1 byte compression + data
-                let sector_count = data_len.div_ceil(SECTOR_SIZE) as u32;
-
-                // Build padded sector data
-                let mut padded = Vec::with_capacity(sector_count as usize * SECTOR_SIZE);
-                let length = (compressed.len() + 1) as u32; // +1 for compression byte
-                padded.extend_from_slice(&length.to_be_bytes());
-                padded.push(COMPRESSION_ZLIB);
-                padded.extend_from_slice(compressed);
-                // Pad to sector boundary
-                padded.resize(sector_count as usize * SECTOR_SIZE, 0);
-
-                location_table[index] = (current_sector << 8) | sector_count;
-                timestamp_table[index] = timestamp;
-                sector_data.push(padded);
-
-                current_sector += sector_count;
-            }
+            let location = ((sector << 8) | (file.len() / SECTOR_SIZE - sector)) as u32;
+            let entry = index * 4;
+            file[entry..entry + 4].copy_from_slice(&location.to_be_bytes());
+            let entry = SECTOR_SIZE + entry;
+            file[entry..entry + 4].copy_from_slice(&timestamp.to_be_bytes());
         }
-
-        // Write file
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let mut file = std::fs::File::create(path)?;
-
-        // Write location table
-        for loc in &location_table {
-            file.write_all(&loc.to_be_bytes())?;
-        }
-
-        // Write timestamp table
-        for ts in &timestamp_table {
-            file.write_all(&ts.to_be_bytes())?;
-        }
-
-        // Write chunk data
-        for data in &sector_data {
-            file.write_all(data)?;
-        }
-
-        self.dirty = false;
-        self.dirty_chunks.clear();
-        Ok(())
+        write_file_atomically(path, &file, true)
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
@@ -521,6 +458,8 @@ pub struct PoiStorage {
     folder: PathBuf,
     /// Loaded regions, keyed by (`region_x`, `region_z`)
     regions: FxHashMap<(i32, i32), PoiRegion>,
+    /// Held during a save, so an older one never overwrites a newer one.
+    saving: Arc<Mutex<()>>,
 }
 
 impl PoiStorage {
@@ -529,6 +468,7 @@ impl PoiStorage {
         Self {
             folder: poi_folder,
             regions: FxHashMap::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -950,22 +890,45 @@ impl PoiStorage {
         best.map(|(pos, poi_type, _)| (pos, poi_type))
     }
 
-    pub fn save_all(&mut self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.folder)?;
+    /// Writes the changed regions. Locks the storage only to copy each of them, because ticks
+    /// wait for that lock.
+    pub fn save_all(storage: &Mutex<Self>) -> std::io::Result<()> {
+        let lock = || storage.lock().unwrap_or_else(PoisonError::into_inner);
+        let saving = lock().saving.clone();
+        let _saving = saving.lock().unwrap_or_else(PoisonError::into_inner);
 
+        let (folder, changed) = {
+            let storage = lock();
+            let regions = storage.regions.iter();
+            let changed: Vec<_> = regions
+                .filter(|(_, region)| region.is_dirty())
+                .map(|(coords, _)| *coords)
+                .collect();
+            (storage.folder.clone(), changed)
+        };
         let mut saved = 0;
-        for ((rx, rz), region) in &mut self.regions {
-            if region.is_dirty() {
-                let path = Self::region_path(&self.folder, *rx, *rz);
-                region.save(&path)?;
-                saved += 1;
+        let mut result = Ok(());
+        for coords in changed {
+            let changes = lock().regions.get_mut(&coords).map(PoiRegion::take_changes);
+            let Some(chunks) = changes else {
+                continue;
+            };
+            let path = Self::region_path(&folder, coords.0, coords.1);
+            match PoiRegion::write(&path, &chunks) {
+                Ok(()) => saved += 1,
+                Err(error) => {
+                    if let Some(region) = lock().regions.get_mut(&coords) {
+                        region.dirty = true;
+                    }
+                    result = Err(error);
+                }
             }
         }
 
         if saved > 0 {
             info!("Saved {saved} POI region(s)");
         }
-        Ok(())
+        result
     }
 
     /// Get count of loaded regions
@@ -1060,7 +1023,7 @@ mod tests {
         );
         assert_eq!(results.len(), 2);
 
-        storage.save_all().unwrap();
+        PoiStorage::save_all(&Mutex::new(storage)).unwrap();
 
         // Verify .mca file was created
         let mca_path = dir.join("poi").join("r.0.0.mca");
@@ -1187,7 +1150,7 @@ mod tests {
         // In the next file, and after loading this one again
         let neighbour = SectionPos::new(origin.x - 2, origin.y, origin.z - 1);
         assert_eq!(storage.sections_to_village(neighbour), 3);
-        storage.save_all().unwrap();
+        PoiStorage::save_all(&Mutex::new(storage)).unwrap();
         let mut storage = PoiStorage::new(dir);
         assert_eq!(storage.sections_to_village(neighbour), 3);
 
@@ -1271,7 +1234,7 @@ mod tests {
             storage.take(&|poi_type| poi_type == PoiType::Home, &|_, _| true, home, 1),
             Some(home)
         );
-        storage.save_all().unwrap();
+        PoiStorage::save_all(&Mutex::new(storage)).unwrap();
 
         let mut reloaded = PoiStorage::new(dir.join("poi"));
         assert_eq!(reloaded.get_type(&home), Some(PoiType::Home));
@@ -1305,5 +1268,74 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const PORTAL: BlockPos = BlockPos(Vector3::new(8, 64, 8));
+
+    /// A crash while a region file is written must not cost the records of the last save.
+    #[test]
+    fn a_save_never_writes_into_the_old_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = PoiStorage::region_path(folder.path(), 0, 0);
+        let storage = Mutex::new(PoiStorage::new(folder.path().to_path_buf()));
+        storage.lock().unwrap().add_portal(PORTAL);
+        PoiStorage::save_all(&storage).unwrap();
+        let old = std::fs::read(&path).unwrap();
+        // Another name for the same file. Only a file that is written in place changes with it.
+        let link = folder.path().join("link");
+        std::fs::hard_link(&path, &link).unwrap();
+
+        storage.lock().unwrap().add_portal(PORTAL.add(16, 0, 0));
+        PoiStorage::save_all(&storage).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), old);
+        assert_eq!(std::fs::read(&link).unwrap(), old);
+        assert_eq!(PoiRegion::load(&path).unwrap().get_all().len(), 2);
+
+        for x in [0, 16] {
+            storage.lock().unwrap().remove(&PORTAL.add(x, 0, 0));
+        }
+        PoiStorage::save_all(&storage).unwrap();
+        assert!(!path.exists());
+    }
+
+    /// Region threads need the storage in their ticks.
+    #[cfg(unix)]
+    #[test]
+    fn the_storage_is_free_while_a_file_is_written() {
+        use std::time::{Duration, Instant};
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = PoiStorage::region_path(folder.path(), 0, 0);
+        let storage = Arc::new(Mutex::new(PoiStorage::new(folder.path().to_path_buf())));
+        storage.lock().unwrap().add_portal(PORTAL);
+        // Opening a pipe for writing waits for a reader.
+        let pipe = path.with_extension("tmp");
+        let made = std::process::Command::new("mkfifo")
+            .args([&path, &pipe])
+            .status();
+        assert!(made.unwrap().success());
+        let save = std::thread::spawn({
+            let storage = storage.clone();
+            move || PoiStorage::save_all(&storage)
+        });
+
+        let is_dirty = |storage: &PoiStorage| storage.regions[&(0, 0)].is_dirty();
+        let start = Instant::now();
+        while storage
+            .try_lock()
+            .map_or(true, |storage| is_dirty(&storage))
+        {
+            assert!(start.elapsed() < Duration::from_secs(5), "locked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!save.is_finished());
+
+        // A pipe can't be synced. After a failed write the next save has to try again.
+        std::fs::read(&pipe).unwrap();
+        assert!(save.join().unwrap().is_err());
+        assert!(is_dirty(&storage.lock().unwrap()));
+        std::fs::remove_file(&pipe).unwrap();
+        PoiStorage::save_all(&storage).unwrap();
+        assert_eq!(PoiRegion::load(&path).unwrap().get_all().len(), 1);
     }
 }

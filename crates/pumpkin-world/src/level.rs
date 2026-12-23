@@ -101,10 +101,10 @@ pub struct Level {
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
-    /// The areas whose scheduled ticks are running. Collecting a tick takes it out of its
-    /// chunk, so no chunk there may unload until the tick ran. Vanilla unloads only between
-    /// ticks.
-    tick_dispatches: Mutex<Vec<UnloadHoldArea>>,
+    /// The areas that are ticking. Collecting a scheduled tick takes it out of its chunk, and
+    /// what unloads is saved before the tick is done with it, so no chunk there may unload.
+    /// Vanilla unloads only between ticks.
+    ticking_areas: Mutex<Vec<UnloadHoldArea>>,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     /// Chunks that may hold scheduled ticks. Lock order: `loaded_chunks` shard, this set, then
     /// a scheduler.
@@ -149,8 +149,45 @@ pub struct Level {
 
 type RegionClockSource = Box<dyn Fn(Vector2<i32>) -> Option<TickClock> + Send + Sync>;
 
-/// `None` covers every chunk.
-type UnloadHoldArea = Option<Arc<FxHashSet<Section>>>;
+/// The chunks that a tick reaches.
+#[derive(Clone)]
+pub enum UnloadHoldArea {
+    Everything,
+    /// The block ticking range of these entity ticking chunks, which lies in the sections.
+    Region {
+        sections: Arc<FxHashSet<Section>>,
+        active_chunks: Arc<FxHashSet<Vector2<i32>>>,
+    },
+}
+
+impl UnloadHoldArea {
+    fn contains(&self, pos: Vector2<i32>) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::Region {
+                sections,
+                active_chunks,
+            } => {
+                sections.contains(&pumpkin_region::section_of(pos.x, pos.y))
+                    && Level::in_block_ticking_range(pos, active_chunks)
+            }
+        }
+    }
+
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Everything, Self::Everything) => true,
+            (
+                Self::Region { active_chunks, .. },
+                Self::Region {
+                    active_chunks: other,
+                    ..
+                },
+            ) => Arc::ptr_eq(active_chunks, other),
+            _ => false,
+        }
+    }
+}
 
 const SCHEDULED_CHUNK_SHARDS: usize = 64;
 
@@ -268,7 +305,7 @@ impl Drop for VeinOwner<'_> {
     }
 }
 
-/// Defers chunk unloads while scheduled ticks run. See [`Level::hold_unloads`].
+/// Defers chunk unloads while something ticks. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a> {
     level: &'a Level,
     area: UnloadHoldArea,
@@ -276,13 +313,8 @@ pub struct UnloadHold<'a> {
 
 impl Drop for UnloadHold<'_> {
     fn drop(&mut self) {
-        let mut holds = self.level.lock_tick_dispatches();
-        let same = |hold: &UnloadHoldArea| match (hold, &self.area) {
-            (Some(hold), Some(area)) => Arc::ptr_eq(hold, area),
-            (None, None) => true,
-            _ => false,
-        };
-        if let Some(index) = holds.iter().position(same) {
+        let mut holds = self.level.lock_ticking_areas();
+        if let Some(index) = holds.iter().position(|hold| hold.is_same(&self.area)) {
             holds.swap_remove(index);
         }
     }
@@ -291,15 +323,12 @@ impl Drop for UnloadHold<'_> {
 /// The unload checks, locked so the scheduler can unpublish a chunk before any of them change.
 pub(crate) struct UnloadGate<'a> {
     veins: std::sync::MutexGuard<'a, FxHashSet<Vector2<i32>>>,
-    tick_dispatches: std::sync::MutexGuard<'a, Vec<UnloadHoldArea>>,
+    ticking_areas: std::sync::MutexGuard<'a, Vec<UnloadHoldArea>>,
 }
 
 impl UnloadGate<'_> {
     pub(crate) fn defers(&self, pos: Vector2<i32>) -> bool {
-        self.tick_dispatches.iter().any(|area| {
-            area.as_ref()
-                .is_none_or(|area| area.contains(&pumpkin_region::section_of(pos.x, pos.y)))
-        }) || self.veins.contains(&pos)
+        self.ticking_areas.iter().any(|area| area.contains(pos)) || self.veins.contains(&pos)
     }
 }
 
@@ -540,7 +569,7 @@ impl Level {
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
-            tick_dispatches: Mutex::default(),
+            ticking_areas: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: ScheduledChunks::default(),
             entity_tick_updates: Mutex::default(),
@@ -1578,36 +1607,33 @@ impl Level {
             .then_some(guard)
     }
 
-    fn lock_tick_dispatches(&self) -> std::sync::MutexGuard<'_, Vec<UnloadHoldArea>> {
-        self.tick_dispatches
+    fn lock_ticking_areas(&self) -> std::sync::MutexGuard<'_, Vec<UnloadHoldArea>> {
+        self.ticking_areas
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps the chunks of these region sections, or every chunk, published until the hold
-    /// drops. Take it before collecting scheduled ticks and drop it once they ran.
+    /// Keeps the published chunks of the area published until the hold drops. Take it before
+    /// collecting what to tick and drop it once that ran.
     #[must_use = "unloads resume when the hold drops"]
-    pub fn hold_unloads(&self, sections: Option<Arc<FxHashSet<Section>>>) -> UnloadHold<'_> {
-        self.lock_tick_dispatches().push(sections.clone());
-        UnloadHold {
-            level: self,
-            area: sections,
-        }
+    pub fn hold_unloads(&self, area: UnloadHoldArea) -> UnloadHold<'_> {
+        self.lock_ticking_areas().push(area.clone());
+        UnloadHold { level: self, area }
     }
 
     /// Whether an [`UnloadHold`] is active.
     pub fn unloads_held(&self) -> bool {
-        !self.lock_tick_dispatches().is_empty()
+        !self.lock_ticking_areas().is_empty()
     }
 
-    /// Locks vein reservations before tick dispatches, the order every caller uses.
+    /// Locks vein reservations before ticking areas, the order every caller uses.
     pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
         UnloadGate {
             veins: self
                 .finishing_veins
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
-            tick_dispatches: self.lock_tick_dispatches(),
+            ticking_areas: self.lock_ticking_areas(),
         }
     }
 
@@ -1919,8 +1945,8 @@ mod tests {
         .unwrap();
         let pos = Vector2::new(3, -2);
         assert!(!level.unload_gate().defers(pos));
-        let outer = level.hold_unloads(None);
-        let inner = level.hold_unloads(None);
+        let outer = level.hold_unloads(UnloadHoldArea::Everything);
+        let inner = level.hold_unloads(UnloadHoldArea::Everything);
         assert!(level.unloads_held());
         assert!(level.unload_gate().defers(pos));
         drop(inner);

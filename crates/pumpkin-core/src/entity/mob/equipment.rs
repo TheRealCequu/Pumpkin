@@ -1051,27 +1051,54 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut stack = self.get_stack(slot);
-        if stack.is_empty() || amount == 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = stack.split(amount);
-        self.set_stack(slot, stack);
+        let mut removed = ItemStack::EMPTY.clone();
+        self.update_stack(slot, &mut |stack| {
+            if stack.is_empty() || amount == 0 {
+                return false;
+            }
+            removed = stack.split(amount);
+            true
+        });
         removed
     }
 
-    fn set_stack(&self, _slot: usize, stack: ItemStack) {
-        self.with_mob((), |mob| {
+    fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.update_stack(slot, &mut |current| {
+            *current = stack.clone();
+            true
+        });
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot != 0 {
+            return false;
+        }
+        self.with_mob(false, |mob| {
             let mob_entity = mob.get_mob_entity();
+            // One lock for read and write, several players can open the same mount.
+            let mut equipment = mob_entity
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut stack = equipment.get(&self.slot);
+            if !update(&mut stack) {
+                return false;
+            }
+            equipment.put(&self.slot, stack.clone());
+            drop(equipment);
             let empty = stack.is_empty();
-            mob_entity.set_item_slot(&self.slot, stack);
+            mob_entity
+                .living_entity
+                .send_equipment_changes(&[(self.slot.clone(), stack)]);
             if !empty {
                 mob_entity.set_guaranteed_drop(&self.slot);
                 mob_entity
                     .persistence_required
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
-        });
+            true
+        })
     }
 
     fn get_max_count_per_stack(&self) -> u8 {

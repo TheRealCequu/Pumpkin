@@ -30,6 +30,9 @@ The tick of the root region is the server tick (`Server::tick`). It also does wh
 whole world: time and weather, chunk tickets, light, saving, custom spawners such as phantoms and
 patrols, and the packets of players in the credits.
 
+With `/tick step` and `/tick sprint` the server tick counts the ticks, and every region runs each
+of them once. In a sprint the server tick waits for the slowest region.
+
 ## Whole worlds
 
 Some worlds are better off in one piece, for example a spawn or a lobby.
@@ -81,14 +84,19 @@ A region tick may only change what its region owns. For everything else:
   the region that owns the chunk: block changes, block events, portal teleports and so on. Only
   the tick of a region empties its mailbox, and passes on what the region no longer owns.
 - **Ask who owns it.** `World::owns(region, chunk)` and `World::region_at(chunk)`.
-- **Don't count world ages.** A region at 10 TPS sees every other world age. Use
+- **Don't count world ages.** A region that can't keep up skips some. Use
   `World::world_age_passed(interval)` instead of `get_world_age() % interval == 0`. Scheduled block
   and fluid ticks count the ticks of the region.
+- **Use one clock for a timer.** `World::get_world_age()` is the age in the current region and can
+  be a second behind the shared one in `World::level_time`. Don't compare one with the other.
 - **Spread work with `RegionJobs`.** Idle threads of the simulation pool then help the region thread.
   Don't use rayon directly: one of its threads that waits takes on any other work, even the whole
   tick of another region.
 - **Tick an entity only with its claim.** `Entity::claim_tick` keeps an entity that just crossed
   into another region from ticking twice at the same time.
+- **Unload only what nobody ticks.** A region goes on with the chunks it had at the start of its
+  tick, also with those that stopped being active meanwhile. `Level::hold_unloads` keeps such
+  chunks loaded, and `World::retain_ticking_entities` tells whether a chunk is one of them.
 
 Block and chunk data can be read from every thread, like before. Commands run outside the
 regions and see a world that keeps ticking. The functions that the server tick runs,

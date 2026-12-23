@@ -17,7 +17,10 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use super::{ROOT_REGION, RegionCell, RegionState, WorldRegion};
-use crate::{server::status::RegionLoad, world::World};
+use crate::{
+    server::{Server, status::RegionLoad, tick_rate_manager::RegionTurn},
+    world::World,
+};
 
 /// Vanilla's server thread gets this much too.
 const STACK_SIZE: usize = 8 * 1024 * 1024;
@@ -181,8 +184,14 @@ impl RegionThreads {
         });
         let new_world = Arc::downgrade(world);
         let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, move |id| {
-            let world_age = new_world.upgrade().map_or(0, |world| world.get_world_age());
-            RegionCell(Arc::new(RegionState::new(id, world_age, world_age)))
+            let world = new_world.upgrade();
+            let world_age = world.as_ref().map_or(0, |world| world.get_world_age());
+            let state = RegionState::new(id, world_age, world_age);
+            if let Some(server) = world.and_then(|world| world.server.upgrade()) {
+                let counted = server.tick_rate_manager.counted_ticks();
+                state.counted_ticks.store(counted, Ordering::Relaxed);
+            }
+            RegionCell(Arc::new(state))
         });
         if world.regions.threaded.set(regionizer).is_err() {
             return;
@@ -212,6 +221,23 @@ impl RegionThreads {
     #[must_use]
     pub fn pause(&self) -> Option<Pause<'_>> {
         self.scheduler.pause()
+    }
+
+    /// Wakes the regions that wait for the next tick of a sprint.
+    pub fn wake_all(&self) {
+        for region in &self.regions {
+            self.scheduler.wake(&region.value().1);
+        }
+    }
+
+    /// Whether all regions ran, or run right now, this many of the counted ticks.
+    #[must_use]
+    pub fn all_ran(&self, ticks: i64) -> bool {
+        self.regions.iter().all(|region| {
+            let ticker = &region.value().0;
+            ticker.state.counted_ticks.load(Ordering::Relaxed) >= ticks
+                || ticker.world.strong_count() == 0
+        })
     }
 
     /// The ticks running right now, to find stuck ones.
@@ -308,6 +334,18 @@ struct RegionTicker {
 }
 
 impl RegionTicker {
+    /// Ticks the region if it is its turn.
+    fn run(&self, world: &Arc<World>, server: &Arc<Server>) -> TickOutcome {
+        let turn = server
+            .tick_rate_manager
+            .region_turn(&self.state.counted_ticks);
+        if turn == RegionTurn::Wait {
+            return TickOutcome::Blocked;
+        }
+        world.tick_threaded_region(server, self.region.as_deref(), turn);
+        TickOutcome::Ticked
+    }
+
     fn describe(&self) -> String {
         let state = &self.state;
         let world = self.world.upgrade();
@@ -363,8 +401,7 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
-            world.tick_threaded_region(&server, None);
-            return TickOutcome::Ticked;
+            return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {
             return TickOutcome::Parked;
@@ -373,9 +410,8 @@ impl Tickable for RegionTicker {
             return TickOutcome::Blocked;
         }
         let _finish = FinishTick { regionizer, region };
-        world.tick_threaded_region(&server, Some(region));
         // Also when it now has to wait for a merge: the next tick finds out.
-        TickOutcome::Ticked
+        self.run(&world, &server)
     }
 
     fn period(&self) -> Duration {
@@ -384,7 +420,7 @@ impl Tickable for RegionTicker {
             .upgrade()
             .and_then(|world| world.server.upgrade());
         manager.map_or(Duration::from_millis(50), |server| {
-            if server.tick_rate_manager.is_sprinting() {
+            if server.tick_rate_manager.is_sprint_tick() {
                 return Duration::ZERO;
             }
             let nanos = server.tick_rate_manager.nanoseconds_per_tick();

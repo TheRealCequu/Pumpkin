@@ -57,6 +57,9 @@ pub struct DedicatedServerOptions {
     pub init_settings: bool,
     #[arg(long = "force-upgrade", alias = "forceUpgrade")]
     pub force_upgrade: bool,
+    /// The port for Java Edition, instead of the one in the configuration.
+    #[arg(long)]
+    pub port: Option<u16>,
 }
 
 fn parse_dedicated_args(
@@ -70,7 +73,7 @@ fn parse_dedicated_args(
             .split_once('=')
             .map_or((arg.as_str(), false), |(flag, _)| (flag, true));
         match flag {
-            "--convert-world" => {
+            "--convert-world" | "--port" => {
                 known.push(arg);
                 if !inline_value {
                     known.extend(args.next_if(|value| !value.starts_with('-')));
@@ -122,6 +125,8 @@ mod tests {
             "--convert-world",
             "anvil",
             "--unknown-option",
+            "--port",
+            "25570",
             "--initSettings",
         ];
         let mut reported = Vec::new();
@@ -132,6 +137,7 @@ mod tests {
             command,
             Ok(StartupCommand::DedicatedServer(options))
                 if options.convert_world.as_deref() == Some("anvil")
+                    && options.port == Some(25570)
                     && options.init_settings
         ));
         assert_eq!(reported, ["nogui", "--unknown-option"]);
@@ -141,6 +147,7 @@ mod tests {
     fn startup_still_rejects_invalid_known_options() {
         for args in [
             ["nogui", "--convert-world"],
+            ["--port", "65536"],
             ["--tests", "--unknown-option"],
         ] {
             assert!(parse_startup_command(args.into_iter().map(str::to_owned), |_| {}).is_err());

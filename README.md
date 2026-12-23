@@ -42,6 +42,22 @@ whole_worlds = [] # worlds with one thread of their own instead of regions, like
 Turn it off if your players are always in one place: a region uses one thread for most of its
 work, while the shared tick spreads its work over all cores.
 
+## Hosting panels
+
+Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port of the panel, whatever
+`phynix.toml` says. There are two ways:
+
+- **With a Paper egg:** download `phynix-server.jar` from the
+  [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
+  start. The jar unpacks the server into `.phynix` and starts it. It needs Linux on x86_64 and a Docker
+  image with glibc 2.35 or newer. The Java in it only waits for the server and takes about 50 MB.
+  To update, replace the file. Don't press "Reinstall", that downloads Paper again.
+- **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
+  server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
+
+`tools/starter/build.sh target/release/phynix server.jar` packs a build of your own. It needs a JDK and
+binutils.
+
 ## Benchmarks
 
 TPS that the players see, with 20 to 40 bots on 4 cores. "Before" is the Pumpkin commit this work
@@ -67,10 +83,21 @@ started from.
 
 ## Limits
 
-- Java plugins (Bukkit, Paper, Folia) don't run. Phynix has Pumpkin's plugin API for WebAssembly
-  and native plugins.
+- Java plugins (Bukkit, Paper, Folia) don't run yet, see below. Phynix has Pumpkin's plugin API for
+  WebAssembly and native plugins.
 - Like Pumpkin, it is work in progress. Parts of the vanilla gameplay are missing or differ, so keep
   backups of your worlds.
+
+## In progress
+
+None of this is in the repository yet:
+
+- **Java plugins:** a bridge based on [PatchBukkit](https://github.com/Pumpkin-MC/PatchBukkit) for
+  plugins made for Bukkit, Spigot, Paper and Folia. Vault, LuckPerms and EssentialsX start on it, and
+  their commands work in a first test. Several regions at once are not tested.
+- **Whole worlds:** single worlds, for example the spawn, that are not split into regions and tick
+  on a thread of their own.
+- **`server.jar`:** a file to upload to a hosting panel, without installing Rust.
 
 ## Credits and license
 
