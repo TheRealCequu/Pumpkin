@@ -44,12 +44,14 @@ use crate::{
     },
     plugin::api::events::{
         entity::{
+            creature_spawn::CreatureSpawnReason,
             entity_change_block::EntityChangeBlockEvent,
             entity_combust_by_block::EntityCombustByBlockEvent,
             entity_combust_by_entity::EntityCombustByEntityEvent,
             entity_damage::EntityDamageEvent,
             entity_knockback_by_entity::EntityKnockbackByEntityEvent,
             entity_place::EntityPlaceEvent,
+            entity_potion_effect::EffectCause,
             entity_shoot_bow::EntityShootBowEvent,
             entity_transform::EntityTransformEvent,
             entity_unleash::{EntityUnleashEvent, UnleashReason},
@@ -327,7 +329,7 @@ async fn a_leash_goes_on_and_off_only_with_the_leave_of_the_plugins() -> TestRes
     let log = reasons.clone();
     listen::<EntityUnleashEvent>(&server, move |event| {
         event.cancelled = refused();
-        log.lock().unwrap().push(event.reason.clone());
+        log.lock().unwrap().push(event.reason);
     });
 
     let mut lead = ItemStack::new(2, &Item::LEAD);
@@ -343,10 +345,7 @@ async fn a_leash_goes_on_and_off_only_with_the_leave_of_the_plugins() -> TestRes
     refuse_unleash.store(false, Ordering::Relaxed);
     assert_eq!(touch(), (false, 1));
     assert_eq!(all(&world, &EntityType::ITEM).len(), 1);
-    assert_eq!(
-        *reasons.lock().unwrap(),
-        [UnleashReason::PlayerUnleash.name(); 2]
-    );
+    assert_eq!(*reasons.lock().unwrap(), [UnleashReason::PlayerUnleash; 2]);
     Ok(())
 }
 
@@ -914,19 +913,17 @@ async fn plugins_choose_whom_a_potion_works_on() -> TestResult {
     let poison = |entity: &Arc<dyn EntityBase>| {
         let living = entity.get_living_entity()?;
         let effect = living.get_effect(&StatusEffect::POISON);
-        living.remove_effect(&StatusEffect::POISON);
+        living.remove_effect(&StatusEffect::POISON, EffectCause::Plugin);
         effect.map(|effect| effect.duration)
     };
     let (refuse, refused) = switch();
-    let (first, second) = (
-        spared.get_entity().entity_id,
-        weakened.get_entity().entity_id,
-    );
+    let second = weakened.get_entity().entity_id;
     listen::<PotionSplashEvent>(&server, move |event| {
         event.cancelled = refused();
-        assert!(event.intensities[&second] > 0.9);
-        event.intensities.remove(&first);
-        event.intensities.insert(second, 0.5);
+        for (id, intensity) in event.affected_entities.iter().zip(&mut event.intensities) {
+            assert!(*intensity > 0.9);
+            *intensity = if *id == second { 0.5 } else { 0.0 };
+        }
     });
     let throw = || {
         let bottle = SplashPotionEntity::new(bare(&world, &EntityType::SPLASH_POTION, at));
@@ -1041,7 +1038,7 @@ async fn a_refused_transformation_leaves_the_mob_as_it_was() -> TestResult {
         convert_to(
             zombie_mob,
             &EntityType::DROWNED,
-            ConversionParams::single(true, true),
+            ConversionParams::single(true, true, CreatureSpawnReason::Drowned),
             |into| {
                 zombie
                     .get_entity()
