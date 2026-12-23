@@ -318,6 +318,13 @@ pub(crate) struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
+/// A traveller waiting for the End platform.
+pub(crate) struct PendingEndArrival {
+    source_world: Arc<World>,
+    entity_id: i32,
+    transition: portal::TeleportTransition,
+}
+
 /// Pumpkin's own world data, empty when missing or unreadable.
 fn read_custom_data(level: &Level) -> NbtCompound {
     let path = level
@@ -1447,7 +1454,56 @@ impl World {
         }
     }
 
+    /// Leaves the platform to the region of the End that owns it. The traveller comes back as
+    /// [`portal::PortalDestination::OnPlatform`].
+    pub(crate) fn queue_end_arrival(
+        &self,
+        source_world: Arc<Self>,
+        entity_id: i32,
+        transition: portal::TeleportTransition,
+    ) {
+        let mut pending = Some(PendingEndArrival {
+            source_world,
+            entity_id,
+            transition,
+        });
+        self.post(
+            portal::end::EndPortal::END_SPAWN_POINT.chunk_position(),
+            |mail| mail.end_arrivals.extend(pending.take()),
+        );
+    }
+
+    fn prepare_end_arrivals(self: &Arc<Self>, region: &RegionState) {
+        let spawn_chunk = portal::end::EndPortal::END_SPAWN_POINT.chunk_position();
+        for arrival in region.take(|mail| std::mem::take(&mut mail.end_arrivals)) {
+            let PendingEndArrival {
+                source_world,
+                entity_id,
+                transition,
+            } = arrival;
+            if !self.owns(region, spawn_chunk) {
+                self.queue_end_arrival(source_world, entity_id, transition);
+                continue;
+            }
+            let ready = source_world
+                .get_entity_by_id(entity_id)
+                .is_some_and(|entity| {
+                    entity
+                        .get_entity()
+                        .prepare_end_platform(self, transition.position)
+                });
+            if ready {
+                source_world.queue_portal_teleport(
+                    entity_id,
+                    TeleportCause::EndPortal,
+                    portal::PortalDestination::OnPlatform(transition),
+                );
+            }
+        }
+    }
+
     fn drain_pending_portal_teleports(self: &Arc<Self>, region: &RegionState) {
+        self.prepare_end_arrivals(region);
         let (teleports, mounts) = region.take(|mail| {
             (
                 std::mem::take(&mut mail.portal_teleports),
@@ -1463,8 +1519,13 @@ impl World {
                 self.queue_portal_teleport(pending.entity_id, pending.cause, pending.transition);
                 continue;
             }
+            let mut on_platform = false;
             let transition = match pending.transition {
                 portal::PortalDestination::Ready(transition) => transition,
+                portal::PortalDestination::OnPlatform(transition) => {
+                    on_platform = true;
+                    transition
+                }
                 portal::PortalDestination::Gateway(request, exit) => {
                     let entity = entity_arc.get_entity();
                     let accepted = entity
@@ -1490,7 +1551,13 @@ impl World {
                     portal::TeleportTransition::absolute(self.clone(), position, angle, angle)
                 }
             };
-            Entity::complete_portal_teleport(self, &entity_arc, pending.cause, transition);
+            Entity::complete_portal_teleport(
+                self,
+                &entity_arc,
+                pending.cause,
+                transition,
+                on_platform,
+            );
         }
         for (vehicle_id, player_uuid) in mounts {
             let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {

@@ -4337,7 +4337,7 @@ impl Entity {
         }
     }
 
-    fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
+    pub(crate) fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
         // A plugin can protect part of the platform without blocking the landing.
         crate::world::portal::end::EndPortal::create_platform(world)
             || world.no_block_collision(
@@ -4353,13 +4353,14 @@ impl Entity {
         entity_arc: &Arc<dyn EntityBase>,
         cause: TeleportCause,
         transition: crate::world::portal::TeleportTransition,
+        on_platform: bool,
     ) {
         if !entity_arc.can_use_portal()
             || !Arc::ptr_eq(&entity_arc.get_entity().world.load(), source_world)
         {
             return;
         }
-        let dest_world = transition.new_world;
+        let dest_world = transition.new_world.clone();
         if source_world.dimension == Dimension::THE_END
             && dest_world.dimension == Dimension::OVERWORLD
         {
@@ -4388,9 +4389,15 @@ impl Entity {
         if cause == TeleportCause::EndPortal
             && source_world.dimension != Dimension::THE_END
             && !entity_arc.is_spectator()
-            && !entity.prepare_end_platform(&dest_world, transition.position)
+            && !on_platform
         {
-            return;
+            if dest_world.regions.regionizer().is_some() {
+                dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
+                return;
+            }
+            if !entity.prepare_end_platform(&dest_world, transition.position) {
+                return;
+            }
         }
 
         // after the lookup, so passengers don't get the movement during it
@@ -8733,6 +8740,7 @@ mod cross_dimension_teleport_tests {
                 relative_rotation: true,
                 missing_respawn_block: false,
             },
+            false,
         );
 
         assert_eq!(vehicle.get_entity().pos.load(), dest);

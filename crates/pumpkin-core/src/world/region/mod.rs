@@ -44,8 +44,8 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use super::{
-    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingPortalTeleport, World,
-    entities::entity_islands, natural_spawner::SpawnState,
+    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingEndArrival,
+    PendingPortalTeleport, World, entities::entity_islands, natural_spawner::SpawnState,
 };
 use crate::{
     entity::projectile::ender_pearl::PearlEffect,
@@ -67,6 +67,7 @@ pub struct Mailbox {
     pub block_entity_migrations: Vec<Vector2<i32>>,
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
+    pub end_arrivals: Vec<PendingEndArrival>,
     /// Owner id and what the pearl does to it.
     pub pearl_effects: Vec<(i32, PearlEffect)>,
     /// Vehicle id and rider.
@@ -82,6 +83,7 @@ impl Mailbox {
             .extend(other.block_entity_migrations);
         self.wet_vein_retries.extend(other.wet_vein_retries);
         self.portal_teleports.extend(other.portal_teleports);
+        self.end_arrivals.extend(other.end_arrivals);
         self.pearl_effects.extend(other.pearl_effects);
         self.mounts.extend(other.mounts);
     }

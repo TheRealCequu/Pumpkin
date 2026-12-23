@@ -15,8 +15,11 @@ use crate::{
         Entity, EntityBase,
         ai::test_support,
         projectile::{ProjectileHit, ThrownItemEntity, ender_pearl::EnderPearlEntity},
+        r#type::from_type,
     },
+    plugin::api::events::player::player_teleport::TeleportCause,
     server::Server,
+    world::portal::{TeleportTransition, end::EndPortal},
 };
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
 use pumpkin_world::world::BlockFlags;
@@ -353,5 +356,47 @@ async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
     assert_eq!(from_afar, [(&Block::DIRT, false); 2]);
     assert_eq!(mine_from(0, true), (&Block::AIR, false));
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_region_of_the_end_platform_builds_it() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
+    let spawn = EndPortal::END_SPAWN_POINT;
+    split_by_hand(&end, &[Vector2::new(6, -1), Vector2::new(6, 0)]);
+    end.set_block_state(
+        &spawn,
+        Block::STONE.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    let id = Uuid::new_v4();
+    let start = Vector3::new(0.5, 64.0, 0.5);
+    let cow = from_type(&EntityType::COW, start, &overworld, id);
+    assert!(overworld.add_entity_silent(cow.clone()));
+
+    Entity::complete_portal_teleport(
+        &overworld,
+        &cow,
+        TeleportCause::EndPortal,
+        TeleportTransition::absolute(end.clone(), spawn.to_f64(), None, None),
+        false,
+    );
+    assert_eq!(end.get_block(&spawn), &Block::STONE);
+    assert!(overworld.get_entity_by_uuid(id).is_some());
+
+    let owner = end.region_at(spawn.chunk_position());
+    let scope = RegionScope::enter(&end, &owner);
+    end.drain_pending_portal_teleports(&owner);
+    drop(scope);
+    assert_eq!(end.get_block(&spawn), &Block::AIR);
+    assert_eq!(end.get_block(&spawn.add(0, -2, 0)), &Block::OBSIDIAN);
+    assert!(end.get_entity_by_uuid(id).is_none());
+
+    overworld.drain_pending_portal_teleports(&overworld.regions.root);
+    assert!(end.get_entity_by_uuid(id).is_some());
+    overworld.level.shutdown().await;
+    end.level.shutdown().await;
     Ok(())
 }
