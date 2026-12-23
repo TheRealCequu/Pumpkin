@@ -102,15 +102,15 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def link_tree(source, target):
+def link(source, target):
     """A copy without the space. The servers only replace these files, they don't write into them."""
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
 
-    def link(from_path, to_path):
-        try:
-            os.link(from_path, to_path)
-        except OSError:
-            shutil.copy2(from_path, to_path)
 
+def link_tree(source, target):
     shutil.copytree(source, target, copy_function=link, dirs_exist_ok=True)
 
 
@@ -157,7 +157,7 @@ class Server:
             if not self.jars:
                 pass  # Then nothing needs Java.
             elif self.kind == "bridge":
-                shutil.copy(options.bridge, plugins / Path(options.bridge).name)
+                link(options.bridge, plugins / Path(options.bridge).name)
                 plugins = plugins / "data/patchbukkit"
                 link_tree(options.paper_cache, plugins / "cache/paper")
                 plugins = plugins / "patchbukkit-plugins"
