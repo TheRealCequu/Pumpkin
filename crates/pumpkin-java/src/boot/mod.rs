@@ -42,7 +42,7 @@ pub async fn prepare(
     }
     info!("Found {plugins} Java plugin files");
     found();
-    if jvm::BRIDGE.is_none() {
+    if !jvm::has_bridge() {
         bail!("This build has no Java plugin support.");
     }
     eula::check(&layout.root, &settings.arguments)?;

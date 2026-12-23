@@ -24,9 +24,9 @@ use crate::{
 
 /// The Java half, or `None` if it was not built before this crate.
 #[cfg(not(no_java_bridge))]
-pub static BRIDGE: Option<&[u8]> = Some(include_bytes!(env!("PHYNIX_JAVA_BRIDGE")));
+static BRIDGE: Option<&[u8]> = Some(include_bytes!(env!("PHYNIX_JAVA_BRIDGE")));
 #[cfg(no_java_bridge)]
-pub static BRIDGE: Option<&[u8]> = None;
+static BRIDGE: Option<&[u8]> = None;
 
 const OPTIONS: &[&str] = &[
     // Signals belong to the server.
@@ -80,10 +80,19 @@ pub async fn start(prepared: &Prepared) -> anyhow::Result<()> {
     started.await.context("Java crashed while it started")?
 }
 
-/// The jar of the Java half. Developers try another one without a build of the server.
+/// Developers try another jar without a build of the server.
+fn other_bridge() -> Option<PathBuf> {
+    env::var_os("PHYNIX_JAVA_BRIDGE").map(PathBuf::from)
+}
+
+pub fn has_bridge() -> bool {
+    BRIDGE.is_some() || other_bridge().is_some()
+}
+
+/// The jar of the Java half.
 fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
-    if let Some(jar) = env::var_os("PHYNIX_JAVA_BRIDGE") {
-        return Ok(jar.into());
+    if let Some(jar) = other_bridge() {
+        return Ok(jar);
     }
     let folder = cache.join("bridge");
     fs::create_dir_all(&folder)
