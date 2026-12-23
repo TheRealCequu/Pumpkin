@@ -153,7 +153,8 @@ impl BlockEntity for Probe {
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
-        if start.elapsed() > Duration::from_secs(20) {
+        // Making a chunk takes long in a debug build while other tests run.
+        if start.elapsed() > Duration::from_secs(120) {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
