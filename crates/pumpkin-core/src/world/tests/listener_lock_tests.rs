@@ -76,7 +76,7 @@ impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> 
     }
 }
 
-fn listen<E: Payload + 'static>(
+pub(super) fn listen<E: Payload + 'static>(
     server: &Server,
     listener: impl Fn(&mut E) + Send + Sync + 'static,
 ) {
