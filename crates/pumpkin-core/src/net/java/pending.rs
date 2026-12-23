@@ -203,6 +203,8 @@ impl PendingConnection {
                 debug!("Canceling pending connection packet processing");
                 return None;
             },
+            // The shutdown waits for every connection.
+            () = crate::STOP_INTERRUPT.cancelled() => return None,
             () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
                 debug!(
                     "Client {} sent nothing for {}s before finishing login, dropping it",
@@ -398,6 +400,7 @@ impl PendingConnection {
                 debug!("Canceling pending connection HAProxy header read");
                 return false;
             },
+            () = crate::STOP_INTERRUPT.cancelled() => return false,
             () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
                 debug!(
                     "Client {} sent no HAProxy header for {}s, dropping it",
