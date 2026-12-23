@@ -75,10 +75,10 @@ pub fn connect(class: &str) -> bool {
         "org.bukkit.event.entity.CreeperPowerEvent" => listen::<CreeperPowerEvent>(),
         "org.bukkit.event.entity.PotionSplashEvent" => listen::<PotionSplashEvent>(),
         "org.bukkit.event.entity.LingeringPotionSplashEvent" => {
-            listen::<LingeringPotionSplashEvent>()
+            listen::<LingeringPotionSplashEvent>();
         }
         "org.bukkit.event.entity.AreaEffectCloudApplyEvent" => {
-            listen::<AreaEffectCloudApplyEvent>()
+            listen::<AreaEffectCloudApplyEvent>();
         }
         "org.bukkit.event.entity.EntityUnleashEvent"
         | "org.bukkit.event.player.PlayerUnleashEntityEvent" => listen::<EntityUnleashEvent>(),

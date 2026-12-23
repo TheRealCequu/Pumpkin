@@ -4024,9 +4024,6 @@ impl LivingEntity {
         false
     }
 
-    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
-    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
-    #[allow(clippy::too_many_lines)]
     /// What the entity blocks with, and the angle of the hit to where it looks. `None` if the
     /// hit gets past it.
     fn item_blocking(
@@ -4081,6 +4078,9 @@ impl LivingEntity {
         Some((blocks_attacks, angle_rad))
     }
 
+    /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
+    /// damage reduction, item durability loss, and attacker weapon disable cooldown.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn apply_item_blocking(
         &self,
         caller: &dyn EntityBase,

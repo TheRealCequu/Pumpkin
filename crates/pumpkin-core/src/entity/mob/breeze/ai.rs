@@ -159,31 +159,28 @@ mod tests {
                         | TargetReason::TargetDied
                         | TargetReason::TargetInvalid
                 ));
-                match event.reason {
-                    TargetReason::ClosestEntity => {
-                        assert!(!has_target);
-                        match self.acquisitions.fetch_add(1, Relaxed) {
-                            0 => event.cancelled = true,
-                            1 => event.target_id = Some(self.invalid_id),
-                            2 => self
-                                .candidate
-                                .get_entity()
-                                .invulnerable
-                                .store(true, Relaxed),
-                            3 => event.target_id = Some(self.replacement.get_entity().entity_id),
-                            _ => self
-                                .breeze
-                                .mob_entity
-                                .set_target(Some(self.replacement.clone())),
-                        }
+                if event.reason == TargetReason::ClosestEntity {
+                    assert!(!has_target);
+                    match self.acquisitions.fetch_add(1, Relaxed) {
+                        0 => event.cancelled = true,
+                        1 => event.target_id = Some(self.invalid_id),
+                        2 => self
+                            .candidate
+                            .get_entity()
+                            .invulnerable
+                            .store(true, Relaxed),
+                        3 => event.target_id = Some(self.replacement.get_entity().entity_id),
+                        _ => self
+                            .breeze
+                            .mob_entity
+                            .set_target(Some(self.replacement.clone())),
                     }
-                    _ => {
-                        assert!(has_target);
-                        match self.clears.fetch_add(1, Relaxed) {
-                            0 => event.cancelled = true,
-                            3 => event.target_id = Some(self.replacement.get_entity().entity_id),
-                            _ => (),
-                        }
+                } else {
+                    assert!(has_target);
+                    match self.clears.fetch_add(1, Relaxed) {
+                        0 => event.cancelled = true,
+                        3 => event.target_id = Some(self.replacement.get_entity().entity_id),
+                        _ => (),
                     }
                 }
             })

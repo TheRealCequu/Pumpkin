@@ -646,9 +646,10 @@ const fn to_wit_target_reason(reason: TargetReason) -> WitTargetReason {
         TargetReason::OwnerAttackedTarget => WitTargetReason::OwnerAttackedTarget,
         TargetReason::PigZombieTarget => WitTargetReason::PigZombieTarget,
         TargetReason::Angry => WitTargetReason::Angry,
-        TargetReason::ForgotTarget => WitTargetReason::ForgotTarget,
+        TargetReason::ForgotTarget | TargetReason::TargetDied | TargetReason::TargetInvalid => {
+            WitTargetReason::ForgotTarget
+        }
         TargetReason::Fleeing => WitTargetReason::Fleeing,
-        TargetReason::TargetDied | TargetReason::TargetInvalid => WitTargetReason::ForgotTarget,
         TargetReason::DefendVillage
         | TargetReason::Collision
         | TargetReason::Reinforcement

@@ -147,7 +147,7 @@ fn write(entity: Option<&common::Uuid>) -> CallResult<Claim<dyn EntityBase>> {
     claim_entity(id(entity)?, Access::Write)
 }
 
-fn living<'a>(entity: &'a Arc<dyn EntityBase>) -> CallResult<&'a LivingEntity> {
+fn living(entity: &Arc<dyn EntityBase>) -> CallResult<&LivingEntity> {
     entity.get_living_entity().ok_or_else(|| {
         let kind = entity.get_entity().entity_type.resource_name;
         format!("an entity of the type {kind} does not live").into()

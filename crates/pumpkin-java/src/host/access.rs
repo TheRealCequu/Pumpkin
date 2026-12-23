@@ -202,6 +202,7 @@ pub fn finish_spawning(entity: &dyn EntityBase) {
     lock(&SPAWNING).retain(|other| other.get_entity().entity_uuid != id);
 }
 
+#[must_use]
 pub fn find_spawning(id: Uuid) -> Option<Arc<dyn EntityBase>> {
     lock(&SPAWNING)
         .iter()
