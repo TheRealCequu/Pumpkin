@@ -29,7 +29,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -329,6 +329,15 @@ pub(crate) struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
+/// Somebody on the way into a world, see [`World::let_in`].
+pub(crate) struct Entering(Arc<World>);
+
+impl Drop for Entering {
+    fn drop(&mut self) {
+        self.0.entering.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A traveller waiting for the place where it arrives.
 pub(crate) struct PendingArrival {
     pub source_world: Arc<World>,
@@ -456,6 +465,8 @@ pub struct World {
     pub(crate) regions: region::WorldRegions,
     /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
+    /// How many are about to enter the world, see [`World::let_in`].
+    entering: AtomicUsize,
     /// Held during a tick of the root region.
     root_tick: std::sync::Mutex<()>,
     /// The world does not tick any more.
@@ -680,6 +691,7 @@ impl World {
             dragon_fight,
             regions,
             unloading: AtomicBool::new(false),
+            entering: AtomicUsize::new(0),
             root_tick: std::sync::Mutex::new(()),
             ended: AtomicBool::new(false),
             entity_limiter: entities::entity_limits::EntityLimiter::default(),
@@ -1405,7 +1417,23 @@ impl World {
 
     /// Whether the world is about to go. Nobody may enter it any more.
     pub fn is_unloading(&self) -> bool {
-        self.unloading.load(Ordering::Acquire)
+        self.unloading.load(Ordering::SeqCst)
+    }
+
+    /// Keeps the world from being unloaded until the result is dropped, so that whoever is on the
+    /// way into it arrives. `None` if it is being unloaded already.
+    pub(crate) fn let_in(self: &Arc<Self>) -> Option<Entering> {
+        // `Server::unload` sets the flag before it reads the number, so one of both notices.
+        self.entering.fetch_add(1, Ordering::SeqCst);
+        let entering = Entering(self.clone());
+        (!self.is_unloading()).then_some(entering)
+    }
+
+    /// The players in the world, with those in the credits and those about to enter.
+    pub(crate) fn visitors(&self) -> usize {
+        self.players.load().len()
+            + self.players_in_credits.load().len()
+            + self.entering.load(Ordering::SeqCst)
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
@@ -6451,9 +6479,10 @@ impl World {
 
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
+                        let Some(_entering) = destination.can_enter_chunk(player, position).await
+                        else {
                             return;
-                        }
+                        };
                         debug!(
                             "Cross-dimension respawn: {} -> {}",
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
@@ -6498,7 +6527,12 @@ impl World {
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
 
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+        if target_world.uuid == self.uuid
+            && target_world
+                .can_enter_chunk(player, position)
+                .await
+                .is_none()
+        {
             return;
         }
 
@@ -7351,8 +7385,14 @@ impl World {
         }
     }
 
+    /// `None` if the player can't enter. Keep the result until they are in the world.
     // A kick can be cancelled, so check the destination before detaching from the old world.
-    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+    pub(crate) async fn can_enter_chunk(
+        self: &Arc<Self>,
+        player: &Player,
+        position: Vector3<f64>,
+    ) -> Option<Entering> {
+        let entering = self.let_in()?;
         let chunk = BlockPos::floored_v(position).chunk_position();
         let loaded = !matches!(player.client.as_ref(), ClientPlatform::Java(_))
             || tokio::select! {
@@ -7361,7 +7401,7 @@ impl World {
                 // The player leaves only after this, and a chunk can take long.
                 () = player.client.await_close_interrupt() => false,
             };
-        loaded && !self.is_unloading()
+        loaded.then_some(entering)
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
@@ -8592,6 +8632,7 @@ impl World {
         Some(broken_block_state)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,

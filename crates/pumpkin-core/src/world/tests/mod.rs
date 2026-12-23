@@ -3446,12 +3446,14 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
         std::sync::atomic::Ordering::Relaxed,
     );
     server.tick();
-    let end_folder = &end.level.level_folder.dim_folder;
+    // The worlds save at the same time, so one file says nothing about the others.
     wait_until(std::time::Duration::from_secs(10), || {
-        read_saved_data(end_folder, SAVE_FILE)
-            .is_ok_and(|fight| fight.is_some_and(|f| f.get_bool("previously_killed") == Some(true)))
+        !server.autosaving.load(std::sync::atomic::Ordering::Acquire)
     })
     .await?;
+    let fight = read_saved_data(&end.level.level_folder.dim_folder, SAVE_FILE)?;
+    let fight = fight.ok_or("the fight is not saved")?;
+    assert_eq!(fight.get_bool("previously_killed"), Some(true));
 
     // The first server never shuts down. This one only finds what the autosave wrote.
     server.world_locks().clear();

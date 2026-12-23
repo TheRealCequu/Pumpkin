@@ -284,7 +284,7 @@ pub struct Server {
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
     /// An autosave is still writing.
-    autosaving: AtomicBool,
+    pub(crate) autosaving: AtomicBool,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
     pub compute_pool: Arc<rayon::ThreadPool>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
@@ -1194,8 +1194,7 @@ impl Server {
         }
 
         let check_empty = || {
-            let player_count = world_to_unload.players.load().len()
-                + world_to_unload.players_in_credits.load().len();
+            let player_count = world_to_unload.visitors();
             if player_count == 0 {
                 return Ok(());
             }
@@ -1211,7 +1210,7 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+        if world_to_unload.unloading.swap(true, Ordering::SeqCst) {
             // Another call for the same world ends it.
             return Ok(());
         }
@@ -1254,15 +1253,24 @@ impl Server {
         else {
             return;
         };
-        let gone = async {
-            while self
-                .find_world(&path, dimension)
-                .is_some_and(|world| world.is_unloading())
-            {
+        if let Some(world) = self.find_world(&path, dimension) {
+            self.wait_until_gone(&world).await;
+        }
+    }
+
+    /// Like [`Self::wait_for_unload`]. Returns whether the world is gone.
+    pub(crate) async fn wait_until_gone(&self, world: &Arc<World>) -> bool {
+        let loaded = || {
+            let worlds = self.worlds.load();
+            worlds.iter().any(|other| Arc::ptr_eq(other, world))
+        };
+        let unloading = async {
+            while loaded() && world.is_unloading() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        let _ = tokio::time::timeout(UNLOAD_WAIT, gone).await;
+        let _ = tokio::time::timeout(UNLOAD_WAIT, unloading).await;
+        !loaded()
     }
 
     /// Saves and closes a world that does not tick any more.

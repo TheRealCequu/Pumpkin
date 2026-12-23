@@ -5941,9 +5941,9 @@ impl Player {
                 else {
                     return false;
                 };
-                if !new_world.can_enter_chunk(self, position).await {
+                let Some(_entering) = new_world.can_enter_chunk(self, position).await else {
                     return false;
-                }
+                };
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if self.teleport_requests.load(Ordering::Acquire) != request
@@ -11915,6 +11915,7 @@ mod tests {
 
     /// The owner dies while a packet of his is handled, and goes on sending packets.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[expect(clippy::too_many_lines)]
     async fn a_death_during_a_packet_drops_the_items_once() -> Result<(), Box<dyn std::error::Error>>
     {
         use crate::entity::{Entity, EntityBase, ai::test_support, item::ItemEntity};

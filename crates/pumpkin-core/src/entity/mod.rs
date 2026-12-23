@@ -5835,7 +5835,6 @@ impl Entity {
         as_passenger: bool,
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
-            || dest_world.is_unloading()
             || self.entity_type == &EntityType::PLAYER
             || self.entity_type == &EntityType::ENDER_DRAGON
             || self.entity_type == &EntityType::FISHING_BOBBER
@@ -5844,6 +5843,7 @@ impl Entity {
             return None;
         }
 
+        let _entering = dest_world.let_in()?;
         let old_arc = source_world.get_entity_by_id(self.entity_id)?;
 
         // Dismount before claiming removal so dismount event handlers still see the entity in
