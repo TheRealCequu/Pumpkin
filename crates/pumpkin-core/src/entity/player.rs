@@ -1,3 +1,4 @@
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -3502,6 +3503,7 @@ impl Player {
 
         let mut count = 0;
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         while owned(self.get_entity().chunk_pos.load())
             && let Some(mut packet) = self.inbound_packets.pop()
         {
@@ -4439,7 +4441,7 @@ impl Player {
 
     /// Vanilla `playMuffledStepSound`: the block under a carpet or under water, quieter and lower.
     fn play_muffled_step_sound(&self, state: &BlockState) {
-        let sound_type = state.get_sound_type();
+        let sound_type = self.world().sound_type(state);
         if let Some(step_sound) = sound_type.step_sound {
             self.play_entity_sound(step_sound, sound_type.volume * 0.05, sound_type.pitch * 0.8);
         }
@@ -6242,7 +6244,11 @@ impl Player {
                 client.reset_flying_ticks();
                 let keep_delta = cause == TeleportCause::EndGateway
                     || (cause == TeleportCause::EndPortal
-                        && self.world().dimension == Dimension::THE_END);
+                        && self.world().dimension == Dimension::THE_END)
+                    || (cause == TeleportCause::EnderPearl
+                        && self.world().server.upgrade().is_some_and(|server| {
+                            server.advanced_config.pvp.keep_ender_pearl_momentum
+                        }));
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,
@@ -7164,6 +7170,7 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             let (main_inv, equipment) = {
                 let inventory = self.inventory();
                 let mut main_inv = inventory
@@ -7460,6 +7467,7 @@ impl Player {
             item_stack.item_count as i32,
         );
         let item = self.create_dropped_item(item_stack);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         self.world().spawn_entity(Arc::new(item));
     }
 
@@ -7489,6 +7497,7 @@ impl Player {
     }
 
     fn refund_beacon_payment(&self, mut payment: ItemStack) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let item = self.create_dropped_item(payment.clone());
         let world = self.world();
         if world.fire_item_spawn_event(item.get_entity(), &payment)

@@ -206,6 +206,7 @@ impl BowItem {
             is_crit,
             is_creative,
             Self::shot_rotation,
+            true,
         );
 
         let sound_pitch = 1.0 / (rand::random::<f32>() * 0.4 + 1.2) + power * 0.5;

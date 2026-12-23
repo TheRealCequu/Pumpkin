@@ -28,6 +28,10 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
     pub chunk_io_threads: usize,
+    /// Lets pistons duplicate TNT, carpets and rails like in vanilla.
+    #[serde(default)]
+    #[toml(default = Self::default().allow_tnt_duplication)]
+    pub allow_tnt_duplication: bool,
     // TODO: More options
 }
 
@@ -95,6 +99,7 @@ impl Default for LevelConfig {
             autosave_ticks: default_autosave_ticks(),
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
+            allow_tnt_duplication: false,
         }
     }
 }

@@ -7,7 +7,7 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
-use pumpkin_data::sound::Sound;
+use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -583,7 +583,11 @@ impl Raid {
         let sound_pos = pos.to_centered_f64();
         world.play_sound_fine(
             Sound::EventRaidHorn,
-            pumpkin_data::sound::SoundCategory::Neutral,
+            if world.has_vanilla_fix(|fixes| fixes.mc245394) {
+                SoundCategory::Hostile
+            } else {
+                SoundCategory::Neutral
+            },
             &sound_pos,
             64.0,
             1.0,

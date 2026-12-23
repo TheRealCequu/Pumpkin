@@ -22,6 +22,20 @@ pub struct PVPConfig {
     /// Whether players swing their hand when attacking.
     #[toml(default = Self::default().swing)]
     pub swing: bool,
+    /// Ender pearls thrown by hand fly exactly where the player looks, without vanilla's
+    /// random spread.
+    #[toml(default = Self::default().disable_ender_pearl_spread)]
+    pub disable_ender_pearl_spread: bool,
+    /// Players keep moving after an ender pearl teleport instead of stopping.
+    #[toml(default = Self::default().keep_ender_pearl_momentum)]
+    pub keep_ender_pearl_momentum: bool,
+    /// Lets ender pearls hit wind charges and fireballs that cross their path, even when both
+    /// are too fast for vanilla's check.
+    #[toml(default = Self::default().precise_pearl_catches)]
+    pub precise_pearl_catches: bool,
+    /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks.
+    #[toml(default = Self::default().track_moving_projectiles_every_tick)]
+    pub track_moving_projectiles_every_tick: bool,
 }
 
 impl Default for PVPConfig {
@@ -32,6 +46,10 @@ impl Default for PVPConfig {
             protect_creative: true,
             knockback: true,
             swing: true,
+            disable_ender_pearl_spread: true,
+            keep_ender_pearl_momentum: true,
+            precise_pearl_catches: true,
+            track_moving_projectiles_every_tick: true,
         }
     }
 }

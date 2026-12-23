@@ -95,6 +95,7 @@ pub(crate) struct RegionView {
 #[derive(Default)]
 pub(crate) struct TickState {
     pub tick_data: pumpkin_world::level::TickData,
+    pub block_tick_budget: super::load::BlockTickBudget,
     pub spawning_chunks: Vec<(Vector2<i32>, Arc<ChunkData>)>,
     pub block_change_buffer: Vec<(BlockPos, BlockStateId)>,
     /// The players who could see entities of this region in its last tick.
@@ -659,6 +660,16 @@ impl World {
                 .div_euclid(interval)
         };
         age(&region.world_age) != age(&region.previous_world_age)
+    }
+
+    /// Counts the ticks of the current region. Unlike the world age it never skips one.
+    pub(super) fn region_ticks(&self) -> i64 {
+        let region = self.current_region();
+        if region.is_root() {
+            self.get_world_age()
+        } else {
+            region.clock.load(Ordering::Relaxed)
+        }
     }
 
     /// The world age the running region tick works with.

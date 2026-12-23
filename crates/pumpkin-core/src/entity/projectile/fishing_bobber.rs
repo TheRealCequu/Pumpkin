@@ -19,6 +19,7 @@ use crate::{
 };
 use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::{EntityStatus, EntityType};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
@@ -225,6 +226,17 @@ impl FishingBobberEntity {
         // Vanilla `pullEntity` skips entities whose movement the client owns.
         if !hooked.is_client_authoritative() {
             hooked.get_entity().add_velocity(delta * 0.1);
+            if let Some(living) = hooked.get_living_entity()
+                && world.has_vanilla_fix(|fixes| fixes.mc100991)
+            {
+                living.record_combat(
+                    world,
+                    DamageType::THROWN,
+                    living.health.load(),
+                    Some(self),
+                    Some(player),
+                );
+            }
         }
         if let Some(item) = hooked.get_item_entity() {
             let caught = item

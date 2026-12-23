@@ -14,8 +14,8 @@ use crate::{
     },
     generation::get_world_gen_with_all_settings,
     tick::{
-        ChunkTickMerge, OrderedTick, ScheduledTick, TickArea, TickClock, TickPriority, order,
-        scheduler::ChunkTickScheduler,
+        ChunkTickMerge, MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickArea,
+        TickClock, TickPriority, order, scheduler::ChunkTickScheduler,
     },
     world::WorldPortalExt,
 };
@@ -932,6 +932,8 @@ impl Level {
         self.snapshot_scheduled_chunks(ticks, area);
         self.collect_due(
             area,
+            area.block_tick_budget
+                .unwrap_or(MAX_SCHEDULED_TICKS_PER_TICK),
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             // Vanilla packs both queues with the level time. The chunk can save while the
@@ -956,6 +958,7 @@ impl Level {
         self.snapshot_scheduled_chunks(ticks, area);
         self.collect_due(
             area,
+            MAX_SCHEDULED_TICKS_PER_TICK,
             &mut ticks.chunks_waiting_for_entities,
             &ticks.scheduled_chunks,
             |chunk, _| &chunk.fluid_ticks,
@@ -1000,6 +1003,7 @@ impl Level {
     fn collect_due<T: Hash + Eq + 'static>(
         &self,
         area: &TickArea<'_>,
+        budget: usize,
         waiting_for_entities: &mut Vec<Vector2<i32>>,
         chunks: &[Vector2<i32>],
         queue: fn(&ChunkData, Option<TickClock>) -> &ChunkTickScheduler<&'static T>,
@@ -1013,7 +1017,7 @@ impl Level {
                 continue;
             };
             let queue = queue(chunk.value(), Some(clock));
-            if !Self::in_block_ticking_range(pos, area.active_chunks) {
+            if !area.ticks_blocks_in(pos) {
                 queue.advance_clock(clock);
             } else if entity_ready.contains(&pos) {
                 if let Some(head) = queue.due_head(clock) {
@@ -1024,9 +1028,9 @@ impl Level {
             }
         }
         drop(entity_ready);
-        merge.merge(out, |index, next, ticks| {
+        merge.merge(out, budget, |index, next, ticks| {
             let chunk = self.loaded_chunks.get(&chunks[index])?;
-            queue(chunk.value(), None).drain_due(clock.now, next, ticks)
+            queue(chunk.value(), None).drain_due(clock.now, next, budget, ticks)
         });
     }
 

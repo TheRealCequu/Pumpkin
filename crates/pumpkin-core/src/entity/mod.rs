@@ -922,9 +922,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
 
+    /// The flight of a fireball, wither skull or wind charge.
+    fn hurting_projectile(&self) -> Option<&projectile::HurtingProjectile> {
+        None
+    }
+
     /// Returns the acceleration sent with Java motion updates for hurting projectiles.
     fn projectile_acceleration_power(&self) -> Option<f64> {
-        None
+        self.hurting_projectile()
+            .map(projectile::HurtingProjectile::acceleration_power)
     }
 
     /// The horizontal direction a living entity hit by this projectile is pushed away from.
@@ -1032,7 +1038,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// The base `Entity.playStepSound`: the step sound of the block walked on.
     fn play_block_step_sound(&self, state: &BlockState) {
-        let sound_type = state.get_sound_type();
+        let sound_type = self.get_entity().world.load().sound_type(state);
         if let Some(step_sound) = sound_type.step_sound {
             self.play_entity_sound(step_sound, sound_type.volume * 0.15, sound_type.pitch);
         }
@@ -4264,6 +4270,11 @@ impl Entity {
                 caller,
                 caller.can_use_portal(),
             ) {
+                if !self.world.load().admits_transfer(caller, portal_processor) {
+                    // Tries again next tick.
+                    self.portal_cooldown.store(0, Ordering::Relaxed);
+                    return;
+                }
                 self.portal_cooldown
                     .store(self.default_portal_cooldown(), Ordering::Relaxed);
 

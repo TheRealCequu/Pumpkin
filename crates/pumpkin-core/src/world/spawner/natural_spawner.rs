@@ -907,6 +907,9 @@ pub fn spawn_category_for_position(
                     });
 
                     if is_valid_for_mob {
+                        if !world.admits_spawn(entity.as_ref()) {
+                            return;
+                        }
                         group_data =
                             finalize_spawn(&entity, world, EntitySpawnReason::Natural, group_data);
                         cluster_size += 1;

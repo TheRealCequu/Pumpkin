@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::BlockEntity;
 use crate::entity::EntityBase;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::{World, game_event::GameEventContext};
 
 /// Flame particle type used by trial spawners for world events.
@@ -1210,8 +1211,11 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        if !super::mob_spawner::spawn_with_passengers(world, &entities) {
-            return None;
+        {
+            let _exempt = ExemptionScope::enter(Exemption::All);
+            if !super::mob_spawner::spawn_with_passengers(world, &entities) {
+                return None;
+            }
         }
 
         let flame_data = i32::from(self.is_ominous);
@@ -1383,6 +1387,7 @@ impl TrialSpawner {
         spawner_pos: BlockPos,
         ejecting_loot_table: Option<&str>,
     ) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let mut dropped_any = false;
         if let Some(key) = ejecting_loot_table
             && let Some(loot_table) = world.get_loot_table(key)

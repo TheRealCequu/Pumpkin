@@ -712,6 +712,7 @@ impl CrossbowItem {
                     true,
                     is_creative,
                     Self::shot_rotation,
+                    false,
                 );
 
                 player.trigger_advancement(

@@ -20,6 +20,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct CushionEntity {
     pub entity: Entity,
@@ -162,6 +163,7 @@ impl CushionEntity {
             .and_then(EntityBase::get_player)
             .is_some_and(Player::is_creative)
         {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(
                 &entity.block_pos.load(),
                 ItemStack::new(1, Self::item_for_color(self.color())),

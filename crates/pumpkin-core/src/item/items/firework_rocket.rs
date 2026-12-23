@@ -58,7 +58,9 @@ impl ItemBehaviour for FireworkRocketItem {
             &EntityType::FIREWORK_ROCKET,
         );
         let entity = FireworkRocketEntity::new_with_stack(entity, item.copy_with_count(1));
-        world.spawn_entity(Arc::new(entity));
+        if !world.spawn_entity(Arc::new(entity)) {
+            return BlockActionResult::Fail;
+        }
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success
     }

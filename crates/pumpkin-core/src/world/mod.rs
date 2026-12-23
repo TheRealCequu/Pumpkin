@@ -4,6 +4,7 @@ use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -39,6 +40,7 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+pub mod load;
 pub mod loot;
 pub mod map;
 pub mod poi;
@@ -85,9 +87,10 @@ pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, Explosion, ExplosionDamageCalculator,
     ExplosionInteraction, SimpleExplosionDamageCalculator,
 };
-use pumpkin_config::BasicConfiguration;
+use pumpkin_config::{BasicConfiguration, PerformanceConfig, VanillaFixesConfig};
 use pumpkin_data::block_properties::{blocks_movement, is_air};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
+use pumpkin_data::block_state::SoundType;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::MobCategory;
@@ -204,7 +207,7 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState};
+use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, TickState};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
@@ -430,6 +433,8 @@ pub struct World {
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub(crate) regions: region::WorldRegions,
+    entity_limiter: entities::entity_limits::EntityLimiter,
+    activation_limiter: redstone::activation_limit::ActivationLimiter,
     /// The entity ticking chunks of the whole world.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
@@ -644,6 +649,8 @@ impl World {
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             regions,
+            entity_limiter: entities::entity_limits::EntityLimiter::default(),
+            activation_limiter: redstone::activation_limit::ActivationLimiter::default(),
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
@@ -1955,7 +1962,7 @@ impl World {
             };
             let chunk_pos = event.pos.chunk_position();
             // Vanilla `shouldTickBlocksAt`: the same range as scheduled ticks.
-            if !Level::in_block_ticking_range(chunk_pos, &active_chunks)
+            if !self.ticks_blocks_in(chunk_pos, &active_chunks)
                 || !self.level.is_chunk_loaded(&chunk_pos)
             {
                 to_reschedule.push(event);
@@ -2763,16 +2770,61 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    /// Whether the option of `[vanilla_fixes]` that `fix` reads is on.
+    pub(crate) fn has_vanilla_fix(&self, fix: impl FnOnce(&VanillaFixesConfig) -> bool) -> bool {
+        self.server
+            .upgrade()
+            .is_some_and(|server| fix(&server.advanced_config.vanilla_fixes))
+    }
+
+    /// The sounds of `state` as entities make them on it.
+    pub(crate) fn sound_type(&self, state: &BlockState) -> &'static SoundType {
+        if state.id.to_block() == &Block::RAW_COPPER_BLOCK
+            && self.has_vanilla_fix(|fixes| fixes.mc223153)
+        {
+            Block::COPPER_BLOCK.default_state.get_sound_type()
+        } else {
+            state.get_sound_type()
+        }
+    }
+
+    /// The throttle for this tick with the thresholds, maximum skip and curve from `settings`.
+    fn throttle(
+        &self,
+        settings: impl FnOnce(&PerformanceConfig) -> Option<((f64, f64), u32, f64)>,
+    ) -> Option<load::Throttle> {
+        let server = self.server.upgrade()?;
+        let (thresholds, max_skip, curve) = settings(&server.advanced_config.performance)?;
+        load::Throttle::new(
+            self.utilisation(),
+            thresholds,
+            max_skip,
+            curve,
+            self.region_ticks(),
+        )
+    }
+
     fn tickable_entities<'a>(
         &self,
         entities: &'a [Arc<dyn EntityBase>],
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<&'a Arc<dyn EntityBase>> {
+        let throttle = self.throttle(|config| {
+            let config = &config.entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        });
         let tickable = |entity: &&Arc<dyn EntityBase>| {
             let base = entity.get_entity();
             let chunk = base.chunk_pos.load();
             if active_chunks.contains(&chunk) && self.level.is_chunk_loaded(&chunk) {
-                return true;
+                return throttle.is_none_or(|throttle| {
+                    !throttle.skips(u64::from(base.entity_id.cast_unsigned()))
+                        || !load::may_skip_entity_tick(entity.as_ref())
+                });
             }
 
             if let Some(mob) = entity.get_mob()
@@ -2790,6 +2842,26 @@ impl World {
         }
     }
 
+    fn ticks_blocks_only_with_entities(&self) -> bool {
+        self.server.upgrade().is_some_and(|server| {
+            server
+                .advanced_config
+                .performance
+                .redstone
+                .tick_blocks_only_with_entities
+        })
+    }
+
+    fn ticks_blocks_in(
+        &self,
+        chunk: Vector2<i32>,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+    ) -> bool {
+        active_chunks.contains(&chunk)
+            || (!self.ticks_blocks_only_with_entities()
+                && Level::in_block_ticking_range(chunk, active_chunks))
+    }
+
     /// The block entities to tick: all in `active_chunks`, and the moving blocks in the ring
     /// around them, where block events already start pistons.
     // TODO: vanilla also ticks other block entities in the ring.
@@ -2799,15 +2871,27 @@ impl World {
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut block_entities =
             Self::active_block_entities(&self.ticking_block_entities, active_chunks);
-        let in_ring = |chunk| {
-            !active_chunks.contains(&chunk) && Level::in_block_ticking_range(chunk, active_chunks)
-        };
+        let in_ring =
+            |chunk| !active_chunks.contains(&chunk) && self.ticks_blocks_in(chunk, active_chunks);
         block_entities.extend(
             self.moving_blocks
                 .in_chunks(in_ring)
                 .iter()
                 .filter_map(|pos| self.get_live_block_entity(pos)),
         );
+        if let Some(throttle) = self.throttle(|config| {
+            let config = &config.block_entities.tick_throttling;
+            config.enabled.then_some((
+                (config.start_threshold, config.max_threshold),
+                config.max_skip_interval,
+                config.curve,
+            ))
+        }) {
+            block_entities.retain(|entity| {
+                !load::may_skip_block_entity_tick(entity.as_ref())
+                    || !throttle.skips(entity.get_position().as_long().cast_unsigned())
+            });
+        }
         // Moving pistons must see saved entities before their first collision pass.
         if !self.moving_blocks.is_empty() {
             block_entities.retain(|entity| {
@@ -3594,18 +3678,24 @@ impl World {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     #[cfg(test)]
     pub(crate) fn tick_chunks(self: &Arc<Self>) {
         self.tick_chunks_of(&RegionJobs::without_server(self));
     }
 
+    #[expect(clippy::too_many_lines)]
     fn tick_chunks_of(self: &Arc<Self>, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_chunks = self.active_chunks_of(region);
         let view = region.view();
+        let mut tick = region.take_tick_state();
+        let TickState {
+            tick_data,
+            block_tick_budget,
+            ..
+        } = &mut tick;
         let area = TickArea {
             clock: if region.is_root() {
                 self.level.advance_tick_clock()
@@ -3614,13 +3704,21 @@ impl World {
             },
             active_chunks: &active_chunks,
             sections: view.sections.as_deref(),
+            only_entity_ticking_chunks: self.ticks_blocks_only_with_entities(),
+            block_tick_budget: self.server.upgrade().and_then(|server| {
+                let config = &server
+                    .advanced_config
+                    .performance
+                    .redstone
+                    .update_throttling;
+                block_tick_budget.next(self.utilisation(), config)
+            }),
         };
-        let mut tick = region.take_tick_state();
-        let tick_data = &mut tick.tick_data;
         // Collected ticks leave their chunk, so it must stay loaded until they ran.
         let unloads = self.level.hold_unloads(view.sections.clone());
         self.level
             .get_tick_data(tick_data, &area, random_tick_speed);
+        block_tick_budget.record(tick_data.block_ticks.len());
 
         // 1. Block ticks, then fluid ticks, one at a time in collected order (vanilla
         // `ServerLevel.tick`). Redstone depends on this order.
@@ -7248,7 +7346,8 @@ impl World {
         }
     }
 
-    /// Returns `false` when a plugin cancels the [`EntitySpawnEvent`].
+    /// Returns `false` when the entity limits leave no room or a plugin cancels the
+    /// [`EntitySpawnEvent`].
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
@@ -7261,6 +7360,9 @@ impl World {
         entity: Arc<dyn EntityBase>,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
+        if !self.admits_spawn(entity.as_ref()) {
+            return false;
+        }
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -8845,6 +8947,7 @@ impl World {
         const XZ_MODE: f64 = 0.0;
         const Y_MODE: f64 = 0.2;
 
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         let width = f64::from(EntityType::ITEM.dimension[0]);
         let half_width = width / 2.0;
         let spawn_area = 1.0 - width;

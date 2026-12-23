@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tracked_data;
@@ -154,6 +155,7 @@ impl VehicleEntity {
         let entity_drops = world.level_info.load().game_rules.entity_drops;
 
         if entity_drops {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             let resource_name = self.entity.entity_type.resource_name;
             let key = format!("minecraft:entities/{resource_name}");
             if let Some(loot_table) = pumpkin_data::loot_table::get_loot_table(&key) {

@@ -66,7 +66,7 @@ impl BlockBehaviour for RepeaterBlock {
                 props.to_state_id(block),
                 block,
             );
-        } else if !now_powered {
+        } else if !now_powered && args.world.admits_activation(block, args.position) {
             props.powered = true;
             args.world.set_block_state(
                 args.position,

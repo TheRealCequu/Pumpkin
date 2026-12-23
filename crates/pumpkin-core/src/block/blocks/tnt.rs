@@ -94,6 +94,9 @@ impl TNTBlock {
         }
 
         let tnt = TNTEntity::primed(world, location, TNTEntity::DEFAULT_FUSE, source);
+        if !world.has_room_for(tnt.as_ref()) {
+            return None;
+        }
         let mut prime_event =
             crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
                 tnt.get_entity().entity_id,

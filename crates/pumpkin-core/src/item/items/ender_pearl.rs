@@ -59,9 +59,18 @@ impl ItemBehaviour for EnderPearlItem {
 
         let entity = Entity::new(world.clone(), position, &EntityType::ENDER_PEARL);
         let pearl = EnderPearlEntity::new_shot(entity, player.get_entity());
+        let divergence = if world
+            .server
+            .upgrade()
+            .is_some_and(|server| server.advanced_config.pvp.disable_ender_pearl_spread)
+        {
+            0.0
+        } else {
+            DIVERGENCE
+        };
         pearl
             .thrown
-            .set_velocity_from(pitch, yaw, ROLL, POWER, DIVERGENCE);
+            .shoot_from_rotation(player.get_entity(), pitch, yaw, ROLL, POWER, divergence);
         world.spawn_entity(Arc::new(pearl));
 
         let item_id = stack.item.id;
