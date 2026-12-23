@@ -32,6 +32,7 @@ use super::{
     peer::{MAX_CANDIDATES, negotiate},
     state::NetherNetState,
 };
+use crate::containment::contain_future;
 use crate::net::logged;
 use crate::server::Server;
 
@@ -386,13 +387,11 @@ impl NetherNetDiscovery {
                 let candidates = self.candidates.clone();
                 let offer = data.to_owned();
                 tokio::spawn(async move {
-                    let (signal, session) = match Box::pin(negotiate(
-                        &state,
-                        address,
-                        &offer,
-                        Some(candidate_receiver),
-                    ))
-                    .await
+                    let negotiation =
+                        Box::pin(negotiate(&state, address, &offer, Some(candidate_receiver)));
+                    let (signal, session) = match contain_future("a NetherNet login", negotiation)
+                        .await
+                        .unwrap_or_else(|_| Err("it panicked".to_owned()))
                     {
                         Ok((answer, session)) => (
                             format!("CONNECTRESPONSE {connection_id} {answer}"),

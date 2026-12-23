@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::containment::IgnorePoison;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Mutex;
@@ -29,14 +30,17 @@ impl BlockEntity for SculkCatalystBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(decay_delay) = self.decay_delay.lock() {
+        if let Ok(decay_delay) = self.decay_delay.lock().ignore_poison() {
             nbt.put_int("decay_delay", *decay_delay);
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_int("decay_delay", *self.decay_delay.try_lock().ok()?);
+        nbt.put_int(
+            "decay_delay",
+            *self.decay_delay.try_lock().ignore_poison().ok()?,
+        );
         Some(nbt)
     }
 

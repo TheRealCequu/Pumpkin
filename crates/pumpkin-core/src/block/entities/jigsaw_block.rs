@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use rand::Rng;
 use std::sync::{
     Arc, Mutex,
@@ -212,19 +213,19 @@ impl BlockEntity for JigsawBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.name.lock() {
+        if let Ok(name) = self.name.lock().ignore_poison() {
             nbt.put_string(Self::NAME, name.clone());
         }
-        if let Ok(target) = self.target.lock() {
+        if let Ok(target) = self.target.lock().ignore_poison() {
             nbt.put_string(Self::TARGET, target.clone());
         }
-        if let Ok(pool) = self.pool.lock() {
+        if let Ok(pool) = self.pool.lock().ignore_poison() {
             nbt.put_string(Self::POOL, pool.clone());
         }
-        if let Ok(final_state) = self.final_state.lock() {
+        if let Ok(final_state) = self.final_state.lock().ignore_poison() {
             nbt.put_string(Self::FINAL_STATE, final_state.clone());
         }
-        if let Ok(joint) = self.joint.lock() {
+        if let Ok(joint) = self.joint.lock().ignore_poison() {
             nbt.put_string(Self::JOINT, joint.as_str().to_string());
         }
         nbt.put_int(
@@ -239,11 +240,23 @@ impl BlockEntity for JigsawBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_string(Self::NAME, self.name.try_lock().ok()?.clone());
-        nbt.put_string(Self::TARGET, self.target.try_lock().ok()?.clone());
-        nbt.put_string(Self::POOL, self.pool.try_lock().ok()?.clone());
-        nbt.put_string(Self::FINAL_STATE, self.final_state.try_lock().ok()?.clone());
-        let joint = *self.joint.try_lock().ok()?;
+        nbt.put_string(
+            Self::NAME,
+            self.name.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string(
+            Self::TARGET,
+            self.target.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string(
+            Self::POOL,
+            self.pool.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string(
+            Self::FINAL_STATE,
+            self.final_state.try_lock().ignore_poison().ok()?.clone(),
+        );
+        let joint = *self.joint.try_lock().ignore_poison().ok()?;
         nbt.put_string(Self::JOINT, joint.as_str().to_string());
         nbt.put_int(
             Self::PLACEMENT_PRIORITY,

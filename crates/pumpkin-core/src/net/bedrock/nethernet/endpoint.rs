@@ -8,6 +8,7 @@ use axum::{
         HeaderMap, HeaderValue, StatusCode, Uri,
         header::{CONTENT_TYPE, HOST},
     },
+    middleware::from_fn,
     response::{IntoResponse, Response},
     routing::{get, post},
     serve::ListenerExt,
@@ -21,8 +22,11 @@ use tokio::{
 };
 use tracing::{debug, info, trace, warn};
 
-use crate::net::logged;
-use crate::server::Server;
+use crate::{
+    containment::contain_future,
+    net::{contained_request, logged},
+    server::Server,
+};
 
 use super::ice_socket::IceSocket;
 use super::limits::ConnectionLimit;
@@ -89,8 +93,11 @@ impl NetherNetListener {
                     loop {
                         tokio::select! {
                             () = state.stop_token.cancelled() => break,
-                            result = discovery.receive(&state, &mut buffer) => {
-                                if let Err(error) = result {
+                            result = contain_future(
+                                "a NetherNet LAN packet",
+                                discovery.receive(&state, &mut buffer),
+                            ) => {
+                                if let Ok(Err(error)) = result {
                                     debug!("NetherNet LAN discovery packet failed: {error}");
                                 }
                             }

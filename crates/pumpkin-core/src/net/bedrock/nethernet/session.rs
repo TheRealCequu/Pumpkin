@@ -19,6 +19,7 @@ use webrtc::{
 };
 
 use super::{ice_router::Registration, limits::Slot};
+use crate::containment::contain_task;
 use crate::net::logged;
 
 const RELIABLE_CHANNEL: &str = "ReliableDataChannel";
@@ -186,40 +187,47 @@ impl NetherNetSession {
         drop(slot);
 
         let session = self.clone();
-        tokio::spawn(async move {
-            let mut opened = false;
-            while let Some(event) = tokio::select! {
-                () = session.closed.cancelled() => None,
-                event = channel.poll() => event,
-            } {
-                match event {
-                    DataChannelEvent::OnOpen => {
-                        opened = true;
-                        session.channel_opened(bit).await;
-                    }
-                    DataChannelEvent::OnMessage(msg) => {
-                        if !opened {
+        let failed = self.clone();
+        let task = contain_task(
+            "the messages of a NetherNet connection",
+            move || failed.mark_closed(),
+            async move {
+                let mut opened = false;
+                while let Some(event) = tokio::select! {
+                    () = session.closed.cancelled() => None,
+                    event = channel.poll() => event,
+                } {
+                    match event {
+                        DataChannelEvent::OnOpen => {
                             opened = true;
                             session.channel_opened(bit).await;
                         }
-                        if let Err(error) = session.receive_segment(bit, msg.data.into()).await {
-                            warn!(
-                                "Invalid NetherNet message from {}: {error}",
-                                logged(session.address)
-                            );
+                        DataChannelEvent::OnMessage(msg) => {
+                            if !opened {
+                                opened = true;
+                                session.channel_opened(bit).await;
+                            }
+                            if let Err(error) = session.receive_segment(bit, msg.data.into()).await
+                            {
+                                warn!(
+                                    "Invalid NetherNet message from {}: {error}",
+                                    logged(session.address)
+                                );
+                                break;
+                            }
+                        }
+                        DataChannelEvent::OnClose => break,
+                        DataChannelEvent::OnError => {
+                            warn!(address = %logged(session.address), "Failed to read NetherNet data channel");
                             break;
                         }
+                        _ => {}
                     }
-                    DataChannelEvent::OnClose => break,
-                    DataChannelEvent::OnError => {
-                        warn!(address = %logged(session.address), "Failed to read NetherNet data channel");
-                        break;
-                    }
-                    _ => {}
                 }
-            }
-            session.close().await;
-        });
+                session.close().await;
+            },
+        );
+        tokio::spawn(task);
 
         Ok(())
     }

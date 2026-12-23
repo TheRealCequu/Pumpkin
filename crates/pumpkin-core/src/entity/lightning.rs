@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use rustc_hash::FxHashSet;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -57,7 +58,7 @@ impl LightningBoltEntity {
     }
 
     pub fn set_cause(&self, cause: Option<&Arc<Player>>) {
-        if let Ok(mut c) = self.cause.lock() {
+        if let Ok(mut c) = self.cause.lock().ignore_poison() {
             *c = cause.map(Arc::downgrade);
         }
     }
@@ -65,6 +66,7 @@ impl LightningBoltEntity {
     pub fn get_cause(&self) -> Option<Arc<Player>> {
         self.cause
             .lock()
+            .ignore_poison()
             .ok()
             .and_then(|c| c.as_ref().and_then(Weak::upgrade))
     }

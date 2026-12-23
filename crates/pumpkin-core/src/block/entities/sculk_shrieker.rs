@@ -1,5 +1,6 @@
 use super::BlockEntity;
 use crate::block::blocks::sculk::sculk_shrieker::SculkShriekerBlock;
+use crate::containment::IgnorePoison;
 use crate::world::{
     World,
     game_event::{GameEventContext, GameEventListener},
@@ -54,7 +55,7 @@ impl BlockEntity for SculkShriekerBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(warning_level) = self.warning_level.lock() {
+        if let Ok(warning_level) = self.warning_level.lock().ignore_poison() {
             nbt.put_int("warning_level", *warning_level);
         }
         nbt.put_compound(
@@ -68,7 +69,10 @@ impl BlockEntity for SculkShriekerBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_int("warning_level", *self.warning_level.try_lock().ok()?);
+        nbt.put_int(
+            "warning_level",
+            *self.warning_level.try_lock().ignore_poison().ok()?,
+        );
         Some(nbt)
     }
 
