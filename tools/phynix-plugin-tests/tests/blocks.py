@@ -57,6 +57,38 @@ def items_near(t, position, item):
     )
 
 
+@test(alone=True, broken={"nobody cancels": "a cancelled white_bed is gone"})
+def blocks_with_two_halves(t):
+    """What takes two places leaves the place behind them alone, and gives both back when a plugin cancels it."""
+    bot = t.bot("Builder", op=True)
+    bot.do("look", yaw=0, pitch=60)
+    items = {"white_bed": (0, 1), "oak_door": (1, 0), "sunflower": (1, 0), "small_dripleaf": (1, 0), "straw_bed": (0, 1)}
+    for item, (up, on) in items.items():
+        ground, spot, half, behind = t.at(0, 3, -1), t.at(0, 3), t.at(0, 3 + on, up), t.at(0, 3 + 2 * on, 2 * up)
+        place = lambda: bot.do("use_on", at=ground, face=1)
+        put(t, ground, "moss_block")
+        put(t, half, "light[level=7]")
+        put(t, behind, "chest{Items:[{Slot:0b,id:\"minecraft:dirt\",count:7}]}")
+        kept = lambda: t.server.probe("container world {} {} {}".format(*behind))
+        slot(t, bot, item)
+        if t.broken_by("nobody cancels"):
+            place()
+            time.sleep(0.5)
+        else:
+            during(t, "BlockPlaceEvent", "cancel", place)
+        t.equal(f"a cancelled {item} is gone", [True, True, {"0": "7 dirt"}],
+                [t.server_block(spot, "minecraft:air"), t.server_block(half, "minecraft:light[level=7]"), kept()])
+        t.equal("for the client too", ["minecraft:air", "minecraft:light[level=7,waterlogged=false]"],
+                [bot.wait_block(*spot, "minecraft:air"), bot.wait_block(*half, "minecraft:light[level=7,waterlogged=false]")])
+        slot(t, bot, item)
+        place()
+        t.like(f"both halves of a {item} stand", item, bot.wait_block(*half, f"minecraft:{item}"))
+        time.sleep(0.3)
+        t.equal("and the block behind them stays", [True, {"0": "7 dirt"}], [t.server_block(spot, f"minecraft:{item}"), kept()])
+        for position in (half, spot, behind):
+            put(t, position, "air")
+
+
 @test(alone=True, broken={"nobody changes the place event": "a cancelled block is taken back"})
 def block_events(t):
     """Blocks that a player places and breaks, signs, buckets, and what the world does itself."""
@@ -88,23 +120,10 @@ def block_events(t):
     for item, other in {"white_bed": t.at(0, 4), "oak_door": t.at(0, 3, 1)}.items():
         slot(t, bot, item)
         during(t, "BlockPlaceEvent", "cancel", place)
-        t.equal(f"both halves of a cancelled {item} are taken back", ["minecraft:air"] * 2,
-                [bot.wait_block(*half, "minecraft:air") for half in (spot, other)])
-        t.equal("on the server too", [True, True], [t.server_block(half, "minecraft:air") for half in (spot, other)])
         place()
         t.like(f"both halves of a {item} stand", item, bot.wait_block(*other, f"minecraft:{item}"))
         put(t, spot, "air")
         put(t, other, "air")
-
-    lintel = t.at(0, 3, 2)
-    put(t, lintel, "stone")
-    slot(t, bot, "oak_door")
-    place()
-    bot.wait_block(*t.at(0, 3, 1), "minecraft:oak_door")
-    time.sleep(0.5)
-    t.equal("the block above a door stays", True, t.server_block(lintel, "minecraft:stone"))
-    for position in (lintel, t.at(0, 3, 1), spot):
-        put(t, position, "air")
 
     slot(t, bot, "diamond_pickaxe")
     ore = t.at(1, 1)
