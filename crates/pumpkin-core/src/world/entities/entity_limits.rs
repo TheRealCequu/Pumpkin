@@ -10,9 +10,10 @@
 //! too few.
 
 use std::cell::Cell;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
 use pumpkin_config::performance::{EntityLimitScope, EntityLimitsConfig};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::dimension::Dimension;
@@ -62,7 +63,7 @@ const GLOBAL: usize = Category::Items as usize + 1;
 /// Entities of every [`Category`] and in total.
 type Counts = [u32; GLOBAL + 1];
 
-fn count(counts: &mut Counts, category: Option<Category>) {
+const fn count(counts: &mut Counts, category: Option<Category>) {
     counts[GLOBAL] += 1;
     if let Some(category) = category {
         counts[category as usize] += 1;
@@ -296,6 +297,9 @@ impl Tally {
 }
 
 struct ExemptTypes {
+    /// The address of the limits they are from. New settings are at another one, and the old ones
+    /// stay where they are.
+    limits: usize,
     entities: FxHashSet<u16>,
     items: FxHashSet<u16>,
 }
@@ -307,6 +311,7 @@ impl ExemptTypes {
             id.strip_prefix("minecraft:").unwrap_or(id).to_string()
         };
         Self {
+            limits: std::ptr::from_ref(limits).addr(),
             entities: limits
                 .exempt_entity_types
                 .iter()
@@ -326,9 +331,22 @@ impl ExemptTypes {
 #[derive(Default)]
 pub struct EntityLimiter {
     tally: Mutex<Tally>,
-    exempt: OnceLock<ExemptTypes>,
+    exempt: ArcSwapOption<ExemptTypes>,
     /// Time of the last warning to a player.
     warned: Mutex<FxHashMap<Uuid, Instant>>,
+}
+
+impl EntityLimiter {
+    fn exempt_types(&self, limits: &EntityLimitsConfig) -> Arc<ExemptTypes> {
+        self.exempt
+            .load_full()
+            .filter(|types| types.limits == std::ptr::from_ref(limits).addr())
+            .unwrap_or_else(|| {
+                let types = Arc::new(ExemptTypes::new(limits));
+                self.exempt.store(Some(types.clone()));
+                types
+            })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -351,19 +369,27 @@ thread_local! {
 /// Spawns on this thread ignore the limits until this is dropped.
 #[must_use]
 pub struct ExemptionScope {
-    exemption: Exemption,
+    outer: (u32, u32),
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl ExemptionScope {
     pub fn enter(exemption: Exemption) -> Self {
         let (items, all) = EXEMPTIONS.get();
-        EXEMPTIONS.set(match exemption {
+        Self::replace(match exemption {
             Exemption::Items => (items + 1, all),
             Exemption::All => (items, all + 1),
-        });
+        })
+    }
+
+    /// The limits count again until this is dropped.
+    pub fn suspend() -> Self {
+        Self::replace((0, 0))
+    }
+
+    fn replace(exemptions: (u32, u32)) -> Self {
         Self {
-            exemption,
+            outer: EXEMPTIONS.replace(exemptions),
             _not_send: std::marker::PhantomData,
         }
     }
@@ -371,11 +397,7 @@ impl ExemptionScope {
 
 impl Drop for ExemptionScope {
     fn drop(&mut self) {
-        let (items, all) = EXEMPTIONS.get();
-        EXEMPTIONS.set(match self.exemption {
-            Exemption::Items => (items - 1, all),
-            Exemption::All => (items, all - 1),
-        });
+        EXEMPTIONS.set(self.outer);
     }
 }
 
@@ -511,11 +533,8 @@ impl World {
         if full {
             // Looking at the entity takes locks of its own.
             drop(tally);
-            let exempt = self
-                .entity_limiter
-                .exempt
-                .get_or_init(|| ExemptTypes::new(limits));
-            full = !is_exempt(entity, exempt, self);
+            let exempt = self.entity_limiter.exempt_types(limits);
+            full = !is_exempt(entity, &exempt, self);
             tally = lock(&self.entity_limiter.tally);
         }
         if spawns && !full {
@@ -654,7 +673,10 @@ mod tests {
         block::{
             BlockHitResult, OnScheduledTickArgs,
             blocks::composter::ComposterBlock,
-            entities::{brewing_stand::BrewingStandBlockEntity, campfire::CampfireBlockEntity},
+            entities::{
+                brewing_stand::BrewingStandBlockEntity, campfire::CampfireBlockEntity,
+                jukebox::JukeboxBlockEntity,
+            },
         },
         command::CommandSender,
         entity::{
@@ -761,6 +783,10 @@ mod tests {
         let exempt = ExemptionScope::enter(Exemption::Items);
         assert!(world.admits_spawn(&dirt));
         assert!(!world.admits_spawn(another_cow.as_ref()));
+        let suspended = ExemptionScope::suspend();
+        assert!(!world.admits_spawn(&dirt));
+        drop(suspended);
+        assert!(world.admits_spawn(&dirt));
         drop(exempt);
         assert!(!world.admits_spawn(&dirt));
         Ok(())
@@ -836,6 +862,15 @@ mod tests {
         set_with_item(&Block::JUKEBOX, &Item::MUSIC_DISC_CAT)?;
         set(BlockStateId::AIR);
         note("jukebox");
+        set_with_item(&Block::JUKEBOX, &Item::MUSIC_DISC_CAT)?;
+        world
+            .get_block_entity(&pos)
+            .ok_or("no block entity")?
+            .as_any()
+            .downcast_ref::<JukeboxBlockEntity>()
+            .ok_or("no jukebox")?
+            .pop_out_the_item(&world);
+        note("disc taken by hand");
         set(Block::CAMPFIRE.default_state.id);
         let campfire = world.get_block_entity(&pos).ok_or("no block entity")?;
         let slots = campfire
@@ -909,6 +944,13 @@ mod tests {
         let boat = from_type(&EntityType::OAK_BOAT, center, &world, Uuid::new_v4());
         boat.damage_with_context(boat.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
         note("boat");
+        let cart = from_type(&EntityType::MINECART, center, &world, Uuid::new_v4());
+        cart.damage_with_context(cart.as_ref(), 10.0, DamageType::GENERIC, None, None, None);
+        note("minecart");
+        let cow = from_type(&EntityType::COW, center, &world, Uuid::new_v4());
+        cow.get_entity().attach_leash(&boat);
+        assert!(cow.get_entity().drop_leash());
+        note("lead");
         server.command_dispatcher.load().handle_command(
             &CommandSender::Dummy.into_source(&server),
             "summon item 8 64 8 {Item:{id:\"minecraft:dirt\",count:1}}",
@@ -940,6 +982,7 @@ mod tests {
             ("an item dropped by a plugin", vec!["dirt"]),
             ("crafter", vec!["oak_planks"]),
             ("jukebox", vec!["music_disc_cat"]),
+            ("disc taken by hand", vec!["music_disc_cat"]),
             ("campfire", vec!["cooked_beef"]),
             ("composter", vec!["bone_meal"]),
             ("enderman", vec!["dirt"]),
@@ -951,6 +994,8 @@ mod tests {
             ("mob of a structure", vec!["vindicator"]),
             ("leash knot", vec!["leash_knot"]),
             ("boat", vec!["oak_boat"]),
+            ("minecart", vec!["minecart"]),
+            ("lead", vec!["lead"]),
             ("summoned item", vec!["dirt"]),
             ("brewing stand", vec!["glass_bottle"]),
         ];

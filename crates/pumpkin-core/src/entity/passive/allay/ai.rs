@@ -230,13 +230,12 @@ pub(super) fn liked_player(
 }
 
 fn throw_item(tick: &mut BrainTick<'_>, target_pos: Vector3<f64>) {
-    if let Some(allay) = tick.mob.cast_any().downcast_ref::<AllayEntity>() {
-        allay.throw_one_item(
-            target_pos,
-            THROW_VELOCITY,
-            liked_player(tick.state, tick.world, tick.mob),
-        );
-    }
+    let player = liked_player(tick.state, tick.world, tick.mob);
+    tick.defer(move |mob| {
+        if let Some(allay) = mob.cast_any().downcast_ref::<AllayEntity>() {
+            allay.throw_one_item(target_pos, THROW_VELOCITY, player);
+        }
+    });
 }
 
 #[cfg(test)]

@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 16;
+pub const PLUGIN_API_VERSION: u32 = 17;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -2490,7 +2490,10 @@ impl PluginManager {
         result.expect("blocking dispatch returned the event")
     }
 
-    fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
+    pub(crate) fn block_on_dispatch(
+        server: &Arc<Server>,
+        dispatch: Pin<&mut dyn Future<Output = ()>>,
+    ) {
         let dispatch = || server.runtime.block_on(dispatch);
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(dispatch);

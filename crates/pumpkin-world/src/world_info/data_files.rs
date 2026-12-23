@@ -138,7 +138,7 @@ pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
     level_folder.join("data").join("minecraft")
 }
 
-/// Finds overworld data, keeping an existing root copy authoritative over Paper's layout.
+/// Finds overworld data, keeping an existing root copy authoritative over the one in the overworld folder.
 pub(super) fn find_overworld_data_file(level_folder: &Path, name: &str) -> Option<PathBuf> {
     let root = minecraft_data_dir(level_folder).join(name);
     // An inspection error is not absence; let the reader report it rather than use stale data.
@@ -165,10 +165,10 @@ pub fn ensure_minecraft_data_dir(level_folder: &Path) -> Result<PathBuf, WorldIn
     Ok(dir)
 }
 
-/// Reads weather from the root data directory, falling back to Paper's overworld directory.
+/// Reads weather from the root data directory, falling back to the overworld directory.
 ///
 /// Returns defaults if neither file exists or the selected file cannot be opened or decoded.
-/// An unreadable root file remains authoritative; it does not trigger the Paper fallback.
+/// An unreadable root file remains authoritative; it does not trigger the fallback.
 pub fn read_weather(level_folder: &Path) -> WeatherData {
     let Some(path) = find_overworld_data_file(level_folder, "weather.dat") else {
         return WeatherData::default();
@@ -442,7 +442,7 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
 
 #[must_use]
 pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
-    // Support world generation settings locations used by vanilla and Paper-derived 26.x worlds.
+    // Support world generation settings locations used by 26.x worlds.
     let paths = [
         minecraft_data_dir(level_folder).join("world_gen_settings.dat"),
         level_folder
@@ -672,10 +672,10 @@ pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
     registry
 }
 
-/// Reads gamerules from the root data directory, falling back to Paper's overworld directory.
+/// Reads gamerules from the root data directory, falling back to the overworld directory.
 ///
 /// Missing or invalid rules retain their defaults. File access or decoding failures also
-/// return defaults rather than falling back from an unreadable root file to a Paper copy.
+/// return defaults rather than falling back from an unreadable root file to the copy.
 pub fn read_game_rules(level_folder: &Path) -> GameRuleRegistry {
     let Some(path) = find_overworld_data_file(level_folder, "game_rules.dat") else {
         return GameRuleRegistry::default();
@@ -780,7 +780,7 @@ pub fn write_world_clocks(
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 
-/// Reads trader spawn settings, preferring root data over Paper's overworld copy.
+/// Reads trader spawn settings, preferring root data over the copy in the overworld directory.
 ///
 /// Accepts current and legacy field names in wrapped or unwrapped payloads. Missing data
 /// and file access or decoding failures use defaults without bypassing an existing root file.

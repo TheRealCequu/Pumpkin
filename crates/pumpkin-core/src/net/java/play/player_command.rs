@@ -11,7 +11,7 @@ impl JavaClient {
         if command.entity_id != player.entity_id().into() {
             return;
         }
-        if !player.has_client_loaded() {
+        if !player.can_act() {
             return;
         }
         player.update_last_action_time();

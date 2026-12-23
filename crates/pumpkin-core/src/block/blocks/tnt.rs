@@ -113,8 +113,8 @@ impl TNTBlock {
         {
             // Another region can take the last room in the meantime.
             let _exempt = ExemptionScope::enter(Exemption::All);
-            world.spawn_entity(tnt);
-        }
+            world.spawn_entity(tnt)
+        };
         world.play_sound(
             pumpkin_data::sound::Sound::EntityTntPrimed,
             SoundCategory::Blocks,

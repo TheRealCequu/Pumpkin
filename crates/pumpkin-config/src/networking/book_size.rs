@@ -1,3 +1,4 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Limits on how many bytes a book edited by a client may hold.
@@ -5,9 +6,10 @@ use serde::{Deserialize, Serialize};
 /// Vanilla only bounds the page count and characters per page, which still lets
 /// a shulker of books full of multi-byte characters exceed the client's packet
 /// size limit and kick everyone who loads it.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct BookSizeConfig {
     /// Whether book edits are checked against the byte budget.
     #[toml(default = Self::default().enabled)]
@@ -19,6 +21,7 @@ pub struct BookSizeConfig {
     /// Factor applied to each page's budget, clamped to `0.3..=1.0`.
     #[serde(alias = "total-multiplier")]
     #[toml(default = Self::default().total_multiplier, alias = "total-multiplier")]
+    #[setting(range = 0.3..=1.0)]
     pub total_multiplier: f64,
 }
 

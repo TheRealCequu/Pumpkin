@@ -9,6 +9,7 @@ use crate::block::{
 };
 
 use super::segmented::Segmented;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 type FlowerbedProperties = pumpkin_data::block_properties::PinkPetalsLikeProperties;
 
@@ -63,6 +64,7 @@ impl BlockBehaviour for FlowerbedBlock {
                 BlockFlags::NOTIFY_LISTENERS,
             );
         } else if let Some(item) = Item::from_id(args.block.item_id) {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             args.world
                 .drop_stack(args.position, ItemStack::new(1, item));
         }

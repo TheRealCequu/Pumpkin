@@ -53,7 +53,8 @@ impl GameEventListener for WardenEntity {
         context: &GameEventContext<'_>,
         pos: Vector3<f64>,
     ) -> bool {
-        if self.listener().data.current.is_some()
+        let is_listening = self.listener().data.current.is_some();
+        if is_listening
             || !vibration::is_valid_vibration(
                 event,
                 context,

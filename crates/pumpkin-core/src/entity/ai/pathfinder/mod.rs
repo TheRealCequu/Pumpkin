@@ -615,13 +615,13 @@ impl PathNavigation {
     fn watch_block_changes(entity: &LivingEntity) {
         let entity = &entity.entity;
         let world = entity.world.load();
-        world.entities.set_navigating(entity.entity_id);
+        world.entities.set_navigating(entity.entity_id, true);
         if let Some(vehicle) = entity.get_vehicle()
             && vehicle.get_mob().is_some()
         {
             world
                 .entities
-                .set_navigating(vehicle.get_entity().entity_id);
+                .set_navigating(vehicle.get_entity().entity_id, true);
         }
     }
 

@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dashmap::DashMap;
 use pumpkin_protocol::java::client::play::CActionBar;
 use pumpkin_region::TickStats;
 use pumpkin_util::math::vector2::Vector2;
@@ -14,7 +13,6 @@ use pumpkin_util::text::{
     color::RGBColor,
     flame::{BLAZE, INFERNO, SPARK},
 };
-use rustc_hash::FxBuildHasher;
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use uuid::Uuid;
 
@@ -72,17 +70,17 @@ pub enum Placement {
     ActionBar,
 }
 
-struct ShownBar {
+/// A bar a player switched on. It lasts until they leave.
+pub(crate) struct ShownBar {
     kind: StatusBar,
     placement: Placement,
     /// Id of the boss bar.
     id: Uuid,
 }
 
-/// The status bars players switched on. They last until the player leaves.
+/// Fills the status bars of all players.
 #[derive(Default)]
 pub struct StatusBars {
-    players: DashMap<Uuid, Vec<ShownBar>, FxBuildHasher>,
     system: Mutex<Option<System>>,
 }
 
@@ -100,15 +98,18 @@ impl MemoryUse {
     }
 }
 
-impl StatusBars {
+impl Player {
     /// Switches the bar and returns whether it is on now. A `placement` keeps it on and only
     /// moves it.
-    pub fn toggle(&self, player: &Player, kind: StatusBar, placement: Option<Placement>) -> bool {
-        let mut bars = self.players.entry(player.gameprofile.id).or_default();
+    pub fn toggle_status_bar(&self, kind: StatusBar, placement: Option<Placement>) -> bool {
+        let mut bars = self
+            .status_bars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = bars.iter().position(|bar| bar.kind == kind) {
             let old = bars.swap_remove(index);
             if old.placement == Placement::BossBar {
-                player.remove_bossbar(old.id);
+                self.remove_bossbar(old.id);
             }
             if placement.is_none() {
                 return false;
@@ -123,35 +124,33 @@ impl StatusBars {
             let mut boss_bar = Bossbar::new(TextComponent::text("..."));
             boss_bar.uuid = bar.id;
             boss_bar.division = BossbarDivisions::Notches20;
-            player.send_bossbar(&boss_bar);
+            self.send_bossbar(&boss_bar);
         }
         bars.push(bar);
         true
     }
+}
 
+impl StatusBars {
     pub(super) fn update(&self, server: &Server) {
-        if self.players.is_empty() {
-            return;
-        }
-        self.players
-            .retain(|id, bars| !bars.is_empty() && server.get_player_by_uuid(*id).is_some());
         let mut memory = None;
         let mut regions = None;
-        for entry in &self.players {
-            let Some(player) = server.get_player_by_uuid(*entry.key()) else {
-                continue;
-            };
-            for bar in entry.value() {
+        server.for_each_player(|player| {
+            let bars = player
+                .status_bars
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for bar in bars.iter() {
                 let (text, ratio) = match bar.kind {
-                    StatusBar::Tps => tps_text(server, &player),
+                    StatusBar::Tps => tps_text(server, player),
                     StatusBar::Memory => memory_text(*memory.get_or_insert_with(|| self.memory())),
                     StatusBar::Regions => {
                         regions.get_or_insert_with(|| regions_text(server)).clone()
                     }
                 };
-                show(&player, bar, text, ratio);
+                show(player, bar, text, ratio);
             }
-        }
+        });
     }
 
     /// Reads the memory use of this process.
@@ -274,17 +273,19 @@ pub struct TickLog {
     pub ticks: Vec<(Instant, Duration)>,
 }
 
-/// How busy the region threads are.
-#[derive(Clone, Copy)]
+/// How busy the threads that tick are.
+#[derive(Clone, Copy, Default)]
 pub struct RegionLoad {
     pub regions: usize,
+    /// The region threads and those of the whole worlds.
     pub threads: usize,
     /// Threads' worth of work, `1.0` is one full thread.
     pub used: f64,
 }
 
 impl Server {
-    /// The tick speed of a region. The root region shares the server tick.
+    /// The tick speed of a region. The root region shares the server tick, unless it is a whole
+    /// world.
     pub(crate) fn tick_stats(
         &self,
         world: &World,
@@ -323,22 +324,61 @@ impl Server {
 
     #[must_use]
     pub fn region_load(&self, window: Duration) -> RegionLoad {
-        let target = f64::from(self.tick_rate_manager.tickrate());
-        let server_tick = self.get_mspt() * target / 1000.0;
-        self.region_threads().map_or(
-            RegionLoad {
-                regions: 0,
-                threads: 1,
-                used: server_tick,
-            },
-            |threads| {
-                let (regions, used) = threads.load(window);
-                RegionLoad {
-                    regions,
-                    threads: threads.thread_count(),
-                    used,
-                }
-            },
+        let threads = self.region_threads();
+        let mut load = threads.map_or_else(RegionLoad::default, |threads| threads.load(window));
+        if !self.splits_worlds() {
+            // The worlds that share the server tick.
+            let target = f64::from(self.tick_rate_manager.tickrate());
+            load.threads += 1;
+            load.used += self.get_mspt() * target / 1000.0;
+        }
+        load
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+    use pumpkin_protocol::{
+        java::{
+            client::play::{CBossEvent, CKeepAlive},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        packet::MultiVersionJavaPacket,
+    };
+
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test]
+    async fn a_bar_survives_a_change_of_world() -> Result<(), Box<dyn std::error::Error>> {
+        const MARKER: i64 = 7;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Traveller")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        player.toggle_status_bar(StatusBar::Regions, None);
+
+        // A player who changes worlds is in neither for a moment.
+        world.remove_player(&player, false).await;
+        server.status_bars.update(&server);
+        player.try_send_client_packet(&CKeepAlive::new(MARKER));
+        test_support::read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, MARKER)
+            .await?;
+
+        world.add_player(&player)?;
+        server.status_bars.update(&server);
+        player.try_send_client_packet(&CKeepAlive::new(MARKER));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            MARKER,
         )
+        .await?;
+        let boss_event = CBossEvent::to_id(CURRENT_MC_VERSION);
+        assert!(packets.iter().any(|packet| packet.id == boss_event));
+        Ok(())
     }
 }

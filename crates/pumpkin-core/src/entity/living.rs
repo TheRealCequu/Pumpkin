@@ -36,6 +36,7 @@ use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
+use crate::entity::seq_cell::SeqCell;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
@@ -122,7 +123,7 @@ pub struct LivingEntity {
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
-    pub movement_input: AtomicCell<Vector3<f64>>,
+    pub movement_input: SeqCell<Vector3<f64>>,
     speed: AtomicCell<f32>,
     pub equipment_slots: Arc<FxHashMap<usize, EquipmentSlot>>,
 
@@ -135,7 +136,7 @@ pub struct LivingEntity {
     pub climbing: AtomicBool,
 
     /// The position where the entity was last climbing, used for death messages
-    pub climbing_pos: AtomicCell<Option<BlockPos>>,
+    pub climbing_pos: SeqCell<Option<BlockPos>>,
 
     last_hurt_by_mob: AtomicCell<Option<LastHurtByMob>>,
     last_hurt_by_mob_timestamp: AtomicI32,
@@ -160,7 +161,7 @@ pub struct LivingEntity {
     livings_flags: AtomicU8,
 
     /// The last block position the entity occupied, used to trigger location changed effects.
-    pub last_block_pos: AtomicCell<Option<BlockPos>>,
+    pub last_block_pos: SeqCell<Option<BlockPos>>,
 
     /// Vanilla `currentImpulseImpactPos` (persisted as `current_explosion_impact_pos`).
     pub current_impulse_impact_pos: AtomicCell<Option<Vector3<f64>>>,
@@ -560,7 +561,7 @@ impl LivingEntity {
             discard_friction: AtomicBool::new(false),
             jumping_cooldown: AtomicU8::new(0),
             climbing: AtomicBool::new(false),
-            climbing_pos: AtomicCell::new(None),
+            climbing_pos: SeqCell::new(None),
             last_hurt_by_mob: AtomicCell::new(None),
             last_hurt_by_mob_timestamp: AtomicI32::new(0),
             last_damage_type: std::sync::Mutex::new(None),
@@ -572,10 +573,10 @@ impl LivingEntity {
             last_hurt_by_player: AtomicCell::new(None),
             last_hurt_by_player_memory_time: AtomicI32::new(0),
             no_action_time: AtomicI32::new(0),
-            movement_input: AtomicCell::new(Vector3::default()),
+            movement_input: SeqCell::new(Vector3::default()),
             speed: AtomicCell::new(0.0),
             water_movement_speed_multiplier,
-            last_block_pos: AtomicCell::new(None),
+            last_block_pos: SeqCell::new(None),
             current_impulse_impact_pos: AtomicCell::new(None),
             current_impulse_context_reset_grace_time: AtomicI32::new(0),
             auto_spin_attack_ticks: AtomicI32::new(0),
@@ -2487,7 +2488,7 @@ impl LivingEntity {
 
         let world = self.entity.world.load();
         let entity_bb = self.entity.bounding_box.load();
-        let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        let mut own_team: Option<Option<Arc<crate::world::scoreboard::Team>>> = None;
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -2501,7 +2502,7 @@ impl LivingEntity {
                     return false;
                 }
                 let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                is_allowed_by_team_rules(own.as_deref(), entity.get_team().as_deref())
             })
             .collect();
 
@@ -3313,6 +3314,8 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
+            // `/data` on another thread may have restored it since the hit.
+            self.health.store(0.0);
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(cause.or(source));
             }
@@ -3468,7 +3471,8 @@ impl LivingEntity {
         let drop_chances = self
             .equipment_drop_chances
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
 
         let slots_to_drop: Vec<EquipmentSlot> = {
             let mut slots: Vec<_> = self.equipment_slots.values().cloned().collect();
@@ -4567,7 +4571,10 @@ impl LivingEntity {
             nbt.get_numeric_float("Health")
                 .unwrap_or_else(|| self.get_max_health()),
         );
-        if let Some(death_time) = nbt.get_short("DeathTime") {
+        if self.dead.load(Relaxed) {
+            // The loot is out already. An older snapshot must not bring the entity back.
+            self.health.store(0.0);
+        } else if let Some(death_time) = nbt.get_short("DeathTime") {
             self.death_time.store(death_time as u8, Relaxed);
         }
         self.entity
@@ -7679,5 +7686,67 @@ mod equipment_enchantment_tests {
         bow.enchant(&Enchantment::PUNCH, 2);
         assert_eq!(EnchantmentHelper::modify_melee_knockback(&bow, 0.0), 0.0);
         assert!(EnchantmentHelper::modify_knockback(&bow, 0.0) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod revival_tests {
+    use std::sync::{Arc, atomic::Ordering};
+
+    use pumpkin_data::{damage::DamageType, dimension::Dimension, entity::EntityType};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector3::Vector3;
+
+    use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler,
+        api::events::entity::entity_death::EntityDeathEvent,
+    };
+    use crate::server::Server;
+
+    /// Finishes a `/data` command that read the mob before the hit.
+    struct WriteBack(Arc<dyn EntityBase>, NbtCompound);
+    impl EventRwHandler<EntityDeathEvent> for WriteBack {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut EntityDeathEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move { self.0.read_nbt_non_mut(&self.1) })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_old_snapshot_does_not_revive_a_dying_mob() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let cow = from_type(&EntityType::COW, pos, &world, uuid::Uuid::new_v4());
+        assert!(world.add_entity_silent(cow.clone()));
+        let living = cow.get_living_entity().ok_or("a cow lives")?;
+        let mut snapshot = NbtCompound::new();
+        cow.write_nbt(&mut snapshot);
+        server
+            .plugin_manager
+            .register_blocking::<EntityDeathEvent, _>(
+                Arc::new(WriteBack(cow.clone(), snapshot.clone())),
+                EventPriority::Normal,
+                None,
+            );
+
+        assert!(cow.damage(cow.as_ref(), 100.0, DamageType::GENERIC_KILL));
+        let during = living.health.load();
+        living.death_time.store(7, Ordering::Relaxed);
+        cow.read_nbt_non_mut(&snapshot);
+        let after = (
+            living.health.load(),
+            living.death_time.load(Ordering::Relaxed),
+        );
+
+        assert_eq!((during, after), (0.0, (0.0, 7)));
+        server.shutdown().await;
+        Ok(())
     }
 }

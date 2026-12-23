@@ -30,7 +30,7 @@ impl<'a> ServerPacket<'a> for SHandShake {
             // `BungeeCord`-style IP forwarding appends the client's IP, its UUID
             // and its signed profile properties to this field, which easily
             // exceeds that. Read it with the same bound `write_string` already
-            // writes it with, as Spigot does.
+            // writes it with.
             server_address: read.get_str_bounded(i16::MAX as usize)?,
             server_port: read.get_u16_be()?,
             next_state: read

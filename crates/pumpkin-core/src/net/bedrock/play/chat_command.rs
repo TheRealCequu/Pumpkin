@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::command::context::command_source::Origin;
 
 impl BedrockClient {
     pub async fn handle_chat_command(
@@ -12,29 +13,39 @@ impl BedrockClient {
         if player.check_chat_spam(server, crate::entity::player::SpamType::Command) {
             return;
         }
-        let command = packet.command.strip_prefix('/').unwrap_or(&packet.command);
+        let typed = packet.command.strip_prefix('/').unwrap_or(&packet.command);
 
+        // Plugins and the log get this one.
+        let shown = crate::command::commands::phynix::hide_secret(typed);
         send_cancellable! {{
             server;
             PlayerCommandPreprocessEvent {
                 player: player.clone(),
-                command: command.to_string(),
+                command: shown.clone(),
                 cancelled: false
             };
 
             'after: {
-                let command = event.command;
+                let shown_command = event.command;
+                let (command, origin) = if shown_command == shown {
+                    (typed, Origin::Typed)
+                } else {
+                    // A plugin has made something else of it.
+                    (shown_command.as_str(), Origin::Program)
+                };
                 let dispatcher = server.command_dispatcher.load();
                 dispatcher.handle_command(
-                    &player.get_command_source(server),
-                    &command,
+                    &player
+                        .get_command_source(server)
+                        .with_origin(origin),
+                    command,
                 );
 
                 if server.advanced_config.commands.log_console {
                     info!(
                         "Player ({}): executed command /{}",
                         player.gameprofile.name,
-                        command
+                        shown_command
                     );
                 }
             }

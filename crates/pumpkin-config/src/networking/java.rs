@@ -1,48 +1,61 @@
 use crate::{AuthenticationConfig, BookSizeConfig, CompressionConfig, PacketLimiterConfig};
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::num::NonZero;
 use toml_spanner::{Context, Failed, FromToml, Item};
 
 /// Configuration for Java Edition client connections.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct JavaConfig {
-    /// Whether Java Edition Clients are Accepted.
+    /// Whether players with Minecraft Java Edition can join.
     #[toml(default = Self::default().enabled)]
+    #[setting(restart)]
     pub enabled: bool,
-    /// The address and port to which the Java Edition server will bind.
+    /// The address and port for Java Edition. 0.0.0.0 means every address of the machine.
     #[toml(default = Self::default().address, with = toml_spanner::helper::parse_string)]
+    #[setting(restart, console)]
     pub address: SocketAddr,
-    /// Whether packet encryption is enabled. Required when online mode is enabled.
+    /// Encrypts the connection. Needed for `online_mode`.
     #[toml(default = Self::default().encryption)]
     pub encryption: bool,
-    /// Whether online mode is enabled. Requires valid Minecraft accounts.
+    /// Only lets players with a bought Minecraft account in. Changing it gives every player a new
+    /// identity, so they lose their items and rights.
     #[toml(default = Self::default().online_mode)]
     pub online_mode: bool,
-    /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
+    /// Java players can't join while this many players, Java and Bedrock together, are online. 0
+    /// means no limit.
     #[toml(default = Self::default().max_players)]
+    #[setting(live)]
     pub max_players: u32,
-    /// The maximum view distance for players.
+    /// How many chunks far players can see.
     #[toml(default = Self::default().view_distance, with = crate::toml_adapters::serde_value)]
+    #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub view_distance: NonZero<u8>,
-    /// The maximum simulated view distance.
+    /// How many chunks around each player mobs, plants and redstone run in, for Bedrock players
+    /// too. Higher values cost a lot of performance.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
+    #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub simulation_distance: NonZero<u8>,
-    /// Time interval in seconds between keep-alive packets sent to Java clients.
+    /// Seconds between two checks whether a player is still there. Who doesn't answer for twice as
+    /// long is kicked.
     #[serde(
         alias = "keep-alive-time",
         alias = "keep_alive_interval",
         alias = "keep-alive-interval"
     )]
     #[toml(default = Self::default().keep_alive_time, alias = "keep-alive-time", alias = "keep_alive_interval", alias = "keep-alive-interval")]
+    #[setting(range = 5..=300)]
     pub keep_alive_time: u64,
     /// Java Edition packet compression settings.
     #[toml(default = Self::default().compression)]
     pub compression: CompressionConfig,
     /// Message of the Day; the server's description displayed on the status screen.
     #[toml(default = Self::default().motd)]
+    #[setting(live, multiline)]
     pub motd: String,
     /// Authentication settings for client connections.
     #[toml(default = Self::default().authentication)]

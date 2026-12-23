@@ -1,0 +1,15 @@
+Phynix
+Copyright (C) 2026 the contributors of Phynix
+
+Phynix is free software under the GNU General Public License, version 3 (see LICENSE). It is a
+modified version of Pumpkin and builds on the work of these projects:
+
+- Pumpkin, https://github.com/Pumpkin-MC/Pumpkin, GPL-3.0
+  The server itself. The history of this repository shows what was changed.
+- Folia, https://github.com/PaperMC/Folia, patches under GPL-3.0
+  The principle of splitting a world into regions that tick on their own.
+- Canvas, https://github.com/CraftCanvasMC/Canvas, patches under GPL-3.0
+  Many of the options in docs/options.md.
+
+The plugin API (crates/pumpkin-plugin-api, crates/pumpkin-plugin-wit) has licenses of its own, see
+the files in these folders.

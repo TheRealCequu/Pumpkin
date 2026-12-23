@@ -456,7 +456,7 @@ impl CommandExecutor for TeamModifyColorResetExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         if team.color == NamedColor::White {
             return Err(COLOR_UNCHANGED_ERROR.create_without_context());
         }
@@ -499,7 +499,7 @@ impl CommandExecutor for TeamModifyColorExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         if team.color == new_color {
             return Err(COLOR_UNCHANGED_ERROR.create_without_context());
         }
@@ -542,7 +542,7 @@ impl CommandExecutor for TeamModifyDisplayNameExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         if team.display_name == new_display_name {
             return Err(NAME_UNCHANGED_ERROR.create_without_context());
         }
@@ -585,7 +585,7 @@ impl CommandExecutor for TeamModifyPrefixExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         team.player_prefix = new_prefix.clone();
         let team_display_name = team.display_name.clone();
         scoreboard.update_team(&world, team);
@@ -624,7 +624,7 @@ impl CommandExecutor for TeamModifySuffixExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         team.player_suffix = new_suffix.clone();
         let team_display_name = team.display_name.clone();
         scoreboard.update_team(&world, team);
@@ -663,7 +663,7 @@ impl CommandExecutor for TeamModifyFriendlyFireExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         let is_enabled = team.is_allow_friendly_fire();
         if value == is_enabled {
             if value {
@@ -717,7 +717,7 @@ impl CommandExecutor for TeamModifySeeFriendlyInvisiblesExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         let is_enabled = team.can_see_friendly_invisibles();
         if value == is_enabled {
             if value {
@@ -773,7 +773,7 @@ impl CommandExecutor for TeamModifyNametagVisibilityExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         let is_unchanged = matches!(
             (&team.nametag_visibility, &value),
             (NameTagVisibility::Always, NameTagVisibility::Always)
@@ -878,7 +878,7 @@ impl CommandExecutor for TeamModifyCollisionRuleExecutor {
             );
         };
 
-        let mut team = team.clone();
+        let mut team = Team::clone(team);
         let is_unchanged = matches!(
             (&team.collision_rule, &value),
             (CollisionRule::Always, CollisionRule::Always)

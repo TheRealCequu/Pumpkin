@@ -1388,11 +1388,15 @@ impl DatapackManager {
             return Err(FunctionRunError::ChainLimitExceeded);
         };
 
+        // Whoever started the function did not write its lines.
+        let source = source
+            .clone()
+            .with_origin(crate::command::context::command_source::Origin::Program);
         self.visit_function_lines(name, |line| {
             server
                 .command_dispatcher
                 .load()
-                .handle_command(source, line);
+                .handle_command(&source, line);
         })
     }
 

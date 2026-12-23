@@ -3,6 +3,7 @@ use crate::entity::player::Player;
 use crate::item::ItemBehaviour;
 use crate::item::ItemMetadata;
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::data_component_impl::MapIdImpl;
@@ -87,6 +88,7 @@ impl ItemBehaviour for MapItem {
             let mut stack_to_give = filled_map;
             let was_added = inventory.insert_stack_anywhere(&mut stack_to_give);
             if !was_added && !stack_to_give.is_empty() {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
                 player
                     .world()
                     .drop_stack(&pos.to_block_pos(), stack_to_give);

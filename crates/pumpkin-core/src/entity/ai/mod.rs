@@ -41,6 +41,8 @@ pub(crate) mod test_support {
             allow_nether: false,
             allow_end: false,
             allow_chat_reports: false,
+            // The seed is random, so the spawn can be right where a test builds.
+            spawn_protection: 0,
             ..Default::default()
         };
         let mut advanced_config = AdvancedConfiguration::default();

@@ -17,13 +17,14 @@ const MAX_SAMPLE_PLAYERS: usize = 12;
 
 fn load_icon_from_file<P: AsRef<Path>>(path: P) -> Result<String, Box<dyn error::Error>> {
     let buf = fs::read(path)?;
-    if buf.len() >= 24 {
-        let width = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
-        let height = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
-
-        if width != 64 || height != 64 {
-            return Err("Invalid favicon dimensions (must be 64x64)".into());
-        }
+    // The signature, then the first chunk, which begins with the size.
+    if buf.len() < 24 || !buf.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("Not a PNG file".into());
+    }
+    let width = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
+    let height = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
+    if width != 64 || height != 64 {
+        return Err("Invalid favicon dimensions (must be 64x64)".into());
     }
     Ok(load_icon_from_bytes(&buf))
 }
@@ -88,6 +89,16 @@ impl CachedStatus {
         Self {
             status_response,
             player_samples: Vec::new(),
+        }
+    }
+
+    /// Takes over what the settings say now. The players stay.
+    pub fn follow_settings(&mut self, config: &BasicConfiguration, motd: &str, max_players: u32) {
+        let players = self.status_response.players.take();
+        self.status_response = Self::build_response(config, motd, max_players);
+        if let (Some(new), Some(old)) = (&mut self.status_response.players, players) {
+            new.online = old.online;
+            new.sample = old.sample;
         }
     }
 

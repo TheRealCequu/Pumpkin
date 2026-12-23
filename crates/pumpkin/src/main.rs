@@ -11,7 +11,10 @@ use std::{
     io,
     panic::PanicHookInfo,
     process::exit,
-    sync::{OnceLock, atomic::Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, ThreadId},
 };
 #[cfg(not(any(unix, windows)))]
@@ -50,6 +53,7 @@ std::arch::global_asm!(
 );
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[expect(
     clippy::print_stderr,
@@ -73,6 +77,10 @@ async fn main() {
     if let Err(err) = setup_sighandler() {
         tracing::error!("Unable to setup signal handlers: {err}");
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("PHYNIX_STARTER").is_some() {
+        stop_with_starter();
+    }
 
     match command {
         StartupCommand::DedicatedServer(options) => dedicated_server::run(options).await,
@@ -87,6 +95,15 @@ async fn main() {
         }
         StartupCommand::Benchmark(options) => exit(benchmark::run(options).await),
         StartupCommand::BenchmarkServer => benchmark::server::run().await,
+    }
+}
+
+/// Some panels kill the Java process of `server.jar`. Without it nobody could stop this server.
+#[cfg(target_os = "linux")]
+fn stop_with_starter() {
+    // SAFETY: this only names the signal that the kernel sends when the parent dies.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
     }
 }
 
@@ -121,16 +138,23 @@ fn handle_signal(action: SignalAction) {
 
     match action {
         SignalAction::Interrupt => {
-            let message = if already_stopping {
-                "Received interrupt signal while already stopping; forcing exit..."
-            } else {
-                "Received interrupt signal; stopping server..."
+            // Ctrl+C reaches the starter of `server.jar` too, which passes it on as SIGTERM. So only
+            // a second interrupt means that somebody doesn't want to wait for the save.
+            let again = INTERRUPTED.swap(true, Ordering::AcqRel);
+            let message = match (again, already_stopping) {
+                (true, _) => "Received another interrupt signal; forcing exit...",
+                (false, true) => "The server is already stopping. Interrupt again to exit unsaved.",
+                (false, false) => "Received interrupt signal; stopping server...",
             };
             warn!(
                 "{}",
                 TextComponent::text(message).embers().to_pretty_console()
             );
-            stop_or_exit_server();
+            if again {
+                stop_or_exit_server();
+            } else {
+                stop_server();
+            }
         }
         #[cfg(any(unix, windows))]
         SignalAction::Shutdown => {
