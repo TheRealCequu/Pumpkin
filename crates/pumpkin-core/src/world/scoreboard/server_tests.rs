@@ -330,6 +330,25 @@ async fn a_slow_world_change_does_not_undo_a_later_teleport() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_player_who_leaves_does_not_wait_for_another_world() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let player = Client::join(&server, overworld, 1)?.player;
+    // Nothing loads the destination chunk any more.
+    nether.level.shutdown().await;
+
+    let change = player.teleport_world(nether.clone(), Vector3::new(0.5, 100.0, 0.5), None, None);
+    player.client.java().ok_or("a Java player")?.close();
+    assert!(!tokio::time::timeout(Duration::from_secs(5), change).await?);
+    overworld.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;

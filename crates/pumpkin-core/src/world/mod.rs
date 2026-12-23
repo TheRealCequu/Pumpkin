@@ -7005,12 +7005,14 @@ impl World {
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+        let chunk = BlockPos::floored_v(position).chunk_position();
         let loaded = !matches!(player.client.as_ref(), ClientPlatform::Java(_))
-            || self
-                .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
-                .await
-                .is_some();
+            || tokio::select! {
+                biased;
+                chunk = self.level.try_get_or_fetch_chunk(chunk, |_| ()) => chunk.is_some(),
+                // The player leaves only after this, and a chunk can take long.
+                () = player.client.await_close_interrupt() => false,
+            };
         loaded && !self.is_unloading()
     }
 
