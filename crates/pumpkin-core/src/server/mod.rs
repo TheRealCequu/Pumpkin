@@ -1685,22 +1685,24 @@ impl Server {
     ///
     /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let current_info = self.level_info.load();
-        if current_info.difficulty_locked && !force_update {
-            return;
-        }
-
         let new_difficulty = if self.basic_config.hardcore {
             Difficulty::Hard
         } else {
             difficulty
         };
 
-        let mut new_info = (**current_info).clone();
-
-        new_info.difficulty = new_difficulty;
-        let locked = new_info.difficulty_locked;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            if current_info.difficulty_locked && !force_update {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = new_difficulty;
+            Arc::new(new_info)
+        });
+        let locked = previous_info.difficulty_locked;
+        if locked && !force_update {
+            return;
+        }
 
         for world in self.worlds.load().iter() {
             world.set_difficulty(new_difficulty);
@@ -1715,11 +1717,12 @@ impl Server {
 
     /// Sets the difficulty lock status of the server and broadcasts the update to all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty_locked = locked;
-        let difficulty = new_info.difficulty;
-        self.level_info.store(Arc::new(new_info));
+        let previous_info = self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty_locked = locked;
+            new_info
+        });
+        let difficulty = previous_info.difficulty;
 
         for world in self.worlds.load().iter() {
             world.broadcast_editioned(

@@ -1905,29 +1905,32 @@ impl World {
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
-        let current_info = self.level_info.load();
-        if !current_info.is_game_rule_enabled(rule) {
+        if let GameRuleValue::Int(val) = value
+            && rule
+                .int_bounds()
+                .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+        {
+            warn!("Game rule {rule} value {val} is out of range");
+            return false;
+        }
+        let mut applied = false;
+        self.level_info.rcu(|current_info| {
+            applied = current_info.is_game_rule_enabled(rule);
+            if !applied {
+                return current_info.clone();
+            }
+            let mut new_info = (**current_info).clone();
+            match (new_info.game_rules.get_mut(rule), &value) {
+                (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+                (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
+                _ => applied = false,
+            }
+            Arc::new(new_info)
+        });
+        if !applied {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
         }
-        let mut new_info = (**current_info).clone();
-        match (new_info.game_rules.get_mut(rule), value) {
-            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
-                if rule
-                    .int_bounds()
-                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
-                {
-                    warn!("Game rule {rule} value {val} is out of range");
-                    return false;
-                }
-                *target = val;
-            }
-            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
-                *target = val;
-            }
-            _ => return false,
-        }
-        self.level_info.store(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
