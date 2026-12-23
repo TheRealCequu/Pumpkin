@@ -4,6 +4,7 @@ use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::containment::IgnorePoison;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -1290,7 +1291,7 @@ impl World {
 
     fn process_poi_chunks(&self) {
         let mut chunks = Vec::new();
-        if let Ok(receiver) = self.poi_chunk_receiver.try_lock() {
+        if let Ok(receiver) = self.poi_chunk_receiver.try_lock().ignore_poison() {
             for _ in 0..poi_scan::MAX_CHUNKS_PER_TICK {
                 let Ok((_, chunk)) = receiver.try_recv() else {
                     break;
@@ -10640,7 +10641,7 @@ impl World {
         context: &pumpkin_world::clip::ClipContext,
     ) -> (pumpkin_world::clip::BlockHitResult, bool) {
         let hit = self.clip(context);
-        let Ok(border) = self.worldborder.lock() else {
+        let Ok(border) = self.worldborder.lock().ignore_poison() else {
             return (hit, false);
         };
         let from = context.from;

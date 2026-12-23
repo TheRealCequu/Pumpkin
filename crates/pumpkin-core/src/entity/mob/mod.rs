@@ -4,6 +4,7 @@ use super::{
     living::LivingEntity,
 };
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
+use crate::containment::IgnorePoison;
 use crate::entity::ai::behavior::temperament::Temperament;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::ai::brain::memory::value::MemoryValue;
@@ -840,6 +841,7 @@ impl MobEntity {
     ) -> bool {
         self.brain
             .try_lock()
+            .ignore_poison()
             .ok()
             .and_then(|slot| slot.as_ref().map(|brain| brain.has_memory_value(id)))
             .unwrap_or(false)

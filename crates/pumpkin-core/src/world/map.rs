@@ -1,4 +1,5 @@
 use crate::block::entities::banner::{BannerBlockEntity, banner_base_color};
+use crate::containment::IgnorePoison;
 use crate::entity::player::Player;
 use crate::world::{BlockEntityLookup, World};
 use dashmap::DashMap;
@@ -831,7 +832,7 @@ pub fn resolve_map_post_processing(
     let Some(orig_arc) = server.map_manager.get_map(orig_id) else {
         return false;
     };
-    let Ok(orig) = orig_arc.try_lock() else {
+    let Ok(orig) = orig_arc.try_lock().ignore_poison() else {
         return false;
     };
     let new_id = server.next_map_id();
@@ -845,7 +846,7 @@ pub fn resolve_map_post_processing(
                 f64::from(orig.center_z),
                 new_scale,
             );
-            if let Ok(mut new_map) = new_arc.try_lock() {
+            if let Ok(mut new_map) = new_arc.try_lock().ignore_poison() {
                 new_map.tracking_position = orig.tracking_position;
                 new_map.unlimited_tracking = orig.unlimited_tracking;
             }
@@ -858,7 +859,7 @@ pub fn resolve_map_post_processing(
                 orig.center_z,
                 orig.scale,
             );
-            if let Ok(mut new_map) = new_arc.try_lock() {
+            if let Ok(mut new_map) = new_arc.try_lock().ignore_poison() {
                 new_map.locked = true;
                 new_map.tracking_position = orig.tracking_position;
                 new_map.unlimited_tracking = orig.unlimited_tracking;

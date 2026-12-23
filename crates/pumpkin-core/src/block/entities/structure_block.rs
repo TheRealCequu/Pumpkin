@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -630,86 +631,107 @@ impl BlockEntity for StructureBlockBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(name) = self.name.lock() {
+        if let Ok(name) = self.name.lock().ignore_poison() {
             nbt.put_string("name", name.clone());
         }
-        if let Ok(author) = self.author.lock() {
+        if let Ok(author) = self.author.lock().ignore_poison() {
             nbt.put_string("author", author.clone());
         }
-        if let Ok(metadata) = self.metadata.lock() {
+        if let Ok(metadata) = self.metadata.lock().ignore_poison() {
             nbt.put_string("metadata", metadata.clone());
         }
-        if let Ok(pos_x) = self.pos_x.lock() {
+        if let Ok(pos_x) = self.pos_x.lock().ignore_poison() {
             nbt.put_int("posX", *pos_x);
         }
-        if let Ok(pos_y) = self.pos_y.lock() {
+        if let Ok(pos_y) = self.pos_y.lock().ignore_poison() {
             nbt.put_int("posY", *pos_y);
         }
-        if let Ok(pos_z) = self.pos_z.lock() {
+        if let Ok(pos_z) = self.pos_z.lock().ignore_poison() {
             nbt.put_int("posZ", *pos_z);
         }
-        if let Ok(size_x) = self.size_x.lock() {
+        if let Ok(size_x) = self.size_x.lock().ignore_poison() {
             nbt.put_int("sizeX", *size_x);
         }
-        if let Ok(size_y) = self.size_y.lock() {
+        if let Ok(size_y) = self.size_y.lock().ignore_poison() {
             nbt.put_int("sizeY", *size_y);
         }
-        if let Ok(size_z) = self.size_z.lock() {
+        if let Ok(size_z) = self.size_z.lock().ignore_poison() {
             nbt.put_int("sizeZ", *size_z);
         }
-        if let Ok(rotation) = self.rotation.lock() {
+        if let Ok(rotation) = self.rotation.lock().ignore_poison() {
             nbt.put_string("rotation", rotation.clone());
         }
-        if let Ok(mirror) = self.mirror.lock() {
+        if let Ok(mirror) = self.mirror.lock().ignore_poison() {
             nbt.put_string("mirror", mirror.clone());
         }
-        if let Ok(mode) = self.mode.lock() {
+        if let Ok(mode) = self.mode.lock().ignore_poison() {
             nbt.put_string("mode", mode.clone());
         }
-        if let Ok(ignore_entities) = self.ignore_entities.lock() {
+        if let Ok(ignore_entities) = self.ignore_entities.lock().ignore_poison() {
             nbt.put_bool("ignoreEntities", *ignore_entities);
         }
-        if let Ok(strict) = self.strict.lock() {
+        if let Ok(strict) = self.strict.lock().ignore_poison() {
             nbt.put_bool("strict", *strict);
         }
-        if let Ok(powered) = self.powered.lock() {
+        if let Ok(powered) = self.powered.lock().ignore_poison() {
             nbt.put_bool("powered", *powered);
         }
-        if let Ok(show_air) = self.show_air.lock() {
+        if let Ok(show_air) = self.show_air.lock().ignore_poison() {
             nbt.put_bool("showair", *show_air);
         }
-        if let Ok(show_bounding_box) = self.show_bounding_box.lock() {
+        if let Ok(show_bounding_box) = self.show_bounding_box.lock().ignore_poison() {
             nbt.put_bool("showboundingbox", *show_bounding_box);
         }
-        if let Ok(integrity) = self.integrity.lock() {
+        if let Ok(integrity) = self.integrity.lock().ignore_poison() {
             nbt.put_float("integrity", *integrity);
         }
-        if let Ok(seed) = self.seed.lock() {
+        if let Ok(seed) = self.seed.lock().ignore_poison() {
             nbt.put_long("seed", *seed);
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        nbt.put_string("name", self.name.try_lock().ok()?.clone());
-        nbt.put_string("author", self.author.try_lock().ok()?.clone());
-        nbt.put_string("metadata", self.metadata.try_lock().ok()?.clone());
-        nbt.put_int("posX", *self.pos_x.try_lock().ok()?);
-        nbt.put_int("posY", *self.pos_y.try_lock().ok()?);
-        nbt.put_int("posZ", *self.pos_z.try_lock().ok()?);
-        nbt.put_int("sizeX", *self.size_x.try_lock().ok()?);
-        nbt.put_int("sizeY", *self.size_y.try_lock().ok()?);
-        nbt.put_int("sizeZ", *self.size_z.try_lock().ok()?);
-        nbt.put_string("rotation", self.rotation.try_lock().ok()?.clone());
-        nbt.put_string("mirror", self.mirror.try_lock().ok()?.clone());
-        nbt.put_string("mode", self.mode.try_lock().ok()?.clone());
-        nbt.put_bool("ignoreEntities", *self.ignore_entities.try_lock().ok()?);
-        nbt.put_bool("strict", *self.strict.try_lock().ok()?);
-        nbt.put_bool("powered", *self.powered.try_lock().ok()?);
-        nbt.put_bool("showair", *self.show_air.try_lock().ok()?);
-        nbt.put_bool("showboundingbox", *self.show_bounding_box.try_lock().ok()?);
-        nbt.put_float("integrity", *self.integrity.try_lock().ok()?);
-        nbt.put_long("seed", *self.seed.try_lock().ok()?);
+        nbt.put_string("name", self.name.try_lock().ignore_poison().ok()?.clone());
+        nbt.put_string(
+            "author",
+            self.author.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string(
+            "metadata",
+            self.metadata.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_int("posX", *self.pos_x.try_lock().ignore_poison().ok()?);
+        nbt.put_int("posY", *self.pos_y.try_lock().ignore_poison().ok()?);
+        nbt.put_int("posZ", *self.pos_z.try_lock().ignore_poison().ok()?);
+        nbt.put_int("sizeX", *self.size_x.try_lock().ignore_poison().ok()?);
+        nbt.put_int("sizeY", *self.size_y.try_lock().ignore_poison().ok()?);
+        nbt.put_int("sizeZ", *self.size_z.try_lock().ignore_poison().ok()?);
+        nbt.put_string(
+            "rotation",
+            self.rotation.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string(
+            "mirror",
+            self.mirror.try_lock().ignore_poison().ok()?.clone(),
+        );
+        nbt.put_string("mode", self.mode.try_lock().ignore_poison().ok()?.clone());
+        nbt.put_bool(
+            "ignoreEntities",
+            *self.ignore_entities.try_lock().ignore_poison().ok()?,
+        );
+        nbt.put_bool("strict", *self.strict.try_lock().ignore_poison().ok()?);
+        nbt.put_bool("powered", *self.powered.try_lock().ignore_poison().ok()?);
+        nbt.put_bool("showair", *self.show_air.try_lock().ignore_poison().ok()?);
+        nbt.put_bool(
+            "showboundingbox",
+            *self.show_bounding_box.try_lock().ignore_poison().ok()?,
+        );
+        nbt.put_float(
+            "integrity",
+            *self.integrity.try_lock().ignore_poison().ok()?,
+        );
+        nbt.put_long("seed", *self.seed.try_lock().ignore_poison().ok()?);
         Some(nbt)
     }
 

@@ -68,6 +68,8 @@ pub const LONG_ARRAY_ID: u8 = 0x0C;
 pub const MAX_ARRAY_LENGTH: usize = 512_000;
 /// Maximum nesting depth allowed when decoding NBT compound or list tags.
 pub const MAX_NBT_DEPTH: usize = 512;
+/// Bytes that one document from a client may take in memory, counted like vanilla does.
+pub const NETWORK_QUOTA: usize = 2 << 20;
 
 /// Errors produced while reading, writing, or converting NBT data.
 #[derive(Error, Debug)]
@@ -108,6 +110,9 @@ pub enum Error {
     /// NBT nesting depth exceeded the maximum allowed limit.
     #[error("NBT depth exceeded maximum allowed limit")]
     MaxDepthExceeded,
+    /// The tags of a client would take more memory than [`NETWORK_QUOTA`].
+    #[error("NBT takes too much memory")]
+    QuotaExceeded,
     /// A list tag specified an invalid element tag type.
     #[error("Invalid element tag type for list: {0}")]
     InvalidListTag(u8),

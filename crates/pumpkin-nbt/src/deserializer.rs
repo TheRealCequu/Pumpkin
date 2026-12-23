@@ -317,6 +317,9 @@ pub trait NbtReadHelper<'a> {
     /// Returns the underlying byte source.
     fn reader(&mut self) -> &mut Self::Reader;
 
+    /// Counts what a tag takes in memory, and fails above the quota of this reader.
+    fn account(&mut self, bytes: usize) -> Result<()>;
+
     /// Advances by `count` bytes.
     fn skip_bytes(&mut self, count: i64) -> Result<()> {
         self.reader().seek_relative(count)
@@ -391,24 +394,50 @@ pub trait NbtReadHelper<'a> {
 /// Reads Java Edition NBT primitives using big-endian numeric encoding.
 pub struct NbtReadHelperJava<D> {
     reader: D,
+    /// Bytes that the tags read from here may still take.
+    quota: usize,
 }
 
 impl<D> NbtReadHelperJava<D> {
     /// Creates a Java Edition reader over `r`.
     pub const fn new(r: D) -> Self {
-        Self { reader: r }
+        Self {
+            reader: r,
+            quota: usize::MAX,
+        }
+    }
+
+    /// Creates a reader for data from a client, whose tags may take [`crate::NETWORK_QUOTA`].
+    pub const fn from_network(r: D) -> Self {
+        Self {
+            reader: r,
+            quota: crate::NETWORK_QUOTA,
+        }
     }
 }
 
 /// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
 pub struct NbtReadHelperBedrock<D> {
     reader: D,
+    /// Bytes that the tags read from here may still take.
+    quota: usize,
 }
 
 impl<D> NbtReadHelperBedrock<D> {
     /// Creates a Bedrock network reader over `r`.
     pub const fn new(r: D) -> Self {
-        Self { reader: r }
+        Self {
+            reader: r,
+            quota: usize::MAX,
+        }
+    }
+
+    /// Creates a reader for data from a client, whose tags may take [`crate::NETWORK_QUOTA`].
+    pub const fn from_network(r: D) -> Self {
+        Self {
+            reader: r,
+            quota: crate::NETWORK_QUOTA,
+        }
     }
 }
 
@@ -425,6 +454,11 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
 
     fn reader(&mut self) -> &mut D {
         &mut self.reader
+    }
+
+    fn account(&mut self, bytes: usize) -> Result<()> {
+        self.quota = self.quota.checked_sub(bytes).ok_or(Error::QuotaExceeded)?;
+        Ok(())
     }
 
     fn skip_string(&mut self) -> Result<()> {
@@ -541,6 +575,11 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
 
     fn reader(&mut self) -> &mut D {
         &mut self.reader
+    }
+
+    fn account(&mut self, bytes: usize) -> Result<()> {
+        self.quota = self.quota.checked_sub(bytes).ok_or(Error::QuotaExceeded)?;
+        Ok(())
     }
 
     fn skip_string(&mut self) -> Result<()> {

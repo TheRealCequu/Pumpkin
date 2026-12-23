@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::data_component_impl::{WritableBookContentImpl, WrittenBookContentImpl};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
@@ -96,7 +97,7 @@ impl BlockEntity for LecternBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(book) = self.book.try_lock()
+        if let Ok(book) = self.book.try_lock().ignore_poison()
             && let Some(book_nbt) = book.to_nbt()
         {
             nbt.put("Book", NbtTag::Compound(book_nbt));
@@ -109,7 +110,7 @@ impl BlockEntity for LecternBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let book_guard = self.book.lock().ok();
+        let book_guard = self.book.lock().ignore_poison().ok();
         let book = book_guard.as_deref();
         let total_pages = book.map_or(0, Self::page_count_of);
         Some(build_lectern_actor(
