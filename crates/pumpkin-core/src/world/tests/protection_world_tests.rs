@@ -7,7 +7,10 @@ use std::sync::{
 
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
-    block_properties::{DispenserLikeProperties, Facing, Property, TripwireLikeProperties},
+    block_properties::{
+        DispenserLikeProperties, Facing, Property, ScaffoldingLikeProperties,
+        TripwireLikeProperties,
+    },
     data_component_impl::EquipmentSlot,
     entity::EntityType,
     fluid::Fluid,
@@ -101,6 +104,9 @@ fn natural_changes() -> Vec<(&'static str, &'static str, Blocks, Trigger)> {
     let on = |block: &'static Block| (AT.down(), block.default_state.id);
     let under = |block: &'static Block| (AT.up(), block.default_state.id);
     let plain = |block: &'static Block| (AT, block.default_state.id);
+    let mut floating = ScaffoldingLikeProperties::default(&Block::SCAFFOLDING);
+    floating.distance = 7;
+    floating.bottom = true;
     let next_to = (AT.add(1, 0, 0), Block::JUNGLE_LOG.default_state.id);
     vec![
         (
@@ -197,7 +203,7 @@ fn natural_changes() -> Vec<(&'static str, &'static str, Blocks, Trigger)> {
         (
             "scaffolding",
             "fade",
-            vec![(AT, with(&Block::SCAFFOLDING, Property::Distance(6)))],
+            vec![(AT, floating.to_state_id(&Block::SCAFFOLDING))],
             scheduled_tick,
         ),
         (
@@ -245,6 +251,7 @@ async fn blocks_change_by_themselves_only_where_the_plugins_allow_it() -> TestRe
     let mut wrong = Vec::new();
     for (name, event, blocks, trigger) in natural_changes() {
         for allow in [false, true] {
+            allowed.store(false, Ordering::Relaxed);
             for (position, _) in nearby() {
                 put_state(&world, position, BlockStateId::AIR);
             }
