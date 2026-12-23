@@ -1,4 +1,5 @@
 use crate::block::blocks::bubble_column;
+use crate::containment::IgnorePoison;
 use crate::enchantment::EnchantmentHelper;
 use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
@@ -199,12 +200,21 @@ impl ArrowEntity {
 
     #[must_use]
     pub fn get_weapon_item(&self) -> Option<ItemStack> {
-        self.weapon.read().ok().and_then(|w| w.clone())
+        self.weapon
+            .read()
+            .ignore_poison()
+            .ok()
+            .and_then(|w| w.clone())
     }
 
     /// Applies projectile-spawned enchantment effects matching vanilla `Projectile::applyOnProjectileSpawned`.
     pub fn apply_on_projectile_spawned(&self, pickup_item_stack: &ItemStack) {
-        let weapon = self.weapon.read().ok().and_then(|w| w.clone());
+        let weapon = self
+            .weapon
+            .read()
+            .ignore_poison()
+            .ok()
+            .and_then(|w| w.clone());
         super::apply_on_projectile_spawned(
             self.get_entity(),
             pickup_item_stack,
@@ -465,6 +475,7 @@ impl ArrowEntity {
             ambient: false,
             show_particles: true,
             show_icon: true,
+            hidden_effect: None,
         });
         item_stack.set_data_component(contents);
         drop(item_stack);
@@ -1208,6 +1219,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1227,6 +1239,7 @@ mod tests {
                 ambient: false,
                 show_particles: false,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1551,6 +1564,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });

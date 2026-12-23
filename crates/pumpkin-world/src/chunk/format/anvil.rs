@@ -428,6 +428,7 @@ pub struct AnvilRegion {
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
     unsynced: bool,
+    lost_chunks: usize,
 }
 
 impl AnvilRegion {
@@ -649,6 +650,7 @@ impl RegionFile for AnvilRegion {
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
             unsynced: false,
+            lost_chunks: 0,
         };
         this.used_sectors.set(0, 2, true);
 
@@ -683,6 +685,7 @@ impl RegionFile for AnvilRegion {
                     "Region file {} has an invalid sector at index {index}: offset {offset}, count {count}",
                     path.display()
                 );
+                this.lost_chunks += 1;
                 continue;
             }
             this.locations[index] = location;
@@ -690,9 +693,21 @@ impl RegionFile for AnvilRegion {
             this.used_sectors.set(offset, count, true);
         }
 
+        // An empty table in front of data was cleared by something else than a server.
+        if this.lost_chunks == 0
+            && file_len > HEADER_BYTES as u64
+            && this.locations.iter().all(|&location| location == 0)
+        {
+            this.lost_chunks = (file_len as usize - HEADER_BYTES).div_ceil(SECTOR_BYTES);
+        }
+
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
+    }
+
+    fn lost_chunks(&self) -> usize {
+        self.lost_chunks
     }
 
     fn has_chunk(&self, index: usize) -> bool {

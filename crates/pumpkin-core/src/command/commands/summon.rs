@@ -99,7 +99,7 @@ impl CommandExecutor for SummonExecutor {
             .iter()
             .all(|entity| world.spawn_entity_for(entity.clone(), CreatureSpawnReason::Command));
         if !complete {
-            // Like on Paper, those who ride together come together or not at all.
+            // Those who ride together come together or not at all.
             for entity in &entities {
                 world.remove_entity(entity.as_ref());
             }

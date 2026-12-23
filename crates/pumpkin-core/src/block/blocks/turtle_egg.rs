@@ -188,6 +188,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 

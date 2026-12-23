@@ -232,7 +232,7 @@ impl GoalSelector {
         Some(())
     }
 
-    /// Vanilla has no such thing: Paper keeps the float goal alone for mobs a plugin made unaware.
+    /// Not in vanilla: runs the float goal alone, for mobs a plugin made unaware.
     /// Returns whether the mob has one.
     pub(in crate::entity) fn tick_float(selector: &Self, mob: &dyn Mob) -> bool {
         let goals = Self::snapshot(selector);

@@ -10,7 +10,6 @@ use crate::command::argument_types::coordinates::rotation::RotationArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::plugin::world::spawn_change::SpawnChangeEvent;
 
 const DESCRIPTION: &str = "Sets the world spawn point.";
 const PERMISSION: &str = "minecraft:command.setworldspawn";
@@ -42,59 +41,18 @@ impl CommandExecutor for SetWorldSpawnExecutor {
         };
 
         let world = context.source.world();
-        let server = context.source.server();
-        let current_info = world.level_info.load();
-        let previous_position = BlockPos::new(
-            current_info.spawn_x,
-            current_info.spawn_y,
-            current_info.spawn_z,
-        );
-        let new_position = pos;
-        let previous_yaw = current_info.spawn_yaw;
-        let previous_pitch = current_info.spawn_pitch;
-        drop(current_info);
-        let new_yaw = yaw;
-        let new_pitch = pitch;
-        let event = SpawnChangeEvent::new(
-            world.clone(),
-            previous_position,
-            previous_yaw,
-            previous_pitch,
-            new_position,
-            new_yaw,
-            new_pitch,
-        );
-        if let Some(server_arc) = world.server.upgrade() {
-            server_arc.plugin_manager.fire_blocking(&server_arc, event);
-        }
-
-        world.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.spawn_dimension = world.dimension.minecraft_name.to_string();
-            new_info.spawn_x = new_position.0.x;
-            new_info.spawn_y = new_position.0.y;
-            new_info.spawn_z = new_position.0.z;
-            new_info.spawn_yaw = new_yaw;
-            new_info.spawn_pitch = new_pitch;
-            new_info
-        });
-        // Without this the new spawn point only lives in memory - it looks like it "worked" (the
-        // in-session respawn/compass reads the same in-memory value) but silently reverts to the
-        // old one on the next restart, since nothing actually reached level.dat.
-        if let Err(err) = server.save_world_spawn(world) {
-            tracing::error!("Failed to save world info after /setworldspawn: {err}");
-        }
+        world.set_spawn_location(pos, yaw, pitch);
 
         context.source.send_feedback(
             TextComponent::translate_cross(
                 translation::java::COMMANDS_SETWORLDSPAWN_SUCCESS,
                 translation::bedrock::COMMANDS_SETWORLDSPAWN_SUCCESS,
                 [
-                    TextComponent::text(new_position.0.x.to_string()),
-                    TextComponent::text(new_position.0.y.to_string()),
-                    TextComponent::text(new_position.0.z.to_string()),
-                    TextComponent::text(new_yaw.to_string()),
-                    TextComponent::text(new_pitch.to_string()),
+                    TextComponent::text(pos.0.x.to_string()),
+                    TextComponent::text(pos.0.y.to_string()),
+                    TextComponent::text(pos.0.z.to_string()),
+                    TextComponent::text(yaw.to_string()),
+                    TextComponent::text(pitch.to_string()),
                     TextComponent::text(world.dimension.minecraft_name),
                 ],
             ),
@@ -133,11 +91,10 @@ mod tests {
 
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
-    use super::*;
     use crate::{
         command::CommandSender,
         entity::ai::test_support,
-        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        plugin::{BoxFuture, EventPriority, EventRwHandler, world::SpawnChangeEvent},
         server::Server,
     };
 

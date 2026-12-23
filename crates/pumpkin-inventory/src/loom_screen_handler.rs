@@ -12,7 +12,7 @@ use crate::inventory::Inventory;
 use crate::inventory::SimpleInventory;
 use crate::window_property::PropertyDelegate;
 use pumpkin_data::data_component_impl::{
-    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl,
+    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl, IDSet, IDSetContent,
     ProvidesBannerPatternsImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
@@ -68,7 +68,15 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
+    let tag_name = match &provides.patterns {
+        IDSet::Tag(tag) => tag,
+        IDSet::IDs(patterns) => {
+            return patterns
+                .iter()
+                .map(|p| IDSetContent::to_string(*p))
+                .collect();
+        }
+    };
     get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
         values
             .iter()
@@ -223,9 +231,18 @@ impl LoomScreenHandler {
         }
     }
 
+    /// Selects one of the patterns that the current items offer, or none.
     pub fn select_pattern(&mut self, pattern: &str) {
-        let clean_pattern = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
-        self.setup_result_slot(clean_pattern);
+        let name = pattern.strip_prefix("minecraft:").unwrap_or(pattern);
+        self.slots_changed();
+        let index = self
+            .selectable_patterns
+            .iter()
+            .position(|offered| offered.strip_prefix("minecraft:") == Some(name));
+        let index = index.map_or(Self::PATTERN_NOT_SET, |index| index as i32);
+        self.selected_banner_pattern_index
+            .store(index, Ordering::Relaxed);
+        self.slots_changed();
     }
 
     fn setup_result_slot(&self, pattern: &str) {

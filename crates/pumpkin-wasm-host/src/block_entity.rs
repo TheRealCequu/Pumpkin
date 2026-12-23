@@ -1,6 +1,7 @@
 use super::AccessorExt;
 use crate::LockIgnorePoison;
 use crate::pumpkin::plugin::block_entity::HostContainerBlockEntityWithStore;
+use pumpkin_core::containment::IgnorePoison;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -918,6 +919,7 @@ impl HostBeehiveBlockEntity for PluginHostState {
             .get(&res)?
             .bees
             .try_lock()
+            .ignore_poison()
             .map_or(0, |g| g.len() as u32))
     }
 
@@ -1082,14 +1084,25 @@ impl HostEndGatewayBlockEntity for PluginHostState {
     }
 
     fn get_age(&mut self, res: Resource<EndGatewayBlockEntity>) -> wasmtime::Result<i64> {
-        Ok(self.get(&res)?.age.try_lock().ok().map_or(0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .age
+            .try_lock()
+            .ignore_poison()
+            .ok()
+            .map_or(0, |g| *g))
     }
 
     fn is_exact_teleport(
         &mut self,
         res: Resource<EndGatewayBlockEntity>,
     ) -> wasmtime::Result<bool> {
-        Ok(self.get(&res)?.exact_teleport.try_lock().is_ok_and(|g| *g))
+        Ok(self
+            .get(&res)?
+            .exact_teleport
+            .try_lock()
+            .ignore_poison()
+            .is_ok_and(|g| *g))
     }
 
     fn drop(&mut self, rep: Resource<EndGatewayBlockEntity>) -> wasmtime::Result<()> {
@@ -1175,6 +1188,7 @@ impl HostJigsawBlockEntity for PluginHostState {
             .get(&res)?
             .name
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1184,6 +1198,7 @@ impl HostJigsawBlockEntity for PluginHostState {
             .get(&res)?
             .target
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1193,6 +1208,7 @@ impl HostJigsawBlockEntity for PluginHostState {
             .get(&res)?
             .pool
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1202,6 +1218,7 @@ impl HostJigsawBlockEntity for PluginHostState {
             .get(&res)?
             .final_state
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1286,7 +1303,12 @@ impl HostSculkShriekerBlockEntity for PluginHostState {
         &mut self,
         res: Resource<SculkShriekerBlockEntity>,
     ) -> wasmtime::Result<i32> {
-        Ok(self.get(&res)?.warning_level.try_lock().map_or(0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .warning_level
+            .try_lock()
+            .ignore_poison()
+            .map_or(0, |g| *g))
     }
 
     fn drop(&mut self, rep: Resource<SculkShriekerBlockEntity>) -> wasmtime::Result<()> {
@@ -1327,6 +1349,7 @@ impl HostStructureBlockBlockEntity for PluginHostState {
             .get(&res)?
             .name
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1336,6 +1359,7 @@ impl HostStructureBlockBlockEntity for PluginHostState {
             .get(&res)?
             .author
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
@@ -1345,16 +1369,27 @@ impl HostStructureBlockBlockEntity for PluginHostState {
             .get(&res)?
             .mode
             .try_lock()
+            .ignore_poison()
             .ok()
             .map_or_else(String::new, |g| g.clone()))
     }
 
     fn get_integrity(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<f32> {
-        Ok(self.get(&res)?.integrity.try_lock().map_or(1.0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .integrity
+            .try_lock()
+            .ignore_poison()
+            .map_or(1.0, |g| *g))
     }
 
     fn get_seed(&mut self, res: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<i64> {
-        Ok(self.get(&res)?.seed.try_lock().map_or(0, |g| *g))
+        Ok(self
+            .get(&res)?
+            .seed
+            .try_lock()
+            .ignore_poison()
+            .map_or(0, |g| *g))
     }
 
     fn drop(&mut self, rep: Resource<StructureBlockBlockEntity>) -> wasmtime::Result<()> {

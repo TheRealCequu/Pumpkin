@@ -14,6 +14,7 @@ use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 use pumpkin_world::tick::TickPriority;
 
+use crate::block::blocks::fire::FireBlockBase;
 use crate::block::entities::campfire::CampfireBlockEntity;
 use crate::entity::projectile::may_interact;
 use crate::world::World;
@@ -179,6 +180,7 @@ impl BlockBehaviour for CampfireBlock {
             || !may_interact(args.projectile, args.world, args.position)
             || props.lit
             || props.waterlogged
+            || !FireBlockBase::ignites_from_projectile(args.world, args.position, args.projectile)
         {
             return;
         }

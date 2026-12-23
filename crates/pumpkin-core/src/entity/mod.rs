@@ -1,5 +1,6 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
+use crate::containment::IgnorePoison;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{
@@ -22,8 +23,11 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
     world::{
-        Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo, end::EndPortal},
+        Explosion, PendingArrival, World,
+        portal::{
+            ArrivalSite, NetherPortal, PortalProcessor, PortalType, SourcePortalInfo,
+            end::EndPortal,
+        },
     },
 };
 use arc_swap::ArcSwap;
@@ -2636,7 +2640,7 @@ impl Entity {
         if self.has_vehicle() {
             metadata.set_flag(entity_data_key::FLAGS, entity_data_flag::RIDING as u8, true);
         }
-        if let Ok(leash_guard) = self.leashed_to.try_lock()
+        if let Ok(leash_guard) = self.leashed_to.try_lock().ignore_poison()
             && let Some(holder) = leash_guard.as_ref().and_then(Weak::upgrade)
         {
             metadata.set(
@@ -2674,7 +2678,7 @@ impl Entity {
 
     #[must_use]
     pub fn bedrock_actor_links(&self) -> Vec<pumpkin_protocol::bedrock::client::common::ActorLink> {
-        let Ok(passengers) = self.passengers.try_lock() else {
+        let Ok(passengers) = self.passengers.try_lock().ignore_poison() else {
             return Vec::new();
         };
         passengers
@@ -4440,7 +4444,7 @@ impl Entity {
         if self.portal_cooldown.load(Ordering::Relaxed) > 0 {
             self.portal_cooldown.fetch_sub(1, Ordering::Relaxed);
         }
-        let Ok(mut manager_guard) = self.portal_manager.try_lock() else {
+        let Ok(mut manager_guard) = self.portal_manager.try_lock().ignore_poison() else {
             return;
         };
         let mut should_remove = false;
@@ -4532,7 +4536,10 @@ impl Entity {
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
-    #[expect(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one teleport, checked and carried out in order"
+    )]
     pub(crate) fn complete_portal_teleport(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
@@ -4576,10 +4583,12 @@ impl Entity {
             && !entity_arc.is_spectator()
             && !on_platform
         {
-            if dest_world.regions.is_threaded() {
-                // The chunks must not unload before the region there gets to the platform.
-                dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
-                dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
+            if dest_world.regions.is_threaded() || source_world.regions.is_threaded() {
+                dest_world.prepare_arrival(PendingArrival {
+                    source_world: source_world.clone(),
+                    entity_id: entity.entity_id,
+                    site: ArrivalSite::EndPlatform(transition),
+                });
                 return;
             }
             if !entity.prepare_end_platform(&dest_world, transition.position) {
@@ -6840,7 +6849,7 @@ impl Entity {
         }
 
         let holder = {
-            let Ok(guard) = self.leashed_to.try_lock() else {
+            let Ok(guard) = self.leashed_to.try_lock().ignore_poison() else {
                 return LeashTick::NotLeashed;
             };
             let Some(holder) = guard.as_ref() else {
@@ -8060,10 +8069,10 @@ impl Entity {
         {
             let [x, y, z] = [0, 1, 2].map(|axis| {
                 let motion = velocity[axis].extract_double().unwrap_or(0.0);
-                if motion.abs() > MAX_LOADED_MOTION {
-                    0.0
-                } else {
+                if motion.abs() <= MAX_LOADED_MOTION {
                     motion
+                } else {
+                    0.0
                 }
             });
             self.velocity.store(Vector3::new(x, y, z));

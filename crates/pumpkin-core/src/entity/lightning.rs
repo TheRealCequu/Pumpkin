@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use rustc_hash::FxHashSet;
 use std::sync::{
     Arc, Mutex, Weak,
@@ -17,6 +18,7 @@ use rand::RngExt;
 use crate::block::blocks::fire::FireBlockBase;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::server::Server;
 use crate::world::World;
 
@@ -57,7 +59,7 @@ impl LightningBoltEntity {
     }
 
     pub fn set_cause(&self, cause: Option<&Arc<Player>>) {
-        if let Ok(mut c) = self.cause.lock() {
+        if let Ok(mut c) = self.cause.lock().ignore_poison() {
             *c = cause.map(Arc::downgrade);
         }
     }
@@ -65,6 +67,7 @@ impl LightningBoltEntity {
     pub fn get_cause(&self) -> Option<Arc<Player>> {
         self.cause
             .lock()
+            .ignore_poison()
             .ok()
             .and_then(|c| c.as_ref().and_then(Weak::upgrade))
     }
@@ -108,7 +111,10 @@ impl LightningBoltEntity {
         let pos = self.entity.block_pos.load();
 
         let try_place = |p: BlockPos| {
-            if world.get_block_state(&p).is_air() && FireBlockBase::can_place_at(world, &p) {
+            if world.get_block_state(&p).is_air()
+                && FireBlockBase::can_place_at(world, &p)
+                && FireBlockBase::ignites_from_entity(world, &p, IgniteCause::Lightning, Some(self))
+            {
                 let fire_block = FireBlockBase::get_fire_type(world, &p);
                 world.set_block_state(&p, fire_block.default_state.id, BlockFlags::NOTIFY_ALL);
                 self.blocks_set_on_fire.fetch_add(1, Ordering::Relaxed);

@@ -8,6 +8,7 @@ use std::{
 
 use pumpkin::{
     DedicatedServerOptions,
+    benchmark::RunFolder,
     takeover::{self, Report},
 };
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
@@ -37,7 +38,7 @@ pub async fn run(options: DedicatedServerOptions) {
 
     let takeover =
         takeover::run(&exec_dir, options.take_over).unwrap_or_else(|error| refuse(&error));
-    let mut config = PumpkinConfig::load(&exec_dir);
+    let mut config = PumpkinConfig::load(&exec_dir).unwrap_or_else(|error| refuse(&error));
 
     if options.init_settings {
         if let Some(report) = takeover {
@@ -76,7 +77,8 @@ pub async fn run(options: DedicatedServerOptions) {
     if let Some(report) = takeover {
         if !report.is_new && !report.taken.is_empty() {
             say(text(
-                "Took over the server that ran here before. Its files are unchanged",
+                "Took over the server that ran here before. Its world, lists and server.properties are \
+                 unchanged",
             ));
         }
         for line in report.taken {
@@ -261,6 +263,8 @@ pub async fn run(options: DedicatedServerOptions) {
     // These may wait for a tick while they load.
     let plugin_wait_time = pumpkin_server.init_plugins().await;
 
+    RunFolder::remove_leftovers(&exec_dir);
+
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 
     say(text("Started server; took ").add_child(milliseconds(time_elapsed)));
@@ -303,7 +307,12 @@ pub async fn run(options: DedicatedServerOptions) {
 /// One of the plugins may be what protects the server.
 #[cfg(feature = "java-plugins")]
 fn without_plugins(error: &impl Display) -> String {
-    format!("The server does not start without its Java plugins. {error:#}")
+    let error = format!("{error:#}");
+    format!(
+        "The server does not start without its Java plugins. {}. To start without them, and without \
+         what they protect, set enabled = false under [plugins.java] in phynix.toml",
+        error.trim_end_matches('.')
+    )
 }
 
 fn text(text: &'static str) -> TextComponent {

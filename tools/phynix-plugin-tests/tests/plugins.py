@@ -114,6 +114,10 @@ def essentials_home(t):
 def essentials_vanish(t):
     """/vanish hides a player from the others, and shows him again."""
     admin, guest = t.bot("Hidden", op=True), t.bot("Seer", at=t.at(4))
+    # The plugin takes new players to the spawn a moment after they came.
+    time.sleep(2)
+    t.put(admin, t.at())
+    t.put(guest, t.at(4))
 
     def visible(expected):
         deadline = time.monotonic() + 5

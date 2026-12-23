@@ -1,6 +1,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// The chat box of the Bedrock Edition takes no more.
+const MAX_CHAT_LENGTH: usize = 512;
+
 impl BedrockClient {
     pub async fn handle_chat_message(
         &self,
@@ -9,6 +12,12 @@ impl BedrockClient {
         packet: SText<'_>,
     ) {
         player.update_last_action_time();
+        if packet.message.encode_utf16().nth(MAX_CHAT_LENGTH).is_some()
+            || packet.message.chars().any(char::is_control)
+        {
+            debug!("Refused a chat message that no client can type");
+            return;
+        }
         if player.check_chat_spam(server, crate::entity::player::SpamType::Chat) {
             return;
         }
@@ -19,6 +28,11 @@ impl BedrockClient {
             PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
 
             'after: {
+                if let Some(deliveries) = &event.deliveries {
+                    crate::net::chat::PlayerChatMessage::system(event.message)
+                        .deliver(player, deliveries);
+                    return;
+                }
                 info!("<chat> {}: {}", gameprofile.name, event.message);
 
                 let config = &server.advanced_config;
@@ -40,7 +54,7 @@ impl BedrockClient {
                     message,
                     gameprofile.name.clone(),
                     String::new(),
-                    packet.filtered_message.map(std::borrow::Cow::into_owned),
+                    None,
                 );
 
                 server.broadcast_editioned(&je_packet, &be_packet);

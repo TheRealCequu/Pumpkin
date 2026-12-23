@@ -14,10 +14,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     LOGGER_IMPL, SHOULD_STOP, STOP_INTERRUPT,
-    command::{self, context::command_source::Origin},
     logging::PumpkinCommandCompleter,
-    plugin::server::server_command::ServerCommandEvent,
-    server::Server,
+    server::{Server, command_queue::ConsoleCommands},
     stop_or_exit_server, stop_server,
 };
 
@@ -93,7 +91,8 @@ impl Input {
     }
 }
 
-fn is_stop(line: &str) -> bool {
+/// `stop` changes no world, and it must also work while a tick hangs.
+pub(crate) fn is_stop(line: &str) -> bool {
     let command = line.trim().trim_start_matches('/');
     command.strip_prefix("minecraft:").unwrap_or(command) == "stop"
 }
@@ -182,6 +181,7 @@ impl Console {
         {
             *known = Some(Arc::clone(&server));
         }
+        let mut commands = ConsoleCommands::new(server);
         while !SHOULD_STOP.load(Ordering::Relaxed) {
             // stdin may never reach EOF (a pipe), so stopping must wake this up too
             let line = select! {
@@ -191,15 +191,10 @@ impl Console {
             let Some(line) = line else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command::commands::phynix::hide_secret(&line));
-            event = server.plugin_manager.fire(&server, event).await;
-            if !event.cancelled {
-                server.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console
-                        .into_source(&server)
-                        .with_origin(Origin::Typed),
-                    &line,
-                );
+            commands.run(line).await;
+            if self.lines.is_empty() {
+                // Many lines at once run in one tick.
+                commands.wait().await;
             }
             self.done.add_one();
         }

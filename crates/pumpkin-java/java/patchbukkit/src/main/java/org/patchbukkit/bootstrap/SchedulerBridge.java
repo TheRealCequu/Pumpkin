@@ -12,11 +12,14 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
-import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
-import org.patchbukkit.bridge.NativeCall;
+import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.ChunkValues;
+import org.patchbukkit.world.ShadowBlockEntities;
+import org.patchbukkit.world.WorldSettings;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
 public final class SchedulerBridge {
@@ -27,10 +30,11 @@ public final class SchedulerBridge {
 
     static {
         try {
-            TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
-                .findVarHandle(MinecraftServer.class, "tickCount", int.class);
-            RUN_ALL_TASKS = MethodHandles.privateLookupIn(BlockableEventLoop.class, MethodHandles.lookup())
-                .findVirtual(BlockableEventLoop.class, "runAllTasks", MethodType.methodType(void.class));
+            MethodHandles.Lookup server = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup());
+            TICK_COUNT = server.findVarHandle(MinecraftServer.class, "tickCount", int.class);
+            // Unlike runAllTasks it also starts a new tick for the tasks. Without that they are never due.
+            RUN_ALL_TASKS = server.findVirtual(
+                MinecraftServer.class, "runAllTasksAtTickStart", MethodType.methodType(void.class));
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -43,8 +47,10 @@ public final class SchedulerBridge {
         DedicatedServer server = HeadlessPaperServer.get();
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
-        NativeCall.changed();
+        Mirrors.begin();
 
+        run("The time of the worlds", WorldSettings::tick);
+        run("The data of the chunks", ChunkValues::flush);
         run("The entities", ShadowEntities::tick);
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
@@ -60,13 +66,16 @@ public final class SchedulerBridge {
         for (Runnable queued; (queued = server.processQueue.poll()) != null; ) {
             run("A queued task", queued);
         }
+        run("The players", ShadowPlayers::tick);
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
+        run("The inventories", Mirrors::flushAll);
+        Mirrors.end();
     }
 
     private static void runAllTasks(DedicatedServer server) {
         try {
-            RUN_ALL_TASKS.invoke(server);
+            RUN_ALL_TASKS.invoke((MinecraftServer) server);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {
@@ -77,7 +86,7 @@ public final class SchedulerBridge {
     /** A plugin that fails must not take the tick away from the others. */
     private static void run(String what, Runnable work) {
         try {
-            work.run();
+            ShadowBlockEntities.job(work);
         } catch (Throwable t) {
             LOGGER.log(Level.SEVERE, what + " failed", t);
         }

@@ -48,8 +48,12 @@ impl CakeBlock {
             pumpkin_data::statistic::CustomStatistic::EatCakeSlice as i32,
             1,
         );
-        player.hunger_manager.eat(player, 2, 0.4);
+        player.hunger_manager.eat(player, 2, 0.4, None);
         world.emit_game_event(GameEvent::Eat.name(), location.to_centered_f64());
+        // Listeners of the meal may have changed the block.
+        if world.get_block_state_id(location) != state_id {
+            return BlockActionResult::Success;
+        }
 
         let mut properties = CakeLikeProperties::from_state_id(state_id);
         if properties.bites < 6 {

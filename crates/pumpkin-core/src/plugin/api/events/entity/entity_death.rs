@@ -3,6 +3,7 @@ use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// An event that occurs when an entity dies.
 ///
@@ -48,7 +49,9 @@ impl EntityDeathEvent {
     }
 }
 
-/// An event that occurs when a player dies.
+/// An event that occurs when a player dies, before anything is dropped.
+///
+/// If it is cancelled, the player lives on with `revive_health`.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct PlayerDeathEvent {
@@ -63,17 +66,30 @@ pub struct PlayerDeathEvent {
 
     /// Whether the player keeps their inventory upon death.
     pub keep_inventory: bool,
-}
 
-impl PlayerDeathEvent {
-    #[must_use]
-    pub const fn new(player: Arc<Player>, death_message: TextComponent, dropped_exp: i32) -> Self {
-        Self {
-            player,
-            death_message,
-            dropped_exp,
-            keep_inventory: false,
-            cancelled: false,
-        }
-    }
+    /// What falls to the ground, whether the inventory is kept or not.
+    pub drops: Vec<ItemStack>,
+
+    /// What the player keeps of an inventory that is not kept.
+    pub kept_items: Vec<ItemStack>,
+
+    /// Whether the player still has their experience after the respawn.
+    pub keep_level: bool,
+
+    /// The level and the points in it after the respawn, unless they are kept.
+    pub new_level: i32,
+    pub new_exp: i32,
+
+    /// Whether anybody reads the message.
+    pub show_message: bool,
+
+    /// Whether the death can be heard.
+    pub play_sound: bool,
+
+    /// What the player died of, and who did it.
+    pub damage_type: DamageType,
+    pub direct_entity: Option<Uuid>,
+    pub causing_entity: Option<Uuid>,
+
+    pub revive_health: f32,
 }

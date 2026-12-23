@@ -5,6 +5,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
+use crate::argument_types::nbt_path::ERROR_DATA_TOO_DEEP;
 use crate::errors::command_syntax_error::{CommandSyntaxError, CommandSyntaxErrorContext};
 use crate::errors::error_types::{CommandErrorType, LITERAL_INCORRECT};
 use crate::parser::{Parser, ParserErrors};
@@ -46,6 +47,10 @@ pub const EXPECTED_INTEGER_TYPE: CommandErrorType<0> = CommandErrorType::new(
     translation::java::SNBT_PARSER_EXPECTED_INTEGER_TYPE,
 );
 
+/// How deep lists, compounds and operations can be nested. A debug build needs about 4 KiB of stack
+/// for each, and a thread of the server has 2 MiB.
+const MAX_DEPTH: usize = 256;
+
 /// A structure that parses SNBT.
 ///
 /// This stores a reader and gives the furthest error, or suggestions
@@ -53,6 +58,8 @@ pub const EXPECTED_INTEGER_TYPE: CommandErrorType<0> = CommandErrorType::new(
 pub struct SnbtParser<'r, 's> {
     reader: &'r mut StringReader<'s>,
     errors: ParserErrors,
+    /// How many lists and compounds are open.
+    depth: usize,
 }
 
 //
@@ -66,6 +73,7 @@ impl SnbtParser<'_, '_> {
             let mut parser = SnbtParser {
                 reader,
                 errors: ParserErrors::default(),
+                depth: 0,
             };
 
             let literal = parser.parse();
@@ -112,6 +120,7 @@ impl SnbtParser<'_, '_> {
             let mut parser = SnbtParser {
                 reader: &mut reader,
                 errors: ParserErrors::default(),
+                depth: 0,
             };
 
             let _ = parser.parse();
@@ -192,6 +201,21 @@ impl SnbtParser<'_, '_> {
                 Some(parser.reader.string()[start..end].to_string())
             }
         })
+    }
+
+    /// Parses something that can hold itself. Without a limit the input decides how much stack this
+    /// takes, and a stack overflow ends the process.
+    fn nested<T>(&mut self, rule: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.depth >= MAX_DEPTH {
+            // Replaces what other rules expected here.
+            self.errors.command_error = None;
+            self.store_simple_error(&ERROR_DATA_TOO_DEEP);
+            return None;
+        }
+        self.depth += 1;
+        let result = rule(self);
+        self.depth -= 1;
+        result
     }
 
     /// Parses a value, and if unsuccessful, reverts back to what the state initially was.

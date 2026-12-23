@@ -139,7 +139,6 @@ use pumpkin_core::plugin::entity::{
     villager_reputation_change::VillagerReputationChangeEvent,
     warden_anger_change::WardenAngerChangeEvent,
 };
-use pumpkin_core::world::explosion::BlockInteraction;
 
 impl ToFromWasmEvent for EntityDamageEvent {
     type Wit = EntityDamageEventData;
@@ -216,12 +215,44 @@ impl ToFromWasmEvent for PlayerDeathEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.player = consume_player(state, &data.player);
+        self.death_message = consume_text_component(state, &data.death_message);
+        let same_exp = data.dropped_exp == self.dropped_exp;
+        self.dropped_exp = data.dropped_exp;
+        // The guest has one answer for the items and the levels, like the game rule.
+        if data.keep_inventory != self.keep_inventory {
+            self.keep_inventory = data.keep_inventory;
+            self.keep_level = data.keep_inventory;
+            if data.keep_inventory {
+                self.drops.clear();
+                if same_exp {
+                    self.dropped_exp = 0;
+                }
+            } else {
+                self.drops = self.player.death_drops();
+            }
+        }
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
             death_message: consume_text_component(state, &data.death_message),
             dropped_exp: data.dropped_exp,
             keep_inventory: data.keep_inventory,
+            drops: Vec::new(),
+            kept_items: Vec::new(),
+            keep_level: data.keep_inventory,
+            new_level: 0,
+            new_exp: 0,
+            show_message: true,
+            play_sound: true,
+            damage_type: pumpkin_data::damage::DamageType::GENERIC,
+            direct_entity: None,
+            causing_entity: None,
+            revive_health: 20.0,
             cancelled: data.cancelled,
         }
     }
@@ -446,36 +477,19 @@ impl ToFromWasmEvent
         }
     }
 
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityExplodeEvent from WASM");
+    }
+
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
-        self.cancelled = data.cancelled;
         self.yield_rate = data.yield_rate;
         self.affected_blocks = data
             .affected_blocks
             .into_iter()
             .map(from_wasm_block_position)
             .collect();
-    }
-
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            entity: None,
-            position: pumpkin_util::math::vector3::Vector3::new(
-                data.position.0,
-                data.position.1,
-                data.position.2,
-            ),
-            yield_rate: data.yield_rate,
-            affected_blocks: data
-                .affected_blocks
-                .into_iter()
-                .map(from_wasm_block_position)
-                .collect(),
-            interaction: BlockInteraction::Destroy,
-            cancelled: data.cancelled,
-        }
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -1340,6 +1354,8 @@ impl ToFromWasmEvent for FoodLevelChangeEvent {
         Self {
             entity_id: data.entity_id,
             food_level: data.food_level,
+            item: None,
+            player: None,
             cancelled: data.cancelled,
         }
     }

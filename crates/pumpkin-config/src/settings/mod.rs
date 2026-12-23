@@ -29,7 +29,7 @@ use describe::Node;
 pub use describe::{Choice, Describe, Effect, Field, Shape, choice};
 use file::Edit;
 pub use file::up_to_secret;
-pub(crate) use file::{fill_in, holds_secret, place, write};
+pub(crate) use file::{check_guards, fill_in, holds_secret, lacks, place, write};
 pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
@@ -549,11 +549,16 @@ impl Settings<'_> {
                 .into());
         };
         let changing = file.begin_change();
-        let (_, config, new) = file.read()?;
+        let (source, config, new) = file.read()?;
         config
             .check()
             .map_err(|problem| format!("{} can't be used: {problem}", file.name()))?;
         let running = self.running();
+        if file::lacks(&source, "white_list")
+            && running.get("white_list").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(format!("{} can't be used: white_list is missing", file.name()).into());
+        }
         let trees = [&running, &new];
         let nodes: Vec<_> = Node::root()
             .settings(&trees)

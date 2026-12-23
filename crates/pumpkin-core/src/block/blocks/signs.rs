@@ -6,6 +6,7 @@ use crate::block::{
 };
 use crate::command::CommandSender;
 use crate::command::context::command_source::CommandSource;
+use crate::plugin::api::events::player::player_open_sign::SignOpenCause;
 use crate::world::game_event::GameEventContext;
 use bytes::Bytes;
 use pumpkin_data::Block;
@@ -242,7 +243,8 @@ impl BlockBehaviour for SignBlock {
             if !sign.is_waxed()
                 && has_editable_text(sign.front_text(), args.player.is_text_filtering_enabled())
             {
-                args.player.open_sign_editor(*args.position, true);
+                args.player
+                    .open_sign_editor(*args.position, true, SignOpenCause::Place);
             }
         }
     }
@@ -337,7 +339,8 @@ impl BlockBehaviour for SignBlock {
             && args.player.may_build()
             && has_editable_text(text, args.player.is_text_filtering_enabled())
         {
-            args.player.open_sign_editor(*args.position, is_front_text);
+            args.player
+                .open_sign_editor(*args.position, is_front_text, SignOpenCause::Interact);
             BlockActionResult::SuccessServer
         } else {
             BlockActionResult::Pass
@@ -647,6 +650,7 @@ mod tests {
                         cursor_pos: Vector3::new(0.5, 0.5, 0.5),
                     },
                     &item,
+                    pumpkin_util::Hand::Right,
                 )
                 .unwrap()
                 .map(|(_, state)| state)

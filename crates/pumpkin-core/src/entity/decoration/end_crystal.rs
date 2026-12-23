@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 use crate::entity::{DepartedScope, Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
 use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
@@ -90,7 +91,10 @@ impl EntityBase for EndCrystalEntity {
         self.entity.tick_portal(caller);
         let world = self.entity.world.load();
         let pos = self.entity.block_pos.load();
-        if world.dragon_fight.is_some() && world.get_block_state(&pos).is_air() {
+        if world.dragon_fight.is_some()
+            && world.get_block_state(&pos).is_air()
+            && FireBlockBase::ignites_from_entity(&world, &pos, IgniteCause::EndCrystal, Some(self))
+        {
             let block = FireBlockBase::get_fire_type(&world, &pos);
             let fire = FireBlock.get_state_for_position(&world, &block, &pos);
             world.set_block_state(&pos, fire, BlockFlags::NOTIFY_ALL);

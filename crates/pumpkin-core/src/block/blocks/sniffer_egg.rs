@@ -69,6 +69,17 @@ impl BlockBehaviour for SnifferEggBlock {
             args.world
                 .schedule_block_tick(args.block, *args.position, delay, TickPriority::Normal);
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                let delay =
+                    Self::get_hatch_delay(Self::hatch_boost(args.world.as_ref(), args.position));
+                args.world.schedule_block_tick(
+                    args.block,
+                    *args.position,
+                    delay,
+                    TickPriority::Normal,
+                );
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 

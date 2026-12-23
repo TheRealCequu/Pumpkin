@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -580,7 +581,7 @@ impl VillagerEntity {
             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
             stack.patch.push((
                 DataComponent::ItemName,
-                Some(ItemNameImpl { name: name.into() }.to_dyn()),
+                Some(ItemNameImpl::translate(name.into()).to_dyn()),
             ));
             stack
         } else {
@@ -1321,6 +1322,7 @@ impl ScreenHandlerFactory for VillagerEntity {
         let profession = self
             .villager_data
             .try_lock()
+            .ignore_poison()
             .map_or(VillagerProfession::None, |data| data.profession_enum());
         TextComponent::translate(profession.translation_key(), [])
     }
@@ -1669,7 +1671,7 @@ impl Mob for VillagerEntity {
             self.last_restock_time.store(restock, Ordering::Relaxed);
         }
         if let Some(today) = nbt.get_int("RestocksToday") {
-            self.restocks_today.store(today, Ordering::Relaxed);
+            self.restocks_today.store(today.max(0), Ordering::Relaxed);
         }
         if let Some(last_decay) = nbt.get_long("LastGossipDecay") {
             self.last_gossip_decay_time

@@ -9,14 +9,16 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
-use pumpkin_world::world::BlockFlags;
+use pumpkin_util::{GameMode, Hand};
 
 use crate::block::blocks::command::CommandBlock;
-use crate::block::entities::{block_entity_from_nbt, command_block::CommandBlockEntity};
+use crate::block::entities::{
+    block_entity_from_nbt, command_block::CommandBlockEntity, lectern::LecternBlockEntity,
+    mob_spawner::MobSpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+};
 use crate::block::registry::BlockRegistry;
 use crate::block::{BlockIsReplacing, BlockPlaceContext};
 use crate::entity::EntityBase;
@@ -41,6 +43,18 @@ pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) ->
     }
     // Sculk veins allow replacement by another block despite their state flag.
     block == &Block::SCULK_VEIN || state.replaceable()
+}
+
+/// Vanilla `BlockEntityType.onlyOpCanSetNbt`.
+fn is_operator_only(block: &Block, block_entity: &str) -> bool {
+    block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS)
+        || [
+            CommandBlockEntity::ID,
+            LecternBlockEntity::ID,
+            MobSpawnerBlockEntity::ID,
+            TrialSpawnerBlockEntity::ID,
+        ]
+        .contains(&block_entity)
 }
 
 fn entity_blocks_block_placement(entity: &dyn EntityBase) -> bool {
@@ -182,6 +196,7 @@ impl BlockRegistry {
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
+        hand: Hand,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let location = place_context.clicked_pos;
@@ -290,18 +305,6 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        let mut event = BlockPlaceEvent::new(
-            player.clone(),
-            placed_block,
-            clicked_block,
-            final_block_pos,
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(None);
-        }
-
         // Obstruction uses the natural placement shape, before the item's state overrides.
         if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
             // Wall variants can have different properties from the item's standing block.
@@ -316,23 +319,20 @@ impl BlockRegistry {
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
-        if world
-            .set_block_state_if(
-                &final_block_pos,
-                new_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == expected && current != new_state,
-            )
-            .is_none()
-        {
+        if !world.put_placed_block(&final_block_pos, expected, new_state) {
             return Ok(None);
         }
 
-        world.play_bedrock_level_sound(
-            "place",
-            &final_block_pos.to_centered_f64(),
-            BlockState::to_be_network_id(new_state) as i32,
-        );
+        let second_half = world
+            .block_registry
+            .get_pumpkin_block(placed_block.id)
+            .and_then(|block| block.second_half(&world, &final_block_pos, new_state))
+            .and_then(|(position, placed)| {
+                let replaced = world.get_block_state_id_if_loaded(&position)?;
+                world
+                    .put_placed_block(&position, replaced, placed)
+                    .then_some((position, replaced, placed))
+            });
 
         if !held_stack.is_empty() && placed_block.has_block_entity() {
             let data = held_stack.get_data_component::<BlockEntityDataImpl>();
@@ -348,8 +348,7 @@ impl BlockRegistry {
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
                 if id_matches
-                    && ((existing_be.resource_location() != CommandBlockEntity::ID
-                        && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
+                    && (!is_operator_only(placed_block, existing_be.resource_location())
                         || player.can_use_game_master_blocks())
                 {
                     let mut nbt = NbtCompound::new();
@@ -373,14 +372,53 @@ impl BlockRegistry {
             }
         }
 
-        self.player_placed(
-            &world,
-            placed_block,
-            new_state,
-            &final_block_pos,
-            face,
-            player,
+        let event = server.plugin_manager.fire_blocking(
+            server,
+            BlockPlaceEvent::new(
+                player.clone(),
+                placed_block,
+                clicked_block,
+                final_block_pos,
+                true,
+                expected,
+                clicked_block_pos,
+                hand,
+                second_half.map(|(position, replaced, _)| (position, replaced)),
+            ),
         );
+        if event.cancelled || !event.can_build || !Arc::ptr_eq(&player.world(), &world) {
+            if let Some((position, replaced, _)) = second_half {
+                world.take_placed_block_back(&position, replaced);
+            }
+            world.take_placed_block_back(&final_block_pos, expected);
+            return Ok(None);
+        }
+        let Some(standing) = world.get_block_state_id_if_loaded(&final_block_pos) else {
+            return Ok(None);
+        };
+        // A listener that puts another block there has told the neighbours itself.
+        if standing.to_block() == new_state.to_block() {
+            world.announce_placed_block(&final_block_pos, expected, standing);
+            if let Some((position, replaced, placed)) = second_half
+                && let Some(standing) = world.get_block_state_id_if_loaded(&position)
+                && standing.to_block() == placed.to_block()
+            {
+                world.announce_placed_block(&position, replaced, standing);
+            }
+            world.play_bedrock_level_sound(
+                "place",
+                &final_block_pos.to_centered_f64(),
+                BlockState::to_be_network_id(standing) as i32,
+            );
+            self.player_placed(
+                &world,
+                placed_block,
+                standing,
+                &final_block_pos,
+                face,
+                player,
+            );
+        }
 
         player.trigger_advancement(AdvancementTrigger::PlacedBlock {
             block_id: format!("minecraft:{}", placed_block.name),
@@ -394,7 +432,7 @@ impl BlockRegistry {
                 Some(world.get_block_state(&final_block_pos)),
             ),
         );
-        Ok(Some((final_block_pos, new_state)))
+        Ok(Some((final_block_pos, standing)))
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dashmap::DashMap;
@@ -259,6 +259,19 @@ impl RegionThreads {
             .collect()
     }
 
+    /// Every region with the ticks it ran since `since`.
+    #[must_use]
+    pub fn ticks_since(&self, since: Instant) -> Vec<(RegionReport, Vec<(Instant, Duration)>)> {
+        self.regions
+            .iter()
+            .filter_map(|entry| {
+                let (ticker, handle) = entry.value();
+                let report = ticker.report(handle, since.elapsed())?;
+                Some((report, handle.ticks_since(since)))
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn load(&self, window: Duration) -> RegionLoad {
         let mut load = RegionLoad {
@@ -408,6 +421,9 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
+            if world.regions.initializing.load(Ordering::Acquire) {
+                return TickOutcome::Blocked;
+            }
             return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {

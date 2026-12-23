@@ -94,6 +94,9 @@ impl BlockBehaviour for FrogspawnBlock {
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
             return;
         }
+        if !args.world.may_fade(args.position, BlockStateId::AIR) {
+            return;
+        }
         args.world
             .break_block(args.position, None, BlockFlags::SKIP_DROPS);
         args.world.play_sound(

@@ -10,7 +10,6 @@ option java_multiple_files = true;
 option java_package = "patchbukkit.world";
 
 service WorldCalls {
-  rpc SpawnParticle(SpawnParticleRequest) returns (google.protobuf.Empty);
   rpc GetWorlds(patchbukkit.common.EmptyRequest) returns (GetWorldsResponse);
   rpc GetWorldBorder(GetWorldBorderRequest) returns (WorldBorderData);
   rpc SetWorldBorder(SetWorldBorderRequest) returns (google.protobuf.Empty);
@@ -19,37 +18,32 @@ service WorldCalls {
   rpc SetWorldWeather(SetWorldWeatherRequest) returns (google.protobuf.Empty);
   rpc SetWorldSpawn(SetWorldSpawnRequest) returns (google.protobuf.Empty);
   rpc SetWorldDifficulty(SetWorldDifficultyRequest) returns (google.protobuf.Empty);
-  rpc SetWorldPvp(SetWorldPvpRequest) returns (google.protobuf.Empty);
   rpc SetWorldGamerule(SetWorldGameruleRequest) returns (google.protobuf.Empty);
   rpc GetWorldGamerules(GetWorldGamerulesRequest) returns (GetWorldGamerulesResponse);
   rpc GetWorldEntities(GetWorldEntitiesRequest) returns (GetWorldEntitiesResponse);
   rpc SpawnWorldEntity(SpawnWorldEntityRequest) returns (SpawnWorldEntityResponse);
-  rpc CreateWorldExplosion(CreateWorldExplosionRequest) returns (google.protobuf.Empty);
-  rpc PlayWorldSound(PlayWorldSoundRequest) returns (google.protobuf.Empty);
-  rpc SetChunkForceLoaded(SetChunkForceLoadedRequest) returns (google.protobuf.Empty);
+  rpc CreateWorldExplosion(CreateWorldExplosionRequest) returns (DoneResponse);
+  // To everybody within a range.
+  rpc BroadcastPacket(BroadcastPacketRequest) returns (BroadcastPacketResponse);
+  // Keeps a chunk loaded and ticking for the plugins.
+  rpc HoldChunk(HoldChunkRequest) returns (google.protobuf.Empty);
+  rpc GetChunkData(ChunkRequest) returns (GetChunkDataResponse);
+  rpc SetChunkData(SetChunkDataRequest) returns (google.protobuf.Empty);
+  // Sends the chunk again to those who see it.
+  rpc ResendChunk(ChunkRequest) returns (DoneResponse);
+  // Waits a moment for a chunk that nobody needs. Done if it is not loaded any more.
+  rpc UnloadChunk(ChunkRequest) returns (DoneResponse);
+  rpc SetChunkForceLoaded(SetChunkForceLoadedRequest) returns (SetChunkForceLoadedResponse);
   rpc GetForceLoadedChunks(GetForceLoadedChunksRequest) returns (GetForceLoadedChunksResponse);
+  rpc LocateStructure(LocateRequest) returns (LocateResponse);
+  rpc LocateBiome(LocateRequest) returns (LocateResponse);
   rpc SaveWorld(SaveWorldRequest) returns (google.protobuf.Empty);
-  rpc GetBiome(GetBiomeRequest) returns (GetBiomeResponse);
-  rpc GetHighestBlockY(GetHighestBlockYRequest) returns (GetHighestBlockYResponse);
-  rpc GetLightLevel(GetLightLevelRequest) returns (GetLightLevelResponse);
-  rpc StrikeLightning(StrikeLightningRequest) returns (google.protobuf.Empty);
+  rpc StrikeLightning(StrikeLightningRequest) returns (DoneResponse);
   rpc GetBlockEntityNbt(GetBlockEntityNbtRequest) returns (GetBlockEntityNbtResponse);
   rpc SetBlockEntityNbt(SetBlockEntityNbtRequest) returns (google.protobuf.Empty);
-}
-
-message SpawnParticleRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  string particle = 2;
-  double x = 3;
-  double y = 4;
-  double z = 5;
-  int32 count = 6;
-  double offset_x = 7;
-  double offset_y = 8;
-  double offset_z = 9;
-  double extra = 10;
-  bool force = 11;
-  bytes data = 12;
+  rpc GetBiomes(patchbukkit.common.EmptyRequest) returns (GetBiomesResponse);
+  rpc GetLoadedChunks(GetLoadedChunksRequest) returns (GetLoadedChunksResponse);
+  rpc GetChunkBlockEntities(GetChunkBlockEntitiesRequest) returns (GetChunkBlockEntitiesResponse);
 }
 
 message GetWorldsResponse {
@@ -59,14 +53,15 @@ message GetWorldsResponse {
 message WorldBorderData {
   double center_x = 1;
   double center_z = 2;
+  // Now, on its way to the other one.
   double size = 3;
   double target_size = 4;
-  int64 speed = 5;
+  // The ticks until then.
+  int64 lerp_ticks = 5;
   int32 warning_time = 6;
   int32 warning_blocks = 7;
   double damage_per_block = 8;
   double damage_buffer = 9;
-  int32 max_center_coordinate = 10;
 }
 
 message GetWorldBorderRequest {
@@ -74,8 +69,17 @@ message GetWorldBorderRequest {
 }
 
 message SetWorldBorderRequest {
+  // Changes only what is given.
   patchbukkit.common.UUID world_uuid = 1;
-  WorldBorderData border = 2;
+  optional double center_x = 2;
+  optional double center_z = 3;
+  optional double size = 4;
+  // How long the border takes to the size.
+  int64 lerp_ticks = 5;
+  optional int32 warning_time = 6;
+  optional int32 warning_blocks = 7;
+  optional double damage_per_block = 8;
+  optional double damage_buffer = 9;
 }
 
 message GetWorldInfoRequest {
@@ -98,28 +102,38 @@ message GetWorldInfoResponse {
   int32 spawn_y = 13;
   int32 spawn_z = 14;
   float spawn_angle = 15;
-  int64 time = 16;
-  int64 full_time = 17;
+  int64 clock_ticks = 16;
+  int64 game_time = 17;
   bool is_storm = 18;
   bool is_thundering = 19;
   int32 weather_duration = 20;
   int32 thunder_duration = 21;
   int32 clear_weather_duration = 22;
+  float clock_partial_tick = 40;
+  float clock_rate = 41;
+  bool clock_paused = 42;
+  float spawn_pitch = 43;
+  // Whether the spawn point of the server is in this world.
+  bool has_spawn = 44;
 }
 
 message SetWorldTimeRequest {
   patchbukkit.common.UUID world_uuid = 1;
-  int64 time = 2;
-  int64 full_time = 3;
+  int64 clock_ticks = 2;
+  float clock_rate = 3;
+  bool clock_paused = 4;
 }
 
 message SetWorldWeatherRequest {
+  // Changes only what is given.
   patchbukkit.common.UUID world_uuid = 1;
-  bool storm = 2;
-  bool thundering = 3;
-  int32 weather_duration = 4;
-  int32 thunder_duration = 5;
-  int32 clear_weather_duration = 6;
+  optional bool storm = 2;
+  optional bool thundering = 3;
+  optional int32 weather_duration = 4;
+  optional int32 thunder_duration = 5;
+  optional int32 clear_weather_duration = 6;
+  // Why it rains or thunders now, or not any more.
+  string cause = 7;
 }
 
 message SetWorldSpawnRequest {
@@ -128,16 +142,12 @@ message SetWorldSpawnRequest {
   int32 y = 3;
   int32 z = 4;
   float angle = 5;
+  float pitch = 6;
 }
 
 message SetWorldDifficultyRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  string difficulty = 2;
-}
-
-message SetWorldPvpRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  bool pvp = 2;
+  string difficulty = 1;
+  bool ignore_lock = 2;
 }
 
 message SetWorldGameruleRequest {
@@ -202,24 +212,66 @@ message CreateWorldExplosionRequest {
   double z = 4;
   float power = 5;
   bool set_fire = 6;
-  bool break_blocks = 7;
-}
-
-message PlayWorldSoundRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  string sound = 2;
-  string category = 3;
-  double x = 4;
-  double y = 5;
-  double z = 6;
-  float volume = 7;
-  float pitch = 8;
-  int64 seed = 9;
+  // A Level.ExplosionInteraction.
+  string interaction = 7;
+  optional patchbukkit.common.UUID source = 8;
+  bool hurt_source = 9;
 }
 
 message ChunkCoordProto {
   int32 x = 1;
   int32 z = 2;
+}
+
+// False if a plugin has cancelled it.
+message DoneResponse {
+  bool done = 1;
+}
+
+message BroadcastPacketRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  double x = 2;
+  double y = 3;
+  double z = 4;
+  double range = 5;
+  optional patchbukkit.common.UUID except = 6;
+  // Nobody else.
+  optional patchbukkit.common.UUID only = 8;
+  // The number of the packet and its content.
+  bytes packet = 7;
+}
+
+message BroadcastPacketResponse {
+  int32 players = 1;
+}
+
+message ChunkRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 z = 3;
+}
+
+message GetChunkDataResponse {
+  // What plugins have stored on the chunk, as NBT. Empty if there is nothing.
+  bytes values = 1;
+  int64 inhabited_time = 2;
+}
+
+message SetChunkDataRequest {
+  ChunkRequest chunk = 1;
+  optional bytes values = 2;
+  optional int64 inhabited_time = 3;
+}
+
+message HoldChunkRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 z = 3;
+  bool hold = 4;
+}
+
+message SetChunkForceLoadedResponse {
+  bool changed = 1;
 }
 
 message SetChunkForceLoadedRequest {
@@ -237,42 +289,29 @@ message GetForceLoadedChunksResponse {
   repeated ChunkCoordProto chunks = 1;
 }
 
+// The nearest of several structures or biomes.
+message LocateRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 z = 4;
+  repeated string keys = 5;
+  // In chunks for structures and in blocks for biomes.
+  int32 radius = 6;
+  int32 horizontal_step = 7;
+  int32 vertical_step = 8;
+}
+
+message LocateResponse {
+  // Empty if there is none.
+  string key = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 z = 4;
+}
+
 message SaveWorldRequest {
   patchbukkit.common.UUID world_uuid = 1;
-}
-
-message GetBiomeRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-}
-
-message GetBiomeResponse {
-  string biome = 1;
-}
-
-message GetHighestBlockYRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 x = 2;
-  int32 z = 3;
-  int32 heightmap = 4;
-}
-
-message GetHighestBlockYResponse {
-  int32 y = 1;
-}
-
-message GetLightLevelRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-}
-
-message GetLightLevelResponse {
-  int32 block_light = 1;
-  int32 sky_light = 2;
 }
 
 message StrikeLightningRequest {
@@ -281,6 +320,7 @@ message StrikeLightningRequest {
   double y = 3;
   double z = 4;
   bool effect_only = 5;
+  string cause = 6;
 }
 
 message GetBlockEntityNbtRequest {
@@ -293,6 +333,8 @@ message GetBlockEntityNbtRequest {
 message GetBlockEntityNbtResponse {
   bool exists = 1;
   bytes nbt = 2;
+  // The state of the block at the same moment.
+  int32 state = 3;
 }
 
 message SetBlockEntityNbtRequest {
@@ -302,4 +344,33 @@ message SetBlockEntityNbtRequest {
   int32 z = 4;
   bytes nbt = 5;
   bool remove = 6;
+}
+
+message GetBiomesResponse {
+  // The name of every biome. Its place in the list is the number that the fast path uses.
+  repeated string biomes = 1;
+}
+
+message GetLoadedChunksRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+}
+
+message GetLoadedChunksResponse {
+  repeated ChunkCoordProto chunks = 1;
+}
+
+message GetChunkBlockEntitiesRequest {
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 x = 2;
+  int32 z = 3;
+}
+
+message BlockCoordProto {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
+message GetChunkBlockEntitiesResponse {
+  repeated BlockCoordProto positions = 1;
 }

@@ -1,3 +1,4 @@
+use pumpkin_data::Block;
 use pumpkin_data::{
     BlockState, BlockStateId,
     block_properties::{DriedGhastLikeProperties, HorizontalFacing},
@@ -105,6 +106,12 @@ impl BlockBehaviour for DriedGhastBlock {
                     BlockFlags::NOTIFY_LISTENERS,
                 );
             } else {
+                if !args
+                    .world
+                    .may_fade(args.position, Block::WATER.default_state.id)
+                {
+                    return;
+                }
                 args.world
                     .break_block(args.position, None, BlockFlags::SKIP_DROPS);
                 let spawn_pos = Vector3::new(

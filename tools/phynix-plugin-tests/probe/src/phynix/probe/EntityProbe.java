@@ -177,7 +177,7 @@ record EntityProbe(Probe probe) {
             return "done";
         });
         // Only the block below the explosion breaks.
-        actions.put("event-spare", call -> {
+        actions.put("event-spare-below", call -> {
             EntityExplodeEvent event = (EntityExplodeEvent) call.event();
             var below = event.getLocation().getBlock().getRelative(org.bukkit.block.BlockFace.DOWN);
             boolean hit = event.blockList().contains(below);

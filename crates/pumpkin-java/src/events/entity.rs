@@ -13,9 +13,8 @@ use pumpkin_core::{
             creeper_power::CreeperPowerEvent,
             entity_combust::EntityCombustEvent,
             entity_damage::{DamageDefense, EntityDamageEvent},
-            entity_death::EntityDeathEvent,
+            entity_death::{EntityDeathEvent, PlayerDeathEvent},
             entity_dismount::EntityDismountEvent,
-            entity_explode::EntityExplodeEvent,
             entity_mount::EntityMountEvent,
             entity_potion_effect::{EffectCause, EntityEffectRemoveEvent, EntityPotionEffectEvent},
             entity_regain_health::{EntityRegainHealthEvent, HealReason},
@@ -32,7 +31,7 @@ use pumpkin_core::{
             vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent,
         },
     },
-    world::{World, explosion::BlockInteraction},
+    world::World,
 };
 use pumpkin_data::{
     Block, BlockDirection,
@@ -43,7 +42,7 @@ use pumpkin_data::{
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use tracing::warn;
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::{
     calls::{
         entity::{potion_effect, spawns_for_java, state, vector},
@@ -57,57 +56,119 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.entity.EntityDamageEvent"
-        | "org.bukkit.event.entity.EntityDamageByEntityEvent"
-        | "org.bukkit.event.entity.EntityDamageByBlockEvent" => listen::<EntityDamageEvent>(),
-        "org.bukkit.event.entity.EntityDeathEvent" => {
-            listen::<EntityDeathEvent>();
-            // Its listeners ask for `getLastDamageCause`.
-            listen::<EntityDamageEvent>();
-        }
-        "org.bukkit.event.entity.EntityRegainHealthEvent" => listen::<EntityRegainHealthEvent>(),
-        "org.bukkit.event.entity.EntityPotionEffectEvent" => {
-            listen::<EntityPotionEffectEvent>();
-            listen::<EntityEffectRemoveEvent>();
-        }
-        "org.bukkit.event.entity.EntityTargetEvent"
-        | "org.bukkit.event.entity.EntityTargetLivingEntityEvent" => listen::<EntityTargetEvent>(),
-        "org.bukkit.event.entity.EntityCombustEvent" => listen::<EntityCombustEvent>(),
-        "org.bukkit.event.entity.EntityExplodeEvent" => listen::<EntityExplodeEvent>(),
-        "org.bukkit.event.entity.CreeperPowerEvent" => listen::<CreeperPowerEvent>(),
-        "org.bukkit.event.entity.PotionSplashEvent" => listen::<PotionSplashEvent>(),
-        "org.bukkit.event.entity.LingeringPotionSplashEvent" => {
-            listen::<LingeringPotionSplashEvent>();
-        }
-        "org.bukkit.event.entity.AreaEffectCloudApplyEvent" => {
-            listen::<AreaEffectCloudApplyEvent>();
-        }
-        "org.bukkit.event.entity.EntityUnleashEvent"
-        | "org.bukkit.event.player.PlayerUnleashEntityEvent" => listen::<EntityUnleashEvent>(),
-        "org.bukkit.event.entity.PlayerLeashEntityEvent" => listen::<PlayerLeashEntityEvent>(),
-        "org.bukkit.event.entity.EntityMountEvent" => listen::<EntityMountEvent>(),
-        "org.bukkit.event.entity.EntityDismountEvent" => listen::<EntityDismountEvent>(),
-        "org.bukkit.event.vehicle.VehicleDamageEvent" => listen::<VehicleDamageEvent>(),
-        "org.bukkit.event.vehicle.VehicleDestroyEvent" => listen::<VehicleDestroyEvent>(),
-        "org.bukkit.event.vehicle.VehicleEnterEvent" => listen::<VehicleEnterEvent>(),
-        "org.bukkit.event.vehicle.VehicleExitEvent" => listen::<VehicleExitEvent>(),
-        "org.bukkit.event.entity.SpawnerSpawnEvent" => listen::<SpawnerSpawnEvent>(),
-        _ => {
-            let Some(kinds) = spawn_kinds(class) else {
-                return false;
-            };
-            WANTED.fetch_or(kinds, Relaxed);
-            listen::<EntitySpawnEvent>();
-            // Bukkit's event of a spawner is an `EntitySpawnEvent` too.
-            if class == "org.bukkit.event.entity.EntitySpawnEvent" {
-                listen::<SpawnerSpawnEvent>();
-            }
-        }
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.entity.EntityDamageEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDamageByEntityEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDamageByBlockEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    ("org.bukkit.event.entity.EntityDeathEvent", || {
+        listen::<EntityDeathEvent>();
+        // Its listeners ask for `getLastDamageCause`.
+        listen::<EntityDamageEvent>();
+        listen::<PlayerDeathEvent>();
+    }),
+    (
+        "org.bukkit.event.entity.EntityRegainHealthEvent",
+        listen::<EntityRegainHealthEvent>,
+    ),
+    ("org.bukkit.event.entity.EntityPotionEffectEvent", || {
+        listen::<EntityPotionEffectEvent>();
+        listen::<EntityEffectRemoveEvent>();
+    }),
+    (
+        "org.bukkit.event.entity.EntityTargetEvent",
+        listen::<EntityTargetEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityTargetLivingEntityEvent",
+        listen::<EntityTargetEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.CreeperPowerEvent",
+        listen::<CreeperPowerEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.PotionSplashEvent",
+        listen::<PotionSplashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.LingeringPotionSplashEvent",
+        listen::<LingeringPotionSplashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.AreaEffectCloudApplyEvent",
+        listen::<AreaEffectCloudApplyEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityUnleashEvent",
+        listen::<EntityUnleashEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerUnleashEntityEvent",
+        listen::<EntityUnleashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.PlayerLeashEntityEvent",
+        listen::<PlayerLeashEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityMountEvent",
+        listen::<EntityMountEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDismountEvent",
+        listen::<EntityDismountEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleDamageEvent",
+        listen::<VehicleDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleDestroyEvent",
+        listen::<VehicleDestroyEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleEnterEvent",
+        listen::<VehicleEnterEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleExitEvent",
+        listen::<VehicleExitEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.SpawnerSpawnEvent",
+        listen::<SpawnerSpawnEvent>,
+    ),
+    ("org.bukkit.event.entity.CreatureSpawnEvent", || {
+        listen_to_spawns(Kind::Creature as u8)
+    }),
+    ("org.bukkit.event.entity.ItemSpawnEvent", || {
+        listen_to_spawns(Kind::Item as u8)
+    }),
+    ("org.bukkit.event.entity.ProjectileLaunchEvent", || {
+        listen_to_spawns(Kind::Other as u8)
+    }),
+    ("org.bukkit.event.vehicle.VehicleCreateEvent", || {
+        listen_to_spawns(Kind::Vehicle as u8)
+    }),
+    // All but the vehicles are one of these too.
+    ("org.bukkit.event.entity.EntitySpawnEvent", || {
+        listen_to_spawns(Kind::Creature as u8 | Kind::Item as u8 | Kind::Other as u8);
+        listen::<SpawnerSpawnEvent>();
+    }),
+];
 
 /// What Bukkit has a spawn event of its own for.
 #[derive(Clone, Copy)]
@@ -142,19 +203,9 @@ impl Kind {
     }
 }
 
-/// The kinds of entities that this Bukkit event is about.
-fn spawn_kinds(class: &str) -> Option<u8> {
-    Some(match class {
-        "org.bukkit.event.entity.CreatureSpawnEvent" => Kind::Creature as u8,
-        "org.bukkit.event.entity.ItemSpawnEvent" => Kind::Item as u8,
-        "org.bukkit.event.entity.ProjectileLaunchEvent" => Kind::Other as u8,
-        "org.bukkit.event.vehicle.VehicleCreateEvent" => Kind::Vehicle as u8,
-        // All but the vehicles are one of these too.
-        "org.bukkit.event.entity.EntitySpawnEvent" => {
-            Kind::Creature as u8 | Kind::Item as u8 | Kind::Other as u8
-        }
-        _ => return None,
-    })
+fn listen_to_spawns(kinds: u8) {
+    WANTED.fetch_or(kinds, Relaxed);
+    listen::<EntitySpawnEvent>();
 }
 
 /// An entity by its id, in the world of the event or in any.
@@ -551,35 +602,6 @@ impl JavaEvent for EntityCombustEvent {
         self.cancelled = cancelled;
         if let Data::EntityCombust(data) = data {
             self.duration_secs = data.duration;
-        }
-    }
-}
-
-impl JavaEvent for EntityExplodeEvent {
-    fn to_java(&self) -> Option<Event> {
-        let entity = self.entity.as_ref()?;
-        Some(Event {
-            cancelled: self.cancelled,
-            data: Some(Data::EntityExplode(events::EntityExplodeEvent {
-                entity: Some(state(entity.as_ref())),
-                blocks: self.affected_blocks.iter().copied().map(position).collect(),
-                r#yield: self.yield_rate,
-                interaction: match self.interaction {
-                    BlockInteraction::Keep => "KEEP",
-                    BlockInteraction::Destroy => "DESTROY",
-                    BlockInteraction::DestroyWithDecay => "DESTROY_WITH_DECAY",
-                    BlockInteraction::TriggerBlock => "TRIGGER_BLOCK",
-                }
-                .to_owned(),
-            })),
-        })
-    }
-
-    fn apply(&mut self, cancelled: bool, data: Data) {
-        self.cancelled = cancelled;
-        if let Data::EntityExplode(data) = data {
-            self.affected_blocks = data.blocks.iter().map(block_pos).collect();
-            self.yield_rate = data.r#yield;
         }
     }
 }

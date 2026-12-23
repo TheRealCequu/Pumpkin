@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -30,6 +31,7 @@ use pumpkin_util::{
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use uuid::Uuid;
 
+use crate::plugin::api::events::player::player_bucket::BucketClick;
 use crate::world::World;
 
 pub struct EmptyBucketItem;
@@ -286,7 +288,7 @@ fn resync_bucket_hand(player: &Player, hand: Hand) {
     let stack = player.inventory.get_stack_in_hand(hand);
     player.sync_hand_slot(slot_index, stack);
     // The client may have predicted a filled bucket in another slot; overwrite predictions.
-    if let Ok(mut handler) = player.player_screen_handler.lock() {
+    if let Ok(mut handler) = player.player_screen_handler.lock().ignore_poison() {
         handler.sync_state();
     }
 }
@@ -445,13 +447,15 @@ fn can_be_replaced_by_fluid(block: &Block, state: &BlockState) -> bool {
         && (state.replaceable() || !state.is_solid())
 }
 
-fn allow_player_bucket_empty(
+pub(crate) fn allow_player_bucket_empty(
     world: &Arc<World>,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
     pos: BlockPos,
+    clicked: BlockPos,
+    face: BlockDirection,
     item: &Item,
 ) -> bool {
-    let Some(player) = player else {
+    let Some((player, hand)) = player else {
         return true;
     };
     let Some(server) = world.server.upgrade() else {
@@ -465,9 +469,45 @@ fn allow_player_bucket_empty(
         player_arc,
         pos,
         item.registry_key.to_string(),
+        BucketClick {
+            position: clicked,
+            face,
+            hand,
+        },
     );
     event = server.plugin_manager.fire_blocking(&server, event);
     !event.cancelled
+}
+
+pub(crate) fn allow_player_bucket_fill(
+    world: &Arc<World>,
+    player: &Player,
+    hand: Hand,
+    pos: BlockPos,
+    face: BlockDirection,
+    filled: &Item,
+) -> bool {
+    let Some(server) = world.server.upgrade() else {
+        return true;
+    };
+    let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
+        return true;
+    };
+    let event = crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
+        world.clone(),
+        player,
+        pos,
+        filled.registry_key.to_string(),
+        BucketClick {
+            position: pos,
+            face,
+            hand,
+        },
+    );
+    !server
+        .plugin_manager
+        .fire_blocking(&server, event)
+        .cancelled
 }
 
 fn try_place_powder_snow(
@@ -475,7 +515,7 @@ fn try_place_powder_snow(
     item: &Item,
     pos: BlockPos,
     direction: BlockDirection,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
 ) -> Option<BlockPos> {
     let state = world.get_block_state(&pos);
     let target_pos = if state.replaceable() {
@@ -487,7 +527,7 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, target_pos, pos, direction, item) {
         return None;
     }
     let target_state = world.get_block_state(&target_pos);
@@ -517,13 +557,14 @@ fn try_place_liquid(
     pos: BlockPos,
     direction: BlockDirection,
     is_sneaking: bool,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
 ) -> Option<BlockPos> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        if !allow_player_bucket_empty(world, player, pos, item) {
+        let target_pos = pos.offset(direction.to_offset());
+        if !allow_player_bucket_empty(world, player, target_pos, pos, direction, item) {
             return None;
         }
-        return Some(pos.offset(direction.to_offset()));
+        return Some(target_pos);
     }
     if item.id == Item::POWDER_SNOW_BUCKET.id {
         return try_place_powder_snow(world, item, pos, direction, player);
@@ -552,7 +593,7 @@ fn try_place_liquid(
         return None;
     }
 
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, place_pos, pos, direction, item) {
         return None;
     }
 
@@ -747,21 +788,11 @@ impl ItemBehaviour for EmptyBucketItem {
         }
         let filled_item = pickup.item();
 
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
+        if !allow_player_bucket_fill(&world, player, hand, block_pos, hit.direction, filled_item)
+            || !Arc::ptr_eq(&player.world(), &world)
         {
-            let mut event =
-                crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
-                    world.clone(),
-                    player_arc,
-                    block_pos,
-                    filled_item.registry_key.to_string(),
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-                resync_bucket_hand(player, hand);
-                return;
-            }
+            resync_bucket_hand(player, hand);
+            return;
         }
 
         let Some(filled_item) = remove_fluid_pickup(&world, block_pos, pickup, target_state_id)
@@ -836,9 +867,14 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) =
-            try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
-        else {
+        let Some(place_pos) = try_place_liquid(
+            &world,
+            item,
+            pos,
+            direction,
+            is_sneaking,
+            Some((player, hand)),
+        ) else {
             return;
         };
 

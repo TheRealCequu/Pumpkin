@@ -71,7 +71,7 @@ mod saveoff;
 mod saveon;
 mod say;
 mod schedule;
-mod scoreboard;
+pub(crate) mod scoreboard;
 mod seed;
 mod setblock;
 mod setidletimeout;
@@ -209,6 +209,12 @@ pub fn default_dispatcher(
     whitelist::register(&mut dispatcher, registry);
 
     apply_command_overrides(&mut dispatcher, registry, commands_config);
+    if let Some(command) = dispatcher.tree.get(phynix::NAME) {
+        for name in std::iter::once(&phynix::NAME).chain(phynix::ALIASES) {
+            dispatcher.alias(format!("phynix:{name}"), command);
+        }
+    }
+    dispatcher.protect(phynix::NAME);
 
     dispatcher
 }

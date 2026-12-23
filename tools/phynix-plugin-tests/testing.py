@@ -22,7 +22,7 @@ def test(
     plugins=(), broken=None, files=None, functions=None, alone=False, tty=False, only=None, slow=False
 ):
     """
-    plugins    names of jars that the server gets besides the probe
+    plugins    names of jars that the server gets besides the probe, None for a server without any plugin
     broken     name -> step that has to fail, or Broken(...). The test asks `t.broken_by(name)`
     files      path in the plugin folder -> text, or a function of the jars that returns it
     functions  data pack functions of the namespace `probe`, `#tick` is the list of those that run each tick
@@ -33,7 +33,7 @@ def test(
 
     def register(function):
         function.settings = {
-            "plugins": tuple(plugins),
+            "plugins": None if plugins is None else tuple(plugins),
             "broken": {
                 name: step if isinstance(step, Broken) else Broken(step) for name, step in (broken or {}).items()
             },
@@ -156,7 +156,7 @@ class Test:
         self.console(f"setblock {x} {y} {z} minecraft:{block}{{Items:[{','.join(slots)}]}}")
 
     def give(self, bot, mark, count, item="stone"):
-        if self.server.prefix:
+        if self.server.prefix or not self.server.jars:
             self.console(f"give {bot.name} minecraft:{item}[minecraft:custom_data={MARK_DATA % mark}] {count}")
         else:
             # Another plugin may have taken the name of the command.
@@ -193,6 +193,10 @@ class Test:
         bot = Bot(self.program(), self.name_of(label))
         self.players.append(bot)
         bot.join(join_seconds)
+        # A plugin may get to know the player a moment after the client.
+        deadline = time.monotonic() + 15
+        while "no player" in str(self.server.probe(f"player {bot.name}")) and time.monotonic() < deadline:
+            time.sleep(0.1)
         self.put(bot, at or self.at())
         if op:
             self.console(f"op {bot.name}")

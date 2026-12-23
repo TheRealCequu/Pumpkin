@@ -1,12 +1,14 @@
 use crate::banner_pattern::BannerPattern;
 use crate::data_component_impl::{
-    DataComponentImpl, IdOr, get_i32_hash, get_idor_hash, get_str_hash,
+    DataComponentImpl, IDSet, IdOr, get_i32_hash, get_idor_hash, get_idset_hash, get_optional_idor,
+    get_str_hash, put_idor,
 };
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::identifier::Identifier;
-use pumpkin_util::text::TextComponent;
+use pumpkin_util::text::{TextComponent, TextContent};
+use pumpkin_util::version::JavaMinecraftVersion;
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,8 +44,19 @@ pub struct MaxStackSizeImpl {
     pub size: u8,
 }
 impl MaxStackSizeImpl {
+    /// Vanilla `Item.ABSOLUTE_MAX_STACK_SIZE`.
+    pub const ABSOLUTE_MAX_STACK_SIZE: i32 = 99;
+
+    /// `None` for a size that no stack can have.
+    #[must_use]
+    pub fn new(size: i32) -> Option<Self> {
+        (1..=Self::ABSOLUTE_MAX_STACK_SIZE)
+            .contains(&size)
+            .then_some(Self { size: size as u8 })
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_int().map(|size| Self { size: size as u8 })
+        data.extract_int().and_then(Self::new)
     }
 }
 impl DataComponentImpl for MaxStackSizeImpl {
@@ -127,7 +140,7 @@ impl DataComponentImpl for CustomNameImpl {
     fn write_data(&self) -> NbtTag {
         self.name
             .clone()
-            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
+            .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4)
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(self.name.clone().get_text().as_str()) as i32
@@ -137,28 +150,66 @@ impl DataComponentImpl for CustomNameImpl {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct ItemNameImpl {
+    /// The translation key or the text of the first part. Not rendered: placeholders can make a
+    /// long text out of the few bytes of a client.
     pub name: Cow<'static, str>,
+    /// The whole name when it is more than a translation key.
+    pub component: Option<Box<TextComponent>>,
 }
 impl ItemNameImpl {
+    #[must_use]
+    pub const fn translate(key: Cow<'static, str>) -> Self {
+        Self {
+            name: key,
+            component: None,
+        }
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let name = match data {
-            NbtTag::String(name) => name.to_string(),
-            NbtTag::Compound(component) => component
-                .get_string("translate")
-                .or_else(|| component.get_string("text"))?
-                .to_owned(),
-            _ => return None,
-        };
-        Some(Self {
-            name: Cow::Owned(name),
+        TextComponent::try_from_nbt(data).map(Self::from)
+    }
+
+    #[must_use]
+    pub fn component(&self) -> TextComponent {
+        self.component.as_deref().cloned().unwrap_or_else(|| {
+            TextComponent::from_content(TextContent::Translate {
+                translate: self.name.clone(),
+                bedrock_translate: None,
+                with: Vec::new(),
+                fallback: None,
+            })
         })
+    }
+}
+impl From<TextComponent> for ItemNameImpl {
+    fn from(component: TextComponent) -> Self {
+        if let TextContent::Translate {
+            translate,
+            with,
+            fallback: None,
+            ..
+        } = &*component.0.content
+            && with.is_empty()
+            && component.0.style.is_empty()
+            && component.0.extra.is_empty()
+        {
+            return Self::translate(translate.clone());
+        }
+        let name = match &*component.0.content {
+            TextContent::Text { text } => text.clone(),
+            TextContent::Translate { translate, .. } => translate.clone(),
+            _ => Cow::Borrowed(""),
+        };
+        Self {
+            name,
+            component: Some(Box::new(component)),
+        }
     }
 }
 impl DataComponentImpl for ItemNameImpl {
     fn write_data(&self) -> NbtTag {
-        let mut component = NbtCompound::new();
-        component.put_string("translate", self.name.to_string());
-        NbtTag::Compound(component)
+        self.component()
+            .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4)
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(&self.name) as i32
@@ -223,11 +274,7 @@ impl DataComponentImpl for LoreImpl {
         NbtTag::List(
             self.lines
                 .iter()
-                .map(|line| {
-                    line.to_nbt_tag_for_version(
-                        &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
-                    )
-                })
+                .map(|line| line.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
                 .collect(),
         )
     }
@@ -533,25 +580,77 @@ impl DataComponentImpl for BaseColorImpl {
     default_impl!(BaseColor);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InstrumentImpl {
     pub instrument: Cow<'static, str>,
+    /// An instrument that the item spells out instead of naming one. `instrument` is empty then.
+    // TODO: play it.
+    pub direct: Option<Box<DirectInstrument>>,
+}
+
+/// Vanilla `Instrument.DIRECT_CODEC`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectInstrument {
+    pub sound_event: IdOr<SoundEvent>,
+    pub use_duration: f32,
+    pub range: f32,
+    pub durability_damage: i32,
+    pub description: TextComponent,
+}
+impl DirectInstrument {
+    pub fn read(compound: &NbtCompound) -> Option<Self> {
+        Some(Self {
+            sound_event: get_optional_idor(compound, "sound_event")?,
+            use_duration: compound.get_numeric_float("use_duration")?,
+            range: compound.get_numeric_float("range")?,
+            durability_damage: compound.get_numeric_int("durability_damage").unwrap_or(0),
+            description: TextComponent::try_from_nbt(compound.get("description")?)?,
+        })
+    }
+
+    fn write(&self) -> NbtCompound {
+        let mut compound = NbtCompound::new();
+        put_idor(&mut compound, "sound_event", &self.sound_event);
+        compound.put_float("use_duration", self.use_duration);
+        compound.put_float("range", self.range);
+        compound.put_int("durability_damage", self.durability_damage);
+        let description = &self.description.0;
+        compound.put(
+            "description",
+            description.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
+        );
+        compound
+    }
 }
 impl InstrumentImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let instrument = match data {
-            NbtTag::String(s) => s.to_string(),
-            NbtTag::Compound(c) => c.get_string("instrument")?.to_string(),
-            _ => return None,
-        };
-        Some(Self {
-            instrument: Cow::Owned(instrument),
-        })
+        match data {
+            NbtTag::String(name) => Some(Self::named(name.to_string().into())),
+            NbtTag::Compound(compound) => Some(match compound.get_string("instrument") {
+                Some(name) => Self::named(name.to_string().into()),
+                None => Self {
+                    instrument: Cow::Borrowed(""),
+                    direct: Some(Box::new(DirectInstrument::read(compound)?)),
+                },
+            }),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn named(name: Cow<'static, str>) -> Self {
+        Self {
+            instrument: name,
+            direct: None,
+        }
     }
 }
 impl DataComponentImpl for InstrumentImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::String(self.instrument.to_string().into())
+        match &self.direct {
+            Some(direct) => NbtTag::Compound(direct.write()),
+            None => NbtTag::String(self.instrument.to_string().into()),
+        }
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(&self.instrument) as i32
@@ -580,23 +679,21 @@ impl DataComponentImpl for ProvidesTrimMaterialImpl {
     default_impl!(ProvidesTrimMaterial);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq)]
 pub struct ProvidesBannerPatternsImpl {
-    pub key: Cow<'static, str>,
+    pub patterns: IDSet<BannerPattern>,
 }
 impl ProvidesBannerPatternsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|key| Self {
-            key: Cow::Owned(key.to_string()),
-        })
+        IDSet::read(data).map(|patterns| Self { patterns })
     }
 }
 impl DataComponentImpl for ProvidesBannerPatternsImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::String(self.key.to_string().into())
+        self.patterns.to_nbt()
     }
     fn get_hash(&self) -> i32 {
-        get_str_hash(&self.key) as i32
+        get_idset_hash(&self.patterns) as i32
     }
     default_impl!(ProvidesBannerPatterns);
 }

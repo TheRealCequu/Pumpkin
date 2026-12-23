@@ -46,14 +46,14 @@ use pumpkin_region::{
     MAX_CATCH_UP_TICKS, Region, RegionData, Regionizer, Section, SectionMap, section_of,
 };
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::{chunk::ChunkData, tick::TickClock};
+use pumpkin_world::{chunk::ChunkData, level::LoadedChunkChange, tick::TickClock};
 use ringmap::RingSet;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use super::{
-    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingEndArrival,
-    PendingPortalTeleport, World, entities::entity_islands, natural_spawner::SpawnState,
+    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingArrival, PendingPortalTeleport,
+    World, entities::entity_islands, natural_spawner::SpawnState,
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
@@ -73,10 +73,12 @@ pub struct Mailbox {
     /// Block changes the players don't know yet.
     pub block_changes: FxHashMap<BlockPos, BlockStateId>,
     pub loaded_chunks: Vec<Vector2<i32>>,
+    /// What the plugins don't know yet.
+    pub chunk_changes: Vec<LoadedChunkChange>,
     pub block_entity_migrations: Vec<Vector2<i32>>,
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
-    pub end_arrivals: Vec<PendingEndArrival>,
+    pub arrivals: Vec<PendingArrival>,
     /// Entity id and what happens to it.
     pub remote_effects: Vec<(i32, RemoteEffect)>,
     /// Vehicle id and rider.
@@ -88,11 +90,12 @@ impl Mailbox {
         self.block_events.extend(other.block_events);
         self.block_changes.extend(other.block_changes);
         self.loaded_chunks.extend(other.loaded_chunks);
+        self.chunk_changes.extend(other.chunk_changes);
         self.block_entity_migrations
             .extend(other.block_entity_migrations);
         self.wet_vein_retries.extend(other.wet_vein_retries);
         self.portal_teleports.extend(other.portal_teleports);
-        self.end_arrivals.extend(other.end_arrivals);
+        self.arrivals.extend(other.arrivals);
         self.remote_effects.extend(other.remote_effects);
         self.mounts.extend(other.mounts);
     }
@@ -377,6 +380,8 @@ pub struct WorldRegions {
     threaded: OnceLock<Regionizer<RegionCell>>,
     /// The world is never split, and its root region ticks on a thread of its own.
     whole: AtomicBool,
+    /// Plugins still prepare the new world, so its own thread does not tick it yet.
+    pub(crate) initializing: AtomicBool,
     /// The active chunks of every section, one bit per chunk. Only kept for region threading.
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
@@ -403,6 +408,7 @@ impl WorldRegions {
             root: Arc::new(RegionState::new(ROOT_REGION, 0, world_age)),
             threaded: OnceLock::new(),
             whole: AtomicBool::new(false),
+            initializing: AtomicBool::new(false),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
             dropped_ticks: AtomicI64::new(0),

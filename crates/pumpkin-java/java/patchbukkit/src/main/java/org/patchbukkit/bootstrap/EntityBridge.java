@@ -346,7 +346,7 @@ public final class EntityBridge {
         }
     }
 
-    /** Whether the server has to do it. An entity that no world has yet, or no longer, is only Paper's. */
+    /** Whether the server has to do it. An entity that no world has yet, or no longer, is only an object. */
     public static boolean isOnServer(CraftEntity entity) {
         return ShadowEntities.isThere(entity.getHandleRaw());
     }
@@ -356,7 +356,8 @@ public final class EntityBridge {
     }
 
     public static void installData(CraftEntity entity) {
-        PersistentData.install(entity);
+        // ShadowPlayers has that of players.
+        if (!(entity instanceof CraftPlayer)) PersistentData.install(entity);
     }
 
     public static boolean copy(CraftPersistentDataContainer from, Object target, boolean replace) {

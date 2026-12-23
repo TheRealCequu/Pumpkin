@@ -51,7 +51,7 @@ fn reads_settings_like_java() {
          enable-rcon=true\r\nrcon.password=topsecret\r\n",
     );
     let report = run(folder.path(), false).unwrap().unwrap();
-    let config = PumpkinConfig::load(folder.path());
+    let config = PumpkinConfig::load(folder.path()).unwrap();
     let java = &config.advanced.networking.java;
     assert!(config.basic.white_list);
     assert_eq!(java.motd, "\u{a7}aA: b\\");
@@ -184,12 +184,17 @@ fn takes_over_forwarding_with_its_secret() {
         "proxies:\n  velocity: {enabled: true, secret: hidden}\n",
     );
     run(folder.path(), false).unwrap().unwrap();
-    let networking = PumpkinConfig::load(folder.path()).advanced.networking;
+    let networking = PumpkinConfig::load(folder.path())
+        .unwrap()
+        .advanced
+        .networking;
     assert!(!networking.java.encryption);
     let proxy = networking.proxy;
     assert!(proxy.enabled && proxy.velocity.enabled);
     assert_eq!(proxy.velocity.secret, "hidden");
     assert!(!read(folder.path(), "phynix/taken-over.txt").contains("hidden"));
+    let copy = "phynix/old-settings/config/paper-global.yml";
+    assert!(read(folder.path(), copy).contains("hidden"));
 
     let folder = old_server("online-mode=false");
     write(
@@ -203,7 +208,11 @@ fn takes_over_forwarding_with_its_secret() {
         "allowed-tokens:\n- token\n",
     );
     run(folder.path(), false).unwrap().unwrap();
-    let proxy = PumpkinConfig::load(folder.path()).advanced.networking.proxy;
+    let proxy = PumpkinConfig::load(folder.path())
+        .unwrap()
+        .advanced
+        .networking
+        .proxy;
     assert!(proxy.enabled && proxy.bungeecord.enabled);
     assert_eq!(proxy.bungeecord.secret, "token");
 }
@@ -214,6 +223,7 @@ fn old_world() -> TempDir {
     write(folder.path(), "lobby/stats/a.json", "stats");
     write(folder.path(), "lobby_nether/level.dat", level(4671));
     write(folder.path(), "lobby_nether/DIM-1/region/x", "nether");
+    write(folder.path(), "lobby_nether/uid.dat", "id of the nether");
     write(folder.path(), "other/level.dat", level(4671));
     folder
 }
@@ -222,7 +232,7 @@ fn old_world() -> TempDir {
 fn copies_the_world_and_leaves_the_old_one() {
     let folder = old_world();
     let report = run(folder.path(), false).unwrap().unwrap();
-    let config = PumpkinConfig::load(folder.path());
+    let config = PumpkinConfig::load(folder.path()).unwrap();
     assert_eq!(config.basic.default_level_name, "phynix/lobby");
     assert_eq!(config.basic.seed.0, 42);
     for (file, content) in [
@@ -232,6 +242,10 @@ fn copies_the_world_and_leaves_the_old_one() {
         (
             "phynix/lobby/dimensions/minecraft/the_nether/region/x",
             "nether",
+        ),
+        (
+            "phynix/lobby/dimensions/minecraft/the_nether/uid.dat",
+            "id of the nether",
         ),
     ] {
         assert_eq!(read(folder.path(), file), content);
@@ -293,10 +307,19 @@ fn tells_a_new_folder_of_a_panel_from_an_old_server() {
         let folder = old_server("server-port=25570");
         write(folder.path(), file, "[]");
         run(folder.path(), false).unwrap().unwrap();
-        let config = PumpkinConfig::load(folder.path());
+        let config = PumpkinConfig::load(folder.path()).unwrap();
         assert_eq!(config.basic.white_list, is_old);
         assert_eq!(config.basic.default_level_name, "phynix/world");
     }
+}
+
+#[test]
+fn knows_the_settings_that_java_plugins_need() {
+    let folder = tempdir().unwrap();
+    write(folder.path(), "config/paper-global.yml", "");
+    refusal(&folder);
+    write(folder.path(), "data/ops.json", "[]");
+    assert!(run(folder.path(), false).unwrap().is_none());
 }
 
 #[test]

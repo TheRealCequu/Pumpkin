@@ -64,21 +64,21 @@ impl PacketRead for NetworkItemDescriptor {
                 "user_data_len exceeds 1MB limit",
             ));
         }
-        let mut user_data = vec![0u8; user_data_len];
-        buf.read_exact(&mut user_data)?;
-
-        let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
-            read_user_data(user_data, id.0 == i32::from(BedrockItem::SHIELD.id))?;
+        // The server knows the data of its items, so what a client says is not even parsed.
+        let skipped = std::io::copy(
+            &mut buf.by_ref().take(user_data_len as u64),
+            &mut std::io::sink(),
+        )?;
+        if skipped != user_data_len as u64 {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
 
         Ok(Self {
             id,
             stack_size,
             aux_value,
             block_runtime_id,
-            nbt_data,
-            place_on_blocks,
-            destroy_blocks,
-            shield_blocking_tick,
+            ..Default::default()
         })
     }
 }
@@ -651,7 +651,7 @@ fn read_user_data(
     let nbt_version = i16::read(&mut cursor)?;
     let nbt_data = if nbt_version == -1 {
         let _version = i8::read(&mut cursor)?;
-        let mut nbt_reader = NbtReadHelperBedrock::new(&mut cursor);
+        let mut nbt_reader = NbtReadHelperBedrock::from_network(&mut cursor);
         Nbt::read(&mut nbt_reader)
             .map_err(|error| Error::new(std::io::ErrorKind::InvalidData, error))?
     } else {

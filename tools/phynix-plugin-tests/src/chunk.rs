@@ -6,7 +6,8 @@ use bytes::Bytes;
 use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt, ReadingError};
 
 const SECTION_BLOCKS: usize = 16 * 16 * 16;
-const SECTION_BIOMES: usize = 4 * 4 * 4;
+/// The network has a biome for each block since 26.4.
+const SECTION_BIOMES: usize = SECTION_BLOCKS;
 
 /// The sections of a chunk packet, decoded when somebody asks, and what changed since then.
 pub struct Chunk {
@@ -75,6 +76,9 @@ fn read_container(
     if bits == 0 {
         return Ok(read.get_var_int()?.0 as u16);
     }
+    if bits > 64 {
+        return Err(ReadingError::Message(format!("{bits} bits for a block")));
+    }
     let mut palette = None;
     let mut bits = bits;
     if bits <= max_palette_bits {
@@ -115,11 +119,11 @@ mod tests {
         sections.extend(vec![0; 255 * 8]);
         // Biomes with a palette of two: 1 bit.
         sections.extend([1, 2, 5, 6]);
-        sections.extend([0; 8]);
+        sections.extend(vec![0; 64 * 8]);
         // 15 bits without a palette, four in a long: the block at x=1, y=1, z=0 is 0x1234.
         sections.extend([0, 1, 0, 0, 15]);
         sections.extend(vec![0; 64 * 8]);
-        sections.extend((0x1234_u64 << 15).to_be_bytes());
+        sections.extend((0x1234u64 << 15).to_be_bytes());
         sections.extend(vec![0; (1024 - 65) * 8]);
         sections.extend([0, 1]);
         // Only block 9.

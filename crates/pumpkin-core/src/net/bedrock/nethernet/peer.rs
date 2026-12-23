@@ -1,12 +1,15 @@
 use std::{
+    io::IoSliceMut,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    pin::Pin,
+    sync::{Arc, OnceLock, Weak},
+    task::{Context, Poll},
     time::Duration,
 };
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, mpsc};
-use tracing::{debug, trace, warn};
+use tokio::sync::mpsc;
+use tracing::{debug, trace};
 use webrtc::{
     data_channel::DataChannel,
     peer_connection::{
@@ -15,21 +18,47 @@ use webrtc::{
         RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
         SettingEngineBuilder,
     },
+    runtime::{
+        AsyncInterval, AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, JoinHandle, RecvMeta,
+        Runtime, Transmit, default_runtime,
+    },
 };
+
+use crate::containment::{contain_future, contain_job};
 
 use super::{
     ice_router::{proxy_answer, proxy_offer},
     identity::{add_server_identity, authenticate_client_offer},
-    session::NetherNetSession,
+    session::{NetherNetSession, SEND_BUFFER_LIMIT},
     state::NetherNetState,
 };
 use crate::net::logged;
+
+/// ICE checks each candidate against each local one, so their number has to be small.
+pub(super) const MAX_CANDIDATES: usize = 32;
+/// An offer describes the data channels in one section. Each section costs work and memory.
+const MAX_MEDIA_SECTIONS: usize = 4;
+/// The client uses two data channels, but may choose their numbers. Every stream costs memory.
+const MAX_STREAMS: u16 = 1024;
+
+fn check_offer_size(offer: &str) -> Result<(), String> {
+    let count = |prefix: &str| {
+        offer
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    if count("a=candidate:") > MAX_CANDIDATES || count("m=") > MAX_MEDIA_SECTIONS {
+        return Err("The SDP offer is too large".to_string());
+    }
+    Ok(())
+}
 
 pub(super) async fn negotiate(
     state: &NetherNetState,
     address: SocketAddr,
     offer: &str,
-    candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
+    candidates: Option<mpsc::Receiver<RTCIceCandidateInit>>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     Box::pin(negotiate_inner(state, address, offer, candidates, None)).await
 }
@@ -51,11 +80,23 @@ async fn negotiate_inner(
     state: &NetherNetState,
     address: SocketAddr,
     offer: &str,
-    candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
+    candidates: Option<mpsc::Receiver<RTCIceCandidateInit>>,
     advertised_ip: Option<IpAddr>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     let signaling = if candidates.is_some() { "LAN" } else { "HTTP" };
     let direct_ip = candidates.is_none();
+    let too_many = || "Too many open connections".to_string();
+    let lan_slot = if direct_ip {
+        None
+    } else {
+        let slot = state.lan_slots.clone().try_acquire_owned();
+        Some(slot.map_err(|_| too_many())?)
+    };
+    let slot = state
+        .pending_slots
+        .take(address.ip(), false)
+        .ok_or_else(too_many)?;
+    check_offer_size(offer)?;
     let advertised_ip = state.external_ip.or(advertised_ip);
     let (offer, client_public_key) = {
         let offer = offer.to_string();
@@ -78,10 +119,10 @@ async fn negotiate_inner(
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let compute_pool = state.server.upgrade().map(|s| s.compute_pool.clone());
-        let compute_task = move || {
+        let compute_task = contain_job("the identity of a login", move || {
             let res = authenticate_client_offer(&offer, require_identity, oidc_verifier.as_ref());
             let _ = tx.send(res);
-        };
+        });
         if let Some(pool) = compute_pool {
             pool.spawn(compute_task);
         } else {
@@ -92,7 +133,7 @@ async fn negotiate_inner(
 
     let gathering_notify = Arc::new(tokio::sync::Notify::new());
     let handler = Arc::new(NetherNetEventHandler {
-        session: Mutex::new(None),
+        session: OnceLock::new(),
         address,
         gathering_notify: gathering_notify.clone(),
     });
@@ -118,9 +159,9 @@ async fn negotiate_inner(
         address,
         state.incoming.clone(),
     ));
-    *handler.session.lock().await = Some(session.clone());
+    session.supervise((slot, lan_slot), state.stop_token.clone());
+    let _ = handler.session.set(Arc::downgrade(&session));
 
-    let mut candidate_task = None;
     let result: Result<String, String> = async {
         let offer = RTCSessionDescription::offer(offer).map_err(|error| error.to_string())?;
         peer.set_remote_description(offer)
@@ -128,13 +169,23 @@ async fn negotiate_inner(
             .map_err(|error| error.to_string())?;
         if let Some(mut candidates) = candidates {
             let peer = peer.clone();
-            candidate_task = Some(tokio::spawn(async move {
-                while let Some(candidate) = candidates.recv().await {
+            let session = session.clone();
+            let add = async move {
+                for _ in 0..MAX_CANDIDATES {
+                    let Some(candidate) = (tokio::select! {
+                        () = session.closed() => None,
+                        candidate = candidates.recv() => candidate,
+                    }) else {
+                        break;
+                    };
                     if let Err(error) = peer.add_ice_candidate(candidate).await {
                         debug!("Failed to add NetherNet LAN ICE candidate: {error}");
                     }
                 }
-            }));
+            };
+            tokio::spawn(async {
+                let _ = contain_future("the candidates of a login", add).await;
+            });
         }
         let answer = peer
             .create_answer(None)
@@ -169,10 +220,10 @@ async fn negotiate_inner(
         let identity_key = state.identity_key.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         let compute_pool = state.server.upgrade().map(|s| s.compute_pool.clone());
-        let compute_task = move || {
+        let compute_task = contain_job("the answer to a login", move || {
             let res = add_server_identity(&answer, &identity_key);
             let _ = tx.send(res);
-        };
+        });
         if let Some(pool) = compute_pool {
             pool.spawn(compute_task);
         } else {
@@ -185,10 +236,6 @@ async fn negotiate_inner(
     match result {
         Ok(answer) => Ok((answer, session)),
         Err(error) => {
-            if let Some(task) = candidate_task {
-                task.abort();
-            }
-            *handler.session.lock().await = None;
             session.close().await;
             Err(error)
         }
@@ -210,19 +257,27 @@ async fn build_peer(
     } else {
         SocketAddr::new(state.ice_local_addr.ip(), 0)
     };
-    let mut setting_engine_builder = SettingEngineBuilder::default();
+    let mut setting_engine_builder =
+        SettingEngineBuilder::default().with_sctp_max_inbound_streams(MAX_STREAMS);
     if direct_ip && let Some(external_ip) = advertised_ip {
         setting_engine_builder = setting_engine_builder
             .with_nat_1to1_ips(vec![external_ip.to_string()], RTCIceCandidateType::Host);
     }
     let setting_engine = setting_engine_builder.build();
+    let runtime = default_runtime().ok_or("WebRTC has no runtime")?;
+    let runtime = Arc::new(ContainedRuntime {
+        runtime,
+        handler: Arc::downgrade(&handler),
+    });
     Ok(Arc::new(
         Box::pin(
             PeerConnectionBuilder::new()
                 .with_configuration(configuration)
                 .with_setting_engine(setting_engine)
                 .with_handler(handler)
+                .with_runtime(runtime)
                 .with_udp_addrs(vec![ice_bind_addr])
+                .with_data_channel_send_buffer_limit(SEND_BUFFER_LIMIT)
                 .build(),
         )
         .await
@@ -243,20 +298,172 @@ fn rtc_configuration(stun_servers: &[String]) -> RTCConfiguration {
     }
 }
 
+/// Drops media, of which the connection would remember every source without a limit.
+#[derive(Debug)]
+struct DataSocket(Arc<dyn AsyncUdpSocket>);
+
+impl AsyncUdpSocket for DataSocket {
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+
+    fn poll_send(
+        &self,
+        cx: &mut Context<'_>,
+        transmit: &Transmit<'_>,
+    ) -> Poll<std::io::Result<usize>> {
+        self.0.poll_send(cx, transmit)
+    }
+
+    fn poll_recv(
+        &self,
+        cx: &mut Context<'_>,
+        bufs: &mut [IoSliceMut<'_>],
+        meta: &mut [RecvMeta],
+    ) -> Poll<std::io::Result<usize>> {
+        let result = self.0.poll_recv(cx, bufs, meta);
+        if let Poll::Ready(Ok(count)) = &result {
+            for (buffer, meta) in bufs.iter_mut().zip(meta).take(*count) {
+                hide_media(&mut buffer[..meta.len], meta.stride);
+            }
+        }
+        result
+    }
+
+    fn max_gso_segments(&self) -> usize {
+        self.0.max_gso_segments()
+    }
+
+    fn max_gro_segments(&self) -> usize {
+        self.0.max_gro_segments()
+    }
+}
+
+/// Gives every media datagram a first byte that belongs to no protocol (RFC 7983).
+fn hide_media(datagrams: &mut [u8], stride: usize) {
+    for datagram in datagrams.chunks_mut(stride.max(1)) {
+        if let Some(first @ 128..=191) = datagram.first_mut() {
+            *first = u8::MAX;
+        }
+    }
+}
+
+/// Runs the connection's own tasks, which read what the client sends.
+struct ContainedRuntime {
+    runtime: Arc<dyn Runtime>,
+    handler: Weak<NetherNetEventHandler>,
+}
+
+impl ContainedRuntime {
+    fn contained(
+        &self,
+        future: Pin<Box<dyn Future<Output = ()> + Send>>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let handler = self.handler.clone();
+        Box::pin(async move {
+            if contain_future("a NetherNet connection", future)
+                .await
+                .is_err()
+                && let Some(handler) = handler.upgrade()
+                && let Some(session) = handler.session.get().and_then(Weak::upgrade)
+            {
+                session.mark_closed();
+            }
+        })
+    }
+}
+
+impl std::fmt::Debug for ContainedRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.runtime.fmt(f)
+    }
+}
+
+impl Runtime for ContainedRuntime {
+    fn spawn(&self, future: Pin<Box<dyn Future<Output = ()> + Send>>) -> Box<dyn JoinHandle> {
+        self.runtime.spawn(self.contained(future))
+    }
+
+    fn spawn_reactor(
+        &self,
+        reactor_pool_size: usize,
+        future: Pin<Box<dyn Future<Output = ()> + Send>>,
+    ) -> Box<dyn JoinHandle> {
+        self.runtime
+            .spawn_reactor(reactor_pool_size, self.contained(future))
+    }
+
+    fn wrap_udp_socket(
+        &self,
+        socket: std::net::UdpSocket,
+    ) -> std::io::Result<Arc<dyn AsyncUdpSocket>> {
+        let socket = self.runtime.wrap_udp_socket(socket)?;
+        Ok(Arc::new(DataSocket(socket)))
+    }
+
+    fn wrap_tcp_listener(
+        &self,
+        listener: std::net::TcpListener,
+    ) -> std::io::Result<Arc<dyn AsyncTcpListener>> {
+        self.runtime.wrap_tcp_listener(listener)
+    }
+
+    fn connect_tcp<'a>(
+        &'a self,
+        remote_addr: SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<Arc<dyn AsyncTcpStream>>> + Send + 'a>> {
+        self.runtime.connect_tcp(remote_addr)
+    }
+
+    fn resolve_host<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'a>> {
+        self.runtime.resolve_host(host)
+    }
+
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.runtime.sleep(duration)
+    }
+
+    fn interval(&self, period: Duration) -> Box<dyn AsyncInterval> {
+        self.runtime.interval(period)
+    }
+
+    fn block_on(&self, future: Pin<Box<dyn Future<Output = ()> + '_>>) {
+        self.runtime.block_on(future);
+    }
+
+    fn yield_now(&self) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+        self.runtime.yield_now()
+    }
+
+    fn name(&self) -> &'static str {
+        self.runtime.name()
+    }
+}
+
 struct NetherNetEventHandler {
-    session: Mutex<Option<Arc<NetherNetSession>>>,
+    /// Weak, because the session holds the peer and the peer holds this handler.
+    session: OnceLock<Weak<NetherNetSession>>,
     address: SocketAddr,
     gathering_notify: Arc<tokio::sync::Notify>,
+}
+
+impl NetherNetEventHandler {
+    fn session(&self) -> Option<Arc<NetherNetSession>> {
+        self.session.get()?.upgrade()
+    }
 }
 
 #[async_trait]
 impl PeerConnectionEventHandler for NetherNetEventHandler {
     async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
-        if let Some(session) = self.session.lock().await.as_ref()
+        if let Some(session) = self.session()
             && let Err(error) = session.attach_channel(channel).await
         {
-            warn!("Rejected NetherNet data channel: {error}");
-            session.close().await;
+            debug!("Rejected NetherNet data channel: {error}");
+            session.mark_closed();
         }
     }
 
@@ -267,7 +474,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
             RTCPeerConnectionState::Failed
                 | RTCPeerConnectionState::Disconnected
                 | RTCPeerConnectionState::Closed
-        ) && let Some(session) = self.session.lock().await.as_ref()
+        ) && let Some(session) = self.session()
         {
             session.mark_closed();
         }
@@ -280,7 +487,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         trace!(?state, address = %logged(self.address), "NetherNet ICE gathering state changed");
         if state == RTCIceGatheringState::Complete {
-            self.gathering_notify.notify_waiters();
+            self.gathering_notify.notify_one();
         }
     }
 }

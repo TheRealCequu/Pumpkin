@@ -26,6 +26,7 @@ message ChunkLoad {
   patchbukkit.common.UUID world_uuid = 1;
   int32 chunk_x = 2;
   int32 chunk_z = 3;
+  bool new = 4;
 }
 
 message ChunkPopulateEvent {
@@ -46,8 +47,9 @@ message ChunkSend {
 }
 
 message ChunkUnloadEvent {
-  int32 chunk_x = 1;
-  int32 chunk_z = 2;
+  patchbukkit.common.UUID world_uuid = 1;
+  int32 chunk_x = 2;
+  int32 chunk_z = 3;
 }
 
 message EntitiesLoadEvent {
@@ -74,6 +76,8 @@ message LightningStrikeEvent {
   double pos_y = 2;
   double pos_z = 3;
   bool is_effect = 4;
+  patchbukkit.common.UUID world_uuid = 5;
+  string cause = 6;
 }
 
 message LootGenerateEvent {
@@ -111,16 +115,20 @@ message StructureGrowEvent {
 
 message TimeSkipEvent {
   int64 skip_amount = 1;
+  patchbukkit.common.UUID world_uuid = 2;
+  string reason = 3;
 }
 
 message WeatherChangeEvent {
   patchbukkit.common.UUID world_uuid = 1;
   bool to_weather_state = 2;
+  string cause = 3;
 }
 
 message ThunderChangeEvent {
   patchbukkit.common.UUID world_uuid = 1;
   bool to_thunder_state = 2;
+  string cause = 3;
 }
 
 message WorldInitEvent {
@@ -136,5 +144,5 @@ message WorldUnloadEvent {
 }
 
 message WorldSaveEvent {
-  string world_name = 1;
+  patchbukkit.common.UUID world_uuid = 1;
 }

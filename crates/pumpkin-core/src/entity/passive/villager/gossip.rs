@@ -19,8 +19,8 @@ struct GossipEntry {
 }
 
 impl GossipEntry {
-    const fn weighted_value(self) -> i32 {
-        self.value.wrapping_mul(self.gossip_type.weight())
+    fn transfer_weight(self) -> i64 {
+        (i64::from(self.value) * i64::from(self.gossip_type.weight())).abs()
     }
 }
 
@@ -140,6 +140,10 @@ impl GossipContainer {
     pub fn from_entries(entries: impl IntoIterator<Item = (Uuid, GossipType, i32)>) -> Self {
         let mut container = Self::new();
         for (target, gossip_type, value) in entries {
+            // Vanilla's codec only takes positive values.
+            if value <= 0 {
+                continue;
+            }
             container
                 .gossips
                 .entry(target)
@@ -171,10 +175,13 @@ impl GossipContainer {
         }
 
         let mut ranges = vec![0; entries.len()];
-        let mut ranges_end: i32 = 0;
+        let mut ranges_end: i64 = 0;
         for (index, gossip) in entries.iter().enumerate() {
-            ranges_end = ranges_end.wrapping_add(gossip.weighted_value().wrapping_abs());
-            ranges[index] = ranges_end.wrapping_sub(1);
+            ranges_end += gossip.transfer_weight();
+            ranges[index] = ranges_end - 1;
+        }
+        if ranges_end <= 0 {
+            return Vec::new();
         }
 
         let mut results = Vec::new();
@@ -304,5 +311,18 @@ mod tests {
             25
         );
         assert_eq!(container.get_reputation(Uuid::from_u128(2), |_| true), 0);
+    }
+
+    #[test]
+    fn gossip_without_weight_is_not_passed_on() {
+        let target = Uuid::from_u128(1);
+        let mut rng = StdRng::seed_from_u64(1);
+        for value in [0, i32::MIN, i32::MAX] {
+            let source = GossipContainer::from_entries([
+                (target, GossipType::MajorPositive, value),
+                (target, GossipType::MajorNegative, value),
+            ]);
+            GossipContainer::new().transfer_from(&source, &mut rng, 10);
+        }
     }
 }

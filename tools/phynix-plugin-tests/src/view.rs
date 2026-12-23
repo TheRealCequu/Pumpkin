@@ -17,13 +17,14 @@ use pumpkin_protocol::{
     java::client::{
         config::CRegistryData,
         play::{
-            CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
-            CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin, CMultiBlockUpdate,
-            COpenScreen, CPlayerAbilities, CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities,
-            CRemovePlayerInfo, CRespawn, CSetContainerContent, CSetContainerSlot, CSetCursorItem,
-            CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity,
-            CSubtitle, CSystemChatMessage, CTabList, CTeleportEntity, CTitleText, CUnloadChunk,
-            CUpdateEntityPos, CUpdateEntityPosRot, PlayerInfoFlags,
+            CAcknowledgeBlockChange, CActionBar, CAddResourcePack, CBlockUpdate, CChunkData,
+            CCloseContainer, CCommands, CCustomPayload, CDisguisedChatMessage, CEntityPositionSync,
+            CGameEvent, CLogin, CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities,
+            CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn,
+            CSetContainerContent, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+            CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage,
+            CTabList, CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos,
+            CUpdateEntityPosRot, CUpdateObjectives, PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -36,7 +37,7 @@ use pumpkin_util::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::chunk::Chunk;
+use crate::{chunk::Chunk, commands};
 
 /// Slots of `InventoryMenu`.
 const INVENTORY_SLOTS: usize = 46;
@@ -57,7 +58,7 @@ pub struct Entity {
     pub position: [f64; 3],
 }
 
-struct Listed {
+struct TabEntry {
     name: String,
     listed: bool,
     display_name: Option<String>,
@@ -94,10 +95,11 @@ pub struct View {
     chunks: HashMap<[i32; 2], Chunk>,
     inventory: Vec<Value>,
     cursor: Value,
-    players: HashMap<Uuid, Listed>,
+    players: HashMap<Uuid, TabEntry>,
     chat_types: Vec<ChatType>,
     /// Name and lowest block of the dimension types.
     dimension_types: Vec<i32>,
+    commands: Vec<String>,
     /// The packets that this bot could not read.
     unreadable: Vec<String>,
 }
@@ -126,6 +128,7 @@ impl View {
             players: HashMap::new(),
             chat_types: Vec::new(),
             dimension_types: Vec::new(),
+            commands: Vec::new(),
             unreadable: Vec::new(),
         }
     }
@@ -148,6 +151,7 @@ impl View {
                 "title": window.title,
                 "slots": window.slots,
             })),
+            "commands": self.commands,
             "unreadable": self.unreadable,
         })
     }
@@ -183,6 +187,12 @@ impl View {
             .get(self.min_y, position)
             .ok()?
             .and_then(BlockStateId::new)
+    }
+
+    /// What is on the cursor belongs to the window.
+    pub fn close_window(&mut self) -> Option<Window> {
+        self.cursor = Value::Null;
+        self.window.take()
     }
 
     /// The next click says that the cursor will be empty. The server only sends what differs.
@@ -240,7 +250,7 @@ impl View {
         }
         self.dimension = dimension;
         self.entities.clear();
-        self.window = None;
+        self.close_window();
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each packet")]
@@ -267,8 +277,11 @@ impl View {
                 self.read_spawn(read)?;
                 events(json!({"event": "respawn", "dimension": self.dimension}));
             }
+            id if id == CCommands::to_id(*version) => {
+                self.commands = commands::read_names(read)?;
+            }
             id if id == CSystemChatMessage::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 let kind = if read.get_bool()? {
                     "action_bar"
                 } else {
@@ -282,25 +295,26 @@ impl View {
                 events(json!({"event": "chat", "text": text, "from": from}));
             }
             id if id == CDisguisedChatMessage::to_id(*version) => {
-                let content = read.get_component(version)?.get_text();
-                let text = self.read_chat_type(read, content)?;
+                let content = read_text(read)?;
+                let text = self.read_chat_type(read, &content)?;
                 events(json!({"event": "chat", "text": text, "from": null}));
             }
+            id if id == CPlayShowDialog::to_id(*version) => events(json!({"event": "dialog"})),
             id if id == CActionBar::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "action_bar", "text": text}));
             }
             id if id == CTitleText::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "title", "text": text}));
             }
             id if id == CSubtitle::to_id(*version) => {
-                let text = read.get_component(version)?.get_text();
+                let text = read_text(read)?;
                 events(json!({"event": "subtitle", "text": text}));
             }
             id if id == CTabList::to_id(*version) => {
-                let header = read.get_component(version)?.get_text();
-                let footer = read.get_component(version)?.get_text();
+                let header = read_text(read)?;
+                let footer = read_text(read)?;
                 events(json!({"event": "tab_list", "header": header, "footer": footer}));
             }
             id if id == CChunkData::to_id(*version) => {
@@ -342,20 +356,22 @@ impl View {
                     self.entities.remove(&read.get_var_int()?.0);
                 }
             }
-            id if id == CUpdateEntityPos::to_id(*version) => {
-                let step = CUpdateEntityPos::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
-            }
-            id if id == CUpdateEntityPosRot::to_id(*version) => {
-                let step = CUpdateEntityPosRot::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
+            id if id == CUpdateEntityPos::to_id(*version)
+                || id == CUpdateEntityPosRot::to_id(*version) =>
+            {
+                self.move_entity(read)?;
             }
             id if id == CEntityPositionSync::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
-                if read.get_var_int()?.0 != 0 {
-                    return Err(ReadingError::Message("Stepped entity path".into()));
+                if read.get_var_int()?.0 == 0 {
+                    self.place_entity(entity, read)?;
+                } else {
+                    // `PositionPath.Stepped`: each step has the ticks that it takes.
+                    for _ in 0..read.get_var_int()?.0 {
+                        self.place_entity(entity, read)?;
+                        read.get_var_int()?;
+                    }
                 }
-                self.place_entity(entity, read)?;
             }
             id if id == CTeleportEntity::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
@@ -374,6 +390,17 @@ impl View {
                     events(json!({"event": "death"}));
                 }
                 self.health = health.health;
+            }
+            id if id == CCustomPayload::to_id(*version) => {
+                let channel = read.get_str_bounded(256)?;
+                let text = String::from_utf8_lossy(read).into_owned();
+                events(json!({"event": "payload", "channel": channel, "text": text}));
+            }
+            id if id == CAddResourcePack::to_id(*version) => {
+                events(json!({"event": "pack", "pack": read.get_uuid()?.to_string()}));
+            }
+            id if id == CUpdateObjectives::to_id(*version) => {
+                events(json!({"event": "objective", "name": read.get_str_bounded(256)?}));
             }
             id if id == CSetExperience::to_id(*version) => {
                 self.level = CSetExperience::read(read, version)?.level.0;
@@ -395,7 +422,7 @@ impl View {
             id if id == COpenScreen::to_id(*version) => {
                 let id = read.get_var_int()?.0;
                 let kind = read.get_var_int()?.0;
-                let title = read.get_component(version)?.get_text();
+                let title = read_text(read)?;
                 events(json!({"event": "window_opened", "id": id, "type": kind, "title": title}));
                 self.window = Some(Window {
                     id,
@@ -405,7 +432,7 @@ impl View {
                 });
             }
             id if id == CCloseContainer::to_id(*version) => {
-                self.window = None;
+                self.close_window();
                 events(json!({"event": "window_closed"}));
             }
             id if id == CSetContainerContent::to_id(*version) => self.read_contents(read)?,
@@ -442,7 +469,6 @@ impl View {
 
     fn read_player_chat(&self, read: &mut &[u8]) -> Result<(Uuid, String), ReadingError> {
         const SIGNATURE_BYTES: usize = 256;
-        let version = &CURRENT_MC_VERSION;
         let _global_index = read.get_var_int()?;
         let sender = read.get_uuid()?;
         let _index = read.get_var_int()?;
@@ -458,7 +484,7 @@ impl View {
             }
         }
         let content = if read.get_bool()? {
-            read.get_component(version)?.get_text()
+            read_text(read)?
         } else {
             signed
         };
@@ -468,16 +494,15 @@ impl View {
                 read.get_i64_be()?;
             }
         }
-        Ok((sender, self.read_chat_type(read, content)?))
+        Ok((sender, self.read_chat_type(read, &content)?))
     }
 
     /// Reads a `ChatType.Bound` and decorates the content like the client does.
-    fn read_chat_type(&self, read: &mut &[u8], content: String) -> Result<String, ReadingError> {
-        let version = &CURRENT_MC_VERSION;
+    fn read_chat_type(&self, read: &mut &[u8], content: &str) -> Result<String, ReadingError> {
         let id = read.get_var_int()?.0;
-        let sender = read.get_component(version)?.get_text();
+        let sender = read_text(read)?;
         let target = if read.get_bool()? {
-            read.get_component(version)?.get_text()
+            read_text(read)?
         } else {
             String::new()
         };
@@ -487,10 +512,10 @@ impl View {
             .ok_or_else(|| ReadingError::Message(format!("Unknown chat type {id}")))?;
         let mut text = chat_type.pattern.clone();
         for parameter in &chat_type.parameters {
-            let value = match parameter.as_str() {
+            let value: &str = match parameter.as_str() {
                 "sender" => &sender,
                 "target" => &target,
-                _ => &content,
+                _ => content,
             };
             text = text.replacen("%s", value, 1);
         }
@@ -498,7 +523,6 @@ impl View {
     }
 
     fn read_player_info(&mut self, read: &mut &[u8]) -> Result<(), ReadingError> {
-        let version = &CURRENT_MC_VERSION;
         let flags = PlayerInfoFlags::from_bits_truncate(read.get_u8()?);
         for _ in 0..read.get_var_int()?.0 {
             let uuid = read.get_uuid()?;
@@ -511,7 +535,7 @@ impl View {
                         read.get_str_borrowed()?;
                     }
                 }
-                let player = Listed {
+                let player = TabEntry {
                     name,
                     listed: false,
                     display_name: None,
@@ -541,7 +565,7 @@ impl View {
             }
             if flags.contains(PlayerInfoFlags::UPDATE_DISPLAY_NAME) {
                 let name = if read.get_bool()? {
-                    Some(read.get_component(version)?.get_text())
+                    Some(read_text(read)?)
                 } else {
                     None
                 };
@@ -603,12 +627,25 @@ impl View {
         }
     }
 
-    fn move_entity(&mut self, id: i32, delta: [i16; 3]) {
-        if let Some(entity) = self.entities.get_mut(&id) {
-            for (value, delta) in entity.position.iter_mut().zip(delta) {
-                *value += f64::from(delta) / MOVE_STEP;
+    /// `VecDelta.read`: one way, or several steps with the ticks that each takes.
+    fn move_entity(&mut self, read: &mut &[u8]) -> Result<(), ReadingError> {
+        let id = read.get_var_int()?.0;
+        let steps = read.get_var_int()?.0 >> 1;
+        if steps > 0 {
+            read.get_bool()?;
+        }
+        for _ in 0..steps.max(1) {
+            if steps > 0 {
+                read.get_var_int()?;
+            }
+            let delta = [read.get_i16_be()?, read.get_i16_be()?, read.get_i16_be()?];
+            if let Some(entity) = self.entities.get_mut(&id) {
+                for (value, delta) in entity.position.iter_mut().zip(delta) {
+                    *value += f64::from(delta) / MOVE_STEP;
+                }
             }
         }
+        Ok(())
     }
 
     fn place_entity(&mut self, id: i32, read: &mut &[u8]) -> Result<(), ReadingError> {
@@ -642,6 +679,36 @@ impl ChatType {
             pattern,
             parameters,
         }
+    }
+}
+
+/// A component as a player reads it. `TextComponent` only knows the ids of a `show_entity` as text,
+/// so the hover events are left out when it can't read them.
+pub fn read_text(read: &mut &[u8]) -> Result<String, ReadingError> {
+    let version = &CURRENT_MC_VERSION;
+    let mut again = *read;
+    if let Ok(component) = read.get_component(version) {
+        return Ok(component.get_text());
+    }
+    let nbt = again
+        .get_nbt(version)?
+        .ok_or_else(|| ReadingError::Message("a component without a value".into()))?;
+    *read = again;
+    let mut json = nbt_tag_to_json(&nbt);
+    remove_hover_events(&mut json);
+    serde_json::from_value::<TextComponent>(json)
+        .map(TextComponent::get_text)
+        .map_err(|err| ReadingError::Message(err.to_string()))
+}
+
+fn remove_hover_events(json: &mut Value) {
+    match json {
+        Value::Array(values) => values.iter_mut().for_each(remove_hover_events),
+        Value::Object(values) => {
+            values.remove("hover_event");
+            values.values_mut().for_each(remove_hover_events);
+        }
+        _ => {}
     }
 }
 
@@ -689,4 +756,20 @@ fn item_json(stack: &ItemStack) -> Value {
         item["components"] = json!(components);
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_text;
+
+    /// `/tell` and the join message link the player's name to the player.
+    #[test]
+    fn the_id_of_an_entity_may_be_numbers() {
+        let mut read = &b"\x0a\x08\x00\x04text\x00\x05Admin\x0a\x00\x0bhover_event\
+            \x08\x00\x06action\x00\x0bshow_entity\x08\x00\x02id\x00\x10minecraft:player\
+            \x0b\x00\x04uuid\x00\x00\x00\x040123456789abcdef\x00\x00rest"[..];
+        let text = read_text(&mut read).map_err(|err| err.to_string());
+        assert_eq!(text.as_deref(), Ok("Admin"));
+        assert_eq!(read, b"rest");
+    }
 }

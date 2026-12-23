@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
@@ -417,6 +418,7 @@ impl EntityBase for ArmorStandEntity {
             if !player
                 .abilities
                 .try_lock()
+                .ignore_poison()
                 .is_ok_and(|a| a.allow_modify_world)
             {
                 return false;

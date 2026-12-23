@@ -256,6 +256,8 @@ def entity_spawn(t):
     t.equal("a player keeps a mark", "12", t.server.probe(f"mark-player {bot.name} 12"))
     bot.leave()
     t.rejoin(bot)
+    # The server answers after the join event.
+    bot.sync()
     t.equal("the mark is there after a rejoin", "12", t.server.probe(f"mark-player {bot.name}"))
 
 
@@ -400,7 +402,7 @@ def entity_blast_events(t):
     crystal = lambda: t.console(f"summon end_crystal {x + 0.5} {y} {z + 0.5}", "damage @e[type=end_crystal,limit=1] 1")
     during(t, "EntityExplodeEvent", "cancel", lambda: happens.of("a crystal", ["minecraft:end_crystal"], crystal, events=("EntityExplodeEvent",)))
     t.equal("a plugin forbids it", True, t.server_block((x, y - 1, z), "dirt"))
-    t.equal("a plugin spares blocks", [True], during(t, "EntityExplodeEvent", "event-spare", lambda: (tnt(), time.sleep(1)))[1])
+    t.equal("a plugin spares blocks", [True], during(t, "EntityExplodeEvent", "event-spare-below", lambda: (tnt(), time.sleep(1)))[1])
     left = [t.server_block(place, "dirt") for place in ((x, y - 1, z), (x + 1, y - 1, z), (x, y - 1, z + 1))]
     t.equal("only the one breaks", [False, True, True], left)
     ground()
@@ -473,6 +475,9 @@ def entity_ride_events(t):
     happens.of("the end of a vehicle", kinds, lambda: hit(8))
     t.like("it is gone", "failed", t.query(f"execute if entity {one(cart)}", "Test (passed|failed)"))
 
+    # What the vehicle dropped may slide to the player, who would hold it then.
+    t.console("kill @e[type=item]")
+    t.console(f"clear {bot.name}")
     t.console(f"give {bot.name} lead 4")
     bot.sync()
     bot.hold(0)

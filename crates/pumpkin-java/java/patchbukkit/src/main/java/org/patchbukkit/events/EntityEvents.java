@@ -24,7 +24,6 @@ import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.phys.Vec3;
-import org.bukkit.ExplosionResult;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.block.Block;
@@ -52,7 +51,6 @@ import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityDamageEvent.DamageModifier;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityDismountEvent;
-import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityRegainHealthEvent;
@@ -113,7 +111,6 @@ final class EntityEvents {
             case ENTITY_POTION_EFFECT -> effect(event.getEntityPotionEffect());
             case ENTITY_TARGET -> target(event.getEntityTarget());
             case ENTITY_COMBUST -> combust(event.getEntityCombust());
-            case ENTITY_EXPLODE -> explode(event.getEntityExplode());
             case CREEPER_POWER -> power(event.getCreeperPower());
             case POTION_SPLASH -> splash(event.getPotionSplash());
             case LINGERING_POTION_SPLASH -> linger(event.getLingeringPotionSplash());
@@ -418,28 +415,10 @@ final class EntityEvents {
         return patchbukkit.entity.EntityState.newBuilder().setId(entity.getEntityId()).build();
     }
 
-    // ---- Explosions ----
+    // ---- Blocks ----
 
     private static Block block(org.bukkit.World world, patchbukkit.events.BlockPosition position) {
         return world.getBlockAt(position.getX(), position.getY(), position.getZ());
-    }
-
-    private static Fired explode(patchbukkit.events.EntityExplodeEvent data) {
-        org.bukkit.entity.Entity entity = bukkit(data.getEntity());
-        List<Block> blocks = new ArrayList<>(data.getBlocksCount());
-        for (patchbukkit.events.BlockPosition position : data.getBlocksList()) {
-            blocks.add(block(entity.getWorld(), position));
-        }
-        EntityExplodeEvent event = new EntityExplodeEvent(
-            entity, entity.getLocation(), blocks, data.getYield(), ExplosionResult.valueOf(data.getInteraction()));
-        return new Fired(event, answer -> {
-            patchbukkit.events.EntityExplodeEvent.Builder changed = data.toBuilder().clearBlocks().setYield(event.getYield());
-            for (Block block : event.blockList()) {
-                changed.addBlocks(patchbukkit.events.BlockPosition.newBuilder()
-                    .setX(block.getX()).setY(block.getY()).setZ(block.getZ()));
-            }
-            answer.setEntityExplode(changed);
-        });
     }
 
     // ---- Potions ----

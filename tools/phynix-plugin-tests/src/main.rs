@@ -4,6 +4,7 @@
 //! as lines with an `event`.
 
 mod chunk;
+mod commands;
 mod session;
 mod view;
 

@@ -130,6 +130,7 @@ impl JavaPlugins {
             bridge.main.close(CLOSE_TIME);
             return Err(error);
         }
+        commands::connect(server);
         Ok(RunningPlugins(bridge))
     }
 }

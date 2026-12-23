@@ -72,7 +72,7 @@ impl Default for SignText {
     }
 }
 
-fn component_to_json(component: &TextComponent) -> Box<str> {
+pub(crate) fn component_to_json(component: &TextComponent) -> Box<str> {
     Box::from(component.to_json_for_version(&CURRENT_MC_VERSION))
 }
 
@@ -952,29 +952,6 @@ pub const fn dye_color_to_bedrock_sign_text_color(color: DyeColor) -> i32 {
         DyeColor::Green => -10585066,
         DyeColor::Red => -5231066,
         DyeColor::Black => -16777216,
-    }
-}
-
-/// Maps a Bedrock sign text color ARGB integer back to a [`DyeColor`].
-#[must_use]
-pub const fn bedrock_sign_text_color_to_dye_color(color: i32) -> DyeColor {
-    match color {
-        -986896 => DyeColor::White,
-        -425955 => DyeColor::Orange,
-        -3715395 => DyeColor::Magenta,
-        -12930086 => DyeColor::LightBlue,
-        -75715 => DyeColor::Yellow,
-        -8337633 => DyeColor::Lime,
-        -816214 => DyeColor::Pink,
-        -12103854 => DyeColor::Gray,
-        -6447721 => DyeColor::LightGray,
-        -15295332 => DyeColor::Cyan,
-        -7785800 => DyeColor::Purple,
-        -12827478 => DyeColor::Blue,
-        -8170446 => DyeColor::Brown,
-        -10585066 => DyeColor::Green,
-        -5231066 => DyeColor::Red,
-        _ => DyeColor::Black,
     }
 }
 

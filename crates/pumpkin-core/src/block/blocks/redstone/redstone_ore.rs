@@ -70,11 +70,11 @@ impl BlockBehaviour for RedstoneOreBlock {
 
         if props.lit {
             props.lit = false;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_ALL,
-            );
+            let unlit = props.to_state_id(args.block);
+            if args.world.may_fade(args.position, unlit) {
+                args.world
+                    .set_block_state(args.position, unlit, BlockFlags::NOTIFY_ALL);
+            }
         }
     }
 }

@@ -58,44 +58,24 @@ impl ToFromWasmEvent for ChunkLoad {
             .add(self.world.clone())
             .expect("failed to add world resource");
 
-        let (chunk_x, chunk_z) = self
-            .chunk
-            .try_read()
-            .map_or((0, 0), |guard| (guard.x, guard.z));
-
         Self::Wit {
             target_world,
-            chunk_x,
-            chunk_z,
+            chunk_x: self.chunk_pos.x,
+            chunk_z: self.chunk_pos.y,
             cancelled: self.cancelled,
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        let world = consume_world(state, &data.target_world);
-        let chunk_data = pumpkin_world::chunk::ChunkData {
-            section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
-            x: data.chunk_x,
-            z: data.chunk_z,
-            block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
-            block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
-            light_populated: std::sync::atomic::AtomicBool::new(false),
-            status: pumpkin_data::chunk::ChunkStatus::Empty,
-            blending_data: None,
-            dirty: std::sync::atomic::AtomicBool::new(false),
-            inhabited_time: std::sync::atomic::AtomicU64::new(0),
-            custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
-            preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-            structure_spawn_bounds: pumpkin_world::chunk::StructureSpawnCache::empty(),
-        };
         Self {
-            world,
-            chunk: Arc::new(tokio::sync::RwLock::new(chunk_data)),
+            world: consume_world(state, &data.target_world),
+            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
+            is_new: false,
             cancelled: data.cancelled,
         }
     }
@@ -219,8 +199,15 @@ impl ToFromWasmEvent
         Self {
             world: consume_world(state, &data.target_world),
             to_weather_state: data.to_weather_state,
+            cause: pumpkin_core::plugin::api::events::world::weather_change::WeatherCause::Unknown,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.to_weather_state = data.to_weather_state;
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
     }
 }
 
@@ -245,8 +232,15 @@ impl ToFromWasmEvent
         Self {
             world: consume_world(state, &data.target_world),
             to_thunder_state: data.to_thunder_state,
+            cause: pumpkin_core::plugin::api::events::world::weather_change::WeatherCause::Unknown,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.to_thunder_state = data.to_thunder_state;
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
     }
 }
 
@@ -385,16 +379,13 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::chunk_unload:
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            chunk_pos: pumpkin_util::math::vector2::Vector2::new(data.chunk_x, data.chunk_z),
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct ChunkUnloadEvent from WASM");
     }
 }
 
@@ -598,11 +589,8 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::time_skip::Ti
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            skip_amount: data.skip_amount,
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct TimeSkipEvent from WASM");
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
@@ -639,16 +627,13 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::world_save::W
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            world_name: data.world_name,
-            cancelled: data.cancelled,
-        }
-    }
-
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct WorldSaveEvent from WASM");
     }
 }
 
@@ -665,12 +650,8 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            position: crate::events::from_wasm_position(data.position),
-            is_effect: data.is_effect,
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct LightningStrikeEvent from WASM");
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {

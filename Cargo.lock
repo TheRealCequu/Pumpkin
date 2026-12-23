@@ -3221,6 +3221,7 @@ dependencies = [
  "clap",
  "console-subscriber",
  "libc",
+ "pumpkin-bot-client",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
@@ -3231,10 +3232,12 @@ dependencies = [
  "pumpkin-util",
  "pumpkin-wasm-host",
  "pumpkin-world",
+ "rand 0.10.5",
  "rayon",
  "rustls",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "time",
  "tokio",
@@ -3281,9 +3284,11 @@ name = "pumpkin-bot-client"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "bytes",
+ "flate2",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
+ "rand 0.10.5",
  "tokio",
  "uuid",
 ]
@@ -3507,6 +3512,7 @@ name = "pumpkin-java"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures",
  "hex",
  "jni",
@@ -3516,6 +3522,7 @@ dependencies = [
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-inventory",
  "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-region",
@@ -3528,6 +3535,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -4303,8 +4311,6 @@ dependencies = [
 [[package]]
 name = "rtc-sctp"
 version = "0.21.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1ac97dad05d6d65a5004eb49f29af0c56c9936c4e2a6d1fc2b7cc92bd041964"
 dependencies = [
  "bytes",
  "crc32c",
