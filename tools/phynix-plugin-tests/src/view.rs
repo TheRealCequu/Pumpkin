@@ -17,14 +17,14 @@ use pumpkin_protocol::{
     java::client::{
         config::CRegistryData,
         play::{
-            CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
-            CCommands, CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin,
-            CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities, CPlayerChatMessage,
-            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn, CSetContainerContent,
-            CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-            CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage, CTabList,
-            CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos, CUpdateEntityPosRot,
-            PlayerInfoFlags,
+            CAcknowledgeBlockChange, CActionBar, CAddResourcePack, CBlockUpdate, CChunkData,
+            CCloseContainer, CCommands, CCustomPayload, CDisguisedChatMessage, CEntityPositionSync,
+            CGameEvent, CLogin, CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities,
+            CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn,
+            CSetContainerContent, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+            CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage,
+            CTabList, CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos,
+            CUpdateEntityPosRot, CUpdateObjectives, PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -350,20 +350,22 @@ impl View {
                     self.entities.remove(&read.get_var_int()?.0);
                 }
             }
-            id if id == CUpdateEntityPos::to_id(*version) => {
-                let step = CUpdateEntityPos::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
-            }
-            id if id == CUpdateEntityPosRot::to_id(*version) => {
-                let step = CUpdateEntityPosRot::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
+            id if id == CUpdateEntityPos::to_id(*version)
+                || id == CUpdateEntityPosRot::to_id(*version) =>
+            {
+                self.move_entity(read)?;
             }
             id if id == CEntityPositionSync::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
-                if read.get_var_int()?.0 != 0 {
-                    return Err(ReadingError::Message("Stepped entity path".into()));
+                if read.get_var_int()?.0 == 0 {
+                    self.place_entity(entity, read)?;
+                } else {
+                    // `PositionPath.Stepped`: each step has the ticks that it takes.
+                    for _ in 0..read.get_var_int()?.0 {
+                        self.place_entity(entity, read)?;
+                        read.get_var_int()?;
+                    }
                 }
-                self.place_entity(entity, read)?;
             }
             id if id == CTeleportEntity::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
@@ -382,6 +384,17 @@ impl View {
                     events(json!({"event": "death"}));
                 }
                 self.health = health.health;
+            }
+            id if id == CCustomPayload::to_id(*version) => {
+                let channel = read.get_str_bounded(256)?;
+                let text = String::from_utf8_lossy(read).into_owned();
+                events(json!({"event": "payload", "channel": channel, "text": text}));
+            }
+            id if id == CAddResourcePack::to_id(*version) => {
+                events(json!({"event": "pack", "pack": read.get_uuid()?.to_string()}));
+            }
+            id if id == CUpdateObjectives::to_id(*version) => {
+                events(json!({"event": "objective", "name": read.get_str_bounded(256)?}));
             }
             id if id == CSetExperience::to_id(*version) => {
                 self.level = CSetExperience::read(read, version)?.level.0;
@@ -611,12 +624,25 @@ impl View {
         }
     }
 
-    fn move_entity(&mut self, id: i32, delta: [i16; 3]) {
-        if let Some(entity) = self.entities.get_mut(&id) {
-            for (value, delta) in entity.position.iter_mut().zip(delta) {
-                *value += f64::from(delta) / MOVE_STEP;
+    /// `VecDelta.read`: one way, or several steps with the ticks that each takes.
+    fn move_entity(&mut self, read: &mut &[u8]) -> Result<(), ReadingError> {
+        let id = read.get_var_int()?.0;
+        let steps = read.get_var_int()?.0 >> 1;
+        if steps > 0 {
+            read.get_bool()?;
+        }
+        for _ in 0..steps.max(1) {
+            if steps > 0 {
+                read.get_var_int()?;
+            }
+            let delta = [read.get_i16_be()?, read.get_i16_be()?, read.get_i16_be()?];
+            if let Some(entity) = self.entities.get_mut(&id) {
+                for (value, delta) in entity.position.iter_mut().zip(delta) {
+                    *value += f64::from(delta) / MOVE_STEP;
+                }
             }
         }
+        Ok(())
     }
 
     fn place_entity(&mut self, id: i32, read: &mut &[u8]) -> Result<(), ReadingError> {

@@ -78,8 +78,10 @@ use crate::{
     plugin::{
         block::block_break::BlockBreakEvent,
         player::{
-            player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
-            player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
+            player_change_world::PlayerChangeWorldEvent,
+            player_join::PlayerJoinEvent,
+            player_leave::PlayerLeaveEvent,
+            player_respawn::{PlayerRespawnEvent, RespawnPlace},
         },
     },
     server::Server,
@@ -2666,12 +2668,12 @@ impl World {
         }
     }
 
-    pub fn broadcast_secure_player_chat(
-        &self,
-        sender: &Arc<Player>,
+    /// The next message in the signed chain of `sender`.
+    pub(crate) fn signed_chat_message(
+        sender: &Player,
         chat_message: &SChatMessage<'_>,
-        decorated_message: &TextComponent,
-    ) {
+        decorated_message: Option<TextComponent>,
+    ) -> crate::net::chat::PlayerChatMessage {
         let messages_sent: i32 = sender
             .chat_session
             .lock()
@@ -2696,14 +2698,23 @@ impl World {
             chat_message.salt,
             sender_last_seen,
         );
-        let player_chat_msg = crate::net::chat::PlayerChatMessage::new(
+        crate::net::chat::PlayerChatMessage::new(
             link,
             chat_message.signature.map(std::convert::Into::into),
             signed_body,
-            Some(decorated_message.clone()),
+            decorated_message,
             crate::net::chat::FilterMask::PassThrough,
-        );
+        )
+    }
 
+    pub fn broadcast_secure_player_chat(
+        &self,
+        sender: &Arc<Player>,
+        chat_message: &SChatMessage<'_>,
+        decorated_message: &TextComponent,
+    ) {
+        let player_chat_msg =
+            Self::signed_chat_message(sender, chat_message, Some(decorated_message.clone()));
         let sender_name = TextComponent::empty();
         if let Some(server) = self.server.upgrade() {
             server.broadcast_chat_message(
@@ -5888,6 +5899,13 @@ impl World {
 
     /// Fires the join event after a player has entered this world.
     pub async fn announce_player_join(&self, player: &Arc<Player>, server: &Arc<Server>) {
+        // The connection may have ended while the player was being spawned.
+        if server
+            .get_player_by_uuid(player.gameprofile.id)
+            .is_none_or(|online| !Arc::ptr_eq(&online, player))
+        {
+            return;
+        }
         let msg_comp = TextComponent::translate_cross(
             translation::java::MULTIPLAYER_PLAYER_JOINED,
             translation::bedrock::MULTIPLAYER_PLAYER_JOINED,
@@ -5898,7 +5916,11 @@ impl World {
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp.clone());
         event = server.plugin_manager.fire(server, event).await;
 
-        if !event.cancelled {
+        // A plugin may have kicked the player.
+        if !event.cancelled
+            && !player.client.closed()
+            && event.join_message != TextComponent::empty()
+        {
             Self::announce(&event.join_message, &msg_comp, server.player_list().iter());
             info!("{}", event.join_message.to_pretty_console());
         }
@@ -6047,7 +6069,7 @@ impl World {
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
-        player.request_teleport(position, yaw, pitch);
+        player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -6516,9 +6538,11 @@ impl World {
         };
 
         // Get respawn position and dimension
+        let mut place = RespawnPlace::WorldSpawn;
         let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
             player.calculate_respawn_point(true).await
         {
+            place = respawn.place;
             (
                 respawn.position,
                 respawn.yaw,
@@ -6533,6 +6557,7 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .is_some()
             {
+                place = RespawnPlace::MissingBlock;
                 player
                     .send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0))
                     .await;
@@ -6630,20 +6655,9 @@ impl World {
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
                         );
 
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        if self.remove_player(player, false).await.is_none() {
+                        if !Self::move_respawning_player(player, self, &destination).await {
                             return;
                         }
-                        player.unload_watched_chunks(self);
-                        player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
                     }
 
                     (Some(destination), position, yaw, pitch)
@@ -6673,24 +6687,33 @@ impl World {
             return;
         }
 
-        // Notify plugins that the player has respawned (non-cancellable).
+        // Plugins can choose another place, but not prevent the respawn.
+        let mut respawn = PlayerRespawnEvent::new(
+            player.clone(),
+            self.clone(),
+            target_world.clone(),
+            position,
+            yaw,
+            pitch,
+            alive,
+            place,
+        );
         if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
-                        position,
-                        yaw,
-                        pitch,
-                        alive,
-                    ),
-                )
-                .await;
+            respawn = server.plugin_manager.fire(&server, respawn).await;
         }
+        let (position, yaw, pitch) = (respawn.position, respawn.yaw, respawn.pitch);
+        let respawn_world = respawn.respawned_world;
+        let target_world = if Arc::ptr_eq(&respawn_world, &target_world) {
+            target_world
+        } else {
+            let current_world = player.world();
+            if !respawn_world.can_enter_chunk(player, position).await
+                || !Self::move_respawning_player(player, &current_world, &respawn_world).await
+            {
+                return;
+            }
+            respawn_world
+        };
 
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
@@ -6739,9 +6762,16 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
-        if !keep_inventory {
-            player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
+        match player.after_death.take() {
+            Some(after) if !after.keep_level => {
+                player.set_experience(after.level, 0.0, 0);
+                player.add_experience_points(after.exp);
+            }
+            None if !keep_inventory => {
+                player.set_experience(0, 0.0, 0);
+                player.inventory.clear();
+            }
+            _ => {}
         }
 
         player.get_entity().set_pos(position);
@@ -6786,9 +6816,32 @@ impl World {
         }
 
         // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
+        player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+    }
+
+    /// Puts a dead player into the list of another world. Returns false if it is gone.
+    async fn move_respawning_player(
+        player: &Arc<Player>,
+        from: &Arc<Self>,
+        to: &Arc<Self>,
+    ) -> bool {
+        // Detach from the old world before publishing into the new one, so no observer sees the
+        // player in a world whose chunk manager doesn't match.
+        if from.remove_player(player, false).await.is_none() {
+            return false;
+        }
+        player.unload_watched_chunks(from);
+        player.change_world_chunks(&from.level, to);
+        player.living_entity.entity.set_world(to.clone());
+        to.players.rcu(|current_list| {
+            let mut new_list = (**current_list).clone();
+            new_list.push(player.clone());
+            new_list
+        });
+        to.update_sleeping_player_list();
+        true
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
@@ -7573,6 +7626,16 @@ impl World {
             .pair_new_player_with_tracked_entities(player, self);
     }
 
+    /// What the others read when `player` leaves.
+    pub(crate) fn leave_message(player: &Player) -> TextComponent {
+        TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_PLAYER_LEFT,
+            translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
+            [TextComponent::text(player.gameprofile.name.clone())],
+        )
+        .color_named(NamedColor::Yellow)
+    }
+
     /// Detaches the player from this world. On disconnect, also removes their server-wide
     /// tab entry and fires the leave event. Transfers keep the entry.
     pub async fn remove_player(
@@ -7597,18 +7660,22 @@ impl World {
             if fire_event {
                 self.broadcast_player_list_removal(player);
                 let uuid = player.gameprofile.id;
-                let msg_comp = TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_PLAYER_LEFT,
-                    translation::bedrock::MULTIPLAYER_PLAYER_LEFT,
-                    [TextComponent::text(player.gameprofile.name.clone())],
-                )
-                .color_named(NamedColor::Yellow);
+                let msg_comp = Self::leave_message(player);
+                let kicked = player
+                    .leave_message_after_kick
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp.clone());
+                if let Some(leave_message) = kicked {
+                    event.leave_message = leave_message;
+                    event.kicked = true;
+                }
 
                 if let Some(server) = self.server.upgrade() {
                     event = server.plugin_manager.fire(&server, event).await;
 
-                    if !event.cancelled {
+                    if !event.cancelled && event.leave_message != TextComponent::empty() {
                         Self::announce(
                             &event.leave_message,
                             &msg_comp,
@@ -7624,6 +7691,40 @@ impl World {
             self.update_sleeping_player_list();
         }
         removed_player
+    }
+
+    /// Tells `viewer` alone that `player` is there.
+    pub(crate) fn add_to_player_list_of(
+        server: &Server,
+        viewer: &Arc<Player>,
+        player: &Arc<Player>,
+    ) {
+        match viewer.client.as_ref() {
+            ClientPlatform::Java(client) => Self::enqueue_java_player_list_snapshot(
+                server,
+                client,
+                std::slice::from_ref(player),
+                server.basic_config.allow_chat_reports,
+            ),
+            ClientPlatform::Bedrock(_) => {
+                Self::send_bedrock_tab_list_visibility(server, player, std::iter::once(viewer));
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
+    pub(crate) fn remove_from_player_list_of(viewer: &Player, player: &Player) {
+        match viewer.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CRemovePlayerInfo::new(&[player.gameprofile.id]));
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Ok(data) = client.serialize_packet(&player.bedrock_player_list_removal()) {
+                    client.try_enqueue_packet_data(data);
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
     }
 
     fn enqueue_java_player_list_snapshot(
@@ -7758,6 +7859,9 @@ impl World {
         let bedrock = player.bedrock_player_list_removal();
         if let Some(server) = server {
             let recipients = server.player_list();
+            for recipient in &recipients {
+                recipient.forget_hidden(&ids[0]);
+            }
             if recipients
                 .iter()
                 .any(|recipient| recipient.gameprofile.id == ids[0])

@@ -91,11 +91,10 @@ mod tests {
 
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
-    use super::*;
     use crate::{
         command::CommandSender,
         entity::ai::test_support,
-        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        plugin::{BoxFuture, EventPriority, EventRwHandler, world::SpawnChangeEvent},
         server::Server,
     };
 

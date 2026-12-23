@@ -15,7 +15,6 @@ macro_rules! not_connected {
     )*};
 }
 
-pub mod abilities;
 pub mod command;
 pub mod config;
 pub mod entity;
@@ -28,9 +27,9 @@ pub mod log;
 pub mod message;
 pub mod nbt;
 pub mod player;
+pub mod plugin_data;
 pub mod scheduler;
 pub mod server;
-pub mod sound;
 pub mod world;
 
 /// How often a chunk that nobody else needs may unload between loading and using it.

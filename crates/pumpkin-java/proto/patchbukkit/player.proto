@@ -10,109 +10,160 @@ option java_package = "patchbukkit.player";
 
 service PlayerCalls {
   rpc GetPlayerProfile(patchbukkit.common.UUID) returns (PlayerProfile);
-  rpc GetGamemode(patchbukkit.common.UUID) returns (GetGamemodeResponse);
-  rpc SetGamemode(SetGamemodeRequest) returns (google.protobuf.Empty);
-  rpc GetPlayerLocale(patchbukkit.common.UUID) returns (GetPlayerLocaleResponse);
-  rpc IsOp(patchbukkit.common.UUID) returns (IsOpResponse);
-  rpc SetOp(SetOpRequest) returns (google.protobuf.Empty);
-  rpc GetFoodLevel(patchbukkit.common.UUID) returns (GetFoodLevelResponse);
-  rpc SetFoodLevel(SetFoodLevelRequest) returns (google.protobuf.Empty);
-  rpc SetSaturation(SetSaturationRequest) returns (google.protobuf.Empty);
-  rpc SetExhaustion(SetExhaustionRequest) returns (google.protobuf.Empty);
-  rpc GetExperience(patchbukkit.common.UUID) returns (GetExperienceResponse);
-  rpc SetExperience(SetExperienceRequest) returns (google.protobuf.Empty);
+  rpc GetPlayerState(patchbukkit.common.UUID) returns (PlayerState);
+  rpc ChangePlayer(ChangePlayerRequest) returns (ChangePlayerResponse);
   rpc KickPlayer(KickPlayerRequest) returns (google.protobuf.Empty);
-  rpc SendTitle(SendTitleRequest) returns (google.protobuf.Empty);
-  rpc SendActionBar(SendActionBarRequest) returns (google.protobuf.Empty);
-  rpc ResetTitle(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc SetDisplayName(SetDisplayNameRequest) returns (google.protobuf.Empty);
-  rpc SetPlayerListName(SetPlayerListNameRequest) returns (google.protobuf.Empty);
-  rpc SetPlayerListHeaderFooter(SetPlayerListHeaderFooterRequest) returns (google.protobuf.Empty);
-  rpc GetPlayerPoseState(patchbukkit.common.UUID) returns (GetPlayerPoseStateResponse);
-  rpc SetSneaking(SetSneakingRequest) returns (google.protobuf.Empty);
-  rpc SetSprinting(SetSprintingRequest) returns (google.protobuf.Empty);
-  rpc SetPlayerTime(SetPlayerTimeRequest) returns (google.protobuf.Empty);
-  rpc ResetPlayerTime(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc SetPlayerWeather(SetPlayerWeatherRequest) returns (google.protobuf.Empty);
-  rpc ResetPlayerWeather(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc SetCompassTarget(SetCompassTargetRequest) returns (google.protobuf.Empty);
-  rpc GetCompassTarget(patchbukkit.common.UUID) returns (patchbukkit.common.Vec3);
-  rpc SetRespawnPoint(SetRespawnPointRequest) returns (google.protobuf.Empty);
-  rpc GetRespawnPoint(patchbukkit.common.UUID) returns (patchbukkit.common.Location);
-  rpc SendBlockChange(SendBlockChangeRequest) returns (google.protobuf.Empty);
-  rpc SendResourcePack(SendResourcePackRequest) returns (google.protobuf.Empty);
-  rpc GetPlayerConnectionInfo(patchbukkit.common.UUID) returns (PlayerConnectionInfoResponse);
-  rpc SendGameEvent(SendGameEventRequest) returns (google.protobuf.Empty);
-  rpc SendRawPacket(SendRawPacketRequest) returns (google.protobuf.Empty);
-  rpc SetCooldown(SetCooldownRequest) returns (google.protobuf.Empty);
-  rpc GetCooldown(GetCooldownRequest) returns (GetCooldownResponse);
-  rpc GetPlayerTimeWeather(patchbukkit.common.UUID) returns (GetPlayerTimeWeatherResponse);
-  rpc SendHealthUpdate(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc SendPluginMessage(SendPluginMessageRequest) returns (google.protobuf.Empty);
-  rpc UpdateBossBar(UpdateBossBarRequest) returns (google.protobuf.Empty);
-  rpc SetSpectatorTarget(SetSpectatorTargetRequest) returns (google.protobuf.Empty);
-  rpc PlayerSleep(PlayerSleepRequest) returns (google.protobuf.Empty);
+  rpc TeleportPlayer(TeleportPlayerRequest) returns (TeleportPlayerResponse);
+  rpc SendChat(SendChatRequest) returns (google.protobuf.Empty);
+  rpc GetStatistic(Statistic) returns (Statistic);
+  rpc SetStatistic(Statistic) returns (google.protobuf.Empty);
 }
 
+// The numbers of the category and of what it counts are those of the registries.
+message Statistic {
+  patchbukkit.common.UUID player = 1;
+  int32 category = 2;
+  int32 id = 3;
+  int32 value = 4;
+}
+
+// What stays the same as long as a player is online.
 message PlayerProfile {
   string name = 1;
   int32 entity_id = 2;
+  repeated ProfileProperty properties = 3;
+  string address = 4;
+  int32 port = 5;
+  // What the client typed in to get here. Empty for Bedrock.
+  string hostname = 6;
+  int32 protocol_version = 7;
+  // Whether the client reads the packets of Java.
+  bool java = 8;
+  bool played_before = 9;
+  // In milliseconds since 1970.
+  int64 first_played = 10;
+  int64 last_played = 11;
+  // The persistent data of plugins, as a compound {"plugin:key": value}. Empty if there is none.
+  bytes persistent_data = 12;
 }
 
-message GetGamemodeResponse {
-  int32 gamemode = 1;
+message ProfileProperty {
+  string name = 1;
+  string value = 2;
+  optional string signature = 3;
 }
 
-message SetGamemodeRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 gamemode = 2;
+message PlayerState {
+  // Nothing else is set if the player is gone.
+  bool online = 1;
+  patchbukkit.common.Location location = 2;
+  patchbukkit.common.Vec3 velocity = 3;
+  float head_yaw = 4;
+  bool on_ground = 5;
+  int32 game_mode = 6;
+  float health = 7;
+  Food food = 8;
+  Experience experience = 9;
+  PlayerAbilities abilities = 10;
+  bool sneaking = 11;
+  bool sprinting = 12;
+  bool swimming = 13;
+  bool gliding = 14;
+  // The bed, while the player sleeps.
+  patchbukkit.common.Vec3 bed = 15;
+  bool op = 16;
+  int32 ping = 17;
+  optional string brand = 18;
+  ClientOptions options = 19;
+  RespawnPoint respawn_point = 20;
+  bool sleeping_ignored = 21;
 }
 
-message GetPlayerLocaleResponse {
-  string locale = 1;
-}
-
-message IsOpResponse {
-  bool is_op = 1;
-}
-
-message SetOpRequest {
-  patchbukkit.common.UUID uuid = 1;
-  bool is_op = 2;
-}
-
-message GetFoodLevelResponse {
-  int32 food_level = 1;
+message Food {
+  int32 level = 1;
   float saturation = 2;
   float exhaustion = 3;
 }
 
-message SetFoodLevelRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 food_level = 2;
-}
-
-message SetSaturationRequest {
-  patchbukkit.common.UUID uuid = 1;
-  float saturation = 2;
-}
-
-message SetExhaustionRequest {
-  patchbukkit.common.UUID uuid = 1;
-  float exhaustion = 2;
-}
-
-message GetExperienceResponse {
+message Experience {
   int32 level = 1;
   float progress = 2;
-  int32 total_experience = 3;
+  // Only Java wants to know it.
+  int32 total = 3;
 }
 
-message SetExperienceRequest {
+message PlayerAbilities {
+  bool invulnerable = 1;
+  bool flying = 2;
+  bool may_fly = 3;
+  bool instant_build = 4;
+  bool may_build = 5;
+  float fly_speed = 6;
+  float walk_speed = 7;
+}
+
+message ClientOptions {
+  string locale = 1;
+  int32 view_distance = 2;
+  int32 chat_mode = 3;
+  bool chat_colors = 4;
+  int32 skin_parts = 5;
+  bool left_handed = 6;
+  bool text_filtering = 7;
+  bool server_listing = 8;
+}
+
+message RespawnPoint {
+  patchbukkit.common.Location location = 1;
+  bool forced = 2;
+}
+
+message ChangePlayerRequest {
   patchbukkit.common.UUID uuid = 1;
-  int32 level = 2;
-  float progress = 3;
-  int32 total_experience = 4;
+  oneof change {
+    int32 game_mode = 2;
+    Food food = 3;
+    Experience experience = 4;
+    PlayerAbilities abilities = 5;
+    bool op = 6;
+    bool sneaking = 7;
+    bool sprinting = 8;
+    float health = 9;
+    // The entity that this player does not see, or sees again.
+    patchbukkit.common.UUID hide_entity = 10;
+    patchbukkit.common.UUID show_entity = 11;
+    ListName list_name = 12;
+    int32 list_order = 13;
+    // Without a place, the player has none any more.
+    RespawnPoint respawn_point = 14;
+    bool sleeping_ignored = 15;
+    // Without a time, the player has the one of the world.
+    PlayerTime time = 16;
+    // Like PlayerProfile.persistent_data.
+    bytes persistent_data = 17;
+    Skin skin = 18;
+    // Makes the client build its own player anew.
+    bool reload_client = 19;
+  }
+}
+
+message ListName {
+  // Without a name, the client shows the one of the player.
+  optional string name = 1;
+}
+
+message PlayerTime {
+  optional int64 time = 1;
+  bool relative = 2;
+}
+
+message Skin {
+  repeated ProfileProperty properties = 1;
+}
+
+message ChangePlayerResponse {
+  // False if a plugin prevented it.
+  bool changed = 1;
 }
 
 message KickPlayerRequest {
@@ -120,165 +171,22 @@ message KickPlayerRequest {
   string message = 2;
 }
 
-message SendTitleRequest {
+message TeleportPlayerRequest {
   patchbukkit.common.UUID uuid = 1;
-  string title = 2;
-  string subtitle = 3;
-  int32 fade_in = 4;
-  int32 stay = 5;
-  int32 fade_out = 6;
+  patchbukkit.common.Location location = 2;
+  // A name of Bukkit's TeleportCause.
+  string cause = 3;
 }
 
-message SendActionBarRequest {
+message TeleportPlayerResponse {
+  bool teleported = 1;
+}
+
+message SendChatRequest {
   patchbukkit.common.UUID uuid = 1;
   string message = 2;
-}
-
-message SetDisplayNameRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string display_name = 2;
-}
-
-message SetPlayerListNameRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string list_name = 2;
-}
-
-message SetPlayerListHeaderFooterRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string header = 2;
-  string footer = 3;
-}
-
-message GetPlayerPoseStateResponse {
-  bool is_sneaking = 1;
-  bool is_sprinting = 2;
-  bool is_gliding = 3;
-  bool is_swimming = 4;
-  bool is_sleeping = 5;
-}
-
-message SetSneakingRequest {
-  patchbukkit.common.UUID uuid = 1;
-  bool sneaking = 2;
-}
-
-message SetSprintingRequest {
-  patchbukkit.common.UUID uuid = 1;
-  bool sprinting = 2;
-}
-
-message SetPlayerTimeRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int64 time = 2;
-  bool relative = 3;
-}
-
-message SetPlayerWeatherRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 weather = 2;
-}
-
-message SetCompassTargetRequest {
-  patchbukkit.common.UUID uuid = 1;
-  patchbukkit.common.Vec3 position = 2;
-}
-
-message SetRespawnPointRequest {
-  patchbukkit.common.UUID uuid = 1;
-  patchbukkit.common.Vec3 position = 2;
-  float yaw = 3;
-  bool force = 4;
-  patchbukkit.common.UUID world_uuid = 5;
-  float pitch = 6;
-  bool clear = 7;
-}
-
-message SendBlockChangeRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-  string block_state = 5;
-}
-
-message SendResourcePackRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string url = 2;
-  string prompt = 3;
-  bool required = 4;
-  patchbukkit.common.UUID pack_id = 5;
-  string hash = 6;
-}
-
-message PlayerConnectionInfoResponse {
-  int32 ping = 1;
-  string address = 2;
-  int32 port = 3;
-  string client_brand = 4;
-}
-
-message SendGameEventRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 event_type = 2;
-  float value = 3;
-}
-
-message SetCooldownRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string item_group = 2;
-  int32 duration_ticks = 3;
-}
-
-message GetCooldownRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string item_group = 2;
-}
-
-message GetCooldownResponse {
-  float cooldown = 1;
-  bool is_on_cooldown = 2;
-  int32 remaining_ticks = 3;
-}
-
-message SendRawPacketRequest {
-  patchbukkit.common.UUID uuid = 1;
-  bytes payload = 2;
-}
-
-message GetPlayerTimeWeatherResponse {
-  bool has_player_time = 1;
-  int64 player_time = 2;
-  bool time_relative = 3;
-  int32 player_weather = 4;
-}
-
-message SendPluginMessageRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string channel = 2;
-  bytes data = 3;
-}
-
-message UpdateBossBarRequest {
-  patchbukkit.common.UUID player_uuid = 1;
-  patchbukkit.common.UUID bossbar_uuid = 2;
-  int32 action = 3;
-  string title = 4;
-  float progress = 5;
-  int32 color = 6;
-  int32 division = 7;
-  int32 flags = 8;
-}
-
-message SetSpectatorTargetRequest {
-  patchbukkit.common.UUID player_uuid = 1;
-  patchbukkit.common.UUID target_uuid = 2;
-}
-
-message PlayerSleepRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 x = 2;
-  int32 y = 3;
-  int32 z = 4;
-  bool wake_up = 5;
+  // The key of the chat type without its namespace.
+  string chat_type = 3;
+  string sender_name = 4;
+  optional string target_name = 5;
 }

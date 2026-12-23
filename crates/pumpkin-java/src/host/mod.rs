@@ -13,6 +13,7 @@ use tokio::task::unconstrained;
 pub mod access;
 pub mod async_pool;
 pub mod ffi;
+pub mod players;
 pub mod server_thread;
 pub mod watchdog;
 

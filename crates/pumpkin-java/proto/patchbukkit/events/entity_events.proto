@@ -145,6 +145,19 @@ message PlayerDeathEvent {
   int32 dropped_exp = 3;
   bool keep_inventory = 4;
   bool clear_death_message = 5;
+  repeated patchbukkit.itemstack.ItemStack drops = 6;
+  // Items that stay although the inventory does not.
+  repeated patchbukkit.itemstack.ItemStack kept_items = 7;
+  bool keep_level = 8;
+  int32 new_level = 9;
+  int32 new_exp = 10;
+  bool show_message = 11;
+  // The key of the damage type.
+  string damage_type = 12;
+  optional patchbukkit.common.UUID direct_entity = 13;
+  optional patchbukkit.common.UUID causing_entity = 14;
+  double revive_health = 15;
+  bool play_sound = 16;
 }
 
 message EntityDismountEvent {
@@ -378,8 +391,10 @@ message FireworkExplodeEvent {
 }
 
 message FoodLevelChangeEvent {
-  int32 entity_id = 1;
+  patchbukkit.common.UUID player_uuid = 1;
   uint32 food_level = 2;
+  // What was eaten, if that is the reason.
+  optional patchbukkit.itemstack.ItemStack item = 3;
 }
 
 message HorseJumpEvent {

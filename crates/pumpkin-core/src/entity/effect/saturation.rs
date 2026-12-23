@@ -14,10 +14,9 @@ impl MobEffect for SaturationMobEffect {
             && let Some(player) = entity.get_player()
         {
             let hunger = amplifier.saturating_add(1);
-            player.hunger_manager.add_hunger(hunger);
             player
                 .hunger_manager
-                .add_saturation(f32::from(hunger) * 2.0);
+                .eat(player, hunger, f32::from(hunger) * 2.0, None);
         }
         true
     }

@@ -52,7 +52,7 @@ public final class Dispatch {
             cancellable.setCancelled(true);
         }
 
-        Bukkit.getPluginManager().callEvent(fired.event());
+        if (fired.event() != null) Bukkit.getPluginManager().callEvent(fired.event());
         ShadowBlockEntities.flush();
 
         Event.Builder answer = event.toBuilder();

@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::{JavaEvent, Lane, listen};
 use crate::{
     calls::message,
+    host::players,
     proto::patchbukkit::{
         common,
         events::{self, Event, event::Data},
@@ -109,6 +110,9 @@ impl JavaEvent for ServerCommandEvent {
 
 impl JavaEvent for PlayerCommandPreprocessEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         event(
             self.cancelled,
             Data::PlayerCommandPreprocess(events::PlayerCommandPreprocessEvent {
@@ -129,6 +133,7 @@ impl JavaEvent for PlayerCommandPreprocessEvent {
 
 impl JavaEvent for PlayerCommandSendEvent {
     fn to_java(&self) -> Option<Event> {
+        players::find(self.player.gameprofile.id)?;
         event(
             false,
             Data::PlayerCommandSend(events::PlayerCommandSendEvent {

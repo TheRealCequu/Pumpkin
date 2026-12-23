@@ -49,7 +49,7 @@ import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
-import org.patchbukkit.bootstrap.EntityBridge;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
@@ -202,7 +202,7 @@ final class BlockEvents {
 
     /** Some, like TNT, are gone from the world before they explode. */
     private static Entity exploding(patchbukkit.events.EntityExplodeEvent data) {
-        Entity known = EntityBridge.getOrMirrorEntityById(data.getEntityId());
+        Entity known = ShadowEntities.named(data.getEntityId());
         if (known != null) return known;
         ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
         net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getEntityType()))
@@ -368,7 +368,7 @@ final class BlockEvents {
     }
 
     private static Entity entity(int id) {
-        Entity entity = EntityBridge.getOrMirrorEntityById(id);
+        Entity entity = ShadowEntities.named(id);
         if (entity == null) throw new IllegalStateException("Java has no entity " + id);
         return entity;
     }

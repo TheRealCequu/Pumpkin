@@ -500,7 +500,19 @@ pub async fn can_not_join(
     if let Some(reason) = is_kept_out(profile, address, server) {
         return Some((DisconnectReason::NotAllowed, reason));
     }
+    let event = full_check(profile, server, limit);
+    let event = server.plugin_manager.fire(server, event).await;
+    event
+        .cancelled
+        .then_some((DisconnectReason::ServerFull, event.kick_message))
+}
 
+/// The event that decides whether there is room for a player. It is cancelled if the server is full.
+pub fn full_check(
+    profile: &GameProfile,
+    server: &Server,
+    limit: Option<u32>,
+) -> PlayerServerFullCheckEvent {
     let is_full = limit.is_some_and(|limit| server.get_player_count() >= limit as usize)
         && !server
             .data
@@ -509,7 +521,7 @@ pub async fn can_not_join(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_entry(&profile.id)
             .is_some_and(|op| op.bypasses_player_limit);
-    let event = PlayerServerFullCheckEvent {
+    PlayerServerFullCheckEvent {
         player_uuid: profile.id,
         player_name: profile.name.clone(),
         kick_message: TextComponent::translate_cross(
@@ -518,15 +530,11 @@ pub async fn can_not_join(
             [],
         ),
         cancelled: is_full,
-    };
-    let event = server.plugin_manager.fire(server, event).await;
-    event
-        .cancelled
-        .then_some((DisconnectReason::ServerFull, event.kick_message))
+    }
 }
 
 /// Looks at the bans and the whitelist.
-fn is_kept_out(
+pub fn is_kept_out(
     profile: &GameProfile,
     address: &SocketAddr,
     server: &Server,

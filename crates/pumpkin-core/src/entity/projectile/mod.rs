@@ -734,7 +734,7 @@ pub fn get_hit_result_on_move_vector(
 }
 
 /// Every entity and player whose box touches `search_box`.
-fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+pub(crate) fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
     candidates.extend(
         world

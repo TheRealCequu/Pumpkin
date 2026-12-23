@@ -54,7 +54,7 @@ import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
-import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.network.ShadowPlayers;
 import org.slf4j.Logger;
 import patchbukkit.entity.Attribute;
 import patchbukkit.entity.ChangeEntityRequest;
@@ -152,9 +152,26 @@ public final class ShadowEntities {
     static List<Entity> find(EntityQuery query) {
         List<Entity> found = new ArrayList<>();
         for (EntityState state : EntityCalls.findEntities(query).getEntitiesList()) {
-            found.add(of(state));
+            // A player that has not joined yet is not there for plugins.
+            boolean isUnknown = state.getType().equals("minecraft:player")
+                && ShadowPlayers.find(BridgeUtils.convertUuid(state.getUuid())) == null;
+            if (!isUnknown) found.add(of(state));
         }
         return found;
+    }
+
+    /** The entity that an event names, or {@code null} if it is gone. */
+    public static org.bukkit.entity.Entity named(UUID id) {
+        return named(EntityQuery.newBuilder().setUuid(BridgeUtils.convertUuid(id)));
+    }
+
+    public static org.bukkit.entity.Entity named(int id) {
+        return named(EntityQuery.newBuilder().setId(id));
+    }
+
+    private static org.bukkit.entity.Entity named(EntityQuery.Builder query) {
+        List<Entity> found = find(query.build());
+        return found.isEmpty() ? null : found.getFirst().getBukkitEntity();
     }
 
     /** An entity another one refers to. A known one need not be up to date yet. */
@@ -169,7 +186,8 @@ public final class ShadowEntities {
         UUID uuid = BridgeUtils.convertUuid(state.getUuid());
         Shadow known = SHADOWS.get(uuid);
         if (state.getType().equals("minecraft:player")) {
-            Entity player = ((CraftPlayer) Convert.player(state.getUuid())).getHandle();
+            Entity player = ShadowPlayers.find(uuid);
+            if (player == null) throw new IllegalStateException("Java has no player " + uuid);
             return known != null && known.entity == player ? known : put(uuid, player);
         }
         if (known != null && known.entity.getRemovalReason() == null) return known;
@@ -210,7 +228,7 @@ public final class ShadowEntities {
     private static Shadow existing(Entity entity) {
         Shadow shadow = SHADOWS.get(entity.getUUID());
         if (shadow != null && shadow.entity == entity) return shadow;
-        if (entity instanceof ServerPlayer player && VirtualChannelManager.getInstance().isKnown(player)) {
+        if (entity instanceof ServerPlayer player && ShadowPlayers.find(player.getUUID()) == player) {
             return put(player.getUUID(), player);
         }
         return null;
@@ -304,13 +322,23 @@ public final class ShadowEntities {
         });
     }
 
-    private static <T> T loading(Supplier<T> work) {
+    /** Does something to an object that must neither ask the server nor tell it anything. */
+    public static <T> T loading(Supplier<T> work) {
         LOADING.set(LOADING.get() + 1);
         try {
             return work.get();
         } finally {
             LOADING.set(LOADING.get() - 1);
         }
+    }
+
+    /** Whether this thread is filling or changing the object, so nobody else may bring it up to date. */
+    public static boolean isInUse(Entity entity) {
+        if (LOADING.get() > 0) return true;
+        for (Change change : CHANGES.get()) {
+            if (change.shadow.entity == entity && !change.suspended) return true;
+        }
+        return false;
     }
 
     static boolean isLoading() {
@@ -325,11 +353,7 @@ public final class ShadowEntities {
         loading(() -> {
             entity.setId(state.getId());
             if (entity.level() != level) {
-                if (entity instanceof ServerPlayer player) {
-                    VirtualChannelManager.getInstance().movePlayerToWorld(player, level);
-                } else {
-                    entity.setLevel(level);
-                }
+                entity.setLevel(level);
             }
             entity.setPosRaw(state.getPosition().getX(), state.getPosition().getY(), state.getPosition().getZ());
             entity.setBoundingBox(new AABB(vector(state.getBox().getMin()), vector(state.getBox().getMax())));
@@ -377,7 +401,14 @@ public final class ShadowEntities {
     }
 
     private static void applyLiving(LivingEntity living, LivingState state) {
-        living.getEntityData().set(LivingEntity.DATA_HEALTH_ID, state.getHealth());
+        if (living instanceof ServerPlayer player) {
+            // The client may be shown another number of hearts.
+            CraftPlayer bukkit = player.getBukkitEntity();
+            bukkit.setRealHealth(state.getHealth());
+            living.getEntityData().set(LivingEntity.DATA_HEALTH_ID, bukkit.getScaledHealth());
+        } else {
+            living.getEntityData().set(LivingEntity.DATA_HEALTH_ID, state.getHealth());
+        }
         ABSORPTION.set(living, state.getAbsorption());
         living.lastHurt = state.getLastDamage();
         living.damageCooldownTime = state.getNoDamageTicks();
@@ -397,12 +428,14 @@ public final class ShadowEntities {
         if (data.equals(shadow.loaded)) return false;
         Entity entity = shadow.entity;
         loading(() -> {
-            entity.getBukkitEntity().getPersistentDataContainer().getRaw().clear();
+            // ShadowPlayers brings that of a player.
+            if (!(entity instanceof ServerPlayer)) entity.getBukkitEntity().getPersistentDataContainer().getRaw().clear();
             CompoundTag tag = tag(data.getNbt());
             // What hangs on a block compares both.
             tag.store("Pos", Vec3.CODEC, entity.position());
             // Paper fires events for some setters, but not while a world is generated.
             boolean generation = entity.generation;
+            boolean valid = entity.valid;
             entity.valid = false;
             entity.generation = true;
             ProblemReporter.Collector problems = new ProblemReporter.Collector();
@@ -416,7 +449,7 @@ public final class ShadowEntities {
                 if (entity instanceof LivingEntity living) loadAttributes(living, data.getAttributesList());
             } finally {
                 entity.generation = generation;
-                entity.valid = true;
+                entity.valid = valid;
             }
             if (problems.hasAnyProblems()) {
                 LOGGER.debug("Paper does not read all of {}: {}", entity.getType(), problems.getReport());
@@ -452,7 +485,6 @@ public final class ShadowEntities {
         effects.clear();
         input.read("active_effects", net.minecraft.world.effect.MobEffectInstance.CODEC.listOf())
             .ifPresent(list -> list.forEach(effect -> effects.put(effect.getEffect(), effect)));
-        player.getBukkitEntity().readBukkitValues(input);
     }
 
     private static void loadAttributes(LivingEntity living, List<Attribute> attributes) {
@@ -634,7 +666,7 @@ public final class ShadowEntities {
         CompoundTag tag = output.buildResult();
         for (String key : List.copyOf(tag.keySet())) {
             boolean ours = entity instanceof ServerPlayer
-                ? OF_PLAYERS.contains(key) || key.startsWith("Bukkit") || key.startsWith("Paper.")
+                ? OF_PLAYERS.contains(key) || key.startsWith("Bukkit.") || key.startsWith("Paper.")
                 : true;
             if (!ours || NOT_IN_NBT.contains(key)) tag.remove(key);
         }

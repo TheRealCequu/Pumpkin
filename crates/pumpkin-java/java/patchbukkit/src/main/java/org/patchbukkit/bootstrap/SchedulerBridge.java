@@ -18,6 +18,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
 import org.patchbukkit.world.ChunkValues;
 import org.patchbukkit.world.ShadowBlockEntities;
@@ -71,6 +72,7 @@ public final class SchedulerBridge {
         for (Runnable queued; (queued = server.processQueue.poll()) != null; ) {
             run("A queued task", queued);
         }
+        run("The players", ShadowPlayers::tick);
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
         run("The inventories", Mirrors::flushAll);

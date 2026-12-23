@@ -59,6 +59,9 @@ pub trait JavaEvent: Payload + 'static {
     fn lane(&self) -> Lane {
         Lane::Main
     }
+
+    /// Runs once the plugins are through with the event, even if it failed.
+    fn done(&self) {}
 }
 
 struct ToJava;
@@ -83,6 +86,7 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
             {
                 event.apply(cancelled, data);
             }
+            event.done();
         })
     }
 }
@@ -183,6 +187,7 @@ impl EventRwHandler<ServerTickStartEvent> for Ticks {
 
 /// Runs the Java part of every server tick from now on, and tells which events are missing.
 pub fn start_ticking(server: &Server) {
+    player::always_listen();
     server
         .plugin_manager
         .register_blocking::<ServerTickStartEvent, _>(

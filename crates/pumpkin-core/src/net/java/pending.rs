@@ -38,7 +38,7 @@ use crate::{
     entity::player::ChatMode,
     net::{
         DisconnectReason, EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter,
-        PlayerConfig, can_not_join,
+        PlayerConfig, is_kept_out,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
@@ -664,9 +664,8 @@ impl PendingConnection {
         profile: GameProfile,
     ) -> PacketHandlerResult {
         self.connection_state.store(ConnectionState::Play);
-        if let Some((_, reason)) =
-            can_not_join(&profile, &self.address, server, server.player_limit()).await
-        {
+        // Whether there is room is decided when the player is added.
+        if let Some(reason) = is_kept_out(&profile, &self.address, server) {
             self.kick(reason).await;
             return PacketHandlerResult::Stop;
         }

@@ -9,7 +9,9 @@ use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
-use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
+use crate::net::{
+    ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
+};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::player::player_login::PlayerLoginEvent;
@@ -1594,9 +1596,24 @@ impl Server {
         world: Arc<World>,
         config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
+        // Bedrock Edition has a limit of its own and is asked earlier.
+        let refusal = matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            .then(|| {
+                let event = full_check(&player.gameprofile, self, self.player_limit());
+                self.plugin_manager.fire_blocking(self, event)
+            })
+            .filter(|event| event.cancelled);
+        let login = if let Some(refusal) = refusal {
+            PlayerLoginEvent::server_full(player.clone(), refusal.kick_message)
+        } else {
+            PlayerLoginEvent::new(
+                player.clone(),
+                TextComponent::text("You have been kicked from the server"),
+            )
+        };
         send_cancellable_blocking! {{
             self;
-            &mut PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
+            &mut login;
             'after: {
                 player.screen_handler_sync_handler.store_player(player.clone());
                 if !self.admit_player(&world, &player) {

@@ -39,6 +39,7 @@ use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::mob::{Mob, equipment::DEFAULT_EQUIPMENT_DROP_CHANCE};
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::entity::seq_cell::SeqCell;
+use crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
@@ -3319,17 +3320,34 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
-            // `/data` on another thread may have restored it since the hit.
-            self.health.store(0.0);
             // Like vanilla, stats go to the kill credit, loot and XP to the killing blow.
             let killer = cause.or(source);
 
+            let mut death = None;
+            if let Some(player) = dyn_self
+                .get_player()
+                .and_then(|player| world.get_player_by_uuid(player.gameprofile.id))
+            {
+                let message = Self::get_death_message(&*dyn_self, damage_type, source, cause);
+                match player.death_event(message, damage_type, source, cause) {
+                    Ok(event) => death = Some(event),
+                    Err(revive_health) => {
+                        self.dead.store(false, Relaxed);
+                        if self.health.load() <= 0.0 {
+                            player.set_health(revive_health);
+                        }
+                        return;
+                    }
+                }
+            }
             // With plugins the loot is made first, so that they can change it.
             let planned = match self.plan_death(&*dyn_self, damage_type, source, cause) {
                 DeathPlan::NoPlugins => None,
                 DeathPlan::Loot(drops, experience) => Some((drops, experience)),
                 DeathPlan::Revived => return,
             };
+            // `/data` on another thread or a plugin may have restored it since the hit.
+            self.health.store(0.0);
 
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(killer);
@@ -3340,7 +3358,7 @@ impl LivingEntity {
             let kill_credit = self.get_kill_credit();
             self.update_death_stats(&*dyn_self, kill_credit.as_deref(), damage_type, source);
 
-            if play_death_sound {
+            if play_death_sound && death.as_ref().is_none_or(|death| death.play_sound) {
                 self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
             }
             let perished = killer
@@ -3368,6 +3386,10 @@ impl LivingEntity {
                 } else {
                     self.drop_death_loot(&*dyn_self, damage_type, source, cause)
                 };
+                // Plugins decide what a player is worth.
+                let experience = death.as_ref().map_or(experience, |death| {
+                    u32::try_from(death.dropped_exp).unwrap_or(0)
+                });
                 if experience > 0 {
                     ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), experience);
                 }
@@ -3378,7 +3400,21 @@ impl LivingEntity {
             self.entity.pose.store(EntityPose::Dying);
 
             // Broadcast death message if it's a player and the gamerule is enabled
-            self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
+            if let (Some(player), Some(death)) = (dyn_self.get_player(), death) {
+                let message = death.death_message.clone();
+                let announced = death
+                    .show_message
+                    .then(|| Self::get_death_message(&*dyn_self, damage_type, source, cause));
+                player.handle_killed(death);
+                if let Some(original) = announced
+                    && !message.clone().get_text().is_empty()
+                    && let Some(server) = world.server.upgrade()
+                {
+                    World::announce(&message, &original, server.player_list().iter());
+                }
+            } else {
+                self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
+            }
 
             self.trigger_on_death_mob_effects(damage_type);
 
@@ -3618,39 +3654,6 @@ impl LivingEntity {
     ) {
         let world = self.entity.world.load();
         let show_death_messages = { world.level_info.load().game_rules.show_death_messages };
-        if self.entity.entity_type == &EntityType::PLAYER {
-            let death_message = Self::get_death_message(dyn_self, damage_type, source, cause);
-            let mut final_death_message = death_message.clone();
-            if let Some(player) = dyn_self.get_player() {
-                if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
-                    && let Some(server) = world.server.upgrade()
-                {
-                    let mut event =
-                        crate::plugin::api::events::entity::entity_death::PlayerDeathEvent::new(
-                            player_arc,
-                            final_death_message.clone(),
-                            0,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
-                        return;
-                    }
-                    final_death_message = event.death_message;
-                }
-
-                player.handle_killed(&final_death_message);
-            }
-
-            if show_death_messages && let Some(server) = world.server.upgrade() {
-                World::announce(
-                    &final_death_message,
-                    &death_message,
-                    server.player_list().iter(),
-                );
-            }
-            return;
-        }
-
         if show_death_messages
             && let Some(owner) = dyn_self
                 .get_mob()
@@ -5626,79 +5629,8 @@ impl EntityBase for LivingEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
-            if let Some(item) = item_in_use.as_ref() {
-                // Consume item
-                self.consume_food_and_effects(caller, item);
-
-                if let Some(player) = caller.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
-                            item_id: format!("minecraft:{}", item.item.registry_key),
-                        },
-                    );
-
-                    // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-                    let finish_using = |stack: ItemStack| {
-                        Self::apply_use_remainder(
-                            item,
-                            stack,
-                            player.gamemode.load() == GameMode::Creative,
-                            |mut extra| {
-                                if !player.inventory.insert_stack_anywhere(&mut extra)
-                                    && !extra.is_empty()
-                                {
-                                    player.drop_item(extra);
-                                }
-                            },
-                        )
-                    };
-
-                    // Prefer modifying the exact stack that matches the consumed item:
-                    // 1) selected hotbar (held_item)
-                    // 2) off-hand
-                    // 3) fallback to active_hand if the above didn't match
-                    let mut handled = false;
-
-                    // Check main hand (hotbar selected)
-                    let held = player.inventory.held_item();
-                    if held.are_items_and_components_equal(item) {
-                        player.inventory.set_held_item(finish_using(held));
-                        handled = true;
-                    }
-
-                    if !handled {
-                        // Check off-hand
-                        let off_hand = player.inventory.off_hand_item();
-                        if off_hand.are_items_and_components_equal(item) {
-                            player
-                                .inventory
-                                .set_stack_in_hand(Hand::Left, finish_using(off_hand));
-                            handled = true;
-                        }
-                    }
-
-                    if !handled {
-                        // Use stored active_hand (as a fallback)
-                        let active_hand = *self
-                            .active_hand
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let hand_to_modify = active_hand.unwrap_or(Hand::Right);
-                        let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
-                        player
-                            .inventory
-                            .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
-                    }
-
-                    if let Some(cooldown) = item.get_use_cooldown() {
-                        let group = cooldown
-                            .cooldown_group
-                            .clone()
-                            .unwrap_or_else(|| item.item.registry_key.to_string());
-                        player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
-                    }
-                }
-
+            if let Some(item) = item_in_use {
+                self.complete_using_item(caller, &item);
                 self.clear_active_hand();
             }
         }
@@ -5813,6 +5745,78 @@ impl LivingEntity {
         let efficiency = self.get_attribute_value(&Attributes::MOVEMENT_EFFICIENCY) as f32;
         let super_factor = self.entity.get_block_speed_factor();
         super_factor + efficiency * (1.0 - super_factor)
+    }
+
+    /// Vanilla `LivingEntity.completeUsingItem`.
+    fn complete_using_item(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        let world = self.entity.world.load_full();
+        let Some(player) = caller
+            .get_player()
+            .and_then(|player| world.get_player_by_uuid(player.gameprofile.id))
+        else {
+            self.consume_food_and_effects(caller, item);
+            return;
+        };
+
+        // The hand that holds the used item, the active one if none does.
+        let inventory = player.inventory();
+        let hand = [Hand::Right, Hand::Left]
+            .into_iter()
+            .find(|hand| {
+                inventory
+                    .get_stack_in_hand(*hand)
+                    .are_items_and_components_equal(item)
+            })
+            .or(*self
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner))
+            .unwrap_or(Hand::Right);
+        let event = PlayerItemConsumeEvent::new(player.clone(), item.clone(), hand);
+        let event = match world.server.upgrade() {
+            Some(server) => server.plugin_manager.fire_blocking(&server, event),
+            None => event,
+        };
+        if event.cancelled {
+            player.sync_hand(hand);
+            player.send_health();
+            return;
+        }
+        let exchanged = !event.item.are_equal(item);
+        let item = event.item;
+
+        self.consume_food_and_effects(caller, &item);
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
+                item_id: format!("minecraft:{}", item.item.registry_key),
+            },
+        );
+
+        let stack = if exchanged {
+            item.clone()
+        } else {
+            inventory.get_stack_in_hand(hand)
+        };
+        // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
+        let rest = Self::apply_use_remainder(
+            &item,
+            stack,
+            player.gamemode.load() == GameMode::Creative,
+            |mut extra| {
+                if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.drop_item(extra);
+                }
+            },
+        );
+        inventory.set_stack_in_hand(hand, event.replacement.unwrap_or(rest));
+
+        if let Some(cooldown) = item.get_use_cooldown() {
+            let group = cooldown
+                .cooldown_group
+                .clone()
+                .unwrap_or_else(|| item.item.registry_key.to_string());
+            player.start_cooldown(group, (cooldown.seconds * 20.0) as i32);
+        }
     }
 
     pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
@@ -5943,7 +5947,7 @@ impl LivingEntity {
             }
             player
                 .hunger_manager
-                .eat(player, food.nutrition as u8, food.saturation);
+                .eat(player, food.nutrition as u8, food.saturation, Some(item));
             world.play_sound_fine(
                 Sound::EntityPlayerBurp,
                 SoundCategory::Players,
