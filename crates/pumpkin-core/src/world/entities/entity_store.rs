@@ -6,7 +6,7 @@
 //! 1. the entity's own lock on its index (`EntityBoundingBox`),
 //! 2. `Entry::placement`, one entry at a time,
 //! 3. shards in ascending index order, all shards of one operation together,
-//! 4. the maps and lists, never held while taking another lock.
+//! 4. the maps and lists, one at a time, except that `navigating` is held to look at `entries`.
 //!
 //! `EntityStore::ordered` is only taken on its own. No lock is held while entity code runs, apart
 //! from reading an entity's bounds and chunk.
@@ -31,12 +31,14 @@ use crate::entity::EntityBase;
 use crate::entity::mob::has_game_event_listener;
 
 type EntityList = Vec<Arc<dyn EntityBase>>;
+/// A part with the entry of the entity it belongs to.
+type Part = (Arc<Entry>, Weak<dyn EntityBase>);
 
 const SHARD_SHIFT: u32 = 5;
 /// Shards tile the world in squares of 32x32 sections, so sections of one square never share one.
 const SHARD_COUNT: usize = 1 << (2 * SHARD_SHIFT);
 
-fn shard_of((x, z): Section) -> usize {
+const fn shard_of((x, z): Section) -> usize {
     const MASK: i32 = (1 << SHARD_SHIFT) - 1;
     let in_tile = (x & MASK) | ((z & MASK) << SHARD_SHIFT);
     // Pairs tiles differently each time, so equal offsets in two tiles rarely collide.
@@ -194,7 +196,8 @@ impl<G: DerefMut<Target = Shard>> Shards<G> {
 /// A change to the entity list that the snapshot does not have yet.
 struct Change {
     removed: Option<u64>,
-    added: Option<(u64, Arc<dyn EntityBase>)>,
+    /// Weak, so the queue does not keep an entity alive that is already removed again.
+    added: Option<(u64, Weak<dyn EntityBase>)>,
 }
 
 struct Snapshot {
@@ -225,7 +228,11 @@ impl Ordered {
                     }
                 }
             }
-            added.extend(change.added);
+            if let Some((order, entity)) = change.added
+                && let Some(entity) = entity.upgrade()
+            {
+                added.insert(order, entity);
+            }
         }
         if added.is_empty() && removed.is_empty() {
             return dropped;
@@ -284,7 +291,7 @@ pub struct EntityStore {
     /// Mobs with game event listeners.
     listeners: ArcSwap<Vec<Arc<Entry>>>,
     // Parts can extend beyond the parent box. Keep them out of ticking and saving.
-    parts: ArcSwap<Vec<(Arc<Entry>, Weak<dyn EntityBase>)>>,
+    parts: ArcSwap<Vec<Part>>,
     /// Every mob whose navigator has an unfinished path or is searching one, and maybe others.
     navigating: DashSet<i32, FxBuildHasher>,
     next_order: AtomicU64,
@@ -420,9 +427,10 @@ impl EntityStore {
             order: AtomicU64::new(self.next_order()),
             bounds: AtomicCell::new(base.bounding_box.load()),
             placement: Mutex::new(None),
-            entity: entity.clone(),
+            entity,
         });
-        let mob = entity.get_mob();
+        let base = entry.entity.get_entity();
+        let mob = entry.entity.get_mob();
         let listens = mob.is_some_and(has_game_event_listener);
         let mut parts = Vec::new();
         if let Some(mob) = mob {
@@ -473,7 +481,7 @@ impl EntityStore {
         }
         self.record(Change {
             removed: None,
-            added: Some((entry.order(), entity)),
+            added: Some((entry.order(), Arc::downgrade(&entry.entity))),
         });
         drop(placement);
         true
@@ -538,7 +546,7 @@ impl EntityStore {
             let previous = entry.order.swap(order, Ordering::Relaxed);
             self.record(Change {
                 removed: Some(previous),
-                added: Some((order, entry.entity.clone())),
+                added: Some((order, Arc::downgrade(&entry.entity))),
             });
         }
     }
@@ -654,30 +662,29 @@ impl EntityStore {
         let range = CellRange::of(area);
         let sections = range.map(CellRange::sections);
         // All shards stay locked together: a moving entity is either here or there.
-        let shards = match sections.filter(|sections| sections.count() <= SHARD_COUNT as u64) {
-            Some(sections) => {
-                let shards = self.read_shards(sections.iter());
-                for section in sections.iter() {
-                    if let (Some(range), Some(index)) = (range, shards.get(section)) {
-                        index.visit(section, range, &mut visit);
-                    }
+        let shards = if let Some(sections) =
+            sections.filter(|sections| sections.count() <= SHARD_COUNT as u64)
+        {
+            let shards = self.read_shards(sections.iter());
+            for section in sections.iter() {
+                if let (Some(range), Some(index)) = (range, shards.get(section)) {
+                    index.visit(section, range, &mut visit);
                 }
-                shards
             }
-            None => {
-                let shards = self.lock_all_shards();
-                for (&section, index) in shards.0.iter().flat_map(|(_, shard)| shard.iter()) {
-                    match (range, sections) {
-                        (Some(range), Some(sections)) => {
-                            if sections.contains(section) {
-                                index.visit(section, range, &mut visit);
-                            }
+            shards
+        } else {
+            let shards = self.lock_all_shards();
+            for (&section, index) in shards.0.iter().flat_map(|(_, shard)| shard.iter()) {
+                match (range, sections) {
+                    (Some(range), Some(sections)) => {
+                        if sections.contains(section) {
+                            index.visit(section, range, &mut visit);
                         }
-                        _ => index.homes.values().for_each(|entry| visit(entry)),
                     }
+                    _ => index.homes.values().for_each(|entry| visit(entry)),
                 }
-                shards
             }
+            shards
         };
         let oversized = self.oversized.load();
         if range.is_some() {
@@ -757,7 +764,7 @@ impl EntityStore {
     #[must_use]
     pub fn near(&self, center: &Vector3<f64>, radius: f64) -> EntityList {
         // The margin covers rounding in the caller's distance.
-        let area = BoundingBox::new(*center, *center).expand_all(radius + 1.0);
+        let area = BoundingBox::new(*center, *center).expand_all(radius.abs() + 1.0);
         match CellRange::of(&area).map(CellRange::sections) {
             Some(sections) if sections.count() <= SHARD_COUNT as u64 => {
                 self.homes(&sections.iter().collect::<Vec<_>>())
@@ -878,6 +885,7 @@ mod tests {
         world::World,
     };
     use rand::{RngExt, SeedableRng, rngs::StdRng, seq::SliceRandom};
+    use std::thread::ScopedJoinHandle;
 
     fn ids(world: &World, area: &BoundingBox) -> Vec<i32> {
         world
@@ -1202,7 +1210,52 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn moves_during_insertion_and_removal_are_not_lost()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let store = &world.entities;
+        let entity = interaction(&world, Vector3::default());
+        let base = entity.get_entity();
+        let start = std::sync::Barrier::new(2);
+        for round in 0..3000 {
+            let target = Vector3::new(f64::from(round % 7 - 3) * 200.0, 64.0, 0.0);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    base.set_pos(target);
+                });
+                start.wait();
+                if store.remove(base.entity_id).is_none() {
+                    store.insert(entity.clone());
+                }
+            });
+            let present = store.by_id(base.entity_id).is_some();
+            let area = base.bounding_box.load();
+            assert_eq!(area.min.y, 64.0);
+            assert_eq!(store.query(area).count(), usize::from(present), "{round}");
+            let home = section_of(base.chunk_pos.load());
+            assert_eq!(home, section_of(target.to_block_pos().chunk_position()));
+            assert_eq!(
+                store.in_sections(&[home]).len(),
+                usize::from(present),
+                "{round}"
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario with several kinds of threads"
+    )]
+    #[expect(
+        clippy::needless_collect,
+        reason = "all threads end before the flag is cleared"
+    )]
     async fn threads_never_lose_an_entity() -> Result<(), Box<dyn std::error::Error>> {
         const THREADS: i32 = 6;
 
@@ -1305,8 +1358,8 @@ mod tests {
                     })
                 })
                 .collect();
-            let kept: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
-            let pushed: Vec<_> = pushers.into_iter().map(|pusher| pusher.join()).collect();
+            let kept: Vec<_> = workers.into_iter().map(ScopedJoinHandle::join).collect();
+            let pushed: Vec<_> = pushers.into_iter().map(ScopedJoinHandle::join).collect();
             // Before a failed thread panics here, or the others would run forever.
             running.store(false, Ordering::Relaxed);
             for pushed in pushed {
