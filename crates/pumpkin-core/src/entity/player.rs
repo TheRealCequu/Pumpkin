@@ -755,6 +755,15 @@ impl PendingTransfer {
     }
 }
 
+/// Ends when it is dropped, see [`Player::begin_respawn`].
+pub(crate) struct Respawning(Arc<Player>);
+
+impl Drop for Respawning {
+    fn drop(&mut self) {
+        self.0.respawning.store(false, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -926,6 +935,8 @@ pub struct Player {
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
     pub won_game: AtomicBool,
+    /// See [`Self::begin_respawn`].
+    respawning: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1284,6 +1295,7 @@ impl Player {
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
+            respawning: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -7212,7 +7224,17 @@ impl Player {
         self.client.address().to_string()
     }
 
+    /// Keeps a second respawn from starting until the result is dropped: it would clear the
+    /// inventory again. `None` while one runs. Check only after this whether the player is dead.
+    pub(crate) fn begin_respawn(self: &Arc<Self>) -> Option<Respawning> {
+        // Not `then_some`: a value made for nothing would end the respawn that runs.
+        (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
+        let Some(_respawning) = self.begin_respawn() else {
+            return;
+        };
         self.reset_mining();
         self.world().respawn_player(self, false).await;
         // The client rebuilt its attribute state on respawn, so send the held
