@@ -2930,6 +2930,42 @@ async fn passive_cadence_selects_persistent_categories_by_world_age()
     Ok(())
 }
 
+/// Every region reads the world age when its tick starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chunk_cleanup_does_not_hold_up_readers_of_the_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let world_age = || world.level_time.try_lock().ok().map(|time| time.world_age);
+    world
+        .level_time
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .world_age = 99;
+    // The cleanup of world age 100 waits for this lock.
+    let loading = world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tick = std::thread::spawn({
+        let world = world.clone();
+        move || world.tick_environment()
+    });
+    let start = std::time::Instant::now();
+    while world_age() != Some(100) && start.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::yield_now();
+    }
+    let seen = world_age();
+    let still_cleaning = !tick.is_finished();
+    drop(loading);
+    assert!(tick.join().is_ok());
+    world.level.shutdown().await;
+    assert_eq!(seen, Some(100));
+    assert!(still_cleaning);
+    Ok(())
+}
+
 async fn wait_until(
     timeout: std::time::Duration,
     mut condition: impl FnMut() -> bool,
