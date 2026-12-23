@@ -192,6 +192,11 @@ impl SensorEntry {
         self.sensor.requires()
     }
 
+    /// Counts down without sensing anything.
+    pub fn rest(&mut self) {
+        self.time_to_tick = (self.time_to_tick - 1).max(0);
+    }
+
     pub fn tick(&mut self, tick: &mut BrainTick<'_>) {
         self.time_to_tick -= 1;
         if self.time_to_tick <= 0 {

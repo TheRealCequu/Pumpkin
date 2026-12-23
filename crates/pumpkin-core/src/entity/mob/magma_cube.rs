@@ -98,6 +98,11 @@ impl CustomSound for MagmaCubeEntity {
 }
 
 impl Mob for MagmaCubeEntity {
+    fn can_rest(&self) -> bool {
+        // It stands still between two hops.
+        false
+    }
+
     fn get_light_level_dependent_magic_value(&self) -> f32 {
         1.0
     }

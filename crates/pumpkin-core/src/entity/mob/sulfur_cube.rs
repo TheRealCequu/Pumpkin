@@ -824,6 +824,11 @@ impl Shearable for SulfurCubeEntity {
 }
 
 impl Mob for SulfurCubeEntity {
+    fn can_rest(&self) -> bool {
+        // Without a block it hops, with one it lies still until that explodes.
+        self.has_body_item() && !self.is_primed() && !self.can_explode()
+    }
+
     fn get_light_level_dependent_magic_value(&self) -> f32 {
         1.0
     }

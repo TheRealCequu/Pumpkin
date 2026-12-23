@@ -518,9 +518,12 @@ impl Brain {
         }
     }
 
-    /// Forgets what has expired.
-    pub(crate) fn tick_memories(&mut self) {
+    /// Memories expire while the mob rests, so sensors have to be due when it wakes.
+    pub(crate) fn rest(&mut self) {
         self.state.memories.tick();
+        for sensor in &mut self.sensors {
+            sensor.rest();
+        }
     }
 
     /// Ticks a directly owned brain. A mob's stored brain must use `MobEntity::tick_brain`.
@@ -581,7 +584,7 @@ impl Brain {
     ) -> Vec<BrainEffect> {
         self.next_callback = None;
         Self::apply_pending_memory_clear(&mut self.state, mob);
-        self.tick_memories();
+        self.state.memories.tick();
         self.tick_sensors(world, mob, time, 0)
     }
 

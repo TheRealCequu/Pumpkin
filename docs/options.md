@@ -69,7 +69,7 @@ armadillo scutes and the stay of wandering traders, and it despawns as usual. Mo
 
 A resting entity ticks normally for 1 second about every 20 seconds, a villager for 5 seconds about
 every 30 seconds. That is when it notices an enemy. Once a second it looks whether the ground is
-gone, water comes or the sun burns it. Monsters that see farther than their range (endermen, blazes
+gone, water, fire or a portal comes, a block pushes into its head or the sun burns it. Monsters that see farther than their range (endermen, blazes
 and ghasts) don't rest within their follow range.
 
 These don't rest, however far away they are: everything that is never throttled (see above) and
@@ -77,11 +77,12 @@ vexes and wardens, mobs in their first 10 seconds, hurt in the last 5 seconds, t
 that burns, freezes, falls, moves, is in lava or in water (except water animals), is leashed or has a
 potion effect or a portal cooldown, babies, mobs in love, panicking or converting ones, swelling
 creepers, villagers that trade or see a monster, raiders in a raid, pets that follow their owner,
-allays that like a player, piglins that look at gold, sniffers and turtles at work and copper golems at
+allays that like a player, piglins that look at gold, slimes and magma cubes, sniffers and turtles at work, sheep that eat and copper golems at
 a chest. Fish and flying mobs rest where they are, so they stop in the water or in the air.
 
-Beyond the range everything is slower that depends on mobs walking around: sheep that eat grass,
-bees, villagers that farm, copper golems that carry items, monsters that have to find the way into a trap on their own. Raise the
+Beyond the range everything is slower that depends on mobs walking around: sheep that look for grass,
+bees, villagers that farm, copper golems that carry items, frogs that hunt, piglins that
+barter, monsters that have to find the way into a trap on their own. Raise the
 range of that kind if such a farm runs far from its players.
 
 ## Items and hoppers

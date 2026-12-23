@@ -831,15 +831,15 @@ impl MobEntity {
                 .swap(false, Ordering::AcqRel)
     }
 
-    /// Lets memories expire while the brain rests.
-    pub(crate) fn tick_memories(&self) {
+    /// What goes on in the brain of a resting mob.
+    pub(crate) fn rest_brain(&self) {
         if let Some(brain) = self
             .brain
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_mut()
         {
-            brain.tick_memories();
+            brain.rest();
         }
     }
 

@@ -9,7 +9,11 @@ use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
 
 use crate::{
-    entity::{EntityBase, ai::test_support, r#type::from_type},
+    entity::{
+        EntityBase,
+        ai::{brain::memory::types, test_support},
+        r#type::from_type,
+    },
     world::{
         World,
         activation::{ActivationRange, Turn},
@@ -31,8 +35,8 @@ fn mob(world: &Arc<World>, entity_type: &'static EntityType, x: f64) -> Arc<dyn 
 
 /// What the entity does outside of its regular turns and after its first seconds.
 fn turn(range: &ActivationRange<'_>, entity: &dyn EntityBase) -> Turn {
-    // At most one of these is within a regular turn.
-    let turns = [1000, 1200].map(|age| {
+    // At most one of these is within a regular turn, and at most one looks around.
+    let turns = [1000, 1107, 1214].map(|age| {
         entity.get_entity().tick_count.store(age, Relaxed);
         range.turn(entity)
     });
@@ -76,6 +80,8 @@ async fn only_entities_that_are_far_and_have_nothing_to_do_rest() -> TestResult 
             "{name}"
         );
     }
+    let slime = mob(&world, &EntityType::SLIME, 100.0);
+    assert_eq!(turn(&range, &*slime), Turn::Tick);
     let item = mob(&world, &EntityType::ITEM, 100.0);
     assert_eq!(turn(&range, &*item), Turn::Tick);
     let zombie = mob(&world, &EntityType::ZOMBIE, 140.0);
@@ -140,11 +146,8 @@ async fn only_entities_that_are_far_and_have_nothing_to_do_rest() -> TestResult 
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resting_cow_ages_and_falls_when_its_ground_is_gone() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = test_support::server(&folder).await?;
-    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+/// Two floors in a chunk that ticks without players.
+fn platforms(world: &Arc<World>) {
     let chunk = Vector2::new(0, 0);
     let chunk_data = ChunkData::empty_sync(0, 0);
     world.level.loaded_chunks.insert(chunk, chunk_data);
@@ -155,6 +158,62 @@ async fn a_resting_cow_ages_and_falls_when_its_ground_is_gone() -> TestResult {
             world.set_block_state(&BlockPos::new(x, y, z), stone, BlockFlags::empty());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resting_villager_remembers_its_golem_and_notices_fire() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    platforms(&world);
+    // Nobody walks over the edge.
+    let glass = Block::GLASS.default_state.id;
+    for i in 0..16 {
+        for (x, z) in [(i, 0), (i, 15), (0, i), (15, i)] {
+            for y in [65, 66] {
+                world.set_block_state(&BlockPos::new(x, y, z), glass, BlockFlags::empty());
+            }
+        }
+    }
+    let spawn = |entity_type, x| {
+        let entity = mob(&world, entity_type, x);
+        entity.get_entity().set_pos(Vector3::new(x, 65.0, 8.5));
+        assert!(world.spawn_entity(entity.clone()));
+        entity
+    };
+    let villager = spawn(&EntityType::VILLAGER, 5.5);
+    let golem = spawn(&EntityType::IRON_GOLEM, 10.5);
+    golem.get_mob().unwrap().get_mob_entity().set_no_ai(true);
+    let remembers = || {
+        let mob = villager.get_mob().unwrap().get_mob_entity();
+        mob.brain_has_memory_value(types::GOLEM_DETECTED_RECENTLY.id())
+    };
+    let mut rested = 0;
+    for age in 0..3000 {
+        world.tick(&server);
+        rested += world.regions.root.resting_entities.load(Relaxed);
+        // It can fall asleep before it has seen the golem.
+        assert!(age < 800 || remembers(), "forgotten after {age} ticks");
+    }
+    assert!(rested > 1000, "{rested}");
+
+    let feet = villager.get_entity().block_pos.load();
+    let fire = Block::FIRE.default_state.id;
+    world.set_block_state(&feet, fire, BlockFlags::empty());
+    for _ in 0..25 {
+        world.tick(&server);
+    }
+    assert!(villager.get_entity().fire_ticks.load(Relaxed) > 0);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resting_cow_ages_and_falls_when_its_ground_is_gone() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    platforms(&world);
     let cow = mob(&world, &EntityType::COW, 8.5);
     let base = cow.get_entity();
     base.set_pos(Vector3::new(8.5, 65.0, 8.5));

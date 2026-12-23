@@ -146,6 +146,11 @@ impl CustomSound for SlimeEntity {
 }
 
 impl Mob for SlimeEntity {
+    fn can_rest(&self) -> bool {
+        // It stands still between two hops.
+        false
+    }
+
     fn is_monster_class(&self) -> bool {
         false
     }

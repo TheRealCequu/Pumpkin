@@ -73,6 +73,8 @@ impl Goal for EatGrassGoal {
     fn start(&mut self, mob: &dyn Mob) {
         self.timer = self.get_tick_count(MAX_TIMER);
         let entity = &mob.get_mob_entity().living_entity.entity;
+        // It eats at the end, however far away the players are.
+        entity.stay_awake(MAX_TIMER);
         entity.world.load().send_entity_status(
             entity,
             EntityStatus::EatGrass,

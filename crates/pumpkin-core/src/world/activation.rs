@@ -3,6 +3,7 @@
 use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_config::performance::ActivationRangeConfig;
+use pumpkin_data::Block;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::{EntityType, MobCategory};
 use pumpkin_util::{Difficulty, GameMode, math::vector3::Vector3};
@@ -15,12 +16,27 @@ use crate::world::load::may_skip_entity_tick;
 /// Ticks between two turns of a resting entity and how many ticks a turn takes. The first are
 /// primes, so that what an entity does every so many ticks doesn't always fall between two turns.
 const TURNS: (i32, i32) = (397, 20);
-/// Villagers have more to do on their own.
-const VILLAGER_TURNS: (i32, i32) = (601, 100);
+/// Villagers have more to do on their own. Their turns come before they forget a golem (599 ticks).
+const VILLAGER_TURNS: (i32, i32) = (587, 100);
 /// Ticks between two looks of a resting entity at what is around it.
 const LOOK_INTERVAL: i32 = 20;
 /// How long the target of a mob stays awake after the last look at that mob.
 const TARGET_TICKS: i32 = 2 * LOOK_INTERVAL;
+
+/// Blocks that hurt or move whoever stands in or on them.
+const EFFECT_BLOCKS: [&Block; 11] = [
+    &Block::CACTUS,
+    &Block::CAMPFIRE,
+    &Block::END_PORTAL,
+    &Block::FIRE,
+    &Block::MAGMA_BLOCK,
+    &Block::NETHER_PORTAL,
+    &Block::POWDER_SNOW,
+    &Block::SOUL_CAMPFIRE,
+    &Block::SOUL_FIRE,
+    &Block::SWEET_BERRY_BUSH,
+    &Block::WITHER_ROSE,
+];
 
 /// What an entity does in this tick.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -159,9 +175,11 @@ impl<'a> ActivationRange<'a> {
             return Turn::Tick;
         };
         let range = kind.range(self.config);
-        if range == 0
-            || base.is_awake()
-            || self.distances(base).horizontal <= square(range_of_sight(entity, kind, range))
+        if range == 0 || base.is_awake() {
+            return Turn::Tick;
+        }
+        let distances = self.distances(base);
+        if distances.horizontal <= square(range_of_sight(entity, kind, range))
             || has_turn(kind, age, base.entity_id)
             || (self.is_peaceful && !base.entity_type.allowed_in_peaceful)
             || !may_skip_entity_tick(entity)
@@ -174,7 +192,7 @@ impl<'a> ActivationRange<'a> {
             // Another region ticks it right now.
             return Turn::Skip;
         };
-        self.rest(entity, looks)
+        Self::rest(entity, looks, distances.of_survivor)
     }
 
     fn distances(&self, entity: &Entity) -> Distances {
@@ -196,7 +214,7 @@ impl<'a> ActivationRange<'a> {
     }
 
     /// What goes on while an entity rests. Must not fire events or touch other entities.
-    fn rest(&self, entity: &dyn EntityBase, looks: bool) -> Turn {
+    fn rest(entity: &dyn EntityBase, looks: bool, nearest: f64) -> Turn {
         let base = entity.get_entity();
         base.tick_count.fetch_add(1, Relaxed);
         let Some(mob) = entity.get_mob() else {
@@ -217,10 +235,9 @@ impl<'a> ActivationRange<'a> {
                 idle.fetch_add(2 * LOOK_INTERVAL, Relaxed);
             }
         }
-        mob_entity.tick_memories();
+        mob_entity.rest_brain();
         mob.mob_rest_tick();
 
-        let nearest = self.distances(base).of_survivor;
         if nearest < f64::MAX && mob_entity.wants_to_despawn(mob, nearest) {
             Turn::Despawn
         } else {
@@ -255,6 +272,10 @@ fn has_to_tick(entity: &dyn EntityBase, kind: Kind) -> bool {
     }
     let velocity = base.velocity.load();
     let is_moving = velocity.x != 0.0 || velocity.z != 0.0 || velocity.y > 0.0;
+    if is_moving && kind != Kind::Flying && kind != Kind::Water {
+        // Nothing falls asleep in the middle of a walk because it stood still for one tick.
+        base.stay_awake(LOOK_INTERVAL);
+    }
     let is_falling = !base.on_ground.load(Relaxed) && !base.has_no_gravity();
     let is_away_from_its_place = match kind {
         Kind::Flying => false,
@@ -304,7 +325,18 @@ fn has_changed_around(entity: &dyn EntityBase, kind: Kind) -> bool {
     let base = entity.get_entity();
     let world = base.world.load();
     let (_, fluid) = world.get_fluid_and_fluid_state(&base.block_pos.load());
-    let is_pushed = !fluid.is_empty && (kind != Kind::Water || !fluid.is_still);
+    let is_pushed = if kind == Kind::Water {
+        fluid.is_empty || !fluid.is_still
+    } else {
+        !fluid.is_empty
+    };
+    let feet = base.block_pos.load();
+    let is_affected = || {
+        [feet, base.get_eye_pos().to_block_pos(), feet.down()]
+            .iter()
+            .any(|pos| EFFECT_BLOCKS.contains(&world.get_block(pos)))
+            || base.is_in_wall()
+    };
     let has_lost_ground = || {
         let stands = kind != Kind::Water && kind != Kind::Flying && !base.has_no_gravity();
         let mut ground = base.bounding_box.load();
@@ -312,8 +344,10 @@ fn has_changed_around(entity: &dyn EntityBase, kind: Kind) -> bool {
         ground.min.y -= 0.05;
         stands && world.no_block_collision(ground)
     };
-    let has_changed =
-        is_pushed || has_lost_ground() || entity.get_mob().is_some_and(sun_burn::can_burn);
+    let has_changed = is_pushed
+        || has_lost_ground()
+        || is_affected()
+        || entity.get_mob().is_some_and(sun_burn::can_burn);
     if has_changed {
         base.stay_awake(LOOK_INTERVAL);
     }

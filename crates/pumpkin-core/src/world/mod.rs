@@ -3205,13 +3205,12 @@ impl World {
             .filter(|config| config.enabled)
             .map(|config| {
                 let difficulty = self.level_info.load().difficulty;
-                // Nobody is near a region of forced chunks, but its mobs despawn for others.
+                // Mobs of a region without a player who counts despawn for those of other regions.
                 let all = self.players.load();
-                let players = if players.is_empty() {
-                    &all[..]
-                } else {
-                    players
-                };
+                let is_watched = players
+                    .iter()
+                    .any(|player| player.gamemode.load() != pumpkin_util::GameMode::Spectator);
+                let players = if is_watched { players } else { &all[..] };
                 ActivationRange::new(config, players.iter(), difficulty)
             });
         let throttle = self.throttle(|config| {
