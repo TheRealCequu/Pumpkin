@@ -562,7 +562,7 @@ mod tests {
             seen: vec![ItemStack::EMPTY.clone()],
         };
         let mut broken = sent(0, &ItemStack::new(1, BREAD));
-        broken.item.as_mut().unwrap().item_nbt.truncate(3);
+        broken.item.as_mut().expect("bread").item_nbt.truncate(3);
 
         let refused = mirror.write(&slots, &[broken]);
 

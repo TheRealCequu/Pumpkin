@@ -85,10 +85,7 @@ fn current_window(player: &Player) -> events::Window {
 
 /// Takes over an item only if a plugin changed it.
 fn take_item(item: &mut ItemStack, changed: Option<&JavaItem>) {
-    let changed = match changed {
-        Some(changed) => itemstack::from_java(changed),
-        None => Ok(ItemStack::EMPTY.clone()),
-    };
+    let changed = changed.map_or_else(|| Ok(ItemStack::EMPTY.clone()), itemstack::from_java);
     match changed {
         Ok(changed) if item.is_empty() && changed.is_empty() => {}
         Ok(changed) if item.are_equal(&changed) => {}
