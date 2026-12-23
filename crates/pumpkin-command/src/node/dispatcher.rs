@@ -1154,7 +1154,7 @@ mod test {
         let mut dispatcher = CommandDispatcher::new();
         let own = dispatcher.register(numbered("give", 1).build());
         dispatcher.alias("minecraft:give".to_owned(), own);
-        let mut run =
+        let run =
             |dispatcher: &mut CommandDispatcher, name| dispatcher.execute_input(name, &source);
 
         assert!(dispatcher.take_over(numbered("give", 2).build()));

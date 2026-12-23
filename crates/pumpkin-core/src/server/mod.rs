@@ -1493,7 +1493,7 @@ impl Server {
         // Both take their snapshots before they wait for a file, so they fit together.
         let players = self.player_data_storage.save_in_background(self);
         let worlds = self.worlds.load_full();
-        let saves = worlds.iter().map(|world| world.save());
+        let saves = worlds.iter().map(World::save);
         for saved in futures::future::join_all(saves).await {
             if let Err(err) = saved {
                 error!("{err}");

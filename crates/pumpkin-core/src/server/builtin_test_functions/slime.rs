@@ -171,8 +171,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
     let center = test.absolute_vec(CENTER);
     test.succeed_when(move |test| {
         let world = world.clone();
-        let (team, name) = (team.clone(), name.clone());
-        let parent = slime.clone();
+        let (team, name, parent) = (team.clone(), name.clone(), slime.clone());
         async move {
             let halves: Vec<_> = world
                 .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))

@@ -86,6 +86,24 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
 
 /// Until the next clean-up. Anybody can ask for one, with any sender address.
 const MAX_CHALLENGES: usize = 10_000;
+/// There is no documented limit for the names in an answer.
+const SHOWN_PLAYERS: usize = 4;
+
+fn some_players(server: &Server) -> Vec<CString> {
+    let mut names = Vec::new();
+    for world in server.worlds.load().iter() {
+        let left = SHOWN_PLAYERS - names.len();
+        names.extend(
+            world
+                .players
+                .load()
+                .iter()
+                .take(left)
+                .filter_map(|player| CString::new(player.gameprofile.name.as_str()).ok()),
+        );
+    }
+    names
+}
 
 // Errors of packets that don't meet the format aren't returned since we won't handle them anyway
 // The only errors that are thrown are because of a null terminator in a CString
@@ -130,34 +148,12 @@ async fn handle_packet(
                         .is_some_and(|token_bound_ip: &SocketAddr| token_bound_ip == &addr)
                 {
                     if packet.is_full_request {
-                        // Get 4 players
-                        let mut players: Vec<CString> = Vec::new();
-                        for world in server.worlds.load().iter() {
-                            let mut world_players = world
-                                .players
-                                .load()
-                                // Although there is no documented limit, we will limit to 4 players
-                                .iter()
-                                .take(4 - players.len())
-                                .filter_map(|player| {
-                                    CString::new(player.gameprofile.name.as_str()).ok()
-                                })
-                                .collect::<Vec<_>>();
-
-                            players.append(&mut world_players); // Append players from this world
-
-                            if players.len() >= 4 {
-                                break; // Stop if we've collected 4 players
-                            }
-                        }
-
-                        let plugins = server
+                        let plugins: Vec<_> = server
                             .plugin_manager
                             .active_plugins()
                             .into_iter()
                             .map(|meta| meta.name)
-                            .reduce(|acc, name| format!("{acc}, {name}"))
-                            .unwrap_or_default();
+                            .collect();
 
                         let response = CFullStatus {
                             session_id: packet.session_id,
@@ -165,7 +161,7 @@ async fn handle_packet(
                                 server.management_hub.settings.motd.load().as_str(),
                             )?,
                             version: CString::new(CURRENT_MC_VERSION)?,
-                            plugins: CString::new(plugins)?,
+                            plugins: CString::new(plugins.join(", "))?,
                             map: CString::new(
                                 server
                                     .worlds
@@ -177,7 +173,7 @@ async fn handle_packet(
                             max_players: server.max_players() as usize,
                             host_port: bound_addr.port(),
                             host_ip: CString::new(bound_addr.ip().to_string())?,
-                            players,
+                            players: some_players(&server),
                         };
 
                         if let Some(encoded) = response.encode() {
