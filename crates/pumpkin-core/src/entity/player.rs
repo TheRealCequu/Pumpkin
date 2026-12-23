@@ -7730,6 +7730,15 @@ impl Player {
         self.world().spawn_entity(Arc::new(item));
     }
 
+    /// Drops what doesn't fit into the inventory, to be picked up at once and in no statistic.
+    pub(crate) fn drop_given_item(&self, item_stack: ItemStack) {
+        let item = self.create_dropped_item(item_stack);
+        item.set_pickup_delay(0);
+        item.set_target(self.gameprofile.id);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        self.world().spawn_entity(Arc::new(item));
+    }
+
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);

@@ -1,3 +1,5 @@
+use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -8,12 +10,20 @@ use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::argument_types::item::ItemStackArgumentType;
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
 
 const DESCRIPTION: &str = "Give items to player(s).";
 const PERMISSION: &str = "minecraft:command.give";
+
+const MAX_ALLOWED_ITEMSTACKS: i32 = 100;
+
+const ERROR_TOO_MANY_ITEMS: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::COMMANDS_GIVE_FAILED_TOOMANYITEMS,
+    translation::java::COMMANDS_GIVE_FAILED_TOOMANYITEMS,
+);
 
 struct GiveExecutor {
     has_count: bool,
@@ -31,8 +41,22 @@ impl CommandExecutor for GiveExecutor {
             1
         };
 
+        let shown_item = TextComponent::text("[")
+            .add_child(parsed_stack.translated_name())
+            .add_child(TextComponent::text("]"))
+            .hover_event(HoverEvent::ShowItem {
+                id: item.registry_key.to_string().into(),
+                count: Some(item_count.min(99)),
+                components: None,
+            });
+        let max_stack = i32::from(parsed_stack.get_max_stack_size());
+        let max_allowed = max_stack * MAX_ALLOWED_ITEMSTACKS;
+        if item_count > max_allowed {
+            return Err(ERROR_TOO_MANY_ITEMS
+                .create_without_context(TextComponent::text(max_allowed.to_string()), shown_item));
+        }
+
         for target in &targets {
-            let max_stack = i32::from(parsed_stack.get_max_stack_size());
             let mut remaining = item_count;
 
             while remaining > 0 {
@@ -40,45 +64,40 @@ impl CommandExecutor for GiveExecutor {
                 let mut stack = parsed_stack.clone();
                 stack.item_count = take as u8;
                 target.inventory().insert_stack_anywhere(&mut stack);
-                if !stack.is_empty() {
-                    target.drop_item(stack);
+                // Vanilla `Inventory.add` discards the rest for players with infinite materials.
+                if stack.is_empty() || target.is_creative() {
+                    let pitch = (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.7, 1.0);
+                    target.world().play_sound_fine(
+                        Sound::EntityItemPickup,
+                        SoundCategory::Players,
+                        &target.position(),
+                        0.2,
+                        pitch * 2.0,
+                    );
+                } else {
+                    target.drop_given_item(stack);
                 }
                 remaining -= take;
             }
         }
 
-        let item_name = item.registry_key;
         let msg = if targets.len() == 1 {
             TextComponent::translate_cross(
-                pumpkin_data::translation::java::COMMANDS_GIVE_SUCCESS_SINGLE,
-                pumpkin_data::translation::bedrock::COMMANDS_GIVE_SUCCESS,
+                translation::java::COMMANDS_GIVE_SUCCESS_SINGLE,
+                translation::bedrock::COMMANDS_GIVE_SUCCESS,
                 [
                     TextComponent::text(item_count.to_string()),
-                    TextComponent::text("[")
-                        .add_child(parsed_stack.translated_name())
-                        .add_child(TextComponent::text("]"))
-                        .hover_event(HoverEvent::ShowItem {
-                            id: item_name.to_string().into(),
-                            count: Some(item_count.min(99)),
-                            components: None,
-                        }),
+                    shown_item,
                     targets[0].as_ref().get_display_name(),
                 ],
             )
         } else {
             TextComponent::translate_cross(
-                pumpkin_data::translation::java::COMMANDS_GIVE_SUCCESS_MULTIPLE,
-                pumpkin_data::translation::bedrock::COMMANDS_GIVE_SUCCESS,
+                translation::java::COMMANDS_GIVE_SUCCESS_MULTIPLE,
+                translation::bedrock::COMMANDS_GIVE_SUCCESS,
                 [
                     TextComponent::text(item_count.to_string()),
-                    TextComponent::text("[")
-                        .add_child(parsed_stack.translated_name())
-                        .add_child(TextComponent::text("]"))
-                        .hover_event(HoverEvent::ShowItem {
-                            id: item_name.to_string().into(),
-                            count: Some(item_count.min(99)),
-                            components: None,
-                        }),
+                    shown_item,
                     TextComponent::text(targets.len().to_string()),
                 ],
             )
