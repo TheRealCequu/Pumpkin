@@ -21,7 +21,6 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
-use crate::plugin::server::server_command::ServerCommandEvent;
 use crate::server::{Server, ticker::Ticker};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -29,11 +28,10 @@ use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
 use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
+use rustyline::Config;
 use rustyline::Editor;
-use rustyline::history::FileHistory;
-use rustyline::{Config, error::ReadlineError};
 use std::collections::HashMap;
-use std::io::{BufRead, ErrorKind, IsTerminal, stdin};
+use std::io::{ErrorKind, IsTerminal, stdin};
 use std::process::exit;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -53,6 +51,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 pub mod block;
 pub mod command;
+pub mod console;
 pub mod console_output;
 pub mod crash;
 pub mod data;
@@ -537,20 +536,8 @@ impl PumpkinServer {
     /// players are still online and nothing is saved yet.
     pub async fn start_with(&self, before_stop: impl AsyncFnOnce()) {
         // Console input belongs to the process, so an embedded server leaves it to the host
-        if self.standalone
-            && self.server.advanced_config.commands.use_console
-            && let Some((wrapper, _, _)) = LOGGER_IMPL.wait()
-        {
-            if let Some(rl) = wrapper.take_readline() {
-                setup_console(rl, self.server.clone());
-            } else {
-                if self.server.advanced_config.commands.use_tty {
-                    warn!(
-                        "The input is not a TTY; falling back to simple logger and ignoring `use_tty` setting"
-                    );
-                }
-                setup_stdin_console(&self.server);
-            }
+        if self.standalone {
+            console::run(&self.server);
         }
 
         let tasks = Arc::new(TaskTracker::new());
@@ -790,140 +777,6 @@ impl PumpkinServer {
             }
         });
     }
-}
-
-fn setup_stdin_console(server: &Arc<Server>) {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    std::thread::spawn(move || {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let mut line = Vec::new();
-            // if no bytes were read, we may have hit EOF
-            if !matches!(stdin().lock().read_until(b'\n', &mut line), Ok(1..)) {
-                break;
-            }
-            // A panel can send another encoding, which must not end the console.
-            let line = String::from_utf8_lossy(&line);
-            if !line.ends_with('\n') {
-                warn!("Console command was not terminated with a newline");
-            }
-            let command = line.trim();
-            // Vanilla ignores empty console input instead of answering with an unknown-command error.
-            if command.is_empty() {
-                continue;
-            }
-            if tx.blocking_send(command.to_string()).is_err() {
-                break;
-            }
-        }
-    });
-    let server_clone = server.clone();
-    server.spawn_task(async move {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            // stdin may never reach EOF (a pipe), so stopping must wake this up too
-            let command = select! {
-                command = rx.recv() => command,
-                () = STOP_INTERRUPT.cancelled() => None,
-            };
-            let Some(command) = command else {
-                break;
-            };
-            let mut event =
-                ServerCommandEvent::new(command::commands::phynix::hide_secret(&command));
-            event = server_clone.plugin_manager.fire(&server_clone, event).await;
-            if !event.cancelled {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console
-                        .into_source(&server_clone)
-                        .with_origin(crate::command::context::command_source::Origin::Typed),
-                    command.as_str(),
-                );
-            }
-        }
-    });
-}
-
-fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: Arc<Server>) {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let (tx_reply, mut rx_reply) = tokio::sync::mpsc::channel(1);
-
-    if let Some(helper) = rl.helper_mut() {
-        if let Ok(mut server_lock) = helper.server.write() {
-            *server_lock = Some(server.clone());
-        }
-        let _ = helper.rt.set(tokio::runtime::Handle::current());
-    }
-
-    std::thread::spawn(move || {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let readline = rl.readline("$ ");
-            match readline {
-                Ok(line) => {
-                    // Vanilla ignores an empty console line instead of answering with an unknown-command error.
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let _ = rl.add_history_entry(line.clone());
-                    if tx.blocking_send(line).is_err() {
-                        break;
-                    }
-
-                    // Wait for the command to be fully processed before continuing
-                    let _ = rx_reply.blocking_recv();
-                }
-                Err(ReadlineError::Interrupted) => {
-                    info!("CTRL-C");
-                    stop_or_exit_server();
-                    break;
-                }
-                Err(ReadlineError::Eof) => {
-                    info!("CTRL-D");
-                    stop_server();
-                    break;
-                }
-                Err(ReadlineError::Io(err)) if err.kind() == ErrorKind::InvalidData => {
-                    warn!("Ignoring a console command that is not valid UTF-8");
-                }
-                Err(err) => {
-                    error!("Error reading console input: {err}");
-                    break;
-                }
-            }
-        }
-        if let Some((wrapper, _, _)) = LOGGER_IMPL.wait() {
-            wrapper.return_readline(rl);
-        }
-    });
-
-    server.clone().spawn_task(async move {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let t1 = rx.recv();
-            let t2 = STOP_INTERRUPT.cancelled();
-
-            let result = select! {
-                line = t1 => line,
-                () = t2 => None,
-            };
-
-            if let Some(line) = result {
-                let mut event =
-                    ServerCommandEvent::new(command::commands::phynix::hide_secret(&line));
-                event = server.plugin_manager.fire(&server, event).await;
-                if !event.cancelled {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console
-                            .into_source(&server)
-                            .with_origin(crate::command::context::command_source::Origin::Typed),
-                        &line,
-                    );
-                }
-                let _ = tx_reply.send(1).await;
-            } else {
-                break;
-            }
-        }
-        drop(rx);
-        debug!("Stopped console commands task");
-    });
 }
 
 #[cfg(target_family = "unix")]

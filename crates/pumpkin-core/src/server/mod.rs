@@ -65,7 +65,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::task::{Context, Poll};
-use std::{future::Future, sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -101,6 +105,12 @@ const UNLOAD_GRACE: Duration = Duration::from_millis(250);
 
 /// How long a server that stops waits for a tick that may never end.
 const HANG_PATIENCE: Duration = Duration::from_secs(10);
+
+/// When a server that stops waits for nothing any more, counted from the wait for the last tick.
+const STOP_PATIENCE: Duration = Duration::from_secs(45);
+
+/// What a task gets at least, however late it is.
+const TASK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long [`Server::wait_for_unload`] waits at most.
 const UNLOAD_WAIT: Duration = Duration::from_secs(30);
@@ -275,7 +285,7 @@ pub struct Server {
     /// Whether the server or a region can tick.
     pub(crate) ticking: watch::Sender<bool>,
     /// Set once by [`Self::ticks_ended`].
-    ticks_ended: OnceCell<bool>,
+    ticks_ended: OnceCell<Instant>,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
@@ -1941,28 +1951,33 @@ impl Server {
         self.stop_token.cancel();
     }
 
-    /// Waits for the last tick of a server that stops. Returns whether it ended. A plugin that
-    /// hangs in one must not keep the worlds from being saved, so this gives up at some point.
-    pub async fn ticks_ended(&self) -> bool {
+    /// Waits for the last tick of a server that stops. A plugin that hangs in one must not keep
+    /// the worlds from being saved, so this gives up at some point. Returns when the wait began.
+    pub async fn ticks_ended(&self) -> Instant {
         let wait = async || {
+            let began = Instant::now();
             let mut ticking = self.ticking.subscribe();
             let ended = ticking.wait_for(|ticking| !ticking);
-            let ended = tokio::time::timeout(HANG_PATIENCE, ended).await.is_ok();
-            if !ended {
+            if tokio::time::timeout(HANG_PATIENCE, ended).await.is_err() {
                 error!("A tick does not end. The server stops and saves without it");
+                if let Some(threads) = self.region_threads.get() {
+                    threads.halt();
+                }
             }
-            ended
+            began
         };
         *self.ticks_ended.get_or_init(wait).await
     }
 
-    /// Waits for the end of `tasks`. If a tick hangs, some of them may wait for it for ever.
+    /// Waits for the end of `tasks`, but not for ever: some of them can wait for a plugin that
+    /// hangs.
     pub(crate) async fn wait_for_tasks(&self, tasks: &TaskTracker) {
         tasks.close();
-        if self.ticks_ended().await {
-            tasks.wait().await;
-        } else {
-            let _ = tokio::time::timeout(HANG_PATIENCE, tasks.wait()).await;
+        let end = self.ticks_ended().await + STOP_PATIENCE;
+        let left = end.saturating_duration_since(Instant::now());
+        let ended = tokio::time::timeout(left.max(TASK_PATIENCE), tasks.wait()).await;
+        if ended.is_err() {
+            error!("Something does not end. The server saves without waiting for it");
         }
     }
 
