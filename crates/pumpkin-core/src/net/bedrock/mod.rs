@@ -161,7 +161,9 @@ pub struct BedrockStreamingPack {
 }
 
 /// How long a closing connection may take to send what is queued, such as the reason of a kick.
-const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+/// What a closing connection still sends, apart from the reason. Queued chunks are larger.
+const MAX_PARTING_PACKET: usize = 4096;
 /// Chunks wait while more bytes than this are queued for a client.
 const MAX_PENDING_CHUNK_BYTES: usize = MAX_PENDING_BYTES / 4;
 /// Bytes per second that the batches of a client may unpack to. Playing takes a few thousand.
@@ -557,6 +559,12 @@ impl BedrockClient {
         if self.should_skip_stale_sub_client_packet(packet, packet_id) {
             return true;
         }
+        if self.is_closed()
+            && data.len() > MAX_PARTING_PACKET
+            && i32::from(packet_id) != CDisconnect::PACKET_ID
+        {
+            return true;
+        }
 
         wire_buf.clear();
         let encode_res = self.network_writer.read().await.write_game_packet(
@@ -601,7 +609,8 @@ impl BedrockClient {
     }
 
     async fn tick_connection(&self) -> bool {
-        if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
+        let last_seen = self.last_seen.load().max(self.session.last_received());
+        if last_seen.elapsed() > std::time::Duration::from_secs(10) {
             debug!("Bedrock client {} timed out", logged(self.address));
             self.close().await;
             return false;
@@ -671,12 +680,20 @@ impl BedrockClient {
             .set_prefixed_compression(prefixed);
     }
 
+    /// Before joining, and on the further players of one connection, anybody can cause any number
+    /// of these.
+    fn log_kick(&self, message: &str) {
+        let message = crate::net::hide_addresses(message);
+        let address = logged(self.address);
+        if self.is_sub_client() || self.player.load().is_none() {
+            debug!("Closing connection for {address}: {message}");
+        } else {
+            warn!("Closing connection for {address}: {message}");
+        }
+    }
+
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
-        warn!(
-            "Closing connection for {}: {}",
-            logged(self.address),
-            crate::net::hide_addresses(&message)
-        );
+        self.log_kick(&message);
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
             .serialize_packet(&packet)
@@ -697,11 +714,7 @@ impl BedrockClient {
     }
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
-        warn!(
-            "Closing connection for {}: {}",
-            logged(self.address),
-            crate::net::hide_addresses(&message)
-        );
+        self.log_kick(&message);
         self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
             .await;
     }
@@ -714,11 +727,7 @@ impl BedrockClient {
         filtered_message: String,
         send_packet: bool,
     ) {
-        warn!(
-            "Closing connection for {}: {}",
-            logged(self.address),
-            crate::net::hide_addresses(&message)
-        );
+        self.log_kick(&message);
         if send_packet {
             self.send_disconnect_and_close(CDisconnect {
                 reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
@@ -746,11 +755,14 @@ impl BedrockClient {
     }
 
     async fn finish_disconnect(&self, packet: CDisconnect) {
-        self.send_packet(&packet).await;
-        let _ = self
-            .session
-            .flush_reliable(std::time::Duration::from_secs(1))
-            .await;
+        let send = async {
+            self.send_packet(&packet).await;
+            let _ = self
+                .session
+                .flush_reliable(std::time::Duration::from_secs(1))
+                .await;
+        };
+        let _ = tokio::time::timeout(CLOSE_GRACE, send).await;
         self.close().await;
     }
 

@@ -11,7 +11,7 @@ use pumpkin_auth::p384::ecdsa::SigningKey;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::mpsc,
+    sync::{Semaphore, mpsc},
     time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -23,20 +23,22 @@ use webrtc::{
 };
 
 use pumpkin_config::{AdvancedConfiguration, networking::compression::CompressionInfo};
-use pumpkin_protocol::{codec::var_uint::VarUInt, serial::PacketWrite};
+use pumpkin_protocol::{codec::var_uint::VarUInt, packet::Packet, serial::PacketWrite};
 
 use super::{
     client_of,
     endpoint::serve_signaling,
     ice_router::IceRouter,
     ice_socket::IceSocket,
-    limits::ConnectionLimit,
-    peer::negotiate,
+    peer::{negotiate, negotiate_direct},
     session::{IncomingSession, NetherNetSession},
-    state::NetherNetState,
+    state::{MAX_LAN_LOGINS, NetherNetState},
     test_client, test_server,
 };
-use crate::net::DisconnectReason;
+use crate::net::{
+    DisconnectReason,
+    bedrock::{frame_raw_packet, level_chunk::CLevelChunk},
+};
 
 const CLIENT: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000);
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -69,8 +71,8 @@ async fn test_state() -> (NetherNetState, mpsc::Receiver<IncomingSession>) {
         external_ip: None,
         ice_router: Arc::new(ice_router),
         stop_token,
-        sessions: ConnectionLimit::sessions(),
-        lan_sessions: ConnectionLimit::lan_sessions(),
+        pending_slots: Arc::default(),
+        lan_slots: Arc::new(Semaphore::new(MAX_LAN_LOGINS)),
     };
     (state, receiver)
 }
@@ -261,31 +263,31 @@ async fn data_before_the_login_is_limited() {
 }
 
 #[tokio::test]
-async fn open_negotiations_are_limited_per_address_and_in_total() {
+async fn open_negotiations_are_limited() {
     let (state, _incoming) = test_state().await;
     let client = Client::new(&["ReliableDataChannel"]).await;
-
     let mut sessions = Vec::new();
-    while sessions.len() < 40
-        && let Ok(session) = connect_request(&state, CLIENT, &client.offer).await
-    {
-        sessions.push(session);
-    }
-    assert!(sessions.len() < 40, "one address may open any number");
-
-    for host in 1..=200 {
+    for host in 1..=100 {
         let address = SocketAddr::from(([192, 168, 0, host], 40_000));
         if let Ok(session) = connect_request(&state, address, &client.offer).await {
             sessions.push(session);
         }
     }
-    assert!(sessions.len() < 200, "{} peers are open", sessions.len());
+    assert!(sessions.len() < 100, "a forged address opens any number");
 
-    let freed = sessions.pop().unwrap().1;
-    freed.close().await;
+    let direct = SocketAddr::from(([192, 0, 2, 1], 40_000));
+    let mut direct_sessions = Vec::new();
+    for _ in 0..100 {
+        if let Ok(session) = negotiate_direct(&state, direct, &client.offer, None).await {
+            direct_sessions.push(session);
+        }
+    }
+    assert!(!direct_sessions.is_empty(), "the LAN takes every slot");
+    assert!(direct_sessions.len() < 100, "one address opens any number");
+
+    direct_sessions.pop().unwrap().1.close().await;
     let next = async {
-        let address = SocketAddr::from(([192, 168, 1, 1], 40_000));
-        while connect_request(&state, address, &client.offer)
+        while negotiate_direct(&state, direct, &client.offer, None)
             .await
             .is_err()
         {
@@ -295,6 +297,21 @@ async fn open_negotiations_are_limited_per_address_and_in_total() {
     timeout(PATIENCE, next)
         .await
         .expect("a closed peer makes room");
+}
+
+#[tokio::test]
+async fn a_login_ends_when_the_server_stops() {
+    let (state, _incoming) = test_state().await;
+    let client = Client::new(&["ReliableDataChannel"]).await;
+    let (_, session) = connect_request(&state, CLIENT, &client.offer)
+        .await
+        .unwrap();
+
+    state.stop_token.cancel();
+
+    timeout(Duration::from_secs(5), session.closed())
+        .await
+        .expect("the server waits for a client that has not joined");
 }
 
 #[tokio::test]
@@ -313,20 +330,69 @@ async fn silent_signaling_connections_end() {
 }
 
 #[tokio::test]
-async fn signaling_connections_are_limited_per_address() {
+async fn signaling_connections_take_a_slot() {
     let (state, _incoming) = test_state().await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
+    let slots: Vec<_> =
+        std::iter::from_fn(|| state.pending_slots.take(CLIENT.ip(), false)).collect();
     tokio::spawn(serve_signaling(listener, state));
-    let mut connections = Vec::new();
-    for _ in 0..100 {
-        connections.push(TcpStream::connect(address).await.unwrap());
+    let ask = async || {
+        let mut connection = TcpStream::connect(address).await.unwrap();
+        let request = b"GET /v1/ping HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let mut answer = String::new();
+        let _ = connection.write_all(request).await;
+        // The connection must end after the answer, or it would keep its slot.
+        let _ = timeout(
+            Duration::from_secs(5),
+            connection.read_to_string(&mut answer),
+        )
+        .await
+        .expect("the connection stays open");
+        answer
+    };
+
+    assert_eq!(ask().await, "");
+    drop(slots);
+    assert!(ask().await.starts_with("HTTP/1.1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reason_of_a_kick_overtakes_chunks() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = test_server(folder.path(), AdvancedConfiguration::default())
+        .await
+        .unwrap();
+    let (state, mut incoming) = test_state().await;
+    let (client, _, _) =
+        Client::join(&["ReliableDataChannel", "UnreliableDataChannel"], &state).await;
+    let (session, _) = timeout(PATIENCE, incoming.recv()).await.unwrap().unwrap();
+    let player = client_of(session, &server);
+    player.start_outgoing_packet_task();
+    let chunk = frame_raw_packet(CLevelChunk::PACKET_ID, &[0; 50_000]).unwrap();
+    for _ in 0..200 {
+        player.try_enqueue_packet(chunk.clone());
     }
+    player.try_kick(DisconnectReason::Kicked, "No more of this".into());
 
-    let last = connections.last_mut().unwrap();
-    let ended = timeout(Duration::from_secs(2), last.read(&mut [0; 1])).await;
-
-    assert!(ended.is_ok(), "the 100th connection is still served");
+    let mut before = 0;
+    let reason = async {
+        while let Some(event) = client.channels[0].poll().await {
+            if let DataChannelEvent::OnMessage(message) = event {
+                let mut text = message.data.windows(15);
+                if text.any(|text| text == b"No more of this") {
+                    return true;
+                }
+                before += message.data.len();
+            }
+        }
+        false
+    };
+    assert!(
+        timeout(PATIENCE, reason).await.unwrap(),
+        "no reason arrived"
+    );
+    assert!(before < 1_000_000, "{before} bytes of chunks came first");
 }
 
 #[tokio::test(flavor = "multi_thread")]

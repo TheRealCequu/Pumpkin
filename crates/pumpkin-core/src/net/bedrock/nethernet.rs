@@ -3,7 +3,6 @@ mod endpoint;
 mod ice_router;
 pub mod ice_socket;
 mod identity;
-mod limits;
 mod peer;
 mod session;
 mod signaling_stream;

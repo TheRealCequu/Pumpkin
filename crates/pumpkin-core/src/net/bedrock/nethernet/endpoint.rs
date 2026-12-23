@@ -6,9 +6,9 @@ use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Path, State},
     http::{
         HeaderMap, HeaderValue, StatusCode, Uri,
-        header::{CONTENT_TYPE, HOST},
+        header::{CONNECTION, CONTENT_TYPE, HOST},
     },
-    middleware::from_fn,
+    middleware::{from_fn, map_response},
     response::{IntoResponse, Response},
     routing::{get, post},
     serve::ListenerExt,
@@ -18,7 +18,7 @@ use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use serde::Serialize;
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, OnceCell, mpsc},
+    sync::{Mutex, OnceCell, Semaphore, mpsc},
 };
 use tracing::{debug, info, trace, warn};
 
@@ -29,9 +29,8 @@ use crate::{
 };
 
 use super::ice_socket::IceSocket;
-use super::limits::ConnectionLimit;
 use super::signaling_stream::LimitedListener;
-use super::state::NetherNetState;
+use super::state::{MAX_LAN_LOGINS, NetherNetState};
 use super::{
     discovery::NetherNetDiscovery, ice_router::IceRouter, peer::negotiate_direct,
     session::IncomingSession,
@@ -78,8 +77,8 @@ impl NetherNetListener {
             ice_local_addr,
             external_ip: config.external_ip,
             ice_router,
-            sessions: ConnectionLimit::sessions(),
-            lan_sessions: ConnectionLimit::lan_sessions(),
+            pending_slots: server.pending_slots.clone(),
+            lan_slots: Arc::new(Semaphore::new(MAX_LAN_LOGINS)),
             stop_token: server.stop_token.clone(),
         };
         match NetherNetDiscovery::bind(local_addr, server.server_guid).await {
@@ -130,6 +129,7 @@ impl NetherNetListener {
 /// Answers `NetherNet` signaling requests until the server stops.
 pub(super) async fn serve_signaling(listener: TcpListener, state: NetherNetState) {
     let stop_token = state.stop_token.clone();
+    let pending_slots = state.pending_slots.clone();
     let router = Router::new()
         .route("/v1/join", get(status))
         .route("/join", get(status))
@@ -138,10 +138,12 @@ pub(super) async fn serve_signaling(listener: TcpListener, state: NetherNetState
         .route("/status", get(status))
         .route("/v1/join/{network_id}", post(join))
         .fallback(unknown_request)
+        .layer(from_fn(contained_request))
+        .layer(map_response(close_connection))
         .layer(DefaultBodyLimit::max(MAX_SDP_SIZE))
         .with_state(state);
     let result = axum::serve(
-        LimitedListener::new(listener).tap_io(|_| {}),
+        LimitedListener::new(listener, pending_slots).tap_io(|_| {}),
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(stop_token.cancelled_owned())
@@ -149,6 +151,14 @@ pub(super) async fn serve_signaling(listener: TcpListener, state: NetherNetState
     if let Err(error) = result {
         warn!("NetherNet signaling server stopped: {error}");
     }
+}
+
+/// A client asks once, and an idle connection would keep its slot.
+async fn close_connection(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 async fn unknown_request(ConnectInfo(address): ConnectInfo<SocketAddr>, uri: Uri) -> Response {

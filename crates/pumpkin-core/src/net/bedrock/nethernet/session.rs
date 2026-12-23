@@ -5,10 +5,11 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::{BufMut, Bytes, BytesMut};
+use crossbeam::atomic::AtomicCell;
 use pumpkin_auth::p384::PublicKey;
 use tokio::sync::{Mutex, OnceCell, OwnedSemaphorePermit, RwLock, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -18,9 +19,9 @@ use webrtc::{
     peer_connection::PeerConnection,
 };
 
-use super::{ice_router::Registration, limits::Slot};
+use super::ice_router::Registration;
 use crate::containment::contain_task;
-use crate::net::logged;
+use crate::net::{PendingSlot, logged};
 
 const RELIABLE_CHANNEL: &str = "ReliableDataChannel";
 const UNRELIABLE_CHANNEL: &str = "UnreliableDataChannel";
@@ -34,7 +35,8 @@ const MAX_QUEUED_BYTES: usize = 8 * 1024 * 1024;
 /// Bytes a client may send before both channels are open. Its first packet is a tiny one.
 const MAX_EARLY_BYTES: usize = 64 * 1024;
 /// Bytes per channel that wait to be sent or acknowledged. Sending waits above them.
-pub(super) const SEND_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
+/// A closing connection has little time to empty them.
+pub(super) const SEND_BUFFER_LIMIT: usize = 1024 * 1024;
 /// How long a client may take to make room for one more segment.
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client may take from its offer to the end of the login.
@@ -73,6 +75,8 @@ pub struct NetherNetSession {
     packets: Mutex<mpsc::Receiver<(Bytes, OwnedSemaphorePermit)>>,
     packet_sender: mpsc::Sender<(Bytes, OwnedSemaphorePermit)>,
     queue_space: Arc<Semaphore>,
+    /// When the client last sent anything. A large packet can take a slow client a while.
+    last_received: AtomicCell<Instant>,
     early_bytes: AtomicUsize,
     open_channels: AtomicU8,
     accepted: AtomicBool,
@@ -101,6 +105,7 @@ impl NetherNetSession {
             packets: Mutex::new(packets),
             packet_sender,
             queue_space: Arc::new(Semaphore::new(MAX_QUEUED_BYTES)),
+            last_received: AtomicCell::new(Instant::now()),
             early_bytes: AtomicUsize::new(0),
             open_channels: AtomicU8::new(0),
             accepted: AtomicBool::new(false),
@@ -115,8 +120,12 @@ impl NetherNetSession {
     }
 
     /// Frees the peer once the session is closed, whoever closes it, and closes the session of a
-    /// client that has not joined in time. Until then only this task keeps the session alive.
-    pub(super) fn supervise(self: &Arc<Self>, slot: Slot) {
+    /// client that has not joined in time or when the server stops. Until then only this task keeps the session alive.
+    pub(super) fn supervise(
+        self: &Arc<Self>,
+        slot: (PendingSlot, Option<OwnedSemaphorePermit>),
+        stop_token: CancellationToken,
+    ) {
         let session = self.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -127,8 +136,9 @@ impl NetherNetSession {
                     session.close().await;
                     return;
                 }
+                () = stop_token.cancelled() => {}
                 () = tokio::time::sleep(LOGIN_TIMEOUT) => {
-                    debug!("Bedrock client {} did not join in time", session.address);
+                    debug!("Bedrock client {} did not join in time", logged(session.address));
                 }
             }
             session.close().await;
@@ -250,6 +260,7 @@ impl NetherNetSession {
     }
 
     async fn receive_segment(&self, channel: u8, data: Bytes) -> Result<(), String> {
+        self.last_received.store(Instant::now());
         let (&remaining, payload) = data
             .split_first()
             .ok_or_else(|| "empty data-channel message".to_string())?;
@@ -391,6 +402,10 @@ impl NetherNetSession {
         self.client_public_key.as_ref()
     }
 
+    pub(in crate::net::bedrock) fn last_received(&self) -> Instant {
+        self.last_received.load()
+    }
+
     pub(super) async fn closed(&self) {
         self.closed.cancelled().await;
     }
@@ -415,7 +430,7 @@ impl NetherNetSession {
                 if let Err(error) = self.peer.close().await {
                     warn!(
                         "Failed to close the NetherNet peer of {}: {error}",
-                        self.address
+                        logged(self.address)
                     );
                 }
             })

@@ -81,14 +81,17 @@ async fn negotiate_inner(
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     let signaling = if candidates.is_some() { "LAN" } else { "HTTP" };
     let direct_ip = candidates.is_none();
-    let limit = if direct_ip {
-        &state.sessions
+    let too_many = || "Too many open connections".to_string();
+    let lan_slot = if direct_ip {
+        None
     } else {
-        &state.lan_sessions
+        let slot = state.lan_slots.clone().try_acquire_owned();
+        Some(slot.map_err(|_| too_many())?)
     };
-    let slot = limit
-        .acquire(address.ip())
-        .ok_or_else(|| "Too many open connections".to_string())?;
+    let slot = state
+        .pending_slots
+        .take(address.ip(), false)
+        .ok_or_else(too_many)?;
     check_offer_size(offer)?;
     let advertised_ip = state.external_ip.or(advertised_ip);
     let (offer, client_public_key) = {
@@ -152,7 +155,7 @@ async fn negotiate_inner(
         address,
         state.incoming.clone(),
     ));
-    session.supervise(slot);
+    session.supervise((slot, lan_slot), state.stop_token.clone());
     let _ = handler.session.set(Arc::downgrade(&session));
 
     let result: Result<String, String> = async {

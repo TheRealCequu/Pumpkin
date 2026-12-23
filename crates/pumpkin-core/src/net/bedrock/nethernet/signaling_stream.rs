@@ -14,25 +14,20 @@ use tokio::{
     time::{Sleep, sleep},
 };
 
-use super::limits::{ConnectionLimit, Slot};
+use crate::net::{PendingSlot, PendingSlots};
 
-const MAX_CONNECTIONS: usize = 128;
-const MAX_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// An offer and its answer take a few seconds at most, including the time to gather candidates.
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Accepts signaling connections up to the limits and ends each of them after a while.
 pub(super) struct LimitedListener {
     listener: TcpListener,
-    limit: Arc<ConnectionLimit>,
+    slots: Arc<PendingSlots>,
 }
 
 impl LimitedListener {
-    pub(super) fn new(listener: TcpListener) -> Self {
-        Self {
-            listener,
-            limit: ConnectionLimit::new(MAX_CONNECTIONS, MAX_CONNECTIONS_PER_ADDRESS),
-        }
+    pub(super) fn new(listener: TcpListener, slots: Arc<PendingSlots>) -> Self {
+        Self { listener, slots }
     }
 }
 
@@ -43,7 +38,7 @@ impl Listener for LimitedListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
             let (stream, address) = Listener::accept(&mut self.listener).await;
-            if let Some(slot) = self.limit.acquire(address.ip()) {
+            if let Some(slot) = self.slots.take(address.ip(), false) {
                 let stream = SignalingStream {
                     stream,
                     end: Box::pin(sleep(CONNECTION_TIMEOUT)),
@@ -63,7 +58,7 @@ impl Listener for LimitedListener {
 pub(super) struct SignalingStream {
     stream: TcpStream,
     end: Pin<Box<Sleep>>,
-    _slot: Slot,
+    _slot: PendingSlot,
 }
 
 impl SignalingStream {
