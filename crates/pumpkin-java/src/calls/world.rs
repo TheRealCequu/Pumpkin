@@ -28,7 +28,7 @@ use pumpkin_util::{
     Difficulty,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
-use pumpkin_world::chunk::io::Dirtiable;
+use pumpkin_world::{chunk::io::Dirtiable, level::UnloadHoldArea};
 use tracing::error;
 
 use crate::{
@@ -338,7 +338,10 @@ pub fn hold_chunk(request: world::HoldChunkRequest) -> CallResult<()> {
 
 pub fn get_chunk_data(request: world::ChunkRequest) -> CallResult<world::GetChunkDataResponse> {
     let chunk = Vector2::new(request.x, request.z);
-    let world = claim_chunk(calls::id(request.world_uuid.as_ref())?, chunk, Access::Read)?;
+    let id = calls::id(request.world_uuid.as_ref())?;
+    let found = claim_world(id, Access::Read)?;
+    let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
+    let world = claim_chunk(id, chunk, Access::Read)?;
     let (values, inhabited_time) = world
         .level
         .read_chunk_sync(&chunk, |chunk| {
@@ -358,7 +361,10 @@ pub fn get_chunk_data(request: world::ChunkRequest) -> CallResult<world::GetChun
 pub fn set_chunk_data(request: world::SetChunkDataRequest) -> CallResult<()> {
     let at = request.chunk.ok_or("there is no chunk")?;
     let chunk = Vector2::new(at.x, at.z);
-    let world = claim_chunk(calls::id(at.world_uuid.as_ref())?, chunk, Access::Write)?;
+    let id = calls::id(at.world_uuid.as_ref())?;
+    let found = claim_world(id, Access::Read)?;
+    let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
+    let world = claim_chunk(id, chunk, Access::Write)?;
     let values = request.values.as_deref().map(read_nbt).transpose()?;
     world
         .level
@@ -477,7 +483,10 @@ pub fn get_chunk_block_entities(
     request: world::GetChunkBlockEntitiesRequest,
 ) -> CallResult<world::GetChunkBlockEntitiesResponse> {
     let chunk = Vector2::new(request.x, request.z);
-    let world = claim_chunk(calls::id(request.world_uuid.as_ref())?, chunk, Access::Read)?;
+    let id = calls::id(request.world_uuid.as_ref())?;
+    let found = claim_world(id, Access::Read)?;
+    let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
+    let world = claim_chunk(id, chunk, Access::Read)?;
     // One that nobody has asked for yet is only in the saved data.
     let mut positions: BTreeSet<_> = world
         .level
@@ -508,11 +517,10 @@ pub fn get_block_entity_nbt(
     request: world::GetBlockEntityNbtRequest,
 ) -> CallResult<world::GetBlockEntityNbtResponse> {
     let position = BlockPos::new(request.x, request.y, request.z);
-    let world = claim_block(
-        calls::id(request.world_uuid.as_ref())?,
-        &position,
-        Access::Write,
-    )?;
+    let id = calls::id(request.world_uuid.as_ref())?;
+    let found = claim_world(id, Access::Read)?;
+    let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
+    let world = claim_block(id, &position, Access::Write)?;
     let state = world.get_block_state_id(&position);
     let nbt = world.get_block_entity_nbt(&position).or_else(|| {
         // A block entity that the server does not know keeps its data.
@@ -545,11 +553,10 @@ fn read_nbt(bytes: &[u8]) -> CallResult<NbtCompound> {
 
 pub fn set_block_entity_nbt(request: world::SetBlockEntityNbtRequest) -> CallResult<()> {
     let position = BlockPos::new(request.x, request.y, request.z);
-    let world = claim_block(
-        calls::id(request.world_uuid.as_ref())?,
-        &position,
-        Access::Write,
-    )?;
+    let id = calls::id(request.world_uuid.as_ref())?;
+    let found = claim_world(id, Access::Read)?;
+    let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
+    let world = claim_block(id, &position, Access::Write)?;
     if request.remove {
         world.remove_block_entity(&position);
         return Ok(());

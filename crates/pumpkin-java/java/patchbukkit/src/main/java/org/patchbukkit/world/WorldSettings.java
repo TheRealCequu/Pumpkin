@@ -3,6 +3,7 @@ package org.patchbukkit.world;
 import static net.bytebuddy.matcher.ElementMatchers.isMethod;
 import static net.bytebuddy.matcher.ElementMatchers.isPublic;
 import static net.bytebuddy.matcher.ElementMatchers.isStatic;
+import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.not;
 import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
@@ -16,6 +17,7 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import it.unimi.dsi.fastutil.longs.LongSets;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import com.mojang.logging.LogUtils;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -99,6 +101,7 @@ public final class WorldSettings {
     private static final Set<ServerLevel> LIVE = ConcurrentHashMap.newKeySet();
     private static final Map<GameRules, Map<String, String>> KNOWN_RULES = new ConcurrentHashMap<>();
     private static final Map<WorldBorder, WorldBorderData> KNOWN_BORDERS = new ConcurrentHashMap<>();
+    private static final Set<String> NOT_CONNECTED = ConcurrentHashMap.newKeySet();
 
     private WorldSettings() {}
 
@@ -145,6 +148,16 @@ public final class WorldSettings {
             .visit(Advice.to(GetSeed.class).on(named("getSeed")))
             .visit(Advice.to(GetSpawn.class).on(named("getSpawnLocation")))
             .visit(Advice.to(SetSpawn.class).on(named("setSpawnLocation").and(takesArguments(5))))
+            .visit(Advice.to(NotConnected.class).on(named("setAutoSave")
+                .or(named("setAllowMonsterSpawning"))
+                .or(named("setSpawnFlags"))
+                .or(named("setHardcore"))
+                .or(named("setTicksPerSpawns"))
+                .or(named("setSpawnLimit"))
+                .or(named("setViewDistance"))
+                .or(named("setSimulationDistance"))
+                .or(named("setSendViewDistance"))
+                .or(nameStartsWith("setVoidDamage"))))
             .method(named("save").and(takesArguments(boolean.class)))
             .intercept(MethodDelegation.to(Save.class))
         );
@@ -443,6 +456,21 @@ public final class WorldSettings {
         GetWorldInfoResponse info = info(world.getHandle());
         if (!info.getHasSpawn()) return own;
         return new Location(world, info.getSpawnX(), info.getSpawnY(), info.getSpawnZ(), info.getSpawnAngle(), info.getSpawnPitch());
+    }
+
+    /** Settings that the server has once for all worlds, or not at all. */
+    public static final class NotConnected {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Origin("#m") String method) {
+            sayNotConnected(method);
+        }
+    }
+
+    public static void sayNotConnected(String method) {
+        if (NOT_CONNECTED.add(method)) {
+            LogUtils.getLogger().warn(
+                "A Java plugin called World.{}: The server does not follow this yet. This is logged once.", method);
+        }
     }
 
     /** The server fires the event. */
