@@ -68,6 +68,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 pub mod builtin_test_functions;
+pub(crate) mod command_queue;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
@@ -209,6 +210,7 @@ pub struct Server {
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
+    command_queue: command_queue::CommandQueue,
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
@@ -450,6 +452,7 @@ impl Server {
             autosaving: AtomicBool::new(false),
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
+            command_queue: command_queue::CommandQueue::default(),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(0),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
@@ -2156,6 +2159,7 @@ impl Server {
     }
 
     fn run_tick(self: &Arc<Self>) {
+        self.run_queued_commands();
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);

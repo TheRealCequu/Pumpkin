@@ -21,8 +21,7 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
-use crate::plugin::server::server_command::ServerCommandEvent;
-use crate::server::{Server, ticker::Ticker};
+use crate::server::{Server, command_queue::ConsoleCommands, ticker::Ticker};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
@@ -783,6 +782,7 @@ fn setup_stdin_console(server: &Arc<Server>) {
     });
     let server_clone = server.clone();
     server.spawn_task(async move {
+        let mut commands = ConsoleCommands::new(server_clone);
         while !SHOULD_STOP.load(Ordering::Relaxed) {
             // stdin may never reach EOF (a pipe), so stopping must wake this up too
             let command = select! {
@@ -792,14 +792,7 @@ fn setup_stdin_console(server: &Arc<Server>) {
             let Some(command) = command else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command.clone());
-            event = server_clone.plugin_manager.fire(&server_clone, event).await;
-            if !event.cancelled {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
-                    command.as_str(),
-                );
-            }
+            commands.run(command).await;
         }
     });
 }
@@ -857,6 +850,7 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
     });
 
     server.clone().spawn_task(async move {
+        let mut commands = ConsoleCommands::new(server);
         while !SHOULD_STOP.load(Ordering::Relaxed) {
             let t1 = rx.recv();
             let t2 = STOP_INTERRUPT.cancelled();
@@ -867,14 +861,8 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             };
 
             if let Some(line) = result {
-                let mut event = ServerCommandEvent::new(line.clone());
-                event = server.plugin_manager.fire(&server, event).await;
-                if !event.cancelled {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
-                        &line,
-                    );
-                }
+                commands.run(line).await;
+                commands.wait().await;
                 let _ = tx_reply.send(1).await;
             } else {
                 break;

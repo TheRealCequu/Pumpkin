@@ -13,6 +13,7 @@ use pumpkin_protocol::{
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
+use tokio::sync::oneshot::error::TryRecvError;
 
 use super::{
     threads::{RegionThreads, is_called, plain_name},
@@ -20,6 +21,7 @@ use super::{
 };
 use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
+    command::CommandSender,
     entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
     plugin::{
         BoxFuture, EventRoHandler, EventRwHandler,
@@ -653,7 +655,7 @@ impl EventRoHandler<ServerBroadcastEvent> for Watch {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_region_ticks_during_a_datapack_function() -> TestResult {
+async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     let folder = tempfile::tempdir()?;
     let data = folder.path().join("datapacks/test/data");
     for (file, content) in [
@@ -695,8 +697,12 @@ async fn no_region_ticks_during_a_datapack_function() -> TestResult {
     server
         .scheduled_functions
         .schedule(id.clone(), 0, id, false, false);
-    server.tick_worlds();
-    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 2);
+    let source = CommandSender::Console.into_source(&server);
+    let mut ran = server.queue_command(source, "say hi".into());
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Empty));
+    server.tick();
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
     assert!(!watch.ticked.load(Ordering::SeqCst));
     let ticks = watch.probe.ticks();
     wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
