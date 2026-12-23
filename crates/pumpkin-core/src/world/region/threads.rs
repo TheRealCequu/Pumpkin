@@ -7,7 +7,7 @@ use std::{
 
 use dashmap::DashMap;
 use pumpkin_region::{
-    RegionHooks, RegionScheduler, Regionizer, RegionizerConfig, RunningTick, TickHandle,
+    Pause, RegionHooks, RegionScheduler, Regionizer, RegionizerConfig, RunningTick, TickHandle,
     TickOutcome, TickStats, Tickable,
 };
 use pumpkin_util::math::vector2::Vector2;
@@ -113,6 +113,12 @@ impl RegionThreads {
     /// Waits for the running ticks and starts no new ones.
     pub fn stop(&self) {
         self.scheduler.stop();
+    }
+
+    /// Waits for the running ticks and holds back new ones until the guard is dropped.
+    #[must_use]
+    pub fn pause(&self) -> Option<Pause<'_>> {
+        self.scheduler.pause()
     }
 
     /// The ticks running right now, to find stuck ones.

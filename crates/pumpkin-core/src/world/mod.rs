@@ -27,7 +27,10 @@ use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
-use std::{collections::HashMap, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunks;
@@ -432,6 +435,8 @@ pub struct World {
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub(crate) regions: region::WorldRegions,
+    /// `Server::unload_world` returned, but a region tick still holds the world up.
+    pub(crate) unloading: AtomicBool,
     entity_limiter: entities::entity_limits::EntityLimiter,
     activation_limiter: redstone::activation_limit::ActivationLimiter,
     /// The entity ticking chunks of the whole world.
@@ -648,6 +653,7 @@ impl World {
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             regions,
+            unloading: AtomicBool::new(false),
             entity_limiter: entities::entity_limits::EntityLimiter::default(),
             activation_limiter: redstone::activation_limit::ActivationLimiter::default(),
             active_chunks: RwLock::new(Arc::default()),
@@ -1293,6 +1299,11 @@ impl World {
         let dz = (level_info.spawn_z - position.0.z).abs();
 
         dx <= radius && dz <= radius
+    }
+
+    /// Whether the world is about to go. Nobody may enter it any more.
+    pub(crate) fn is_unloading(&self) -> bool {
+        self.unloading.load(Ordering::Acquire)
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
@@ -6952,12 +6963,13 @@ impl World {
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
     pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
-        !matches!(player.client.as_ref(), ClientPlatform::Java(_))
+        let loaded = !matches!(player.client.as_ref(), ClientPlatform::Java(_))
             || self
                 .level
                 .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
                 .await
-                .is_some()
+                .is_some();
+        loaded && !self.is_unloading()
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.

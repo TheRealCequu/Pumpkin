@@ -9,7 +9,20 @@ use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::ai::test_support,
+    plugin::{
+        BoxFuture, EventRoHandler,
+        api::events::{
+            EventPriority,
+            server::{
+                server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
+            },
+        },
+    },
+    server::{Server, ticker::Ticker},
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -17,6 +30,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Probe {
     position: BlockPos,
     delay: Duration,
+    /// Every tick waits for this.
+    gate: tokio::sync::Mutex<()>,
     ticks: AtomicU64,
     region: AtomicU64,
     running: AtomicBool,
@@ -24,15 +39,20 @@ struct Probe {
 }
 
 impl Probe {
-    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
-        let probe = Arc::new(Self {
-            position: BlockPos::new(chunk_x * 16, 64, 0),
+    fn new(position: BlockPos, delay: Duration) -> Self {
+        Self {
+            position,
             delay,
+            gate: tokio::sync::Mutex::default(),
             ticks: AtomicU64::new(0),
             region: AtomicU64::new(ROOT_REGION),
             running: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
-        });
+        }
+    }
+
+    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
+        let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
@@ -54,14 +74,7 @@ impl BlockEntity for Probe {
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
 
     fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
-        Self {
-            position,
-            delay: Duration::ZERO,
-            ticks: AtomicU64::new(0),
-            region: AtomicU64::new(0),
-            running: AtomicBool::new(false),
-            overlapped: AtomicBool::new(false),
-        }
+        Self::new(position, Duration::ZERO)
     }
 
     fn is_ticking(&self) -> bool {
@@ -72,6 +85,7 @@ impl BlockEntity for Probe {
         if self.running.swap(true, Ordering::SeqCst) {
             self.overlapped.store(true, Ordering::SeqCst);
         }
+        drop(self.gate.blocking_lock());
         sleep(self.delay);
         self.region
             .store(world.current_region().id, Ordering::SeqCst);
@@ -177,6 +191,146 @@ async fn regions_follow_their_chunks() -> TestResult {
     Ok(())
 }
 
+/// Stands for a plugin call that holds what the events of a region tick wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    let arena = create()?;
+    let probe = Probe::add(&arena, 0, Duration::ZERO);
+    let gate = probe.gate.lock().await;
+    arena.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
+
+    tokio::time::timeout(Duration::from_secs(5), server.unload_world("arena")).await??;
+    assert!(server.get_world_by_name("arena").is_none());
+    assert!(create().is_err(), "the old world still has its files open");
+
+    drop(gate);
+    wait_until("the end of the world", || {
+        let worlds = server.worlds.load();
+        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
+    })?;
+    assert!(!Arc::ptr_eq(&create()?, &arena));
+    server.stop_regions();
+    Ok(())
+}
+
+struct FailingTick;
+
+impl EventRoHandler<ServerTickStartEvent> for FailingTick {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a ServerTickStartEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async { assert!(event.tick < 0, "a server tick that fails") })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_region_ticks_on_after_a_panic_in_the_server_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    world.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick", || probe.ticks() > 0)?;
+
+    server
+        .plugin_manager
+        .register_nonblocking::<ServerTickStartEvent, _>(
+            Arc::new(FailingTick),
+            EventPriority::Normal,
+            None,
+        );
+    Ticker::spawn(server.clone())?;
+    server.shutdown().await;
+    let ticks = probe.ticks();
+    sleep(Duration::from_millis(200));
+    assert_eq!(probe.ticks(), ticks);
+    Ok(())
+}
+
+/// Looks for ticks of the probe while the server broadcasts something.
+struct Watch {
+    probe: Arc<Probe>,
+    broadcasts: AtomicU64,
+    ticked: AtomicBool,
+}
+
+impl EventRoHandler<ServerBroadcastEvent> for Watch {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a ServerBroadcastEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let ticks = self.probe.ticks();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if self.probe.running.load(Ordering::SeqCst) || self.probe.ticks() != ticks {
+                self.ticked.store(true, Ordering::SeqCst);
+            }
+            self.broadcasts.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_region_ticks_during_a_datapack_function() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let data = folder.path().join("datapacks/test/data");
+    for (file, content) in [
+        ("../pack.mcmeta", r#"{"pack":{"description":""}}"#),
+        ("test/function/say.mcfunction", "say hi"),
+        (
+            "minecraft/tags/function/tick.json",
+            r#"{"values":["test:say"]}"#,
+        ),
+    ] {
+        let path = data.join(file);
+        std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+        std::fs::write(path, content)?;
+    }
+    let server = test_support::server(&folder).await?;
+    server.datapack_manager.load_all(
+        folder.path(),
+        &["file/test".to_owned()],
+        &server.recipe_manager,
+    );
+    server.start_regions()?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let watch = Arc::new(Watch {
+        probe: Probe::add(&world, 0, Duration::from_millis(10)),
+        broadcasts: AtomicU64::new(0),
+        ticked: AtomicBool::new(false),
+    });
+    world.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick", || watch.probe.ticks() > 0)?;
+    server
+        .plugin_manager
+        .register_nonblocking::<ServerBroadcastEvent, _>(
+            watch.clone(),
+            EventPriority::Normal,
+            None,
+        );
+
+    let id = "test:say".to_owned();
+    server
+        .scheduled_functions
+        .schedule(id.clone(), 0, id, false, false);
+    server.tick_worlds();
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 2);
+    assert!(!watch.ticked.load(Ordering::SeqCst));
+    let ticks = watch.probe.ticks();
+    wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
+    server.stop_regions();
+    Ok(())
+}
+
 struct RootInherits(Arc<RegionState>);
 
 impl RegionHooks<RegionCell> for RootInherits {
@@ -187,16 +341,63 @@ impl RegionHooks<RegionCell> for RootInherits {
     }
 }
 
+/// A world with regions that only tick by hand.
+fn unscheduled_world(folder: &tempfile::TempDir) -> Arc<World> {
+    let world = test_support::world(folder);
+    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
+    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
+    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
+    assert!(world.regions.threaded.set(regionizer).is_ok());
+    world
+}
+
+/// The new owner may have sent changes of the chunk, which the old one didn't count.
+#[tokio::test]
+async fn a_chunk_that_changes_its_region_on_the_way_is_sent_again() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = unscheduled_world(&folder);
+    let regionizer = world.regions.regionizer().ok_or("no regions")?;
+    let owner = || regionizer.region_at(0, 0).ok_or("no owner");
+    let viewer = RegionState::new(u64::MAX, 0, 0);
+    let on_the_way = || {
+        let chunk = PreparedChunk {
+            position: Vector2::new(0, 0),
+            chunk: ChunkData::empty_sync(0, 0),
+        };
+        let foreign = world.foreign_flushes(&viewer, &[chunk]).pop();
+        foreign.ok_or("not foreign")
+    };
+
+    world.regions.update_active(&chunks([0, 40, 56, 72]), &[]);
+    let small = owner()?;
+    assert!(regionizer.try_start_tick(&small));
+    let bridge = chunks((8..40).step_by(8));
+    world.regions.update_active(&bridge, &[]);
+    let chunk = on_the_way()?;
+    assert!(!chunk.flushed(&world));
+    regionizer.finish_tick(&small);
+    assert!(!small.is_alive());
+    assert!(chunk.flushed(&world), "merged");
+
+    world.regions.update_active(&[], &bridge);
+    let large = owner()?;
+    let chunk = on_the_way()?;
+    assert!(!chunk.flushed(&world));
+    for _ in 0..RegionizerConfig::default().split_interval {
+        assert!(regionizer.try_start_tick(&large));
+        regionizer.finish_tick(&large);
+    }
+    assert_ne!(owner()?.id, large.id);
+    assert!(chunk.flushed(&world), "split");
+    Ok(())
+}
+
 /// Every piece of mail ends in exactly one mailbox, whatever happens to the regions meanwhile.
 #[tokio::test]
 async fn no_mail_gets_lost_or_doubled() -> TestResult {
     const PER_THREAD: i32 = 20_000;
     let folder = tempfile::tempdir()?;
-    let world = test_support::world(&folder);
-    let hooks = Arc::new(RootInherits(world.regions.root.clone()));
-    let new_state = |id| RegionCell(Arc::new(RegionState::new(id, 0, 0)));
-    let regionizer = Regionizer::new(RegionizerConfig::default(), hooks, new_state);
-    assert!(world.regions.threaded.set(regionizer).is_ok());
+    let world = unscheduled_world(&folder);
 
     let posted = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
