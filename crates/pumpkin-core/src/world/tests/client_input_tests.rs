@@ -23,7 +23,10 @@ use crate::{
         r#type::from_type,
     },
     server::Server,
-    world::World,
+    world::{
+        World,
+        explosion::{ExplosionInteraction, SimpleExplosionDamageCalculator},
+    },
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -123,11 +126,34 @@ async fn a_move_faster_than_vanilla_allows_is_sent_back() -> TestResult {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_launched_by_many_explosions_is_not_sent_back() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let start = player.get_entity().pos.load();
+    for _ in 0..20 {
+        fixture.world.explode_with_calculator(
+            start.add_raw(0.0, -1.0, 0.0),
+            4.0,
+            ExplosionInteraction::None,
+            Some(Arc::new(SimpleExplosionDamageCalculator::new(
+                false, false, None, None,
+            ))),
+        );
+    }
+    let up = move_to(start.add_raw(0.0, 15.0, 0.0));
+    assert_eq!(
+        player.apply_client_move(&fixture.server, up),
+        ClientMoveOutcome::Applied
+    );
+    Ok(())
+}
+
 /// Explosions add up on an entity that doesn't tick, so its first tick can be this fast.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_very_fast_entity_still_lands_on_the_floor() -> TestResult {
     let fixture = fixture().await?;
-    let world = fixture.world.clone();
+    let world = fixture.world;
     for x in 0..16 {
         for z in 0..16 {
             world.set_block_state(
@@ -162,7 +188,7 @@ async fn a_very_fast_entity_still_lands_on_the_floor() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_ray_ends() -> TestResult {
     let fixture = fixture().await?;
-    let world = fixture.world.clone();
+    let world = fixture.world;
     let snowball = from_type(
         &EntityType::SNOWBALL,
         Vector3::new(8.5, 100.0, 8.5),
@@ -173,7 +199,7 @@ async fn a_long_ray_ends() -> TestResult {
         .get_entity()
         .velocity
         .store(Vector3::new(3.0e7, 1.0, 3.0e7));
-    let server = fixture.server.clone();
+    let server = fixture.server;
     assert!(world.add_entity_silent(snowball.clone()));
     finishes(move || snowball.tick(snowball.as_ref(), &server))
 }
