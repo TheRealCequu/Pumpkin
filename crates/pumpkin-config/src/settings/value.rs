@@ -62,12 +62,17 @@ impl Kind {
     }
 }
 
+const UNSIGNED_MAX: i64 = u32::MAX as i64;
+
 impl fmt::Display for Kind {
     /// What is allowed, to go on after "It takes".
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Switch => formatter.write_str("true or false"),
-            Self::Integer(low, i64::MAX) => write!(formatter, "a whole number, {low} or more"),
+            // These are only the ends of the types, nobody reaches them.
+            Self::Integer(low, i64::MAX | UNSIGNED_MAX) => {
+                write!(formatter, "a whole number, {low} or more")
+            }
             Self::Integer(low, high) => write!(formatter, "a whole number from {low} to {high}"),
             Self::Number(low, high) => match (low.is_finite(), high.is_finite()) {
                 (false, false) => formatter.write_str("a number"),

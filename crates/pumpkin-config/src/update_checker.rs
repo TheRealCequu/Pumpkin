@@ -14,11 +14,13 @@ pub struct UpdateCheckerConfig {
     #[toml(default = Self::default().notify_ops_on_join)]
     #[setting(live)]
     pub notify_ops_on_join: bool,
-    /// Connection timeout in milliseconds.
+    /// Milliseconds to wait for a connection.
     #[toml(default = Self::default().connect_timeout)]
+    #[setting(range = 500..=60000)]
     pub connect_timeout: u32,
-    /// Read timeout in milliseconds.
+    /// Milliseconds to wait for an answer.
     #[toml(default = Self::default().read_timeout)]
+    #[setting(range = 500..=60000)]
     pub read_timeout: u32,
 }
 

@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(server.max_players(), 7);
         let status = server.get_status().lock().unwrap().get_status_response(0);
         assert_eq!(status.players.map(|players| players.max), Some(7));
-        assert!(serde_json::to_string(&status.description)?.contains("Hello"));
+        assert_eq!(status.description.get_text(), "Hello");
         let management = &server.management_hub.settings;
         assert!(management.allow_flight.load(Ordering::Relaxed));
         assert_eq!(

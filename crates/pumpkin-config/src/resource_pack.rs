@@ -21,7 +21,7 @@ pub struct ResourcePackConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct JavaResourcePackConfig {
-    /// Whether the resource pack system is enabled.
+    /// Offers players the resource pack. Set url and sha1 before, or nobody can join.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// The URL to the resource pack.

@@ -12,12 +12,14 @@ pub struct LevelConfig {
     /// Configuration for chunk behaviour and management.
     #[toml(default = Self::default().chunk)]
     pub chunk: ChunkConfig,
-    /// Configuration for lighting engine propagation mode.
+    /// How light is calculated: default like in vanilla, full makes everything bright, dark makes
+    /// everything dark.
     #[serde(default)]
     #[toml(default = Self::default().lighting)]
     #[setting(restart)]
     pub lighting: LightingEngineConfig,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
+    /// Saves the worlds and players every this many ticks. 20 ticks are a second, 6000 are 5
+    /// minutes. 0 turns it off.
     #[serde(default = "default_autosave_ticks")]
     #[toml(default = Self::default().autosave_ticks)]
     #[setting(live)]
@@ -26,11 +28,11 @@ pub struct LevelConfig {
     #[serde(default)]
     #[toml(default = Self::default().entity_islands)]
     pub entity_islands: EntityIslandsConfig,
-    /// Threads that read and write region files; 0 picks the core count, at least 16.
-    /// Raise it for storage with high latency, such as network volumes.
+    /// Threads that read and write world files. 0 picks the core count, at least 16. Raise it for
+    /// slow storage, such as network volumes.
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
-    #[setting(restart)]
+    #[setting(restart, range = 0..=256)]
     pub chunk_io_threads: usize,
     /// Lets pistons duplicate TNT, carpets and rails like in vanilla.
     #[serde(default)]
@@ -47,13 +49,13 @@ pub struct LevelConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(live)]
 pub struct EntityIslandsConfig {
-    /// Blocks an entity whose tick is not audited can reach beyond its follow range.
+    /// How many blocks around it a mob may affect others, used to run mobs at the same time. Leave
+    /// it as it is unless mobs behave strangely.
     #[serde(deserialize_with = "EntityIslandsConfig::deserialize_unaudited_reach")]
     #[toml(default = Self::default().unaudited_reach, with = unaudited_reach)]
     #[setting(range = 0..)]
     pub unaudited_reach: f64,
-    /// Blocks a hit from such an entity can throw an audited one in a tick. Raise it for TNT
-    /// cannons.
+    /// How many blocks a hit may throw a mob in one tick. Raise it if TNT cannons don't work right.
     #[serde(deserialize_with = "EntityIslandsConfig::deserialize_knockback_reach")]
     #[toml(default = Self::default().knockback_reach, with = knockback_reach)]
     #[setting(range = 0..)]

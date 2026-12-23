@@ -21,7 +21,7 @@ pub struct PVPConfig {
     /// Whether knockback from attacks is applied.
     #[toml(default = Self::default().knockback)]
     pub knockback: bool,
-    /// Whether players swing their hand when attacking.
+    /// Has no effect yet.
     #[toml(default = Self::default().swing)]
     pub swing: bool,
     /// Ender pearls thrown by hand fly exactly where the player looks, without vanilla's
@@ -35,7 +35,8 @@ pub struct PVPConfig {
     /// are too fast for vanilla's check.
     #[toml(default = Self::default().precise_pearl_catches)]
     pub precise_pearl_catches: bool,
-    /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks.
+    /// Sends the position of moving projectiles every tick instead of every 10 to 20 ticks. Counts
+    /// for projectiles shot from now on.
     #[toml(default = Self::default().track_moving_projectiles_every_tick)]
     pub track_moving_projectiles_every_tick: bool,
     /// Sends a hit between players at once instead of at the end of the tick.

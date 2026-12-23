@@ -16,7 +16,7 @@ pub struct CommandsConfig {
     #[toml(default = Self::default().use_console)]
     #[setting(restart)]
     pub use_console: bool,
-    /// Whether to use rusty line for tty input.
+    /// Lets the console complete commands with Tab and remember what you typed.
     #[toml(default = Self::default().use_tty)]
     #[setting(restart)]
     pub use_tty: bool,
@@ -29,7 +29,8 @@ pub struct CommandsConfig {
     #[toml(default = Self::default().broadcast_console_to_ops)]
     #[setting(live)]
     pub broadcast_console_to_ops: bool,
-    /// The `op` permission level of everyone that is not in the `ops` file.
+    /// The permission level of everyone who is not an operator. Leave it at 0. /phynix stays closed
+    /// for them at any level.
     #[toml(default = Self::default().default_op_level, with = crate::toml_adapters::serde_value)]
     #[setting(next = "players who join from now on")]
     pub default_op_level: PermissionLvl,

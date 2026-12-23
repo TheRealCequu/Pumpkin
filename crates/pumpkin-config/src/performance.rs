@@ -60,49 +60,60 @@ pub struct EntityLimitsConfig {
     /// Whether entity limits are active.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// What the limits count.
+    /// Whether a limit counts for the area around each player or for a whole region.
     #[toml(default = Self::default().scope)]
     pub scope: EntityLimitScope,
     /// Chunks that may lie between the simulation areas of two players for them to share a budget.
     #[toml(default = Self::default().merge_distance)]
     pub merge_distance: u32,
-    /// Minecarts of every kind.
+    /// Most minecarts of every kind in one area.
     #[toml(default = Self::default().minecarts)]
+    #[setting(range = 1..)]
     pub minecarts: u32,
-    /// Boats and rafts.
+    /// Most boats and rafts in one area.
     #[toml(default = Self::default().boats)]
+    #[setting(range = 1..)]
     pub boats: u32,
-    /// Projectiles that don't belong to a player.
+    /// Most projectiles that don't belong to a player in one area.
     #[toml(default = Self::default().projectiles)]
+    #[setting(range = 1..)]
     pub projectiles: u32,
-    /// Monsters.
+    /// Most monsters in one area.
     #[toml(default = Self::default().hostile_mobs)]
+    #[setting(range = 1..)]
     pub hostile_mobs: u32,
-    /// Every other mob.
+    /// Most animals and other peaceful mobs in one area.
     #[toml(default = Self::default().animals)]
+    #[setting(range = 1..)]
     pub animals: u32,
-    /// Villagers and wandering traders. Villagers with a profession always spawn.
+    /// Most villagers and wandering traders in one area. Villagers with a profession always spawn.
     #[toml(default = Self::default().villagers)]
+    #[setting(range = 1..)]
     pub villagers: u32,
-    /// End crystals.
+    /// Most end crystals in one area.
     #[toml(default = Self::default().end_crystals)]
+    #[setting(range = 1..)]
     pub end_crystals: u32,
-    /// Ignited TNT.
+    /// Most ignited TNT in one area.
     #[toml(default = Self::default().primed_tnt)]
+    #[setting(range = 1..)]
     pub primed_tnt: u32,
-    /// Falling blocks.
+    /// Most falling blocks in one area.
     #[toml(default = Self::default().falling_blocks)]
+    #[setting(range = 1..)]
     pub falling_blocks: u32,
-    /// Armor stands.
+    /// Most armor stands in one area.
     #[toml(default = Self::default().armor_stands)]
+    #[setting(range = 1..)]
     pub armor_stands: u32,
-    /// Dropped items. Set to 0 to disable.
+    /// Most dropped items in one area. 0 means no limit.
     #[toml(default = Self::default().items)]
     pub items: u32,
-    /// All entities of a region together. Without region threading, of the whole world.
+    /// Most entities of a whole region together. Without region threading, of the whole world.
     #[toml(default = Self::default().global)]
+    #[setting(range = 1..)]
     pub global: u32,
-    /// Entities of a region that may use a portal per second. Set to 0 to disable.
+    /// Entities of a region that may use a portal per second. 0 means no limit.
     #[toml(default = Self::default().portal_transfers_per_second)]
     pub portal_transfers_per_second: u32,
     /// Ticks between two warnings to the same player.
@@ -175,20 +186,23 @@ pub struct EntityThrottlingConfig {
     /// Whether entity ticks are throttled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Load above which ticks are skipped.
+    /// How busy the server has to be before it skips ticks. 0.5 is half of the time a tick may
+    /// take, 1.0 all of it.
     #[toml(default = Self::default().start_threshold)]
     #[setting(range = 0..)]
     pub start_threshold: f64,
-    /// Load at which `max_skip_interval` is reached.
+    /// How busy the server has to be before it skips the most ticks. 1.0 is all of the time a tick
+    /// may take.
     #[toml(default = Self::default().max_threshold)]
     #[setting(range = 0..)]
     pub max_threshold: f64,
     /// Most ticks skipped in a row.
     #[toml(default = Self::default().max_skip_interval)]
+    #[setting(range = 0..=100)]
     pub max_skip_interval: u32,
-    /// Higher values throttle later. 1.0 is linear.
+    /// Higher values skip later. 1.0 is linear.
     #[toml(default = Self::default().curve)]
-    #[setting(range = 0..)]
+    #[setting(range = 0.1..=10.0)]
     pub curve: f64,
 }
 
@@ -228,20 +242,23 @@ pub struct BlockEntityThrottlingConfig {
     /// Whether block entity ticks are throttled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Load above which ticks are skipped.
+    /// How busy the server has to be before it skips ticks. 0.5 is half of the time a tick may
+    /// take, 1.0 all of it.
     #[toml(default = Self::default().start_threshold)]
     #[setting(range = 0..)]
     pub start_threshold: f64,
-    /// Load at which `max_skip_interval` is reached.
+    /// How busy the server has to be before it skips the most ticks. 1.0 is all of the time a tick
+    /// may take.
     #[toml(default = Self::default().max_threshold)]
     #[setting(range = 0..)]
     pub max_threshold: f64,
     /// Most ticks skipped in a row.
     #[toml(default = Self::default().max_skip_interval)]
+    #[setting(range = 0..=100)]
     pub max_skip_interval: u32,
-    /// Higher values throttle later. 1.0 is linear.
+    /// Higher values skip later. 1.0 is linear.
     #[toml(default = Self::default().curve)]
-    #[setting(range = 0..)]
+    #[setting(range = 0.1..=10.0)]
     pub curve: f64,
 }
 
@@ -278,12 +295,15 @@ pub struct LazyItemConfig {
     pub enabled: bool,
     /// Ticks between movement updates of a resting item.
     #[toml(default = Self::default().physics_ticks)]
+    #[setting(range = 1..=200)]
     pub physics_ticks: u32,
     /// Ticks between pickup checks of a resting item.
     #[toml(default = Self::default().pickup_check_ticks)]
+    #[setting(range = 1..=200)]
     pub pickup_check_ticks: u32,
     /// Ticks between merge checks of a resting item.
     #[toml(default = Self::default().merge_check_ticks)]
+    #[setting(range = 1..=200)]
     pub merge_check_ticks: u32,
     /// Ticks an item has to lie still to count as resting.
     #[toml(default = Self::default().rest_threshold)]
@@ -341,12 +361,15 @@ pub struct RedstoneActivationLimitConfig {
     pub enabled: bool,
     /// Milliseconds over which activations are counted.
     #[toml(default = Self::default().period_ms)]
+    #[setting(range = 50..=600000)]
     pub period_ms: u64,
     /// Activations within the period from which on a component stays off.
     #[toml(default = Self::default().default_threshold)]
+    #[setting(range = 1..)]
     pub default_threshold: u32,
     /// Thresholds for single blocks.
     #[toml(default = Self::default().overrides)]
+    #[setting(range = 1..)]
     pub overrides: BTreeMap<String, u32>,
 }
 
@@ -371,19 +394,23 @@ pub struct BlockUpdateThrottlingConfig {
     /// Whether scheduled block ticks are throttled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Load above which the budget shrinks.
+    /// How busy the server has to be before it runs fewer block ticks. 0.5 is half of the time a
+    /// tick may take, 1.0 all of it.
     #[toml(default = Self::default().start_threshold)]
     #[setting(range = 0..)]
     pub start_threshold: f64,
-    /// Load at which `max_throttle_ratio` is reached.
+    /// How busy the server has to be before it runs the fewest block ticks. 1.0 is all of the time
+    /// a tick may take.
     #[toml(default = Self::default().max_threshold)]
     #[setting(range = 0..)]
     pub max_threshold: f64,
     /// Block ticks per tick at `start_threshold`. There is no limit below it.
     #[toml(default = Self::default().base_budget)]
+    #[setting(range = 1..)]
     pub base_budget: u32,
-    /// Smallest budget.
+    /// Block ticks that always run per tick, however busy the server is.
     #[toml(default = Self::default().min_budget)]
+    #[setting(range = 16..)]
     pub min_budget: u32,
     /// Largest share taken off `base_budget`.
     #[toml(default = Self::default().max_throttle_ratio)]
@@ -391,7 +418,7 @@ pub struct BlockUpdateThrottlingConfig {
     pub max_throttle_ratio: f64,
     /// Higher values throttle later. 1.0 is linear.
     #[toml(default = Self::default().curve)]
-    #[setting(range = 0..)]
+    #[setting(range = 0.1..=10.0)]
     pub curve: f64,
 }
 

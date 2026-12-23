@@ -35,12 +35,11 @@ impl Default for CompressionConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct CompressionInfo {
-    /// The compression threshold in bytes.
-    /// Packets smaller than this will not be compressed.
+    /// Packets smaller than this many bytes are not compressed.
     #[toml(default = Self::default().threshold)]
+    #[setting(range = 0..=65535)]
     pub threshold: u32,
-    /// Compression level, between `0..9`.
-    /// `1` = optimize for speed, `9` = optimize for size.
+    /// How hard to compress, from 0 (not at all) over 1 (fast) to 9 (small).
     #[toml(default = Self::default().level)]
     #[setting(range = 0..=9)]
     pub level: u32,

@@ -25,7 +25,7 @@ mod live;
 pub mod logging;
 /// Networking and protocol configuration options.
 pub mod networking;
-/// Entity limits, load dependent throttling and cheaper ticking.
+/// Entity limits, and what the server does less often when it is busy.
 pub mod performance;
 /// Plugin management configuration options.
 pub mod plugins;
@@ -99,7 +99,7 @@ pub struct PumpkinConfig {
     /// Advanced and feature-specific configuration settings.
     #[serde(flatten)]
     pub advanced: AdvancedConfiguration,
-    /// Anonymous telemetry configuration settings.
+    /// What the server reports about itself.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
 }
@@ -186,28 +186,28 @@ impl PumpkinConfig {
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct AdvancedConfiguration {
-    /// Logging-related configuration such as log levels and output behaviour.
+    /// What the server writes to the log and how it looks.
     #[toml(default = Self::default().logging)]
     pub logging: LoggingConfig,
-    /// Resource pack configuration, including enforcement and pack metadata.
+    /// A resource pack that players get when they join.
     #[toml(default = Self::default().resource_pack)]
     pub resource_pack: ResourcePackConfig,
-    /// World and level-related settings beyond basic configuration.
+    /// How worlds are stored, loaded and saved.
     #[toml(default = Self::default().world)]
     pub world: LevelConfig,
-    /// Region threading configuration.
+    /// Regions that run on their own, and the threads for them.
     #[toml(default = Self::default().region_threading)]
     pub region_threading: RegionThreadingConfig,
-    /// Networking-related features such as compression, authentication, and LAN broadcast.
+    /// Addresses, login, server list, compression, proxies and Bedrock.
     #[toml(default = Self::default().networking)]
     pub networking: NetworkingConfig,
-    /// Command system configuration, including availability and permissions.
+    /// Which commands there are and who can use them.
     #[toml(default = Self::default().commands)]
     pub commands: CommandsConfig,
-    /// Chat-related features such as formatting, filtering, and message behaviour.
+    /// How chat messages look, and protection from spam.
     #[toml(default = Self::default().chat)]
     pub chat: ChatConfig,
-    /// Player-vs-player rules and mechanics.
+    /// Fights between players.
     #[toml(default = Self::default().pvp)]
     pub pvp: PVPConfig,
     /// Entity limits, load dependent throttling and cheaper ticking.
@@ -216,25 +216,25 @@ pub struct AdvancedConfiguration {
     /// Fixes for bugs of the vanilla server.
     #[toml(default = Self::default().vanilla_fixes)]
     pub vanilla_fixes: VanillaFixesConfig,
-    /// Server links configuration exposed to clients.
+    /// Links that players find in their pause menu.
     #[toml(default = Self::default().server_links)]
     pub server_links: ServerLinksConfig,
-    /// Persistent player data handling and storage behaviour.
+    /// Whether and how often players are saved.
     #[toml(default = Self::default().player_data)]
     pub player_data: PlayerDataConfig,
-    /// Optional fun and experimental features.
+    /// Things that are only for fun.
     #[toml(default = Self::default().fun)]
     pub fun: FunConfig,
-    /// Recipe-related configuration.
+    /// Crafting recipes.
     #[toml(default = Self::default().recipe)]
     pub recipe: RecipeConfig,
-    /// Plugin-related configuration.
+    /// Which plugins are loaded and what they may do.
     #[toml(default = Self::default().plugins)]
     pub plugins: PluginsConfig,
-    /// Advancement configuration
+    /// Advancements of players.
     #[toml(default = Self::default().advancement)]
     pub advancement: AdvancementConfig,
-    /// Update checker configuration.
+    /// Whether the server looks for new versions.
     #[toml(default = Self::default().update_checker)]
     pub update_checker: UpdateCheckerConfig,
 }
@@ -254,7 +254,8 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().default_difficulty, with = crate::toml_adapters::serde_value)]
     #[setting(new_world)]
     pub default_difficulty: Difficulty,
-    /// The op level assigned by the /op command.
+    /// How much power a player gets with /op, from 1 (little) to 4 (everything). /phynix changes
+    /// something only for level 4.
     #[toml(default = Self::default().op_permission_level, with = crate::toml_adapters::serde_value)]
     #[setting(live)]
     pub op_permission_level: PermissionLvl,
@@ -270,9 +271,9 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().hardcore)]
     #[setting(restart)]
     pub hardcore: bool,
-    /// The server's ticks per second.
+    /// How many ticks the server runs per second. Minecraft is made for 20.
     #[toml(default = Self::default().tps)]
-    #[setting(live, range = 1..=10000)]
+    #[setting(live, range = 1..=100)]
     pub tps: f32,
     /// The game mode of players who join for the first time.
     #[toml(default = Self::default().default_gamemode, with = crate::toml_adapters::serde_value)]
@@ -283,23 +284,26 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().force_gamemode)]
     #[setting(live)]
     pub force_gamemode: bool,
-    /// Whether to remove IPs from logs or not.
+    /// Hides the IP address of players in the log line for new connections. Other lines can still
+    /// contain it.
     #[toml(default = Self::default().scrub_ips)]
     #[setting(live)]
     pub scrub_ips: bool,
-    /// Whether to use a server favicon.
+    /// Whether the server list shows a picture next to the server.
     #[toml(default = Self::default().use_favicon)]
     #[setting(live)]
     pub use_favicon: bool,
-    /// Path to optional server favicon.
+    /// The picture for the server list, a PNG file with 64x64 pixels. Without a value it is the one
+    /// of Phynix.
     #[toml(default = Self::default().favicon_path)]
     #[setting(live, console)]
     pub favicon_path: Option<String>,
-    /// The default level name
+    /// The folder of the main world. Another name is another world.
     #[toml(default = Self::default().default_level_name)]
     #[setting(restart, console)]
     pub default_level_name: String,
-    /// Whether chat messages should be signed or not.
+    /// Makes Java players sign their chat messages, so that they can be reported to Microsoft.
+    /// Needs online_mode.
     #[toml(default = Self::default().allow_chat_reports)]
     #[setting(restart)]
     pub allow_chat_reports: bool,
@@ -321,9 +325,8 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().allow_flight, alias = "allow-flight")]
     #[setting(live)]
     pub allow_flight: bool,
-    /// The radius of the spawn protection area around the world spawn point.
-    /// Players without operator privileges cannot break or place blocks within this radius.
-    /// Set to 0 to disable spawn protection.
+    /// Blocks this close to the spawn point can only be changed by operators of level 4. 0 turns it
+    /// off.
     #[toml(default = Self::default().spawn_protection)]
     #[setting(live)]
     pub spawn_protection: u32,

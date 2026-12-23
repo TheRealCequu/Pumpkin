@@ -12,9 +12,9 @@ pub struct PlayerDataConfig {
     #[toml(default = Self::default().save_player_data)]
     #[setting(restart)]
     pub save_player_data: bool,
-    /// Time interval in seconds between automatic player data saves.
+    /// Saves the players every this many seconds.
     #[toml(default = Self::default().save_player_cron_interval)]
-    #[setting(live)]
+    #[setting(live, range = 10..)]
     pub save_player_cron_interval: u64,
 }
 

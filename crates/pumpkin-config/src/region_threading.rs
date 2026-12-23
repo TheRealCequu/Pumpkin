@@ -10,8 +10,9 @@ pub struct RegionThreadingConfig {
     /// Whether regions tick on their own threads. When off, all worlds share one tick.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Number of region threads. 0 picks three quarters of the CPU cores.
+    /// Number of threads the regions run on. 0 picks three quarters of the CPU cores.
     #[toml(default = Self::default().threads)]
+    #[setting(range = 0..=256)]
     pub threads: usize,
 }
 

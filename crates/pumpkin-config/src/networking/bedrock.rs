@@ -18,11 +18,13 @@ pub struct BedrockAuthenticationConfig {
     #[toml(default = Self::default().url)]
     #[setting(console)]
     pub url: Option<String>,
-    /// Connection timeout in milliseconds.
+    /// Milliseconds to wait for a connection to the login service.
     #[toml(default = Self::default().connect_timeout)]
+    #[setting(range = 500..=60000)]
     pub connect_timeout: u32,
-    /// Read timeout in milliseconds.
+    /// Milliseconds to wait for an answer of the login service.
     #[toml(default = Self::default().read_timeout)]
+    #[setting(range = 500..=60000)]
     pub read_timeout: u32,
 }
 
@@ -151,24 +153,27 @@ mod tests {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct BedrockConfig {
-    /// Whether Bedrock Edition Clients are Accepted.
+    /// Whether players with Minecraft Bedrock Edition can join.
     #[toml(default = Self::default().enabled)]
     #[setting(restart)]
     pub enabled: bool,
-    /// Whether online mode is enabled.
+    /// Only lets Bedrock players in who are logged in to Xbox Live.
     #[toml(default = Self::default().online_mode)]
     #[setting(restart)]
     pub online_mode: bool,
-    /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
+    /// Bedrock players can't join while this many players, Java and Bedrock together, are online. 0
+    /// means no limit.
     #[toml(default = Self::default().max_players)]
     #[setting(live)]
     pub max_players: u32,
-    /// The maximum view distance for players.
+    /// How many chunks far Bedrock players can see.
     #[toml(default = Self::default().view_distance, with = crate::toml_adapters::serde_value)]
     #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub view_distance: NonZero<u8>,
-    /// The maximum simulated view distance.
+    /// Only a hint for the game of Bedrock players. How far the world really runs is up to
+    /// networking.java.simulation_distance.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
+    #[setting(range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub simulation_distance: NonZero<u8>,
     /// Bedrock Edition packet compression settings.
     #[toml(default = Self::default().compression)]

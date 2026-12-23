@@ -24,10 +24,7 @@ use serde::Serialize;
 use toml::{Table, Value};
 use tracing::info;
 
-use crate::{
-    AdvancedConfiguration, BasicConfiguration, Live, PumpkinConfig,
-    TelemetryConfig,
-};
+use crate::{AdvancedConfiguration, BasicConfiguration, Live, PumpkinConfig, TelemetryConfig};
 use describe::Node;
 pub use describe::{Choice, Describe, Effect, Field, Shape, choice};
 use file::Edit;
@@ -561,24 +558,22 @@ impl Settings<'_> {
             })
             .collect();
         self.store(self.merge(&new, &nodes)?);
-        let changed: Vec<_> = nodes
+        // What waits for a restart is only news once.
+        let news: Vec<_> = nodes
             .iter()
             .map(|node| result(file, node, &running, &new))
-            .collect();
-        let news: Vec<_> = changed
-            .iter()
             .zip(&nodes)
             .filter(|(changed, node)| {
                 changed.effect.is_live()
                     || !same(tree::get(&seen, &node.path), tree::get(&new, &node.path))
             })
-            .map(|(changed, _)| changed.clone())
+            .map(|(changed, _)| changed)
             .collect();
         *seen = new;
         react(&paths(&nodes));
         log(who, &news);
         drop(seen);
-        Ok(changed)
+        Ok(news)
     }
 
     /// Finds the setting for a change and checks that this somebody may change it.
