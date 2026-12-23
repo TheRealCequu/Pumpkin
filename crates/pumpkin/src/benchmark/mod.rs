@@ -82,9 +82,9 @@ pub struct BenchmarkOptions {
     /// What the players do
     #[arg(long, value_enum, default_value = "play")]
     scenario: ScenarioName,
-    /// Turns the regions on or off, whatever phynix.toml says
+    /// How the world is split, whatever phynix.toml says
     #[arg(long, value_enum)]
-    regions: Option<Switch>,
+    regions: Option<Regions>,
     /// Region threads, 0 picks three quarters of the CPU cores
     #[arg(long)]
     threads: Option<usize>,
@@ -96,10 +96,15 @@ pub struct BenchmarkOptions {
     benchmark_events: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
-enum Switch {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum Regions {
+    /// Regions that tick on their own
     On,
+    /// Everything in one tick
     Off,
+    /// The whole world as one region (`whole_worlds`)
+    Whole,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, clap::ValueEnum)]
@@ -134,7 +139,7 @@ struct Settings {
     tps: f32,
     scenario: ScenarioName,
     seconds_per_measurement: u64,
-    regions: bool,
+    regions: Regions,
     /// 0 is three quarters of the cores.
     region_threads: usize,
     view_distance: u8,
@@ -150,7 +155,14 @@ impl Settings {
             tps: config.basic.tps,
             scenario: options.scenario,
             seconds_per_measurement: options.time,
-            regions: config.advanced.region_threading.enabled,
+            regions: {
+                let regions = &config.advanced.region_threading;
+                match (regions.whole_worlds.is_empty(), regions.enabled) {
+                    (false, _) => Regions::Whole,
+                    (true, true) => Regions::On,
+                    (true, false) => Regions::Off,
+                }
+            },
             region_threads: config.advanced.region_threading.threads,
             view_distance: java.view_distance.get(),
             simulation_distance: java.simulation_distance.get(),
@@ -448,9 +460,22 @@ fn test_config(owner: PumpkinConfig, options: &BenchmarkOptions) -> PumpkinConfi
     advanced.performance = owner.advanced.performance;
     advanced.vanilla_fixes = owner.advanced.vanilla_fixes;
     advanced.region_threading = owner.advanced.region_threading;
-    if let Some(regions) = options.regions {
-        advanced.region_threading.enabled = regions == Switch::On;
-    }
+    let regions = &mut advanced.region_threading;
+    let main_world = &owner.basic.default_level_name;
+    let is_whole = |name: &String| {
+        let name = name.trim().to_lowercase();
+        name == "*"
+            || name.trim_start_matches("minecraft:") == "overworld"
+            || name == main_world.to_lowercase()
+    };
+    let whole = match options.regions {
+        Some(chosen) => {
+            regions.enabled = chosen != Regions::Off;
+            chosen == Regions::Whole
+        }
+        None => regions.whole_worlds.iter().any(is_whole),
+    };
+    regions.whole_worlds = if whole { vec!["*".into()] } else { Vec::new() };
     if let Some(threads) = options.threads {
         advanced.region_threading.threads = threads;
     }

@@ -151,7 +151,8 @@ mod platform {
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
     /// Beginnings of thread names. The system cuts them after 15 letters.
-    const THREAD_GROUPS: [(&str, &str); 9] = [
+    const THREAD_GROUPS: [(&str, &str); 10] = [
+        ("World-", "regions"),
         ("Region-Ticker", "regions"),
         ("Server-Ticker", "server tick"),
         ("Simulation", "helpers of the ticks"),

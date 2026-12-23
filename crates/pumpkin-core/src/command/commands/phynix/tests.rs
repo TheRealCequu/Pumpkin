@@ -5,13 +5,15 @@ use pumpkin_config::settings::{Actor, Change, To};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava, tag::NbtTag};
 use pumpkin_protocol::MultiVersionJavaPacket;
-use pumpkin_protocol::java::client::play::{CKeepAlive, CPlayClearDialog, CPlayShowDialog};
+use pumpkin_protocol::java::client::play::{
+    CKeepAlive, CPlayClearDialog, CPlayShowDialog, CSystemChatMessage,
+};
 use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-use pumpkin_util::PermissionLvl;
+use pumpkin_util::{PermissionLvl, text::TextComponent};
 use tokio::io::{BufReader, DuplexStream};
 
 use super::access::{Need, may};
-use super::{ALIASES, NAME, PARTS, config, menu};
+use super::{ALIASES, NAME, PARTS, benchmark, config, menu};
 use crate::command::CommandSender;
 use crate::command::context::command_source::{CommandSource, Origin};
 use crate::entity::ai::test_support::{
@@ -251,6 +253,43 @@ async fn a_click_counts_only_from_the_menu_and_for_an_operator() -> TestResult {
     click(&server, &player, menu::payload(&player, "server"));
     let (dialogs, closed) = client.dialogs().await?;
     assert!(dialogs.is_empty() && closed);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_benchmark_asks_first_and_reports_only_to_operators() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |_| {}).await?;
+    let mut client = Client::join(&server, "Operator")?;
+    let player = client.player.clone();
+    let confirm = menu::payload(&player, "benchmark start confirm");
+
+    set_operator(&server, &player, Some(PermissionLvl::Three));
+    click(&server, &player, confirm.clone());
+    assert!(client.dialogs().await?.0.is_empty());
+
+    // Without a question before it, the confirmation only leads to the question.
+    set_operator(&server, &player, Some(PermissionLvl::Four));
+    click(&server, &player, confirm);
+    let (dialogs, _) = client.dialogs().await?;
+    assert_eq!(dialogs.len(), 1);
+    assert!(text_of(&NbtTag::Compound(dialogs[0].clone())).contains("will feel heavy lag"));
+    assert!(matches!(
+        crate::benchmark::status(),
+        crate::benchmark::Status::Idle(_)
+    ));
+
+    let tell = benchmark::reporter(&client.source(&server, Origin::Typed));
+    let chat = CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+    for (level, messages) in [(Some(PermissionLvl::Four), 1), (None, 0)] {
+        set_operator(&server, &player, level);
+        tell(TextComponent::text("Kept: 75 players"));
+        player.try_send_client_packet(&CKeepAlive::new(2));
+        let packets =
+            read_java_packets_through_marker(&mut client.decoder, CURRENT_MC_VERSION, 2).await?;
+        let got = packets.iter().filter(|packet| packet.id == chat).count();
+        assert_eq!(got, messages, "{level:?}");
+    }
     Ok(())
 }
 

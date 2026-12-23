@@ -1,5 +1,5 @@
 //! The benchmark for a running server: `phynix --benchmark` as a process of its own, with its
-//! messages passed on. Whoever calls [`request`] checks that only operators and the console can.
+//! messages passed on. `/phynix benchmark` checks who may use it.
 
 use std::{
     path::PathBuf,
@@ -19,7 +19,7 @@ use tokio::{
 
 use crate::{STOP_INTERRUPT, server::Server};
 
-/// How long the question of [`Request::Ask`] can be answered.
+/// How long the question of [`ask`] can be answered.
 const ANSWER_TIME: Duration = Duration::from_secs(120);
 
 /// How long the benchmark may take to clean up when the server stops.
@@ -42,21 +42,22 @@ pub enum EventKind {
     Failed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Request {
-    /// Says what the benchmark does to the players who are online and how to start it.
-    Ask,
-    /// Starts it. Without a fresh [`Request::Ask`] this only asks.
-    Start,
-    Stop,
-    /// Says how far it is, or what the last one found.
-    Status,
+pub enum Status {
+    Running(TextComponent),
+    /// The sentences of the last result, empty when there is none.
+    Idle(Vec<TextComponent>),
 }
 
-#[derive(Default)]
+pub enum Start {
+    Started,
+    AlreadyRunning,
+    /// Nobody was asked lately whether the players should bear it.
+    NotAsked,
+}
+
 struct State {
     asked: Option<Instant>,
-    /// Ends the benchmark when something is sent or it is dropped.
+    /// Ends the benchmark when something is sent.
     running: Option<mpsc::Sender<()>>,
     progress: Option<TextComponent>,
     result: Vec<TextComponent>,
@@ -82,63 +83,61 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The one entrance for commands and menus. `tell` gets the answer at once, and after
-/// [`Request::Start`] also the progress and the result, over many minutes.
-pub fn request(
-    server: &Server,
-    request: Request,
-    tell: impl Fn(TextComponent) + Send + Sync + 'static,
-) {
-    let mut state = state();
-    match request {
-        Request::Ask | Request::Start if state.running.is_some() => {
-            drop(state);
-            tell(text("A benchmark is already running.").embers());
-        }
-        Request::Start if state.asked.is_some_and(|at| at.elapsed() < ANSWER_TIME) => {
-            state.asked = None;
-            state.progress = None;
-            state.result.clear();
-            let (stop, stopped) = mpsc::channel(1);
-            state.running = Some(stop);
-            drop(state);
-            server.spawn_task(async move {
-                let _running = Running;
-                if let Err(error) = run(stopped, &tell).await {
-                    let reason = format!("The benchmark can't be started: {error}");
-                    tell(TextComponent::text(reason).embers());
-                }
-            });
-        }
-        Request::Ask | Request::Start => {
-            state.asked = Some(Instant::now());
-            drop(state);
-            tell(question(server.get_player_count()).flame());
-        }
-        Request::Stop => {
-            let running = state.running.clone();
-            drop(state);
-            if let Some(running) = running {
-                let _ = running.try_send(());
-                tell(text("Stopping the benchmark.").flame());
-            } else {
-                tell(text("No benchmark is running.").embers());
-            }
-        }
-        Request::Status => {
-            let running = state.running.is_some();
-            let progress = state.progress.clone();
-            let result = state.result.clone();
-            drop(state);
-            if running {
-                tell(progress.unwrap_or_else(|| text("The benchmark is starting.").flame()));
-            } else if result.is_empty() {
-                tell(text("No benchmark ran since the server started.").flame());
-            } else {
-                result.into_iter().for_each(tell);
-            }
-        }
+#[must_use]
+pub fn status() -> Status {
+    let state = state();
+    if state.running.is_none() {
+        return Status::Idle(state.result.clone());
     }
+    let starting = || text("The benchmark is starting.").flame();
+    Status::Running(state.progress.clone().unwrap_or_else(starting))
+}
+
+/// What a benchmark does to the players who are online. After it was shown, [`start`] works for
+/// two minutes.
+#[must_use]
+pub fn ask(server: &Server) -> TextComponent {
+    state().asked = Some(Instant::now());
+    question(server.get_player_count())
+}
+
+/// Starts a benchmark. `tell` gets the progress and the result, over many minutes.
+pub fn start(server: &Server, tell: impl Fn(TextComponent) + Send + Sync + 'static) -> Start {
+    let mut state = state();
+    if state.running.is_some() {
+        return Start::AlreadyRunning;
+    }
+    if state
+        .asked
+        .take()
+        .is_none_or(|at| at.elapsed() > ANSWER_TIME)
+    {
+        return Start::NotAsked;
+    }
+    let (stop, stopped) = mpsc::channel(1);
+    state.running = Some(stop);
+    state.progress = None;
+    state.result.clear();
+    drop(state);
+    server.spawn_task(async move {
+        let _running = Running;
+        if let Err(error) = run(stopped, &tell).await {
+            let reason = format!("The benchmark can't be started: {error}");
+            tell(TextComponent::text(reason).embers());
+        }
+    });
+    Start::Started
+}
+
+/// Returns whether there was a benchmark to stop.
+#[must_use]
+pub fn stop() -> bool {
+    let running = state().running.clone();
+    running.is_some_and(|running| {
+        // A full channel means that it is stopping already.
+        let _ = running.try_send(());
+        true
+    })
 }
 
 fn question(online: usize) -> TextComponent {

@@ -25,6 +25,19 @@ All numbers and how they were measured: logs/benchmark-2026-12-23_14-52-01.json
 - **Best with the server stopped.** Players who are online feel heavy lag meanwhile, and the
   result is lower than it could be.
 
+## From a running server
+
+Without a shell, for example on a panel, use the console or the game as an operator of level 4:
+
+| Command | What it does |
+| --- | --- |
+| `/phynix benchmark start` | Says what happens to your players and asks |
+| `/phynix benchmark start confirm` | Starts, within two minutes after the question |
+| `/phynix benchmark` | How far it is, or the last result |
+| `/phynix benchmark stop` | Stops it |
+
+Your server and the benchmark share the memory, so both have to fit.
+
 ## Options
 
 `./phynix --benchmark --help` lists them all.
@@ -33,7 +46,7 @@ All numbers and how they were measured: logs/benchmark-2026-12-23_14-52-01.json
 | --- | --- |
 | `--players 100` | Measures 100 players instead of looking for the highest number |
 | `--spread groups,together,alone` | Groups of five, everybody in one place, everybody alone |
-| `--regions off` | Compares with regions turned off |
+| `--regions off` | Compares with regions turned off (`off`) or with the world in one piece (`whole`) |
 | `--threads 6` | Region threads |
 | `--view-distance 8` | Chunks the players see, at most what your settings allow |
 | `--scenario walk` | Players only walk (`walk`) or stand (`stand`) instead of playing |
