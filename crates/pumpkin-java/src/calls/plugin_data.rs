@@ -85,3 +85,29 @@ pub fn read(bytes: &[u8]) -> CallResult<NbtCompound> {
     }
     Ok(data)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_leaves_the_data_of_others_alone() {
+        let mut shared = NbtCompound::new();
+        shared.put_int("kills", 3);
+        shared.put_int("coins", 5);
+        let mut data = NbtCompound::new();
+        data.put_compound("shop", shared);
+        data.put_int("other", 1);
+
+        let mut new = NbtCompound::new();
+        new.put_int("coins", 6);
+        let mut set = NbtCompound::new();
+        set.put_compound("shop", new);
+        change(&mut data, set, &["shop:kills".to_owned()]);
+
+        assert_eq!(data.get_int("other"), Some(1));
+        let shop = data.get_compound("shop").expect("the data of the shop");
+        assert_eq!(shop.get_int("coins"), Some(6));
+        assert_eq!(shop.get_int("kills"), None);
+    }
+}

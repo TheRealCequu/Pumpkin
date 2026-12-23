@@ -31,7 +31,7 @@ pub fn from_java(item: &itemstack::ItemStack) -> CallResult<ItemStack> {
     let mut stack = ItemStack::read_item_stack(&nbt.root_tag)
         .ok_or_else(|| format!("there is no item {}", item.r#type))?;
     // Java leaves the count out of the NBT, which can't have every count.
-    stack.item_count = u8::try_from(item.amount.max(0)).unwrap_or(u8::MAX);
+    stack.item_count = u8::try_from(item.amount).unwrap_or(u8::MAX);
     Ok(stack)
 }
 
