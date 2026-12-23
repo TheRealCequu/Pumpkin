@@ -564,11 +564,15 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     command: format!("/{command}").into(),
                 });
 
-            if i > 10 {
+            // A cursor counts bytes, and a snippet of ten characters can start in between.
+            let start = context.input[..i]
+                .char_indices()
+                .rev()
+                .nth(9)
+                .map_or(0, |(start, _)| start);
+            if start > 0 {
                 error_text = error_text.add_text("...");
             }
-
-            let start = i.saturating_sub(10);
 
             let command_snippet = &context.input[start..i];
             error_text = error_text.add_text(command_snippet.to_owned());
@@ -968,7 +972,7 @@ mod test {
     use crate::argument_builder::{
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
     };
-    use crate::argument_types::core::integer::IntegerArgumentType;
+    use crate::argument_types::core::{integer::IntegerArgumentType, string::StringArgumentType};
     use crate::context::command_context::CommandContext;
     use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
     use crate::node::dispatcher::CommandDispatcher;
@@ -1017,6 +1021,16 @@ mod test {
             assert_eq!(java["with"][0]["text"], "x");
             assert_eq!(error.context.expect("error context").input, input);
         }
+    }
+
+    #[test]
+    fn an_error_after_multibyte_characters_is_sent() {
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(CommandArgumentBuilder::new("x", "test command").then(
+            RequiredArgumentBuilder::new("text", StringArgumentType::QuotablePhrase),
+        ));
+        // The quote is never closed, so the error is at the end of the input.
+        dispatcher.handle_command(&DummySource::dummy(), "x \"ääääääääa");
     }
 
     #[test]
