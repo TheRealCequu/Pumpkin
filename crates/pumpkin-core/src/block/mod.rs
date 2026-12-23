@@ -589,7 +589,7 @@ pub(crate) fn finish_loot(
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if block_entity.is_loot_item(block, stack) {
-                block_entity.collect_loot_components(stack, tool);
+                block_entity.move_loot_components(stack, tool);
             }
         }
     }
