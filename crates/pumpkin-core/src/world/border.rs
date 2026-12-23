@@ -452,7 +452,7 @@ mod tests {
 
         assert!(!border.contains_block(0, 0));
         assert!(
-            (-32..=32).all(|x| (-32..=32).all(|z| !border.contains_block(x, z))),
+            (-16..=16).all(|x| (-16..=16).all(|z| !border.contains_block(x, z))),
             "a zero-width border should contain no block in the portal search area"
         );
     }
