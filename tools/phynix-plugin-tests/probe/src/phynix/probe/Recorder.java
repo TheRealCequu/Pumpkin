@@ -9,6 +9,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Consumer;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -43,7 +44,7 @@ final class Recorder implements Listener {
         this.journal = journal;
     }
 
-    static Class<? extends Event> find(String name) throws ClassNotFoundException {
+    private static Class<? extends Event> find(String name) throws ClassNotFoundException {
         for (String prefix : PACKAGES) {
             try {
                 return Class.forName(prefix + name).asSubclass(Event.class);
@@ -58,14 +59,24 @@ final class Recorder implements Listener {
     void record(String name, long lines) throws ClassNotFoundException {
         LongAdder count = new LongAdder();
         if (counts.putIfAbsent(name, count) == null) {
-            plugin.getServer().getPluginManager().registerEvent(find(name), this, EventPriority.MONITOR,
-                (listener, event) -> {
-                    count.increment();
-                    if (count.sum() <= lines) {
-                        write(name, count.sum(), event);
-                    }
-                }, plugin);
+            listen(plugin, name, this, EventPriority.MONITOR, event -> {
+                count.increment();
+                if (count.sum() <= lines) {
+                    write(name, count.sum(), event);
+                }
+            });
         }
+    }
+
+    /** Some events share the listeners of their parent: whoever wants player deaths is called for every death. */
+    static void listen(Plugin plugin, String name, Listener listener, EventPriority priority, Consumer<Event> action)
+        throws ClassNotFoundException {
+        Class<? extends Event> type = find(name);
+        plugin.getServer().getPluginManager().registerEvent(type, listener, priority, (ignored, event) -> {
+            if (type.isInstance(event)) {
+                action.accept(event);
+            }
+        }, plugin);
     }
 
     Map<String, Long> counts() {

@@ -45,7 +45,8 @@ that step proves nothing. Before a release: `--players 20 --minutes 30`, `freeze
 The actions are in the `*Probe.java` of their area, `actions.put("name", call -> ...)` is all that a new one needs. In a
 test: `t.server.probe("block world 0 64 0")`, `run = t.server.when("BlockBreakEvent", "cancel")`.
 `probe ID now record 3 EVENT...` counts events and writes the first three of each with all their getters. That works for
-every Bukkit and Paper event without more code; the list that is compared with Paper is `EVENTS` in `tests/events.py`.
+every Bukkit and Paper event without more code; the ones that are tested, with
+what they have to say, are `EXPECTED` in `tests/events.py`. With `--baseline` all their values are compared.
 
 ## A new test
 

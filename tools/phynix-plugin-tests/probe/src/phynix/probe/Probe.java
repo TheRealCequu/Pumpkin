@@ -107,8 +107,7 @@ public final class Probe extends JavaPlugin {
             case "when" -> {
                 Run run = new Run(id, words, 3);
                 runs.put(id, run);
-                Bukkit.getPluginManager().registerEvent(Recorder.find(words[2]), run, EventPriority.NORMAL,
-                    (listener, event) -> run.go(event), this);
+                Recorder.listen(this, words[2], run, EventPriority.NORMAL, run::go);
                 answer(id + ".set", "waiting for " + words[2], null);
             }
             case "every" -> {
