@@ -3492,6 +3492,7 @@ dependencies = [
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-inventory",
  "pumpkin-nbt",
  "pumpkin-protocol",
  "pumpkin-region",

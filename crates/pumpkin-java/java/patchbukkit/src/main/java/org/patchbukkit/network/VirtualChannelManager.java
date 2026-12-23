@@ -1,5 +1,6 @@
 package org.patchbukkit.network;
 
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.bridge.LocationCalls;
 import patchbukkit.player.PlayerCalls;
 
@@ -122,6 +123,7 @@ public final class VirtualChannelManager {
             if (entityId > 0) {
                 serverPlayer.setId(entityId);
             }
+            Mirrors.attach(serverPlayer);
 
             PatchBukkitVirtualChannel channel = getOrCreateChannel(uuid);
             net.minecraft.network.Connection connection =

@@ -1,9 +1,5 @@
 package org.patchbukkit.bootstrap;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -13,75 +9,34 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
-import io.papermc.paper.world.chunk.ChunkGenerationState;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.Argument;
 import net.bytebuddy.implementation.bind.annotation.RuntimeType;
 import net.bytebuddy.implementation.bind.annotation.This;
 import net.bytebuddy.matcher.ElementMatchers;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtIo;
-import net.minecraft.resources.Identifier;
-import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.Biomes;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.EntityBlock;
-import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.chunk.EmptyLevelChunk;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.chunk.LightChunk;
-import net.minecraft.world.level.chunk.status.ChunkStatus;
-import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.material.FluidState;
-import net.minecraft.world.level.material.Fluids;
 import org.bukkit.Chunk;
 import org.bukkit.Difficulty;
 import org.bukkit.GameRule;
-import org.bukkit.HeightMap;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
-import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
-import org.bukkit.craftbukkit.CraftChunk;
-import org.bukkit.craftbukkit.CraftRegionAccessor;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.CraftWorldBorder;
-import org.bukkit.craftbukkit.block.CraftBlock;
-import org.bukkit.craftbukkit.block.CraftBlockEntityState;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
+import org.patchbukkit.world.WorldHooks;
 import patchbukkit.world.WorldCalls;
 import patchbukkit.world.CreateWorldExplosionRequest;
-import patchbukkit.world.GetBiomeRequest;
-import patchbukkit.world.GetBiomeResponse;
-import patchbukkit.world.GetBlockEntityNbtRequest;
-import patchbukkit.world.GetBlockEntityNbtResponse;
-import patchbukkit.world.GetHighestBlockYRequest;
-import patchbukkit.world.GetHighestBlockYResponse;
-import patchbukkit.world.GetLightLevelRequest;
-import patchbukkit.world.GetLightLevelResponse;
 import patchbukkit.world.GetWorldBorderRequest;
 import patchbukkit.world.GetWorldGamerulesRequest;
 import patchbukkit.world.GetWorldGamerulesResponse;
@@ -89,7 +44,6 @@ import patchbukkit.world.GetWorldInfoRequest;
 import patchbukkit.world.GetWorldInfoResponse;
 import patchbukkit.world.PlayWorldSoundRequest;
 import patchbukkit.world.SaveWorldRequest;
-import patchbukkit.world.SetBlockEntityNbtRequest;
 import patchbukkit.world.SetChunkForceLoadedRequest;
 import patchbukkit.world.SetWorldBorderRequest;
 import patchbukkit.world.SetWorldDifficultyRequest;
@@ -102,18 +56,10 @@ import patchbukkit.world.SpawnParticleRequest;
 import patchbukkit.world.StrikeLightningRequest;
 import patchbukkit.world.WorldBorderData;
 
-/**
- * Bridges Paper's NMS world and chunk system to Pumpkin.
- *
- * <p>Paper's DedicatedServer is headless (tick loop never runs and chunks are not ticked
- * by Moonrise). This class intercepts block and chunk queries on {@link Level},
- * {@link ServerChunkCache}, and {@link EmptyLevelChunk}, delegating block reads and writes
- * directly to Pumpkin's world state via FFI.
- */
+/** Time, weather, game rules, border, sounds and particles of a world. Blocks and chunks are in {@link WorldHooks}. */
 public final class WorldBridge {
 
     private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
-    private static final Map<Level, Map<Long, LevelChunk>> CHUNKS_BY_LEVEL = new ConcurrentHashMap<>();
     public static final Map<Level, Integer> VIEW_DISTANCES = new ConcurrentHashMap<>();
     public static final Map<Level, Integer> SIMULATION_DISTANCES = new ConcurrentHashMap<>();
     public static final Map<Level, Integer> SEND_VIEW_DISTANCES = new ConcurrentHashMap<>();
@@ -123,82 +69,17 @@ public final class WorldBridge {
     private WorldBridge() {}
 
     public static void patch() {
-        // 1. Intercept Level block, heightmap, and block entity queries/updates
+        WorldHooks.patch();
         BridgePatcher.register(Level.class, "WorldBridge", builder -> builder
-            .method(ElementMatchers.named("getBlockState").and(ElementMatchers.takesArguments(BlockPos.class)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
-            .method(ElementMatchers.named("setBlock").and(ElementMatchers.takesArguments(4)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
-            .method(ElementMatchers.named("hasChunk").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
-            .method(ElementMatchers.named("getFluidState").and(ElementMatchers.takesArguments(BlockPos.class)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
             .method(ElementMatchers.named("getCraftServer").and(ElementMatchers.takesNoArguments()))
             .intercept(MethodDelegation.to(LevelInterceptor.class))
-            .method(ElementMatchers.named("getHeight").and(ElementMatchers.takesArguments(Heightmap.Types.class, int.class, int.class)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
-            .method(ElementMatchers.named("getBlockEntity").and(ElementMatchers.takesArguments(BlockPos.class)))
-            .intercept(MethodDelegation.to(LevelInterceptor.class))
-        );
-
-        // 2. Intercept ServerChunkCache to provide non-blocking chunks without Moonrise tick loop
-        BridgePatcher.register(ServerChunkCache.class, "WorldBridge", builder -> builder
-            .method(ElementMatchers.named("getChunk").and(ElementMatchers.takesArguments(4)))
-            .intercept(MethodDelegation.to(ChunkCacheInterceptor.class))
-            .method(ElementMatchers.named("getChunkNow").and(ElementMatchers.takesArguments(2)))
-            .intercept(MethodDelegation.to(ChunkCacheInterceptor.class))
-            .method(ElementMatchers.named("getChunkForLighting").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(ChunkCacheInterceptor.class))
-            .method(ElementMatchers.named("isChunkLoaded").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(ChunkCacheInterceptor.class))
-            .method(ElementMatchers.named("getChunkAtIfLoadedImmediately")
-                .or(ElementMatchers.named("getChunkAtIfCachedImmediately"))
-                .or(ElementMatchers.named("getChunkAtImmediately"))
-                .and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(ChunkIfLoadedInterceptor.class))
-        );
-
-        // 3. Intercept EmptyLevelChunk to route chunk-level block/biome/block-entity queries to Level/Pumpkin
-        BridgePatcher.register(EmptyLevelChunk.class, "WorldBridge", builder -> builder
-            .method(ElementMatchers.named("getBlockState").and(ElementMatchers.takesArguments(BlockPos.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
-            .method(ElementMatchers.named("getBlockState").and(ElementMatchers.takesArguments(int.class, int.class, int.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
-            .method(ElementMatchers.named("getFluidState").and(ElementMatchers.takesArguments(BlockPos.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
-            .method(ElementMatchers.named("setBlockState").and(ElementMatchers.takesArguments(BlockPos.class, BlockState.class, int.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
-            .method(ElementMatchers.named("getBiome").and(ElementMatchers.takesArguments(int.class, int.class, int.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
-            .method(ElementMatchers.named("getBlockEntity").and(ElementMatchers.takesArguments(BlockPos.class, LevelChunk.EntityCreationType.class)))
-            .intercept(MethodDelegation.to(EmptyChunkInterceptor.class))
         );
 
         // 4. Intercept CraftWorld metadata, chunk helpers, sounds, explosions, lightning, heightmaps, and gamerules
         BridgePatcher.register(CraftWorld.class, "WorldBridge", builder -> builder
-            .method(ElementMatchers.named("isChunkGenerated").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("isChunkLoaded").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("isChunkLoaded").and(ElementMatchers.takesArguments(Chunk.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("isChunkInUse").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("refreshChunk").and(ElementMatchers.takesArguments(int.class, int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getLoadedChunks").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getChunkCount").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getTileEntityCount").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getTickableTileEntityCount").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("getPlayerCount").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getChunkGenerationState").and(ElementMatchers.takesArguments(int.class, int.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getChunkGenerationStateAsync").and(ElementMatchers.takesArguments(int.class, int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("getPlayersSeeingChunk").and(ElementMatchers.takesArguments(int.class, int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
@@ -227,16 +108,6 @@ public final class WorldBridge {
             .method(ElementMatchers.named("getPluginChunkTickets").and(ElementMatchers.takesArguments(0)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .method(ElementMatchers.named("getForceLoadedChunks").and(ElementMatchers.takesArguments(0)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getChunkAtAsync").and(ElementMatchers.takesArguments(int.class, int.class, boolean.class, boolean.class, java.util.function.Consumer.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("getChunksAtAsync").and(ElementMatchers.takesArguments(int.class, int.class, int.class, int.class, boolean.class, Runnable.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("loadChunk").and(ElementMatchers.takesArguments(int.class, int.class, boolean.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("unloadChunk").and(ElementMatchers.takesArguments(int.class, int.class, boolean.class)))
-            .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
-            .method(ElementMatchers.named("unloadChunkRequest").and(ElementMatchers.takesArguments(int.class, int.class)))
             .intercept(MethodDelegation.to(CraftWorldChunkInterceptor.class))
             .visit(Advice.to(OnSyncWorldInfoAdvice.class).on(
                 ElementMatchers.named("getTime")
@@ -307,9 +178,6 @@ public final class WorldBridge {
             .visit(Advice.to(OnStrikeLightningAdvice.class).on(
                 ElementMatchers.named("strikeLightning0").and(ElementMatchers.takesArguments(Location.class, boolean.class))
             ))
-            .visit(Advice.to(OnGetHighestBlockYAdvice.class).on(
-                ElementMatchers.named("getHighestBlockYAt").and(ElementMatchers.takesArguments(int.class, int.class, HeightMap.class))
-            ))
             .visit(Advice.to(OnGetGameRuleValueStringAdvice.class).on(
                 ElementMatchers.named("getGameRuleValue").and(ElementMatchers.takesArguments(String.class))
             ))
@@ -321,33 +189,6 @@ public final class WorldBridge {
             ))
             .visit(Advice.to(OnSetGameRuleAdvice.class).on(
                 ElementMatchers.named("setGameRule").and(ElementMatchers.takesArgument(0, GameRule.class))
-            ))
-        );
-
-        // 5. Intercept CraftRegionAccessor.getBiome(int, int, int)
-        BridgePatcher.register(CraftRegionAccessor.class, "WorldBridge", builder -> builder
-            .visit(Advice.to(OnGetBiomeAdvice.class).on(
-                ElementMatchers.named("getBiome").and(ElementMatchers.takesArguments(int.class, int.class, int.class))
-            ))
-        );
-
-        // 6. Intercept CraftBlock light queries
-        BridgePatcher.register(CraftBlock.class, "WorldBridge", builder -> builder
-            .visit(Advice.to(OnGetLightLevelAdvice.class).on(
-                ElementMatchers.named("getLightLevel").and(ElementMatchers.takesNoArguments())
-            ))
-            .visit(Advice.to(OnGetSkyLightAdvice.class).on(
-                ElementMatchers.named("getLightFromSky").and(ElementMatchers.takesNoArguments())
-            ))
-            .visit(Advice.to(OnGetBlockLightAdvice.class).on(
-                ElementMatchers.named("getLightFromBlocks").and(ElementMatchers.takesNoArguments())
-            ))
-        );
-
-        // 7. Intercept CraftBlockEntityState.update(boolean, boolean) to persist sign/chest/block-entity NBT to Pumpkin
-        BridgePatcher.register(CraftBlockEntityState.class, "WorldBridge", builder -> builder
-            .visit(Advice.to(OnBlockEntityStateUpdateAdvice.class).on(
-                ElementMatchers.named("update").and(ElementMatchers.takesArguments(boolean.class, boolean.class))
             ))
         );
 
@@ -374,386 +215,13 @@ public final class WorldBridge {
         );
     }
 
-    /** Both servers number the block states in the same way. */
-    public static BlockState getBlockState(Level level, BlockPos pos) {
-        if (level.isOutsideBuildHeight(pos)) return Blocks.VOID_AIR.defaultBlockState();
-        return Block.stateById(
-            NativeFastPathFfi.getBlockStateId(level.getWorld().getUID(), pos.getX(), pos.getY(), pos.getZ()));
-    }
-
-    public static boolean setBlock(Level level, BlockPos pos, BlockState state, int flags) {
-        if (level.isOutsideBuildHeight(pos)) return false;
-        return NativeFastPathFfi.setBlockStateId(
-            level.getWorld().getUID(), pos.getX(), pos.getY(), pos.getZ(), Block.getId(state), flags);
-    }
-
-    public static LevelChunk getChunk(ServerChunkCache chunkCache, int x, int z) {
-        ServerLevel level = (ServerLevel) chunkCache.getLevel();
-        long key = ChunkPos.pack(x, z);
-        Map<Long, LevelChunk> levelChunks = CHUNKS_BY_LEVEL.computeIfAbsent(level, l -> new ConcurrentHashMap<>());
-        return levelChunks.computeIfAbsent(key, k -> newChunk(level, x, z));
-    }
-
-    /** The tracked chunk, or an untracked one, so a lookup alone does not make CraftWorld report it as loaded. */
-    public static LevelChunk peekChunk(ServerChunkCache chunkCache, int x, int z) {
-        ServerLevel level = (ServerLevel) chunkCache.getLevel();
-        Map<Long, LevelChunk> levelChunks = CHUNKS_BY_LEVEL.get(level);
-        LevelChunk chunk = levelChunks == null ? null : levelChunks.get(ChunkPos.pack(x, z));
-        return chunk != null ? chunk : newChunk(level, x, z);
-    }
-
-    private static LevelChunk newChunk(ServerLevel level, int x, int z) {
-        Holder<Biome> voidBiome = level.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.THE_VOID);
-        return new EmptyLevelChunk(level, new ChunkPos(x, z), voidBiome);
-    }
-
     public static final class LevelInterceptor {
-        public static BlockState getBlockState(
-            @This Level level,
-            @Argument(0) BlockPos pos
-        ) {
-            return WorldBridge.getBlockState(level, pos);
-        }
-
-        public static boolean setBlock(
-            @This Level level,
-            @Argument(0) BlockPos pos,
-            @Argument(1) BlockState state,
-            @Argument(2) int flags,
-            @Argument(3) int updateLimit
-        ) {
-            return WorldBridge.setBlock(level, pos, state, flags);
-        }
-
-        public static boolean hasChunk(
-            @This Level level,
-            @Argument(0) int chunkX,
-            @Argument(1) int chunkZ
-        ) {
-            return true;
-        }
-
-        public static FluidState getFluidState(
-            @This Level level,
-            @Argument(0) BlockPos pos
-        ) {
-            BlockState state = WorldBridge.getBlockState(level, pos);
-            return state != null ? state.getFluidState() : Fluids.EMPTY.defaultFluidState();
-        }
-
-        public static org.bukkit.craftbukkit.CraftServer getCraftServer(@This Level level) {
-            net.minecraft.server.dedicated.DedicatedServer server = HeadlessPaperServer.get();
-            if (server != null && server.server != null) {
-                return server.server;
-            }
-            if (level instanceof ServerLevel serverLevel && serverLevel.getServer() != null && serverLevel.getServer().server != null) {
-                return serverLevel.getServer().server;
-            }
-            return org.bukkit.Bukkit.getServer() instanceof org.bukkit.craftbukkit.CraftServer cs ? cs : null;
-        }
-
-        public static int getHeight(
-            @This Level level,
-            @Argument(0) Heightmap.Types heightmapType,
-            @Argument(1) int x,
-            @Argument(2) int z
-        ) {
-            int hm = 0;
-            if (heightmapType == Heightmap.Types.MOTION_BLOCKING) {
-                hm = 1;
-            } else if (heightmapType == Heightmap.Types.MOTION_BLOCKING_NO_LEAVES) {
-                hm = 2;
-            }
-            int y = WorldBridge.getHighestBlockYFromPumpkin(level, x, z, hm, Integer.MIN_VALUE);
-            return y != Integer.MIN_VALUE ? y : level.getMinY();
-        }
-
-        public static BlockEntity getBlockEntity(
-            @This Level level,
-            @Argument(0) BlockPos pos
-        ) {
-            return WorldBridge.getBlockEntityFromPumpkin(level, pos);
-        }
-    }
-
-    public static final class ChunkCacheInterceptor {
-        @RuntimeType
-        public static ChunkAccess getChunk(
-            @This ServerChunkCache chunkCache,
-            @Argument(0) int x,
-            @Argument(1) int z,
-            @Argument(2) ChunkStatus targetStatus,
-            @Argument(3) boolean loadOrGenerate
-        ) {
-            return WorldBridge.getChunk(chunkCache, x, z);
-        }
-
-        @RuntimeType
-        public static LevelChunk getChunkNow(
-            @This ServerChunkCache chunkCache,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return WorldBridge.getChunk(chunkCache, x, z);
-        }
-
-        @RuntimeType
-        public static LightChunk getChunkForLighting(
-            @This ServerChunkCache chunkCache,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return WorldBridge.getChunk(chunkCache, x, z);
-        }
-
-        @RuntimeType
-        public static boolean isChunkLoaded(
-            @This ServerChunkCache chunkCache,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return true;
-        }
-    }
-
-    public static final class ChunkIfLoadedInterceptor {
-        @RuntimeType
-        public static LevelChunk getChunkIfLoaded(
-            @This ServerChunkCache chunkCache,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return WorldBridge.peekChunk(chunkCache, x, z);
-        }
-    }
-
-    public static final class EmptyChunkInterceptor {
-        public static BlockState getBlockState(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) BlockPos pos
-        ) {
-            return chunk.getLevel().getBlockState(pos);
-        }
-
-        public static BlockState getBlockStateCoords(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) int x,
-            @Argument(1) int y,
-            @Argument(2) int z
-        ) {
-            return chunk.getLevel().getBlockState(new BlockPos(x, y, z));
-        }
-
-        public static FluidState getFluidState(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) BlockPos pos
-        ) {
-            return chunk.getLevel().getFluidState(pos);
-        }
-
-        /**
-         * Plugins such as WorldEdit write blocks straight into the chunk instead of going through
-         * {@link Level#setBlock}. The shadow world only has empty chunks, which silently drop the
-         * write, so route it to the level (and from there to Pumpkin).
-         */
-        public static BlockState setBlockState(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) BlockPos pos,
-            @Argument(1) BlockState state,
-            @Argument(2) int flags
-        ) {
-            Level level = chunk.getLevel();
-            BlockState previous = level.getBlockState(pos);
-            return level.setBlock(pos, state, flags) ? previous : null;
-        }
-
-        public static Holder<Biome> getBiome(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) int x,
-            @Argument(1) int y,
-            @Argument(2) int z
-        ) {
-            return WorldBridge.getBiomeFromPumpkin(chunk.getLevel(), x, y, z);
-        }
-
-        public static BlockEntity getBlockEntity(
-            @This EmptyLevelChunk chunk,
-            @Argument(0) BlockPos pos,
-            @Argument(1) LevelChunk.EntityCreationType creationType
-        ) {
-            return WorldBridge.getBlockEntityFromPumpkin(chunk.getLevel(), pos);
+        public static org.bukkit.craftbukkit.CraftServer getCraftServer() {
+            return HeadlessPaperServer.get().server;
         }
     }
 
     public static final class CraftWorldChunkInterceptor {
-
-        @RuntimeType
-        public static boolean isChunkGenerated(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            UUID uid = (world != null) ? world.getUID() : null;
-            if (uid != null && NativeFastPathFfi.isInitialized()) {
-                return NativeFastPathFfi.isChunkGenerated(
-                    uid.getMostSignificantBits(),
-                    uid.getLeastSignificantBits(),
-                    x,
-                    z
-                ) != 0;
-            }
-            return false;
-        }
-
-        @RuntimeType
-        public static void getChunkAtAsync(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z,
-            @Argument(2) boolean gen,
-            @Argument(3) boolean urgent,
-            @Argument(4) java.util.function.Consumer<? super org.bukkit.Chunk> cb
-        ) {
-            UUID uid = (world != null) ? world.getUID() : null;
-            long msb = uid != null ? uid.getMostSignificantBits() : 0;
-            long lsb = uid != null ? uid.getLeastSignificantBits() : 0;
-
-            java.util.concurrent.CompletableFuture.runAsync(() -> {
-                if (NativeFastPathFfi.isInitialized()) {
-                    NativeFastPathFfi.loadChunk(msb, lsb, x, z, gen ? 1 : 0);
-                }
-            }).whenComplete((res, err) -> {
-                org.bukkit.Chunk chunk = world.getChunkAt(x, z);
-                if (cb != null) {
-                    try {
-                        cb.accept(chunk);
-                    } catch (Throwable t) {
-                        LOGGER.log(java.util.logging.Level.WARNING, "Error in getChunkAtAsync callback", t);
-                    }
-                }
-            });
-        }
-
-        @RuntimeType
-        public static void getChunksAtAsync(
-            @This CraftWorld world,
-            @Argument(0) int minX,
-            @Argument(1) int minZ,
-            @Argument(2) int maxX,
-            @Argument(3) int maxZ,
-            @Argument(4) boolean gen,
-            @Argument(5) Runnable cb
-        ) {
-            UUID uid = (world != null) ? world.getUID() : null;
-            long msb = uid != null ? uid.getMostSignificantBits() : 0;
-            long lsb = uid != null ? uid.getLeastSignificantBits() : 0;
-
-            java.util.concurrent.CompletableFuture.runAsync(() -> {
-                if (NativeFastPathFfi.isInitialized()) {
-                    for (int x = minX; x <= maxX; x++) {
-                        for (int z = minZ; z <= maxZ; z++) {
-                            NativeFastPathFfi.loadChunk(msb, lsb, x, z, gen ? 1 : 0);
-                        }
-                    }
-                }
-            }).whenComplete((res, err) -> {
-                if (cb != null) {
-                    try {
-                        cb.run();
-                    } catch (Throwable t) {
-                        LOGGER.log(java.util.logging.Level.WARNING, "Error in getChunksAtAsync callback", t);
-                    }
-                }
-            });
-        }
-
-        @RuntimeType
-        public static boolean loadChunk(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z,
-            @Argument(2) boolean generate
-        ) {
-            UUID uid = (world != null) ? world.getUID() : null;
-            if (uid != null && NativeFastPathFfi.isInitialized()) {
-                int res = NativeFastPathFfi.loadChunk(
-                    uid.getMostSignificantBits(),
-                    uid.getLeastSignificantBits(),
-                    x,
-                    z,
-                    generate ? 1 : 0
-                );
-                if (res != 0 || generate) {
-                    world.getChunkAt(x, z);
-                    return true;
-                }
-                return false;
-            }
-            world.getChunkAt(x, z);
-            return true;
-        }
-
-        @RuntimeType
-        public static boolean unloadChunk(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z,
-            @Argument(2) boolean save
-        ) {
-            if (world != null && world.getHandle() != null) {
-                Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-                if (map != null) {
-                    map.remove(ChunkPos.pack(x, z));
-                }
-            }
-            return true;
-        }
-
-        @RuntimeType
-        public static boolean unloadChunkRequest(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            if (world != null && world.getHandle() != null) {
-                Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-                if (map != null) {
-                    map.remove(ChunkPos.pack(x, z));
-                }
-            }
-            return true;
-        }
-
-        @RuntimeType
-        public static boolean isChunkLoaded(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            if (world == null || world.getHandle() == null) return false;
-            Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-            return map != null && map.containsKey(ChunkPos.pack(x, z));
-        }
-
-        @RuntimeType
-        public static boolean isChunkLoaded(
-            @This CraftWorld world,
-            @Argument(0) Chunk chunk
-        ) {
-            if (chunk == null) {
-                throw new IllegalArgumentException("null chunk");
-            }
-            return isChunkLoaded(world, chunk.getX(), chunk.getZ());
-        }
-
-        @RuntimeType
-        public static boolean isChunkInUse(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return isChunkLoaded(world, x, z);
-        }
 
         @RuntimeType
         public static boolean refreshChunk(
@@ -761,50 +229,7 @@ public final class WorldBridge {
             @Argument(0) int x,
             @Argument(1) int z
         ) {
-            return world != null && isChunkLoaded(world, x, z);
-        }
-
-        @RuntimeType
-        public static Chunk[] getLoadedChunks(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return new Chunk[0];
-            Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-            if (map == null || map.isEmpty()) {
-                return new Chunk[0];
-            }
-            return map.values().stream()
-                .map(lc -> (Chunk) new CraftChunk(lc))
-                .toArray(Chunk[]::new);
-        }
-
-        @RuntimeType
-        public static int getChunkCount(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return 0;
-            Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-            return map != null ? map.size() : 0;
-        }
-
-        @RuntimeType
-        public static int getTileEntityCount(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null) return 0;
-            Map<Long, LevelChunk> map = CHUNKS_BY_LEVEL.get(world.getHandle());
-            if (map == null || map.isEmpty()) {
-                return 0;
-            }
-            int size = 0;
-            for (LevelChunk chunk : map.values()) {
-                if (chunk != null && chunk.blockEntities != null) {
-                    size += chunk.blockEntities.size();
-                }
-            }
-            return size;
-        }
-
-        @RuntimeType
-        public static int getTickableTileEntityCount(@This CraftWorld world) {
-            if (world == null || world.getHandle() == null || world.getHandle().blockEntityTickers == null) {
-                return 0;
-            }
-            return world.getHandle().blockEntityTickers.size();
+            return world != null && world.isChunkLoaded(x, z);
         }
 
         @RuntimeType
@@ -823,32 +248,12 @@ public final class WorldBridge {
         }
 
         @RuntimeType
-        public static ChunkGenerationState getChunkGenerationState(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return isChunkGenerated(world, x, z)
-                ? ChunkGenerationState.GENERATED
-                : ChunkGenerationState.NOT_GENERATED;
-        }
-
-        @RuntimeType
-        public static CompletableFuture<ChunkGenerationState> getChunkGenerationStateAsync(
-            @This CraftWorld world,
-            @Argument(0) int x,
-            @Argument(1) int z
-        ) {
-            return CompletableFuture.supplyAsync(() -> getChunkGenerationState(world, x, z));
-        }
-
-        @RuntimeType
         public static Collection<Player> getPlayersSeeingChunk(
             @This CraftWorld world,
             @Argument(0) int x,
             @Argument(1) int z
         ) {
-            if (world == null || !isChunkLoaded(world, x, z)) {
+            if (world == null || !world.isChunkLoaded(x, z)) {
                 return Collections.emptySet();
             }
             int viewDistance = getViewDistance(world);
@@ -1569,140 +974,6 @@ public final class WorldBridge {
         }
     }
 
-    public static org.bukkit.block.Biome getBiomeFromPumpkin(
-        CraftRegionAccessor accessor,
-        int x,
-        int y,
-        int z,
-        org.bukkit.block.Biome fallback
-    ) {
-        if (!(accessor instanceof CraftWorld world) || !NativeFastPathFfi.isInitialized() || SYNCING.get()) {
-            return fallback;
-        }
-        SYNCING.set(true);
-        try {
-            GetBiomeResponse res = WorldCalls.getBiome(
-                GetBiomeRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(world.getUID()))
-                    .setX(x)
-                    .setY(y)
-                    .setZ(z)
-                    .build()
-            );
-            if (res != null && !res.getBiome().isEmpty()) {
-                String keyStr = res.getBiome().contains(":") ? res.getBiome() : "minecraft:" + res.getBiome();
-                NamespacedKey key = NamespacedKey.fromString(keyStr);
-                if (key != null) {
-                    org.bukkit.block.Biome biome = Registry.BIOME.get(key);
-                    if (biome != null) {
-                        return biome;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-        return fallback;
-    }
-
-    public static Holder<Biome> getBiomeFromPumpkin(Level level, int x, int y, int z) {
-        if (level != null && level.getWorld() != null && NativeFastPathFfi.isInitialized() && !SYNCING.get()) {
-            SYNCING.set(true);
-            try {
-                GetBiomeResponse res = WorldCalls.getBiome(
-                    GetBiomeRequest.newBuilder()
-                        .setWorldUuid(BridgeUtils.convertUuid(level.getWorld().getUID()))
-                        .setX(x)
-                        .setY(y)
-                        .setZ(z)
-                        .build()
-                );
-                if (res != null && !res.getBiome().isEmpty()) {
-                    String keyStr = res.getBiome().contains(":") ? res.getBiome() : "minecraft:" + res.getBiome();
-                    ResourceKey<Biome> rk = ResourceKey.create(Registries.BIOME, Identifier.parse(keyStr));
-                    var lookup = level.registryAccess().lookupOrThrow(Registries.BIOME);
-                    var holderOpt = lookup.get(rk);
-                    if (holderOpt.isPresent()) {
-                        return holderOpt.get();
-                    }
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                SYNCING.set(false);
-            }
-        }
-        if (level != null) {
-            return level.registryAccess().lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-        }
-        return null;
-    }
-
-    public static int getHighestBlockYFromPumpkin(Level level, int x, int z, int heightmap, int fallback) {
-        if (level == null || level.getWorld() == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) {
-            return fallback;
-        }
-        SYNCING.set(true);
-        try {
-            GetHighestBlockYResponse res = WorldCalls.getHighestBlockY(
-                GetHighestBlockYRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(level.getWorld().getUID()))
-                    .setX(x)
-                    .setZ(z)
-                    .setHeightmap(heightmap)
-                    .build()
-            );
-            if (res != null) {
-                return res.getY();
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-        return fallback;
-    }
-
-    public static int getHighestBlockYFromPumpkin(CraftWorld world, int x, int z, HeightMap heightMap, int fallback) {
-        if (world == null || world.getHandle() == null) return fallback;
-        int hm = 0;
-        if (heightMap == HeightMap.MOTION_BLOCKING) {
-            hm = 1;
-        } else if (heightMap == HeightMap.MOTION_BLOCKING_NO_LEAVES) {
-            hm = 2;
-        }
-        return getHighestBlockYFromPumpkin(world.getHandle(), x, z, hm, fallback);
-    }
-
-    public static byte getLightLevelFromPumpkin(CraftBlock block, int mode, byte fallback) {
-        if (block == null || block.getWorld() == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) {
-            return fallback;
-        }
-        SYNCING.set(true);
-        try {
-            GetLightLevelResponse res = WorldCalls.getLightLevel(
-                GetLightLevelRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(block.getWorld().getUID()))
-                    .setX(block.getX())
-                    .setY(block.getY())
-                    .setZ(block.getZ())
-                    .build()
-            );
-            if (res != null) {
-                int blockLight = Math.max(0, Math.min(15, res.getBlockLight()));
-                int skyLight = Math.max(0, Math.min(15, res.getSkyLight()));
-                return switch (mode) {
-                    case 1 -> (byte) skyLight;
-                    case 2 -> (byte) blockLight;
-                    default -> (byte) Math.max(blockLight, skyLight);
-                };
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-        return fallback;
-    }
-
     public static void pushStrikeLightningToPumpkin(CraftWorld world, Location loc, boolean effectOnly) {
         if (world == null || loc == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
         SYNCING.set(true);
@@ -1714,73 +985,6 @@ public final class WorldBridge {
                     .setY(loc.getY())
                     .setZ(loc.getZ())
                     .setEffectOnly(effectOnly)
-                    .build()
-            );
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-    }
-
-    public static BlockEntity getBlockEntityFromPumpkin(Level level, BlockPos pos) {
-        if (level == null || pos == null || level.getWorld() == null || !NativeFastPathFfi.isInitialized() || SYNCING.get()) {
-            return null;
-        }
-        SYNCING.set(true);
-        try {
-            BlockState state = getBlockState(level, pos);
-            GetBlockEntityNbtResponse res = WorldCalls.getBlockEntityNbt(
-                GetBlockEntityNbtRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(level.getWorld().getUID()))
-                    .setX(pos.getX())
-                    .setY(pos.getY())
-                    .setZ(pos.getZ())
-                    .build()
-            );
-            if (res != null && res.getExists() && !res.getNbt().isEmpty()) {
-                try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(res.getNbt().toByteArray()))) {
-                    CompoundTag tag = NbtIo.read(dis);
-                    BlockEntity be = BlockEntity.loadStatic(pos, state, tag, level.registryAccess());
-                    if (be != null) {
-                        be.setLevel(level);
-                        return be;
-                    }
-                } catch (Throwable ignored) {}
-            }
-            if (state != null && state.getBlock() instanceof EntityBlock entityBlock) {
-                BlockEntity be = entityBlock.newBlockEntity(pos, state);
-                if (be != null) {
-                    be.setLevel(level);
-                    return be;
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            SYNCING.set(false);
-        }
-        return null;
-    }
-
-    public static void pushBlockEntityStateToPumpkin(CraftBlockEntityState<?> state) {
-        if (state == null || !state.isPlaced() || !NativeFastPathFfi.isInitialized() || SYNCING.get()) return;
-        World world = state.getWorld();
-        if (world == null) return;
-        SYNCING.set(true);
-        try {
-            CompoundTag nbt = state.getSnapshotNBT();
-            if (nbt == null) return;
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            try (DataOutputStream dos = new DataOutputStream(baos)) {
-                NbtIo.write(nbt, dos);
-            }
-            WorldCalls.setBlockEntityNbt(
-                SetBlockEntityNbtRequest.newBuilder()
-                    .setWorldUuid(BridgeUtils.convertUuid(world.getUID()))
-                    .setX(state.getX())
-                    .setY(state.getY())
-                    .setZ(state.getZ())
-                    .setNbt(com.google.protobuf.ByteString.copyFrom(baos.toByteArray()))
-                    .setRemove(false)
                     .build()
             );
         } catch (Throwable ignored) {
@@ -1935,62 +1139,6 @@ public final class WorldBridge {
         ) {
             if (strike != null) {
                 WorldBridge.pushStrikeLightningToPumpkin(world, loc, effectOnly);
-            }
-        }
-    }
-
-    public static final class OnGetHighestBlockYAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(
-            @Advice.This CraftWorld world,
-            @Advice.Argument(0) int x,
-            @Advice.Argument(1) int z,
-            @Advice.Argument(2) HeightMap heightMap,
-            @Advice.Return(readOnly = false) int y
-        ) {
-            y = WorldBridge.getHighestBlockYFromPumpkin(world, x, z, heightMap, y);
-        }
-    }
-
-    public static final class OnGetBiomeAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(
-            @Advice.This CraftRegionAccessor accessor,
-            @Advice.Argument(0) int x,
-            @Advice.Argument(1) int y,
-            @Advice.Argument(2) int z,
-            @Advice.Return(readOnly = false) org.bukkit.block.Biome biome
-        ) {
-            biome = WorldBridge.getBiomeFromPumpkin(accessor, x, y, z, biome);
-        }
-    }
-
-    public static final class OnGetLightLevelAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(@Advice.This CraftBlock block, @Advice.Return(readOnly = false) byte light) {
-            light = WorldBridge.getLightLevelFromPumpkin(block, 0, light);
-        }
-    }
-
-    public static final class OnGetSkyLightAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(@Advice.This CraftBlock block, @Advice.Return(readOnly = false) byte light) {
-            light = WorldBridge.getLightLevelFromPumpkin(block, 1, light);
-        }
-    }
-
-    public static final class OnGetBlockLightAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(@Advice.This CraftBlock block, @Advice.Return(readOnly = false) byte light) {
-            light = WorldBridge.getLightLevelFromPumpkin(block, 2, light);
-        }
-    }
-
-    public static final class OnBlockEntityStateUpdateAdvice {
-        @Advice.OnMethodExit
-        public static void onExit(@Advice.This CraftBlockEntityState<?> state, @Advice.Return boolean updated) {
-            if (updated) {
-                WorldBridge.pushBlockEntityStateToPumpkin(state);
             }
         }
     }

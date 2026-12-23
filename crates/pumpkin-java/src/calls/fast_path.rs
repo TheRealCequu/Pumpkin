@@ -3,20 +3,37 @@
 //!
 //! A negative answer stands for an error, whose text is in the log.
 
-use std::ffi::c_int;
+use std::{ffi::c_int, slice};
 
-use pumpkin_data::{Block, BlockStateId};
-use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::world::BlockFlags;
+use pumpkin_data::{
+    Block, BlockDirection, BlockStateId,
+    biome::Biome,
+    fluid::Fluid,
+    tag::{self, Taggable},
+};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::{
+    biome::cached_chunk_resolver::CachedChunkBiomeResolver,
+    chunk::{
+        ChunkData, ChunkHeightmapType,
+        format::LightContainer,
+        palette::{BlockPalette, SectionBiomePalette},
+    },
+    tick::TickPriority,
+    world::BlockFlags,
+};
 use uuid::Uuid;
 
 use crate::host::{
-    access::{Access, claim_block},
+    access::{Access, claim_block, claim_chunk, claim_world},
     ffi::{CallError, CallResult, guarded},
+    lock,
 };
 
+const SECTION_BLOCKS: usize = BlockPalette::SIZE * BlockPalette::SIZE * BlockPalette::SIZE;
+
 /// In the order in which `NativeFastPathFfi.init` reads them.
-pub fn addresses() -> [i64; 9] {
+pub fn addresses() -> [i64; 18] {
     [
         get_block_state_id as *const () as i64,
         set_block_state_id as *const () as i64,
@@ -27,6 +44,15 @@ pub fn addresses() -> [i64; 9] {
         send_raw_packet as *const () as i64,
         load_chunk as *const () as i64,
         is_chunk_generated as *const () as i64,
+        is_chunk_loaded as *const () as i64,
+        read_section_blocks as *const () as i64,
+        read_section_biomes as *const () as i64,
+        read_section_light as *const () as i64,
+        get_biome_id as *const () as i64,
+        set_biome_id as *const () as i64,
+        get_light as *const () as i64,
+        get_height as *const () as i64,
+        update_block as *const () as i64,
     ]
 }
 
@@ -126,12 +152,315 @@ extern "C" fn send_raw_packet(_high: i64, _low: i64, _packet: *const u8, _length
     answer("NativeFastPathFfi.sendRawPacket", not_connected)
 }
 
-extern "C" fn load_chunk(_high: i64, _low: i64, _x: c_int, _z: c_int, _generate: c_int) -> c_int {
-    answer("NativeFastPathFfi.loadChunk", not_connected)
+/// Returns 0 if the chunk was never generated and must not be generated now.
+extern "C" fn load_chunk(high: i64, low: i64, x: c_int, z: c_int, generate: c_int) -> c_int {
+    answer("NativeFastPathFfi.loadChunk", || {
+        if generate == 0 && !is_generated(uuid(high, low), x, z)? {
+            return Ok(0);
+        }
+        let _loaded = claim_chunk(uuid(high, low), Vector2::new(x, z), Access::Read)?;
+        Ok(1)
+    })
 }
 
-extern "C" fn is_chunk_generated(_high: i64, _low: i64, _x: c_int, _z: c_int) -> c_int {
-    answer("NativeFastPathFfi.isChunkGenerated", not_connected)
+extern "C" fn is_chunk_generated(high: i64, low: i64, x: c_int, z: c_int) -> c_int {
+    answer("NativeFastPathFfi.isChunkGenerated", || {
+        is_generated(uuid(high, low), x, z).map(Into::into)
+    })
+}
+
+fn is_generated(world: Uuid, x: i32, z: i32) -> CallResult<bool> {
+    let world = claim_world(world, Access::Read)?;
+    crate::wait(world.level.is_chunk_generated(Vector2::new(x, z)))
+}
+
+extern "C" fn is_chunk_loaded(high: i64, low: i64, x: c_int, z: c_int) -> c_int {
+    answer("NativeFastPathFfi.isChunkLoaded", || {
+        let world = claim_world(uuid(high, low), Access::Read)?;
+        Ok(world.level.is_chunk_loaded(&Vector2::new(x, z)).into())
+    })
+}
+
+/// Loads the chunk and looks at it.
+fn read_chunk<T>(world: Uuid, x: i32, z: i32, read: impl Fn(&ChunkData) -> T) -> CallResult<T> {
+    let chunk = Vector2::new(x, z);
+    claim_chunk(world, chunk, Access::Read)?
+        .level
+        .read_chunk_sync(&chunk, |chunk| read(chunk))
+        .ok_or_else(|| format!("chunk {x}, {z} was unloaded again").into())
+}
+
+fn outside() -> CallError {
+    "there is no such chunk section".into()
+}
+
+/// Writes the states of a section, x first, then z, then y. `section` counts from the bottom of
+/// the world. Returns 0 if all of them are the first one, which is the only one written then.
+extern "C" fn read_section_blocks(
+    high: i64,
+    low: i64,
+    x: c_int,
+    section: c_int,
+    z: c_int,
+    states: *mut u16,
+) -> c_int {
+    answer("NativeFastPathFfi.readSectionBlocks", || {
+        let palette = read_chunk(uuid(high, low), x, z, |chunk| {
+            chunk
+                .section
+                .with_blocks(|sections| sections.get(usize::try_from(section).ok()?).cloned())
+        })?
+        .ok_or_else(outside)?;
+        // SAFETY: Java passes room for a whole section.
+        let states = unsafe { slice::from_raw_parts_mut(states, SECTION_BLOCKS) };
+        if let BlockPalette::Homogeneous(state) = palette {
+            states[0] = state.as_u16();
+            return Ok(0);
+        }
+        for (index, state) in states.iter_mut().enumerate() {
+            *state = palette
+                .get(index & 15, index >> 8, index >> 4 & 15)
+                .as_u16();
+        }
+        Ok(1)
+    })
+}
+
+/// Writes the biome of every block of a section in the same order. Returns 0 if all of them are
+/// the first one, which is the only one written then.
+extern "C" fn read_section_biomes(
+    high: i64,
+    low: i64,
+    x: c_int,
+    section: c_int,
+    z: c_int,
+    biomes: *mut u8,
+) -> c_int {
+    answer("NativeFastPathFfi.readSectionBiomes", || {
+        let chunk = Vector2::new(x, z);
+        let world = claim_chunk(uuid(high, low), chunk, Access::Read)?;
+        let level = &world.level;
+        let palette = level
+            .read_chunk_sync(&chunk, |chunk| {
+                let section = usize::try_from(section)
+                    .ok()
+                    .filter(|section| *section < chunk.section.count)?;
+                Some(
+                    CachedChunkBiomeResolver::new(
+                        chunk,
+                        &level.loaded_chunks,
+                        level.biome_zoom_seed(),
+                    )
+                    .fill_section(section),
+                )
+            })
+            .flatten()
+            .ok_or_else(outside)?;
+        // SAFETY: Java passes room for a whole section.
+        let biomes = unsafe { slice::from_raw_parts_mut(biomes, SECTION_BLOCKS) };
+        if let SectionBiomePalette::Homogeneous(biome) = palette {
+            biomes[0] = biome;
+            return Ok(0);
+        }
+        for (index, biome) in biomes.iter_mut().enumerate() {
+            *biome = palette.get(index & 15, index >> 8, index >> 4 & 15);
+        }
+        Ok(1)
+    })
+}
+
+/// Writes the 2048 bytes of sky light (`sky` = 1) or block light of a section. Returns 0 if
+/// every block has the same light, which is then in the first byte.
+extern "C" fn read_section_light(
+    high: i64,
+    low: i64,
+    x: c_int,
+    section: c_int,
+    z: c_int,
+    sky: c_int,
+    light: *mut u8,
+) -> c_int {
+    answer("NativeFastPathFfi.readSectionLight", || {
+        let found = read_chunk(uuid(high, low), x, z, |chunk| {
+            let all = lock(&chunk.light_engine);
+            let layer = if sky == 0 {
+                &all.block_light
+            } else {
+                &all.sky_light
+            };
+            layer.get(usize::try_from(section).ok()?).cloned()
+        })?
+        .ok_or_else(outside)?;
+        // SAFETY: Java passes room for a whole section.
+        let light = unsafe { slice::from_raw_parts_mut(light, LightContainer::ARRAY_SIZE) };
+        Ok(match found {
+            LightContainer::Empty(level) => {
+                light[0] = level << 4 | level;
+                0
+            }
+            LightContainer::Full(data) => {
+                light.copy_from_slice(&data);
+                1
+            }
+        })
+    })
+}
+
+extern "C" fn get_biome_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
+    answer("NativeFastPathFfi.getBiomeId", || {
+        let position = BlockPos::new(x, y, z);
+        claim_chunk(uuid(high, low), position.chunk_position(), Access::Read)?
+            .level
+            .try_get_biome(&position)
+            .map(|biome| biome.id.into())
+            .ok_or_else(|| format!("{position} has no biome").into())
+    })
+}
+
+/// Clients see it when the chunk is sent to them again.
+extern "C" fn set_biome_id(
+    high: i64,
+    low: i64,
+    x: c_int,
+    y: c_int,
+    z: c_int,
+    biome: c_int,
+) -> c_int {
+    answer("NativeFastPathFfi.setBiomeId", || {
+        let biome = u8::try_from(biome)
+            .ok()
+            .and_then(Biome::from_id)
+            .ok_or_else(|| format!("there is no biome {biome}"))?;
+        let position = BlockPos::new(x, y, z);
+        let world = claim_block(uuid(high, low), &position, Access::Write)?;
+        if !world.is_in_build_limit(position) {
+            return Ok(0);
+        }
+        world
+            .level
+            .set_biome(&position, biome)
+            .ok_or_else(|| format!("the chunk of {position} was unloaded again"))?;
+        Ok(1)
+    })
+}
+
+/// Returns the sky light in the upper four bits and the block light in the lower ones.
+extern "C" fn get_light(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
+    answer("NativeFastPathFfi.getLight", || {
+        let position = BlockPos::new(x, y, z);
+        let world = claim_chunk(uuid(high, low), position.chunk_position(), Access::Read)?;
+        let block = world.get_block_light_level(&position).unwrap_or(0);
+        Ok(c_int::from(
+            world.get_sky_light_level(&position) << 4 | block,
+        ))
+    })
+}
+
+/// How many blocks above the bottom of the world the first free place of a column is. `kind`
+/// is the number of Minecraft's `Heightmap.Types`.
+extern "C" fn get_height(high: i64, low: i64, kind: c_int, x: c_int, z: c_int) -> c_int {
+    answer("NativeFastPathFfi.getHeight", || {
+        // The kinds with "WG" in their name look for the same blocks as those without.
+        let (kind, only_solid) = match kind {
+            0 | 1 => (ChunkHeightmapType::WorldSurface, false),
+            2 | 3 => (ChunkHeightmapType::MotionBlocking, true),
+            4 => (ChunkHeightmapType::MotionBlocking, false),
+            5 => (ChunkHeightmapType::MotionBlockingNoLeaves, false),
+            _ => return Err(format!("there is no heightmap {kind}").into()),
+        };
+        read_chunk(uuid(high, low), x >> 4, z >> 4, |chunk| {
+            let bottom = chunk.section.min_y;
+            let mut top = lock(&chunk.heightmap).get(kind, x, z, bottom);
+            while only_solid && top >= bottom {
+                let state = chunk
+                    .section
+                    .get_block_absolute_y((x & 15) as usize, top, (z & 15) as usize)
+                    .map(BlockStateId::to_state);
+                if state.is_some_and(|state| {
+                    state
+                        .id
+                        .to_block()
+                        .has_tag(&tag::Block::MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP)
+                }) {
+                    break;
+                }
+                top -= 1;
+            }
+            top + 1 - bottom
+        })
+    })
+}
+
+/// What Minecraft's `Level` does around a block without changing it. `argument` belongs to
+/// `kind`, both are explained in the Java half.
+extern "C" fn update_block(
+    high: i64,
+    low: i64,
+    x: c_int,
+    y: c_int,
+    z: c_int,
+    kind: c_int,
+    argument: c_int,
+    more: c_int,
+) -> c_int {
+    answer("NativeFastPathFfi.updateBlock", || {
+        let position = BlockPos::new(x, y, z);
+        let world = claim_block(uuid(high, low), &position, Access::Write)?;
+        if !world.is_in_build_limit(position) {
+            return Ok(0);
+        }
+        let block = || {
+            u16::try_from(argument)
+                .ok()
+                .and_then(BlockStateId::new)
+                .map(Block::from_state_id)
+                .ok_or_else(|| format!("there is no block state {argument}"))
+        };
+        let fluid = || {
+            u16::try_from(argument)
+                .ok()
+                .and_then(Fluid::from_id)
+                .ok_or_else(|| format!("there is no fluid {argument}"))
+        };
+        let direction = |number: c_int| {
+            BlockDirection::all()
+                .get(usize::try_from(number).ok()?)
+                .copied()
+        };
+        match kind {
+            0 => {
+                if let Some(state) = world.get_block_state_id_if_loaded(&position) {
+                    world.register_block_change(position, state);
+                }
+            }
+            1 => world.update_neighbors_at(&position, block()?, direction(more)),
+            2 => world.update_neighbor(&position, block()?),
+            3 => world.update_neighbour_for_output_signal(&position, block()?),
+            4 => {
+                let direction = direction(argument)
+                    .ok_or_else(|| format!("there is no direction {argument}"))?;
+                world.replace_with_state_for_neighbor_update(
+                    &position,
+                    direction,
+                    block_flags(more),
+                );
+            }
+            5 | 6 => {
+                let delay = u8::try_from(more >> 3)
+                    .map_err(|_| format!("a tick can't be {} ticks away", more >> 3))?;
+                let priority = TickPriority::by_value((more & 7) - 3);
+                if kind == 5 {
+                    world.schedule_block_tick(block()?, position, delay, priority);
+                } else {
+                    world.schedule_fluid_tick(fluid()?, position, delay, priority);
+                }
+            }
+            7 => return Ok(world.is_block_tick_scheduled(&position, block()?).into()),
+            8 => return Ok(world.is_fluid_tick_scheduled(&position, fluid()?).into()),
+            _ => return Err(format!("there is no update {kind}").into()),
+        }
+        Ok(1)
+    })
 }
 
 fn not_connected() -> CallResult<c_int> {

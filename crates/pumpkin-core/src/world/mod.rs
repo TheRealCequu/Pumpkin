@@ -1830,6 +1830,7 @@ impl World {
                         let saved_custom_data = saved
                             .get_compound("PumpkinCustomData")
                             .or_else(|| saved.get_compound("BukkitValues"))
+                            .or_else(|| saved.get_compound("PublicBukkitValues"))
                             .filter(|data| !data.is_empty());
                         let custom_data = self.custom_block_entity_data.get(&pos);
                         custom_data.as_deref().filter(|data| !data.is_empty()) != saved_custom_data
@@ -2310,6 +2311,7 @@ impl World {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 if pumpkin_util::translation::has_bedrock_translation(key) {
@@ -9908,9 +9910,11 @@ impl World {
         if let Some(entity) = live.get(block_pos) {
             return Some(entity.clone());
         }
+        // Bukkit servers save the data of their plugins as "PublicBukkitValues".
         if let Some(custom_data) = nbt
             .get_compound("PumpkinCustomData")
             .or_else(|| nbt.get_compound("BukkitValues"))
+            .or_else(|| nbt.get_compound("PublicBukkitValues"))
         {
             self.custom_block_entity_data
                 .insert(*block_pos, custom_data.clone());

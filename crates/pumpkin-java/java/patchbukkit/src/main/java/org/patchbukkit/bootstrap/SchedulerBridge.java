@@ -8,6 +8,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.VarHandle;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import net.minecraft.server.MinecraftServer;
@@ -15,6 +16,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.VirtualChannelManager;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
@@ -22,12 +24,15 @@ public final class SchedulerBridge {
 
     private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
     private static final VarHandle TICK_COUNT;
+    private static final VarHandle TASK_TICK_COUNT;
     private static final MethodHandle RUN_ALL_TASKS;
 
     static {
         try {
             TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
                 .findVarHandle(MinecraftServer.class, "tickCount", int.class);
+            TASK_TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
+                .findVarHandle(MinecraftServer.class, "tickTaskTickCount", AtomicInteger.class);
             RUN_ALL_TASKS = MethodHandles.privateLookupIn(BlockableEventLoop.class, MethodHandles.lookup())
                 .findVirtual(BlockableEventLoop.class, "runAllTasks", MethodType.methodType(void.class));
         } catch (ReflectiveOperationException e) {
@@ -42,6 +47,7 @@ public final class SchedulerBridge {
         DedicatedServer server = HeadlessPaperServer.get();
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
+        Mirrors.begin();
 
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
@@ -59,9 +65,13 @@ public final class SchedulerBridge {
         }
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
+        run("The inventories", Mirrors::flushAll);
+        Mirrors.end();
     }
 
     private static void runAllTasks(DedicatedServer server) {
+        // A task waits for the tick after the one in which it was queued.
+        ((AtomicInteger) TASK_TICK_COUNT.get(server)).incrementAndGet();
         try {
             RUN_ALL_TASKS.invoke(server);
         } catch (RuntimeException | Error e) {

@@ -134,9 +134,7 @@ impl GoatEntity {
         let mut rng = LegacyRand::from_seed(seed);
         let idx = rng.next_bounded_i32(instrument_ids.len() as i32) as usize;
         if let Some(instrument) = Instrument::all().get(usize::from(instrument_ids[idx])) {
-            stack.set_data_component(InstrumentImpl {
-                instrument: Cow::Borrowed(instrument.asset_id()),
-            });
+            stack.set_data_component(InstrumentImpl::named(Cow::Borrowed(instrument.asset_id())));
         }
         stack
     }

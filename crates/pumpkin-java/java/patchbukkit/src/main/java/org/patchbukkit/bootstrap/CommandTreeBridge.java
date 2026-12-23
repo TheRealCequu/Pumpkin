@@ -36,6 +36,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.CommandResult;
 import patchbukkit.command.CommandTree;
@@ -137,16 +138,21 @@ public final class CommandTreeBridge {
         // Plugins look for the slash in their events.
         StringReader line = new StringReader("/" + request.getCommand().getLine());
         line.skip();
-        CommandBridge.commands().suggestionBox()
-            .parse(line, CommandSourceStackSuggestionContext.from(source.getSender(), source))
-            .computeSuggestions()
-            .whenComplete((suggestions, error) -> {
-                if (error != null) {
-                    LOGGER.log(Level.SEVERE, "No suggestions for "
-                        + CommandBridge.commandLabel(request.getCommand().getLine()), CommandBridge.redacted(error));
-                }
-                CommandCalls.finishSuggestions(answer(request.getId(), suggestions));
-            });
+        Mirrors.begin();
+        try {
+            CommandBridge.commands().suggestionBox()
+                .parse(line, CommandSourceStackSuggestionContext.from(source.getSender(), source))
+                .computeSuggestions()
+                .whenComplete((suggestions, error) -> {
+                    if (error != null) {
+                        LOGGER.log(Level.SEVERE, "No suggestions for "
+                            + CommandBridge.commandLabel(request.getCommand().getLine()), CommandBridge.redacted(error));
+                    }
+                    CommandCalls.finishSuggestions(answer(request.getId(), suggestions));
+                });
+        } finally {
+            Mirrors.end();
+        }
     }
 
     private static SuggestionList answer(long id, Suggestions suggestions) {

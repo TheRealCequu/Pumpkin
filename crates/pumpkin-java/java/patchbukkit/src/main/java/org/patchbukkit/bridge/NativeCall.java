@@ -12,6 +12,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
+import org.patchbukkit.inventory.Mirrors;
 
 /** A function of the server that takes and returns a message. Its other half is src/host/ffi.rs. */
 public final class NativeCall {
@@ -31,9 +32,11 @@ public final class NativeCall {
 
     private final String name;
     private final MethodHandle handle;
+    private final boolean isExchange;
 
     private NativeCall(String name, long address) {
         this.name = name;
+        isExchange = name.equals("InventoryCalls.Exchange");
         this.handle = Linker.nativeLinker().downcallHandle(MemorySegment.ofAddress(address), SIGNATURE);
     }
 
@@ -56,6 +59,16 @@ public final class NativeCall {
 
     /** @throws NativeCallException if the server refuses */
     public <T> T invoke(MessageLite request, Parser<T> parser) {
+        if (isExchange) return send(request, parser);
+        Mirrors.flush();
+        try {
+            return send(request, parser);
+        } finally {
+            Mirrors.expire();
+        }
+    }
+
+    private <T> T send(MessageLite request, Parser<T> parser) {
         Scratch scratch = SCRATCH.get();
         int size = request.getSerializedSize();
         byte[] answer;

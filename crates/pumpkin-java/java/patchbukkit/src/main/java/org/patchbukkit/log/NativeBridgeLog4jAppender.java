@@ -28,6 +28,8 @@ final class NativeBridgeLog4jAppender extends AbstractAppender {
     @Override
     public void append(LogEvent event) {
         String text = layout.toSerializable(event).stripTrailing();
+        // The server says itself what it is.
+        if (event.getLoggerName().equals("Minecraft") && text.startsWith("This server is running ")) return;
         try {
             LogCalls.sendLog(SendLogRequest.newBuilder()
                 .setLevel(level(event.getLevel()))

@@ -48,6 +48,7 @@ import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.patchbukkit.log.LogBridge;
+import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.VirtualChannelManager;
 import org.spigotmc.WatchdogThread;
 
@@ -123,8 +124,11 @@ public final class HeadlessPaperServer {
         stopped.setAccessible(true);
         stopped.setBoolean(server, true);
 
+        Mirrors.begin();
         server.server.disablePlugins();
         server.server.waitForAsyncTasksShutdown();
+        Mirrors.flushAll();
+        Mirrors.end();
         VirtualChannelManager.getInstance().shutdown();
     }
 

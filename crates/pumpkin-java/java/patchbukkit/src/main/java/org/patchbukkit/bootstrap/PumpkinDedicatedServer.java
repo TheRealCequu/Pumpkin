@@ -33,6 +33,7 @@ import org.bukkit.World;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.world.ShadowChunks;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ServerCalls;
 import patchbukkit.server.ServerInfoResponse;
@@ -167,6 +168,7 @@ final class PumpkinDedicatedServer {
             ),
             new LevelDataAndDimensions.WorldDataAndGenSettings(server.getWorldData(), server.getWorldGenSettings())
         );
+        ShadowChunks.attach(server.getLevel(key));
         World world = server.getLevel(key).getWorld();
         new WorldInitEvent(world).callEvent();
         new WorldLoadEvent(world).callEvent();

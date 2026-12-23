@@ -47,6 +47,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.CommandRequest;
 import patchbukkit.command.CommandResult;
@@ -243,10 +244,13 @@ public final class CommandBridge {
             .setSuccess(success)
             .setValue(value));
         String line = request.getLine();
+        Mirrors.begin();
         try {
             Commands.performCommand(source, commands().parseBox().parse(line, ParseContext.of(source)), line, true);
         } catch (RuntimeException | LinkageError e) {
             failed(source, line, e);
+        } finally {
+            Mirrors.end();
         }
         return result.build().toByteArray();
     }

@@ -225,19 +225,9 @@ fn decode_item_name(component_data: &[u8]) -> Result<Box<dyn DataComponentImpl>,
     let mut nbt_reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
     let tag = NbtTag::deserialize(&mut nbt_reader)
         .map_err(|err| ReadingError::Message(format!("Failed to decode ItemName NBT: {err}")))?;
-    let name = match tag {
-        NbtTag::String(name) => name.to_string(),
-        NbtTag::Compound(compound) => compound
-            .get_string("translate")
-            .or_else(|| compound.get_string("text"))
-            .unwrap_or_default()
-            .to_owned(),
-        _ => String::new(),
-    };
-    Ok(ItemNameImpl {
-        name: Cow::Owned(name),
-    }
-    .to_dyn())
+    ItemNameImpl::read_data(&tag)
+        .map(DataComponentImpl::to_dyn)
+        .ok_or_else(|| ReadingError::Message("Invalid ItemName".into()))
 }
 
 fn decode_custom_data(component_data: &[u8]) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
@@ -906,6 +896,8 @@ mod tests {
     use pumpkin_data::data_component_impl::{
         DamageImpl, ItemModelImpl, MaxDamageImpl, MaxStackSizeImpl, RepairCostImpl, UnbreakableImpl,
     };
+    use pumpkin_nbt::deserializer::NbtReadHelperJava;
+    use std::io::Cursor;
 
     /// The versions whose item stack encoding carries a component patch.
     const COMPONENT_VERSIONS: [JavaMinecraftVersion; 6] = [
@@ -916,6 +908,43 @@ mod tests {
         JavaMinecraftVersion::V_26_3,
         JavaMinecraftVersion::V_26_4,
     ];
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        hex.as_bytes()
+            .chunks(2)
+            .map(|byte| u8::from_str_radix(str::from_utf8(byte).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    /// Each line is an item as in `/give`, then the NBT and the packet bytes of Paper 26.4.1.
+    #[test]
+    fn items_have_the_packet_form_of_paper() {
+        for line in include_str!("paper_items.txt").lines() {
+            let mut parts = line.split('\t');
+            let name = parts.next().unwrap();
+            let mut nbt = NbtReadHelperJava::new(Cursor::new(unhex(parts.next().unwrap())));
+            let nbt = pumpkin_nbt::Nbt::read(&mut nbt).unwrap();
+            let stack = ItemStack::read_item_stack(&nbt.root_tag).expect(name);
+            let packet = unhex(parts.next().unwrap());
+
+            let mut rest = packet.as_slice();
+            let read = ItemStackSerializer::read(&mut rest).expect(name);
+            assert!(rest.is_empty(), "{name} has {} bytes left", rest.len());
+            assert!(
+                read.0.are_equal(&stack),
+                "{name} was read as {:?}",
+                read.0.to_nbt()
+            );
+
+            let mut written = Vec::new();
+            ItemStackSerializer(Cow::Borrowed(&stack))
+                .write(&mut written)
+                .unwrap();
+            let again = ItemStackSerializer::read(&mut written.as_slice()).expect(name);
+            assert!(again.0.are_equal(&stack), "{name} was written wrong");
+            assert_eq!(written.len(), packet.len(), "{name}");
+        }
+    }
 
     fn component_body(id: DataComponent, value: &dyn DataComponentImpl) -> Vec<u8> {
         let mut bytes = Vec::new();

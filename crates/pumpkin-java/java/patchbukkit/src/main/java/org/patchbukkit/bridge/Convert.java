@@ -67,7 +67,9 @@ public final class Convert {
         if (item.getItemNbt().isEmpty()) return ItemStack.EMPTY;
         try {
             CompoundTag tag = NbtIo.read(new DataInputStream(new ByteArrayInputStream(item.getItemNbt().toByteArray())));
-            return ItemStack.CODEC.parse(itemOps(), tag).getOrThrow();
+            ItemStack stack = ItemStack.CODEC.parse(itemOps(), tag).getOrThrow();
+            stack.setCount(item.getAmount());
+            return stack;
         } catch (IOException e) {
             throw new IllegalArgumentException("The item " + item.getType() + " can't be read", e);
         }
@@ -77,7 +79,8 @@ public final class Convert {
         if (item.isEmpty()) return patchbukkit.itemstack.ItemStack.getDefaultInstance();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
-            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item).getOrThrow(), new DataOutputStream(bytes));
+            // The codec takes up to 99. The count is `amount`, on both sides.
+            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item.copyWithCount(1)).getOrThrow(), new DataOutputStream(bytes));
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }
