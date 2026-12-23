@@ -1,7 +1,7 @@
 use crate::identifier::Identifier;
 use crate::text::color::{ARGBColor, hsv_to_rgb};
 use crate::translation::{
-    Locale, get_bedrock_translation, get_translation, get_translation_text,
+    Locale, SubstitutionScope, get_bedrock_translation, get_translation, get_translation_text,
     has_bedrock_translation, reorder_substitutions, substitute_translation, translation_to_pretty,
 };
 use crate::version::JavaMinecraftVersion;
@@ -956,6 +956,7 @@ impl TextComponentBase {
 
     #[expect(clippy::wrong_self_convention)]
     fn to_pretty_console_inner(self, current_styles: &Style) -> String {
+        let _scope = SubstitutionScope::enter();
         fn osc8_link(url: &str, text: &str) -> String {
             // The id keeps a link whole whose letters have different colors.
             format!("\x1b]8;id=1;{url}\x1b\\{text}\x1b]8;;\x1b\\")
@@ -1046,6 +1047,7 @@ impl TextComponentBase {
     /// Translations are emitted as `%translation.key` so Bedrock evaluates them natively.
     #[must_use]
     pub fn to_bedrock_string(&self) -> String {
+        let _scope = SubstitutionScope::enter();
         let mut text = String::new();
 
         match &*self.content {
@@ -1142,6 +1144,7 @@ impl TextComponentBase {
 
     #[must_use]
     pub fn to_bedrock_legacy(&self, locale: Locale) -> String {
+        let _scope = SubstitutionScope::enter();
         // 1. Inject Bedrock formatting codes
         let mut text = self.to_bedrock_style_codes();
 
@@ -1197,6 +1200,7 @@ impl TextComponentBase {
     /// The plain text content of the component.
     #[must_use]
     pub fn get_text(self, locale: Locale) -> String {
+        let _scope = SubstitutionScope::enter();
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
@@ -1315,6 +1319,7 @@ impl TextComponentBase {
     /// A new component with all translations resolved.
     #[must_use]
     pub fn to_translated(self) -> Self {
+        let _scope = SubstitutionScope::enter();
         // NOTE: Divide the translation into slices and inserts the substitutions.
         let component = match *self.content {
             TextContent::Translate {

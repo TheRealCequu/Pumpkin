@@ -100,7 +100,9 @@ impl PumpkinError for BlockPlacingError {
     fn severity(&self) -> Level {
         match self {
             Self::BlockOutOfWorld | Self::InvalidGamemode => Level::TRACE,
-            Self::BlockOutOfReach | Self::InvalidBlockFace | Self::InvalidHand => Level::WARN,
+            // Can come with every packet.
+            Self::BlockOutOfReach => Level::DEBUG,
+            Self::InvalidBlockFace | Self::InvalidHand => Level::WARN,
         }
     }
 

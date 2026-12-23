@@ -251,12 +251,13 @@ thread_local! {
     static SUBSTITUTIONS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-struct SubstitutionScope {
+/// Held while a component is rendered as a whole, because its siblings share the budget, too.
+pub(crate) struct SubstitutionScope {
     outermost: bool,
 }
 
 impl SubstitutionScope {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let outermost = SUBSTITUTIONS_LEFT.get().is_none();
         if outermost {
             SUBSTITUTIONS_LEFT.set(Some(MAX_SUBSTITUTED_BYTES));
