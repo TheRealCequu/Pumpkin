@@ -1303,7 +1303,7 @@ impl World {
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        self.write_dimension_data(true).await
+        self.write_dimension_data().await
     }
 
     pub(crate) async fn close_storage(&self) {
@@ -1489,6 +1489,7 @@ impl World {
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
     /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
     /// even when nothing is left in them; a chunk that never went live keeps its records.
+    /// When `unloading`, an entity that left these chunks goes back into the world instead.
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
@@ -1496,21 +1497,28 @@ impl World {
         unloading: bool,
     ) {
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
-        for entity in entities {
-            let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
-                continue;
-            }
-            let mut nbt = NbtCompound::new();
-            entity.write_nbt(&mut nbt);
-            groups
-                .entry(base_entity.chunk_pos.load())
-                .or_default()
-                .1
-                .push(nbt);
-        }
         for pos in snapshot_chunks {
             groups.entry(pos).or_default().0 = true;
+        }
+        for entity in entities {
+            let base_entity = entity.get_entity();
+            if base_entity.is_removed() {
+                continue;
+            }
+            let record = (!is_saved_as_passenger(entity.as_ref())).then(|| {
+                let mut nbt = NbtCompound::new();
+                entity.write_nbt(&mut nbt);
+                nbt
+            });
+            let pos = saved_chunk_pos(entity.as_ref());
+            if unloading && !groups.contains_key(&pos) {
+                // Teleported away a moment ago. The records of a live chunk don't last.
+                self.entities.insert(entity.clone());
+                continue;
+            }
+            if let Some(record) = record {
+                groups.entry(pos).or_default().1.push(record);
+            }
         }
 
         for (pos, (was_live, records)) in groups {
@@ -1530,9 +1538,12 @@ impl World {
             if !live && records.is_empty() {
                 continue;
             }
+            let was_empty = data.is_empty();
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
-            chunk.mark_dirty(true);
+            if !(was_empty && data.is_empty()) {
+                chunk.mark_dirty(true);
+            }
             if unloading {
                 // The records are now authoritative, even while the chunk stays cached for I/O.
                 chunk.live.store(false, Ordering::Release);
@@ -3599,7 +3610,6 @@ impl World {
             // this increment.
             level_time.tick(advance_time);
 
-            // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
                 let mut cleaned_chunks = self.entity_chunks_to_clean();
@@ -3615,30 +3625,7 @@ impl World {
                         });
                     }
                 }
-                // If autosave is configured and this tick will trigger an autosave, don't double notify
-                if self.level.autosave_ticks == 0 {
-                    self.level.level_channel.notify();
-                } else {
-                    let autosave = self.level.autosave_ticks as i64;
-                    if autosave == 0 || level_time.world_age % autosave != 0 {
-                        self.level.level_channel.notify();
-                    }
-                }
-            }
-            if self.level.autosave_ticks > 0 && self.level.save_enabled.load(Relaxed) {
-                let autosave = self.level.autosave_ticks as i64;
-                if autosave > 0 && level_time.world_age % autosave == 0 {
-                    self.level.should_save.store(true, Relaxed);
-                    self.level.level_channel.notify();
-                    if self.dragon_fight.is_some() {
-                        let world = self.clone();
-                        self.level.spawn_task(async move {
-                            if let Err(error) = world.save_dimension_data(false).await {
-                                error!("Failed to autosave dimension: {error}");
-                            }
-                        });
-                    }
-                }
+                self.level.level_channel.notify();
             }
             level_time.time_of_day
         };
@@ -7562,6 +7549,10 @@ impl World {
 
         for entity in entities_to_remove {
             let base = entity.get_entity();
+            if self.entities.by_id(base.entity_id).is_some() {
+                // It left the chunks before they were saved.
+                continue;
+            }
             if base
                 .removal_reason
                 .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
@@ -10509,73 +10500,31 @@ impl World {
         }
     }
 
-    async fn snapshot_entities(
-        &self,
-        save_all_entities: bool,
-        arena: &[Vector2<i32>],
-    ) -> Result<(), String> {
-        if !save_all_entities && arena.is_empty() {
-            return Ok(());
-        }
-        let positions: FxHashSet<_> = arena.iter().copied().collect();
+    async fn snapshot_entities(&self) {
         let live_chunks = || -> FxHashSet<_> {
-            if save_all_entities {
-                self.level
-                    .live_entity_chunk_positions()
-                    .into_iter()
-                    .collect()
-            } else {
-                positions
-                    .iter()
-                    .copied()
-                    .filter(|pos| {
-                        self.level
-                            .get_entity_chunk_sync(pos)
-                            .is_some_and(|chunk| chunk.is_live_for_save())
-                    })
-                    .collect()
-            }
+            self.level
+                .live_entity_chunk_positions()
+                .into_iter()
+                .collect()
         };
         // Validate the live set around the registry read, before writing any records.
         // An entity can move across chunks, so retry the entire scope together.
         let mut live = live_chunks();
-        let mut retried = false;
         let entities = loop {
             let entities = self.entities.load_full();
             let current = live_chunks();
             if current.is_subset(&live) {
                 break entities;
             }
-            // A full save may be the last one before storage closes. Only
-            // periodic arena saves can defer the snapshot to a later tick.
-            if retried && !save_all_entities {
-                return Err("Entity chunks activated during both save attempts".into());
-            }
-            retried = true;
             live = current;
             tokio::task::yield_now().await;
         };
-
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
-        } else {
-            let arena_entities: Vec<_> = entities
-                .iter()
-                .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
-                .cloned()
-                .collect();
-            self.save_entities_by_chunk(&arena_entities, live, false)
-                .await;
-        }
-        Ok(())
+        self.save_entities_by_chunk(&entities, live, false).await;
     }
 
-    async fn snapshot_dragon_fight(
-        &self,
-        save_all_entities: bool,
-    ) -> Result<Option<NbtCompound>, String> {
+    async fn snapshot_dragon_fight(&self) -> Result<Option<NbtCompound>, String> {
         let Some(mutex) = &self.dragon_fight else {
-            self.snapshot_entities(save_all_entities, &[]).await?;
+            self.snapshot_entities().await;
             return Ok(None);
         };
         let lock = || {
@@ -10598,7 +10547,7 @@ impl World {
                 };
                 (fight.arena_revision, fight.save(), arena)
             };
-            self.snapshot_entities(save_all_entities, &arena).await?;
+            self.snapshot_entities().await;
             if !arena.is_empty() {
                 self.level
                     .save_chunk_snapshot(&arena)
@@ -10617,8 +10566,8 @@ impl World {
         Err("Dragon arena changed during save".into())
     }
 
-    async fn save_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
-        self.write_dimension_data(save_all_entities).await?;
+    async fn save_dimension_data(&self) -> Result<(), String> {
+        self.write_dimension_data().await?;
         if self.dragon_fight.is_none()
             && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
         {
@@ -10627,7 +10576,7 @@ impl World {
         Ok(())
     }
 
-    async fn write_dimension_data(&self, save_all_entities: bool) -> Result<(), String> {
+    async fn write_dimension_data(&self) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
@@ -10639,7 +10588,8 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .to_save_data()
         };
-        let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
+        let snapshot = self.snapshot_dragon_fight().await;
+        self.level.save_entity_chunks().await;
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
@@ -10660,7 +10610,7 @@ impl World {
 
     pub async fn save(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
-        let result = self.save_dimension_data(true).await;
+        let result = self.save_dimension_data().await;
 
         let chunks: Vec<Vector2<i32>> = self
             .block_entities

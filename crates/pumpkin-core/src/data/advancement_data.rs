@@ -79,7 +79,11 @@ impl AdvancementManager {
             return Err(AdvancementDataError::Io(e));
         }
         for (path, json) in to_write {
-            tokio::fs::write(&path, json)
+            let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+            tokio::fs::write(&temporary, json)
+                .await
+                .map_err(AdvancementDataError::Io)?;
+            tokio::fs::rename(&temporary, &path)
                 .await
                 .map_err(AdvancementDataError::Io)?;
         }

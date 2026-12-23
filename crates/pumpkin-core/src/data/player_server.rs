@@ -67,9 +67,18 @@ impl ServerPlayerData {
         let should_save = now.duration_since(last_save) >= self.save_interval;
 
         if should_save && self.storage.is_save_enabled() {
-            self.last_save.store(now);
-            // Snapshot all online players periodically across all worlds
-            let mut snapshots = Vec::new();
+            self.save_in_background(server);
+        }
+    }
+
+    /// Takes the state of all online players right now and writes it on another thread.
+    pub fn save_in_background(
+        &self,
+        server: &Server,
+    ) -> tokio::task::JoinHandle<Result<(), PlayerDataError>> {
+        self.last_save.store(Instant::now());
+        let mut snapshots = Vec::new();
+        if self.storage.is_save_enabled() {
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if !player.client.should_persist_player_data() {
@@ -77,26 +86,27 @@ impl ServerPlayerData {
                     }
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
+                    snapshots.push((player.clone(), nbt));
                 }
             }
-
-            if snapshots.is_empty() {
-                return;
-            }
-
-            let storage = self.storage.clone();
-            // The tick runs on a simulation thread with no Tokio context, so use the
-            // server's runtime handle instead of `tokio::task::spawn_blocking`.
-            server.runtime.spawn_blocking(move || {
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
-                        error!("Failed to save player data for {uuid}: {e}");
-                    }
-                }
-                debug!("Periodic player data save completed");
-            });
         }
+
+        let storage = self.storage.clone();
+        // The tick runs on a simulation thread with no Tokio context, so use the
+        // server's runtime handle instead of `tokio::task::spawn_blocking`.
+        server.runtime.spawn_blocking(move || {
+            let mut result = Ok(());
+            for (player, nbt) in snapshots {
+                let uuid = player.gameprofile.id;
+                // A player who leaves saves newer data than this.
+                let still_here = || !player.client.closed();
+                if let Err(e) = storage.save_player_data_if(&uuid, nbt, still_here) {
+                    error!("Failed to save player data for {uuid}: {e}");
+                    result = Err(e);
+                }
+            }
+            result
+        })
     }
 
     /// Saves all players' data immediately.
