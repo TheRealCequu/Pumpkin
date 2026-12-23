@@ -104,12 +104,6 @@ pub fn read(folder: &Path, report: &mut Report) -> Result<Settings, String> {
         ),
     );
     without_counterpart(folder, &properties, report);
-    if !is_new {
-        config.advanced.networking.bedrock.enabled = false;
-        report
-            .notes
-            .push("Bedrock Edition is off until you turn it on in phynix.toml".to_owned());
-    }
     Ok(Settings {
         config,
         level_name: properties.text("level-name", "world").to_owned(),

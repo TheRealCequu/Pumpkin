@@ -295,7 +295,6 @@ fn tells_a_new_folder_of_a_panel_from_an_old_server() {
         run(folder.path(), false).unwrap().unwrap();
         let config = PumpkinConfig::load(folder.path());
         assert_eq!(config.basic.white_list, is_old);
-        assert_eq!(config.advanced.networking.bedrock.enabled, !is_old);
         assert_eq!(config.basic.default_level_name, "phynix/world");
     }
 }
