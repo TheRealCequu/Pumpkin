@@ -1172,6 +1172,11 @@ default_level_name = "my-precious-world"
             ),
             ("tps = 20.0\nwhite-list = true\n", "line 2 (white-list)"),
             ("[world]\nwhite_list = true\n", "line 2 (white_list)"),
+            ("[whitelist]\nenabled = true\n", "line 1 (whitelist)"),
+            (
+                "[commands.overrides.say]\nenabled = false\nwhite_list = true\n",
+                "line 3",
+            ),
             ("default_level_name = 5\n", "line 1"),
             ("[networking.java]\naddress = 25565\n", "line 2"),
         ] {
@@ -1180,6 +1185,9 @@ default_level_name = "my-precious-world"
             assert!(error.contains(line), "{error}");
             assert_eq!(fs::read_to_string(&path).unwrap(), source);
         }
+        let command = "white_list = true\n[commands.overrides.whitelist]\npermission_level = 4\n";
+        fs::write(&path, command).unwrap();
+        assert!(PumpkinConfig::load(dir.path()).unwrap().basic.white_list);
         fs::create_dir(dir.path().join("data")).unwrap();
         let list = dir.path().join("data/whitelist.json");
         fs::write(&path, "tps = 20.0\n").unwrap();
