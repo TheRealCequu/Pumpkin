@@ -629,6 +629,7 @@ fn handled_packets() -> [i32; 10] {
 mod tests {
     use std::sync::Arc;
 
+    use pumpkin_util::math::vector3::Vector3;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream, tcp::OwnedWriteHalf},
@@ -637,7 +638,6 @@ mod tests {
     };
 
     use super::*;
-    use pumpkin_util::math::vector3::Vector3;
 
     const WARM_UP: Duration = Duration::from_millis(300);
     const MEASURED: Duration = Duration::from_millis(1000);

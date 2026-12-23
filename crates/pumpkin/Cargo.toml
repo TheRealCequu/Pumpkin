@@ -29,6 +29,7 @@ pumpkin-datafix.workspace = true
 pumpkin-nbt.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-gametest.workspace = true
+pumpkin-java = { workspace = true, optional = true }
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 
@@ -45,6 +46,7 @@ clap.workspace = true
 zip.workspace = true
 rustls.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util.workspace = true
 tracing.workspace = true
 console-subscriber = { workspace = true, optional = true }
 
@@ -55,6 +57,9 @@ tempfile.workspace = true
 libc.workspace = true
 
 [features]
+default = ["java-plugins"]
+# Bukkit, Spigot, Paper and Folia plugins. They need Java, which the server looks for at run time.
+java-plugins = ["dep:pumpkin-java"]
 console-subscriber = ["dep:console-subscriber"]
 
 [lints]

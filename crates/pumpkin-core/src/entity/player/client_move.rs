@@ -24,6 +24,9 @@ use crate::world::chunker;
 use super::Player;
 use super::statistics::StatisticCategory;
 
+/// Vanilla: whoever sinks faster than this per move falls and does not float.
+pub(crate) const FLOATING_MIN_RISE: f64 = -0.031_25;
+
 /// Vanilla `handlePlayerPositionChange`: squared blocks per move packet beyond the speed the
 /// server gave the player.
 const MOVED_TOO_QUICKLY_THRESHOLD_SQ: f64 = 100.0;
@@ -246,14 +249,11 @@ impl Player {
             return ClientMoveOutcome::Applied;
         }
 
-        if self.sleeping_since.load().is_some()
-            && let Some(pos) = target
-            && (pos - last_pos).length_squared() > 1.0
-        {
-            self.reject_client_move();
-            return ClientMoveOutcome::Rejected;
-        }
         if self.is_sleeping() {
+            if target.is_some_and(|pos| (pos - last_pos).length_squared() > 1.0) {
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
             return ClientMoveOutcome::Ignored;
         }
 
@@ -293,10 +293,6 @@ impl Player {
         entity.set_pos(pos);
         let mut moves = self.moves_this_tick.load();
         moves.last = entity.pos.load();
-        if target != asked {
-            // A listener put the player somewhere else.
-            moves.start = moves.last;
-        }
         self.moves_this_tick.store(moves);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
@@ -333,7 +329,8 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = !self.is_spectator()
+            let floating = delta.y >= FLOATING_MIN_RISE
+                && !self.is_spectator()
                 && !allow_flight
                 && !may_fly
                 && !self
@@ -372,6 +369,10 @@ impl Player {
         }
         entity.emit_client_movement(self, delta);
         self.progress_motion(delta);
+        if target != asked {
+            // A listener put the player somewhere else, which the client doesn't know.
+            self.send_position_correction();
+        }
 
         ClientMoveOutcome::Applied
     }

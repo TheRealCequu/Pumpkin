@@ -483,25 +483,8 @@ impl NetherPortal {
             world.dimension.minecraft_name,
             target_pos
         );
-        let min_y = world.min_y;
-        let max_y = min_y + world.dimension.height - 1;
-
-        let search_radius = if world.dimension.has_ceiling {
-            SEARCH_RADIUS_NETHER
-        } else {
-            SEARCH_RADIUS_OVERWORLD
-        };
-
-        let portal_positions = {
-            let mut poi_storage = world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            poi_storage.get_in_square(target_pos, search_radius, Some(poi::POI_TYPE_NETHER_PORTAL))
-        };
-
         let mut candidate_chunks: Vec<Vector2<i32>> = Vec::new();
-        for pos in &portal_positions {
+        for pos in Self::portal_blocks_near(world, target_pos) {
             let chunk = Vector2::new(pos.0.x >> 4, pos.0.z >> 4);
             if !candidate_chunks.contains(&chunk) {
                 candidate_chunks.push(chunk);
@@ -517,6 +500,31 @@ impl NetherPortal {
                 }
             }
         }
+        Self::closest_portal(world, target_pos)
+    }
+
+    fn portal_blocks_near(world: &World, target_pos: BlockPos) -> Vec<BlockPos> {
+        let search_radius = if world.dimension.has_ceiling {
+            SEARCH_RADIUS_NETHER
+        } else {
+            SEARCH_RADIUS_OVERWORLD
+        };
+
+        world
+            .portal_poi
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_in_square(target_pos, search_radius, Some(poi::POI_TYPE_NETHER_PORTAL))
+    }
+
+    /// The closest portal in the chunks that are loaded.
+    pub(crate) fn closest_portal(
+        world: &World,
+        target_pos: BlockPos,
+    ) -> Option<PortalSearchResult> {
+        let min_y = world.min_y;
+        let max_y = min_y + world.dimension.height - 1;
+        let portal_positions = Self::portal_blocks_near(world, target_pos);
 
         let worldborder = world
             .worldborder
@@ -575,11 +583,11 @@ impl NetherPortal {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub fn find_safe_location(
+    pub(crate) fn find_safe_location(
         world: &Arc<World>,
         target_pos: BlockPos,
         axis: HorizontalAxis,
-    ) -> Option<(BlockPos, HorizontalAxis, bool)> {
+    ) -> NewPortal {
         tracing::debug!(
             "Finding safe location for portal in {:?} around {:?}",
             world.dimension.minecraft_name,
@@ -683,11 +691,12 @@ impl NetherPortal {
             }
         }
 
-        if let Some((pos, result_axis, _)) = ideal_pos {
-            return Some((pos, result_axis, false));
-        }
-        if let Some((pos, result_axis, _)) = acceptable_pos {
-            return Some((pos, result_axis, false));
+        if let Some((lower_corner, axis, _)) = ideal_pos.or(acceptable_pos) {
+            return NewPortal {
+                lower_corner,
+                axis,
+                is_fallback: false,
+            };
         }
 
         // Vanilla: clamp between max(bottomY, 70) and topYLimit - 9
@@ -698,11 +707,11 @@ impl NetherPortal {
             target_pos.0.z - direction.to_offset().z,
         ));
         let clamped_pos = worldborder.clamp_block(fallback_pos.0.x, fallback_pos.0.z);
-        Some((
-            BlockPos(Vector3::new(clamped_pos.0, fallback_y, clamped_pos.1)),
+        NewPortal {
+            lower_corner: BlockPos::new(clamped_pos.0, fallback_y, clamped_pos.1),
             axis,
-            true,
-        ))
+            is_fallback: true,
+        }
     }
 
     const fn is_valid_portal_air(state: &BlockState) -> bool {
@@ -747,13 +756,41 @@ impl NetherPortal {
 
         true
     }
+}
 
-    pub fn build_portal_frame(
-        world: &Arc<World>,
-        lower_corner: BlockPos,
-        axis: HorizontalAxis,
-        is_fallback: bool,
-    ) {
+/// Where a missing exit portal gets built.
+pub(crate) struct NewPortal {
+    pub lower_corner: BlockPos,
+    pub axis: HorizontalAxis,
+    /// Without a natural place for it, the portal brings its own floor and air.
+    pub is_fallback: bool,
+}
+
+impl NewPortal {
+    /// The chunks of the frame and of the air around it.
+    pub(crate) fn chunks(&self) -> [Vector2<i32>; 4] {
+        [(-1, -1), (-1, 1), (2, -1), (2, 1)].map(|(along, across)| {
+            let (x, z) = if self.axis == HorizontalAxis::X {
+                (along, across)
+            } else {
+                (across, along)
+            };
+            self.lower_corner.add(x, 0, z).chunk_position()
+        })
+    }
+
+    pub(crate) fn has_room(&self, world: &Arc<World>) -> bool {
+        self.is_fallback
+            || NetherPortal::is_valid_portal_pos(world, self.lower_corner, self.axis, 0)
+    }
+
+    /// Call it with [`Self::chunks`] loaded.
+    pub(crate) fn build(&self, world: &Arc<World>) -> PortalSearchResult {
+        let Self {
+            lower_corner,
+            axis,
+            is_fallback,
+        } = *self;
         let direction = if axis == HorizontalAxis::X {
             BlockDirection::East
         } else {
@@ -823,6 +860,12 @@ impl NetherPortal {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .add_portal(pos);
             }
+        }
+        PortalSearchResult {
+            lower_corner,
+            axis,
+            width: 2,
+            height: 3,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Takes over the settings, lists and worlds of the server that ran in this folder before.
 //!
-//! The old files are only read. Everything is prepared in a folder of its own and moved into place
+//! The old files are only read here. Everything is prepared in a folder of its own and moved into place
 //! once it is complete. The record that says so is written before the first move, so that a start
 //! after a crash either begins anew or ends what was begun.
 
@@ -29,7 +29,7 @@ const OLD_CONFIG: &str = "pumpkin.toml";
 const PROPERTIES: &str = "server.properties";
 const DATA: &str = "data";
 
-/// Files that only a server with a `server.properties` writes.
+/// Files that a server with a `server.properties` writes.
 const OLD_SERVER_FILES: [&str; 8] = [
     "usercache.json",
     "bukkit.yml",
@@ -40,6 +40,18 @@ const OLD_SERVER_FILES: [&str; 8] = [
     "spigot.yml",
     "config/paper-global.yml",
 ];
+
+/// Java plugins make the server write these too. It uses the old ones where they are and brings
+/// them up to date, so the takeover keeps a copy.
+const PLUGIN_SETTINGS: [&str; 6] = [
+    "bukkit.yml",
+    "spigot.yml",
+    "commands.yml",
+    "paper.yml",
+    "config/paper-global.yml",
+    "config/paper-world-defaults.yml",
+];
+const OLD_SETTINGS: &str = "old-settings";
 
 /// More than any of the text files that a server writes itself.
 const MAX_TEXT_BYTES: u64 = 64 * 1024 * 1024;
@@ -102,10 +114,9 @@ pub fn run(folder: &Path, again: bool) -> Result<Option<Report>, String> {
         }));
     }
     if !is_there(&folder.join(PROPERTIES)) {
-        if let Some(file) = OLD_SERVER_FILES
-            .iter()
-            .find(|file| is_there(&folder.join(file)))
-        {
+        if let Some(file) = OLD_SERVER_FILES.iter().find(|file| {
+            is_there(&folder.join(file)) && !(has_lists && PLUGIN_SETTINGS.contains(file))
+        }) {
             return Err(format!(
                 "Can't take over the old server: there is {file}, but no {PROPERTIES}, so nobody \
                  knows who may join"
@@ -195,6 +206,12 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
         for (file, content) in &lists {
             write(&staging.join(DATA).join(file), content)?;
         }
+        if copy_plugin_settings(folder, &staging.join(OLD_SETTINGS))? {
+            report.notes.push(format!(
+                "Java plugins go on with their files in plugins/ and the old settings. A copy of \
+                 the settings is in {FOLDER}/{OLD_SETTINGS}"
+            ));
+        }
         let config = toml::to_string(&settings.config).map_err(|error| error.to_string())?;
         write(&staging.join(CONFIG), &config)?;
         sync_tree(&staging).map_err(|error| failed("write", &staging, &error))?;
@@ -216,6 +233,23 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
         return Err(error);
     }
     Ok((report, locks))
+}
+
+/// Says whether there was something to copy.
+fn copy_plugin_settings(folder: &Path, copies: &Path) -> Result<bool, String> {
+    let mut found = false;
+    for file in PLUGIN_SETTINGS {
+        let (from, to) = (folder.join(file), copies.join(file));
+        if !from.is_file() {
+            continue;
+        }
+        to.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::copy(&from, &to))
+            .map_err(|error| failed("copy", &from, &error))?;
+        found = true;
+    }
+    Ok(found)
 }
 
 /// Finds out before the record is written whether the parts can be moved.
@@ -274,7 +308,10 @@ fn move_parts(folder: &Path) -> Result<(), String> {
     let text = read_text(&record)?.unwrap_or_default();
     let world = text.lines().next().unwrap_or_default();
 
-    let mut moves = vec![(staging.join("world"), home.join(world))];
+    let mut moves = vec![
+        (staging.join("world"), home.join(world)),
+        (staging.join(OLD_SETTINGS), home.join(OLD_SETTINGS)),
+    ];
     fs::create_dir_all(folder.join(DATA))
         .map_err(|error| failed("write", &folder.join(DATA), &error))?;
     for file in lists::FILES {

@@ -2,6 +2,7 @@ mod client_input_tests;
 mod entity_store_bench;
 mod late_peaceful_tests;
 mod listener_lock_tests;
+mod menu_tests;
 mod tnt_bench;
 
 #[tokio::test]
@@ -2459,6 +2460,89 @@ fn game_rules_registry() {
 }
 
 /// All regions of a world visit their chunks at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_dimension_keeps_its_border() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::world::Dimension;
+
+    let folder = tempfile::tempdir()?;
+    let open = |dimension: Dimension| world_in_dimension(&folder, dimension);
+    let nether = open(Dimension::THE_NETHER.clone());
+    let ticks = {
+        let mut border = nether.worldborder.lock().map_err(|_| "border")?;
+        border.set_center(&nether, 100.0, -50.0);
+        border.set_diameter(&nether, 1000.0, None);
+        border.set_diameter(&nether, 500.0, Some(10));
+        border.set_warning_distance(&nether, 7);
+        border.lerp_ticks()
+    };
+    assert_eq!(ticks, 10);
+    nether.tick_environment();
+    nether.save().await?;
+    drop(nether);
+
+    let nether = open(Dimension::THE_NETHER.clone());
+    let (center, sizes, rest) = {
+        let border = nether.worldborder.lock().map_err(|_| "border")?;
+        (
+            (border.center_x, border.center_z),
+            (border.new_diameter, border.target_diameter()),
+            (border.lerp_ticks(), border.warning_blocks),
+        )
+    };
+    assert_eq!(center, (100.0, -50.0));
+    assert_eq!(sizes, (950.0, 500.0));
+    assert_eq!(rest, (9, 7));
+    let overworld = open(Dimension::OVERWORLD.clone());
+    let overworld = overworld.worldborder.lock().map_err(|_| "border")?;
+    assert!(overworld.contains(1.0e6, 1.0e6));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_border_that_makes_no_sense_is_not_overwritten() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::border::{SAVE_FILE, Worldborder};
+    use pumpkin_world::world_info::data_files::{take_saved_data, write_saved_data};
+
+    let folder = tempfile::tempdir()?;
+    let mut data = Worldborder::new(0.0, 0.0, 100.0, 0, 5, 300).to_nbt();
+    data.put_int("size", 500);
+    write_saved_data(folder.path(), SAVE_FILE, data.clone())?;
+    let border = take_saved_data(folder.path(), SAVE_FILE, Worldborder::from_nbt);
+    assert_eq!(border.map(|border| border.new_diameter), Some(500.0));
+
+    data.put_double("center_x", 3.0e7);
+    write_saved_data(folder.path(), SAVE_FILE, data)?;
+    assert!(take_saved_data(folder.path(), SAVE_FILE, Worldborder::from_nbt).is_none());
+    let names: Vec<_> = std::fs::read_dir(folder.path().join("data/minecraft"))?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<Result<_, _>>()?;
+    assert!(
+        names.len() == 1 && names[0].contains("corrupted_"),
+        "{names:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_copied_world_gets_an_id_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::world;
+
+    let [first, second] = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let original = world(&first);
+    let id_file = "uid.dat";
+    let folder_of = |world: &super::World| world.level.level_folder.dim_folder.clone();
+    let copy = folder_of(&world(&second));
+    std::fs::copy(folder_of(&original).join(id_file), copy.join(id_file))?;
+    let mut copied = std::sync::Arc::into_inner(world(&second)).ok_or("still in use")?;
+    assert_eq!(copied.uuid, original.uuid);
+    copied.keep_id_apart(std::slice::from_ref(&original));
+    assert_ne!(copied.uuid, original.uuid);
+    assert_eq!(std::fs::read(copy.join(id_file))?, copied.uuid.as_bytes());
+    Ok(())
+}
+
 #[tokio::test]
 async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn std::error::Error>>
 {

@@ -131,6 +131,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// first flush.
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError>;
 
+    /// How many chunks the file seems to have that can't be found in it.
+    fn lost_chunks(&self) -> usize {
+        0
+    }
+
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;
 

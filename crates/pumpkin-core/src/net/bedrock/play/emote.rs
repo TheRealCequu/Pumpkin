@@ -1,17 +1,22 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// A UUID has 36 characters.
+const MAX_ID_LENGTH: usize = 64;
+
 impl BedrockClient {
     pub fn handle_emote(&self, player: &Arc<Player>, packet: SEmote<'_>) {
         if !player.has_client_loaded() {
             return;
         }
 
-        tracing::info!(
-            "handle_emote: player={} packet={:?}",
-            player.gameprofile.name,
-            packet
-        );
+        // Everybody nearby gets these texts.
+        if [&packet.emote_id, &packet.xuid, &packet.platform_id]
+            .iter()
+            .any(|id| id.len() > MAX_ID_LENGTH)
+        {
+            return;
+        }
 
         let entity = &player.living_entity.entity;
         let world = entity.world.load();

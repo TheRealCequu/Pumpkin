@@ -42,14 +42,17 @@ pub struct MaxStackSizeImpl {
     pub size: u8,
 }
 impl MaxStackSizeImpl {
-    /// Vanilla allows 1 to 99.
+    /// Vanilla `Item.ABSOLUTE_MAX_STACK_SIZE`.
+    pub const ABSOLUTE_MAX_STACK_SIZE: i32 = 99;
+
+    /// `None` for a size that no stack can have.
     #[must_use]
     pub fn new(size: i32) -> Option<Self> {
-        u8::try_from(size)
-            .ok()
-            .filter(|size| (1..=99).contains(size))
-            .map(|size| Self { size })
+        (1..=Self::ABSOLUTE_MAX_STACK_SIZE)
+            .contains(&size)
+            .then_some(Self { size: size as u8 })
     }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         data.extract_int().and_then(Self::new)
     }

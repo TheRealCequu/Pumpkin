@@ -223,6 +223,11 @@ impl RegionThreads {
         self.scheduler.stop();
     }
 
+    /// Starts no new ticks, without waiting for the running ones.
+    pub fn halt(&self) {
+        self.scheduler.halt();
+    }
+
     /// Wakes the regions that wait for the next tick of a sprint.
     pub fn wake_all(&self) {
         for region in &self.regions {
@@ -416,6 +421,9 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
+            if world.regions.initializing.load(Ordering::Acquire) {
+                return TickOutcome::Blocked;
+            }
             return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {

@@ -67,13 +67,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::task::{Context, Poll};
-use std::{future::Future, sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 pub mod builtin_test_functions;
+pub(crate) mod command_queue;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
@@ -100,6 +105,15 @@ use crate::data::advancement_data::AdvancementManager;
 /// How long [`Server::unload_world`] waits for the ticks of the world. One of them can wait for
 /// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
+/// How long a server that stops waits for a tick that may never end.
+const HANG_PATIENCE: Duration = Duration::from_secs(10);
+
+/// When a server that stops waits for nothing any more, counted from the wait for the last tick.
+const STOP_PATIENCE: Duration = Duration::from_secs(45);
+
+/// What a task gets at least, however late it is.
+const TASK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long [`Server::wait_for_unload`] waits at most.
 const UNLOAD_WAIT: Duration = Duration::from_secs(30);
@@ -293,7 +307,14 @@ pub struct Server {
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
+    command_queue: command_queue::CommandQueue,
+    /// The last command that had to look up a player, see `GameProfileArgumentType`.
+    pub(crate) last_profile_command: std::sync::Mutex<Option<JoinHandle<()>>>,
     tasks: TaskTracker,
+    /// Whether the server or a region can tick.
+    pub(crate) ticking: watch::Sender<bool>,
+    /// Set once by [`Self::ticks_ended`].
+    ticks_ended: OnceCell<Instant>,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
@@ -366,7 +387,7 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) => {
+            Err(WorldInfoError::InfoNotFound) if read_world_gen_settings(&world_path).is_none() => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -404,7 +425,7 @@ impl Server {
                 error!("Failed to load the world data in {}!", world_path.display());
                 error!("{error}");
                 error!(
-                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore {LEVEL_DAT_FILE_NAME} from {LEVEL_DAT_BACKUP_FILE_NAME}, which also holds a copy of the world seed, or move the world folder aside to start a new world."
+                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore the file from a copy ({LEVEL_DAT_BACKUP_FILE_NAME} is one of {LEVEL_DAT_FILE_NAME} and also has the world seed), or move the world folder aside to start a new world."
                 );
                 error!("Failed to load the world data! See the logs for more info.");
                 return Err(error);
@@ -516,7 +537,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(SharedScoreboard::load(&world_path)),
             players: ArcSwap::default(),
             sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
@@ -539,6 +560,8 @@ impl Server {
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
+            ticking: watch::Sender::default(),
+            ticks_ended: OnceCell::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
@@ -551,6 +574,8 @@ impl Server {
             autosaving: AtomicBool::new(false),
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
+            command_queue: command_queue::CommandQueue::default(),
+            last_profile_command: std::sync::Mutex::default(),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
@@ -655,13 +680,15 @@ impl Server {
                 }
                 other => WorldInfoError::DeserializationError(other.to_string()),
             })?;
-            let world = Arc::new(World::load(
+            let mut world = World::load(
                 level.clone(),
                 server.level_info.clone(),
                 dim,
                 block_registry.clone(),
                 Arc::downgrade(&server),
-            ));
+            );
+            world.keep_id_apart(&worlds_vec);
+            let world = Arc::new(world);
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
             world.attach_level_hooks();
@@ -703,21 +730,15 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
-    /// Runs the command of a player. In a whole world that happens in the tick that handles the
-    /// packet, as in vanilla.
-    // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Arc<Player>, command: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
+    /// Runs the command of a player in the tick that handles the packet, as vanilla does.
+    pub(crate) fn run_player_command(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        command: impl Future<Output = ()>,
+    ) {
+        let _limits = ExemptionScope::suspend();
         let command = player.contained("a command", command);
-        let world = player.world();
-        if world.regions.is_whole() && world.may_help_region() {
-            let _limits = ExemptionScope::suspend();
-            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
-        } else {
-            self.spawn_task(command);
-        }
+        PluginManager::block_on_dispatch(self, std::pin::pin!(command));
     }
 
     /// Finds the loaded dimension without falling back to the default world.
@@ -1005,6 +1026,7 @@ impl Server {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
+        world.keep_id_apart(&self.worlds.load());
         if let Some(sibling) = self
             .worlds
             .load()
@@ -1018,6 +1040,8 @@ impl Server {
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
         self.world_locks().push(lock);
+        // Until `fire_world_init` is done.
+        world.regions.initializing.store(true, Ordering::Release);
         // Before the server tick sees the world, which must not tick a whole one.
         if let Some(threads) = self.region_threads.get() {
             threads.attach(&world);
@@ -1070,6 +1094,12 @@ impl Server {
         self.gate.pause()
     }
 
+    /// Waits for a thread that may call [`Self::stop_others`]. The tick of this thread, if it has
+    /// one, stands still meanwhile.
+    pub fn parked<R>(&self, wait: impl FnOnce() -> R) -> R {
+        self.gate.parked(wait)
+    }
+
     /// Stops every tick except the one that waits for this thread, until the guard is dropped.
     /// A thread that ticks wait for calls it before it changes something of another region.
     ///
@@ -1089,7 +1119,7 @@ impl Server {
     }
 
     /// From now on, everything in a tick that can fire an event happens on the thread of the tick
-    /// and in order. For plugins that know only one thread. Call it before the first tick.
+    /// and in order. For plugins that know only one thread. Call it before they get events.
     pub fn tick_in_order(&self) {
         self.ticks_in_order.store(true, Ordering::Release);
     }
@@ -1128,6 +1158,10 @@ impl Server {
         let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
         self.plugin_manager.fire_blocking(self, event);
+        world.regions.initializing.store(false, Ordering::Release);
+        if let Some(threads) = self.region_threads() {
+            threads.wake_all();
+        }
     }
 
     /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.
@@ -1357,7 +1391,7 @@ impl Server {
                 result = result.and(self.save_world_spawn(world));
             }
         }
-        result
+        result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
@@ -1897,10 +1931,21 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let admitted = !*closed && world.add_player(player).is_ok();
-        if admitted {
+        if *closed {
+            return false;
+        }
+        // Before the world has them: if that panics, `add_player_contained` must find who to remove.
+        let id = player.gameprofile.id;
+        let mut claim = None;
+        self.sessions
+            .send_modify(|sessions| claim = sessions.insert(id, Some(player.clone())));
+        let admitted = world.add_player(player).is_ok();
+        if !admitted {
             self.sessions.send_modify(|sessions| {
-                sessions.insert(player.gameprofile.id, Some(player.clone()));
+                match claim {
+                    Some(claim) => sessions.insert(id, claim),
+                    None => sessions.remove(&id),
+                };
             });
         }
         admitted
@@ -1975,6 +2020,36 @@ impl Server {
         self.stop_token.cancel();
     }
 
+    /// Waits for the last tick of a server that stops. A plugin that hangs in one must not keep
+    /// the worlds from being saved, so this gives up at some point. Returns when the wait began.
+    pub async fn ticks_ended(&self) -> Instant {
+        let wait = async || {
+            let began = Instant::now();
+            let mut ticking = self.ticking.subscribe();
+            let ended = ticking.wait_for(|ticking| !ticking);
+            if tokio::time::timeout(HANG_PATIENCE, ended).await.is_err() {
+                error!("A tick does not end. The server stops and saves without it");
+                if let Some(threads) = self.region_threads.get() {
+                    threads.halt();
+                }
+            }
+            began
+        };
+        *self.ticks_ended.get_or_init(wait).await
+    }
+
+    /// Waits for the end of `tasks`, but not for ever: some of them can wait for a plugin that
+    /// hangs.
+    pub(crate) async fn wait_for_tasks(&self, tasks: &TaskTracker) {
+        tasks.close();
+        let end = self.ticks_ended().await + STOP_PATIENCE;
+        let left = end.saturating_duration_since(Instant::now());
+        let ended = tokio::time::timeout(left.max(TASK_PATIENCE), tasks.wait()).await;
+        if ended.is_err() {
+            error!("Something does not end. The server saves without waiting for it");
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.stop();
         self.management_hub.broadcast_server_stopping();
@@ -1982,10 +2057,10 @@ impl Server {
         server_test_manager::stop_game_tests(self);
         self.game_test_driver.shutdown().await;
 
-        self.tasks.close();
         debug!("Awaiting tasks for server");
-        self.tasks.wait().await;
+        self.wait_for_tasks(&self.tasks).await;
         debug!("Done awaiting tasks for server");
+        self.drop_queued_commands();
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
@@ -2473,6 +2548,7 @@ impl Server {
     }
 
     fn run_tick(self: &Arc<Self>) {
+        self.run_queued_commands();
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);

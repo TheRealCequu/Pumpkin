@@ -50,7 +50,7 @@ use crate::{
 
 use super::listener_lock_tests::listen;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Runs `work` on its own thread, so that an endless loop fails the test instead of hanging it.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> TestResult<T> {
@@ -67,15 +67,15 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
         .map_err(|error| format!("endless loop or panic: {error}").into())
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _folder: tempfile::TempDir,
-    server: Arc<Server>,
-    world: Arc<World>,
-    player: Arc<Player>,
+    pub(super) server: Arc<Server>,
+    pub(super) world: Arc<World>,
+    pub(super) player: Arc<Player>,
     _peer: tokio::io::DuplexStream,
 }
 
-async fn fixture() -> TestResult<Fixture> {
+pub(super) async fn fixture() -> TestResult<Fixture> {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
@@ -224,7 +224,7 @@ async fn a_second_move_does_not_undo_where_a_listener_put_the_player() -> TestRe
     let fixture = fixture().await?;
     let (server, player) = (&fixture.server, &fixture.player);
     let start = player.get_entity().pos.load();
-    let elsewhere = start.add_raw(0.0, 50.0, 0.0);
+    let elsewhere = start.add_raw(0.0, 1.0, 0.0);
     let redirected = AtomicBool::new(false);
     listen(server, move |event: &mut PlayerMoveEvent| {
         if !redirected.swap(true, Ordering::Relaxed) {
@@ -458,5 +458,45 @@ async fn a_villager_catches_up_only_on_restocks_it_missed() -> TestResult {
         .downcast_ref::<VillagerEntity>()
         .ok_or("no villager")?;
     assert_eq!(villager.restocks_today.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+/// Vanilla kicks a player who floats too long. A long fall is none, and neither is a wait for the
+/// next world.
+#[tokio::test]
+async fn only_a_player_who_does_not_fall_floats() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Faller")?;
+    player.set_client_loaded(true);
+    player.get_entity().set_pos(Vector3::new(8.5, 200.0, 8.5));
+    let floats_after_move_to = |y: f64| {
+        let outcome = player.apply_client_move(
+            &server,
+            ClientMove {
+                position: Some(Vector3::new(8.5, y, 8.5)),
+                yaw: None,
+                pitch: None,
+                head_yaw: None,
+                on_ground: false,
+                horizontal_collision: false,
+            },
+        );
+        assert_eq!(outcome, ClientMoveOutcome::Applied);
+        let client = player.client.java().ok_or("a Java client")?;
+        TestResult::Ok(client.client_is_floating.load(Ordering::Relaxed))
+    };
+    assert!(floats_after_move_to(200.0)?);
+    assert!(!floats_after_move_to(199.0)?);
+    assert!(floats_after_move_to(199.0)?);
+    player.set_client_loaded(false);
+    let client = player.client.java().ok_or("a Java client")?;
+    assert!(!client.client_is_floating.load(Ordering::Relaxed));
+    world.level.shutdown().await;
     Ok(())
 }

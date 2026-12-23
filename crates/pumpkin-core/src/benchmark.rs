@@ -168,6 +168,8 @@ async fn run(
     let mut command = Command::new(own_binary());
     command
         .args(["--benchmark", "--benchmark-events"])
+        // It would end with the thread that starts it, which can be soon.
+        .env_remove("PHYNIX_STARTER")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
