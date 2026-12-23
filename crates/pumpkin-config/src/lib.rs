@@ -14,6 +14,7 @@ use region_threading::RegionThreadingConfig;
 use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
+use std::num::NonZero;
 use std::path::PathBuf;
 use std::{fs, path::Path};
 use tracing::{debug, warn};
@@ -124,6 +125,8 @@ impl<'de> FromToml<'de> for PumpkinConfig {
 /// zlib panics above it.
 const MAX_COMPRESSION_LEVEL: u32 = 9;
 
+const MIN_DISTANCE: u8 = 2;
+
 /// Largest chunk view accepted for Java and Bedrock players.
 pub const MAX_VIEW_DISTANCE: u8 = 64;
 
@@ -141,6 +144,51 @@ impl LoadConfiguration for PumpkinConfig {
 
     fn old_path() -> Option<&'static Path> {
         Some(Path::new("pumpkin.toml"))
+    }
+
+    fn correct(&mut self) -> Vec<String> {
+        let networking = &mut self.advanced.networking;
+        let (java, bedrock) = (&mut networking.java, &mut networking.bedrock);
+        let mut corrected = Vec::new();
+        for (name, value, max) in [
+            (
+                "java.view_distance",
+                &mut java.view_distance,
+                MAX_VIEW_DISTANCE,
+            ),
+            (
+                "bedrock.view_distance",
+                &mut bedrock.view_distance,
+                MAX_VIEW_DISTANCE,
+            ),
+            (
+                "java.simulation_distance",
+                &mut java.simulation_distance,
+                MAX_SIMULATION_DISTANCE,
+            ),
+            (
+                "bedrock.simulation_distance",
+                &mut bedrock.simulation_distance,
+                MAX_SIMULATION_DISTANCE,
+            ),
+        ] {
+            let nearest = value.get().clamp(MIN_DISTANCE, max);
+            if nearest != value.get() {
+                corrected.push(format!(
+                    "networking.{name} must be from {MIN_DISTANCE} to {max}, not {value}. Using {nearest}."
+                ));
+                *value = NonZero::new(nearest).unwrap_or(*value);
+            }
+        }
+        for (name, motd) in [("java", &mut java.motd), ("bedrock", &mut bedrock.motd)] {
+            if let Some((end, _)) = motd.char_indices().nth(MAX_MOTD_LENGTH) {
+                corrected.push(format!(
+                    "networking.{name}.motd can have at most {MAX_MOTD_LENGTH} characters. Using only the first {MAX_MOTD_LENGTH}."
+                ));
+                motd.truncate(end);
+            }
+        }
+        corrected
     }
 
     fn validate(&self) {
@@ -165,9 +213,9 @@ impl PumpkinConfig {
             ("java", networking.java.view_distance),
             ("bedrock", networking.bedrock.view_distance),
         ] {
-            if !(2..=MAX_VIEW_DISTANCE).contains(&distance.get()) {
+            if !(MIN_DISTANCE..=MAX_VIEW_DISTANCE).contains(&distance.get()) {
                 return Err(format!(
-                    "networking.{name}.view_distance must be from 2 to {MAX_VIEW_DISTANCE}."
+                    "networking.{name}.view_distance must be from {MIN_DISTANCE} to {MAX_VIEW_DISTANCE}."
                 ));
             }
         }
@@ -445,7 +493,7 @@ pub trait LoadConfiguration {
             }
         }
 
-        let config = if path.exists() {
+        let mut config = if path.exists() {
             let file_content = match fs::read_to_string(&path) {
                 Ok(content) => content,
                 Err(err) => {
@@ -514,6 +562,9 @@ pub trait LoadConfiguration {
             content
         };
 
+        for correction in config.correct() {
+            eprintln!("{}: {correction}", path.display());
+        }
         config.validate();
         config
     }
@@ -535,6 +586,12 @@ pub trait LoadConfiguration {
     #[must_use]
     fn old_path() -> Option<&'static Path> {
         None
+    }
+
+    /// Puts the nearest allowed value where one is too high or too low, so that the server still
+    /// starts. Returns a sentence about each. The file stays as it is.
+    fn correct(&mut self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Validates the configuration after loading or merging.
@@ -738,6 +795,26 @@ mod tests {
         assert!(changed);
         assert_eq!(config.basic.default_gamemode, GameMode::Creative);
         assert!(config.basic.force_gamemode);
+    }
+
+    #[test]
+    fn a_value_that_is_too_high_does_not_keep_the_server_from_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let motd = "ü".repeat(2001);
+        let distances = "view_distance = 100\nsimulation_distance = 1";
+        let source = format!(
+            "[networking.java]\nmotd = \"{motd}\"\n{distances}\n[networking.bedrock]\nsimulation_distance = 64\n"
+        );
+        fs::write(dir.path().join("phynix.toml"), source).unwrap();
+
+        let networking = PumpkinConfig::load(dir.path()).advanced.networking;
+        assert_eq!(networking.java.motd, "ü".repeat(2000));
+        assert_eq!(networking.java.view_distance.get(), 64);
+        assert_eq!(networking.java.simulation_distance.get(), 2);
+        assert_eq!(networking.bedrock.simulation_distance.get(), 48);
+        // What the owner wrote stays there.
+        let file = fs::read_to_string(dir.path().join("phynix.toml")).unwrap();
+        assert!(file.contains(&motd) && file.contains(distances));
     }
 
     #[test]
