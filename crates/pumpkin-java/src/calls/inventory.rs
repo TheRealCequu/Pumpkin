@@ -144,7 +144,7 @@ impl Slots {
         };
         match self {
             // The next tick tells the client, also about armor and its attributes.
-            Self::Player(player) => player.inventory().update_stack(slot, &mut swap),
+            Self::Player(player) => player.inventory().update_locked(slot, &mut swap),
             Self::Inventory(inventory) => {
                 let written = inventory.update_stack(slot, &mut swap);
                 if written {
