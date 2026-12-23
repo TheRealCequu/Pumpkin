@@ -12,7 +12,6 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
-import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
 import org.patchbukkit.network.VirtualChannelManager;
@@ -26,10 +25,11 @@ public final class SchedulerBridge {
 
     static {
         try {
-            TICK_COUNT = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup())
-                .findVarHandle(MinecraftServer.class, "tickCount", int.class);
-            RUN_ALL_TASKS = MethodHandles.privateLookupIn(BlockableEventLoop.class, MethodHandles.lookup())
-                .findVirtual(BlockableEventLoop.class, "runAllTasks", MethodType.methodType(void.class));
+            MethodHandles.Lookup server = MethodHandles.privateLookupIn(MinecraftServer.class, MethodHandles.lookup());
+            TICK_COUNT = server.findVarHandle(MinecraftServer.class, "tickCount", int.class);
+            // Unlike runAllTasks it also starts a new tick for the tasks. Without that they are never due.
+            RUN_ALL_TASKS = server.findVirtual(
+                MinecraftServer.class, "runAllTasksAtTickStart", MethodType.methodType(void.class));
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
@@ -63,7 +63,7 @@ public final class SchedulerBridge {
 
     private static void runAllTasks(DedicatedServer server) {
         try {
-            RUN_ALL_TASKS.invoke(server);
+            RUN_ALL_TASKS.invoke((MinecraftServer) server);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {
