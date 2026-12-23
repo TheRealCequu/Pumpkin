@@ -87,7 +87,8 @@ impl ItemBehaviour for MapItem {
             player.sync_hand_slot(slot_index, hand_stack);
             let mut stack_to_give = filled_map;
             let was_added = inventory.insert_stack_anywhere(&mut stack_to_give);
-            if !was_added && !stack_to_give.is_empty() {
+            // Vanilla `Inventory.add` drops nothing in creative mode.
+            if !was_added && !stack_to_give.is_empty() && gamemode != GameMode::Creative {
                 let _exempt = ExemptionScope::enter(Exemption::Items);
                 player
                     .world()
