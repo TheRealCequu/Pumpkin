@@ -203,7 +203,7 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     server.start_regions()?;
     // No other world of the server has this dimension.
     let nether = Dimension::THE_NETHER;
-    let create = || server.try_create_world_with_seed("arena".into(), nether.clone(), None);
+    let create = || server.create_world("arena".into(), nether.clone());
     let arena = create()?;
     assert!(Arc::ptr_eq(
         &server.get_world_from_dimension(&nether),
@@ -237,7 +237,7 @@ async fn an_unloaded_world_keeps_what_its_last_tick_did() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     server.start_regions()?;
-    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    let create = || server.create_world("arena".into(), Dimension::OVERWORLD);
     let arena = create()?;
     let unloads = Arc::new(Unloads::default());
     server

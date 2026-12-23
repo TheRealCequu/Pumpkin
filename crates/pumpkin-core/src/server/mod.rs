@@ -634,22 +634,13 @@ impl Server {
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 
-    pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
-        self.create_world_with_seed(name, dimension, None)
-    }
-
-    pub fn create_world_with_seed(
+    /// Creates or returns the world. Fails while a world of that name is still unloading.
+    pub fn create_world(
         self: &Arc<Self>,
         name: String,
         dimension: Dimension,
-        seed: Option<i64>,
-    ) -> Arc<World> {
-        let dimension_name = dimension.minecraft_name;
-        self.try_create_world_with_seed(name, dimension, seed)
-            .unwrap_or_else(|err| {
-                error!("Failed to create world: {err}");
-                self.world_for_dimension_name(dimension_name)
-            })
+    ) -> Result<Arc<World>, String> {
+        self.try_create_world_with_seed(name, dimension, None)
     }
 
     pub fn try_create_world_with_seed(
@@ -2364,7 +2355,7 @@ mod worldgen_tests {
                     },
                 )?;
                 let alias = "maps/arena/dimensions/minecraft/overworld";
-                let existing = server.create_world(alias.into(), dimension.clone());
+                let existing = server.create_world(alias.into(), dimension.clone())?;
                 assert!(Arc::ptr_eq(&existing, &nested));
                 let mut built = false;
                 assert!(
@@ -2376,8 +2367,8 @@ mod worldgen_tests {
                         .is_err()
                 );
                 assert!(!built);
-                let top = server.create_world("./arena".into(), dimension.clone());
-                let same = server.create_world("maps/../maps/arena".into(), dimension);
+                let top = server.create_world("./arena".into(), dimension.clone())?;
+                let same = server.create_world("maps/../maps/arena".into(), dimension)?;
                 assert!(Arc::ptr_eq(&same, &nested));
                 Ok::<_, String>((nested, top))
             }
@@ -2530,7 +2521,7 @@ mod worldgen_tests {
             let server = server.clone();
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
-        .await?;
+        .await??;
         assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
         let conflict = server.create_world_with_generator(
             "worker".into(),
@@ -2707,7 +2698,7 @@ mod tests {
             );
 
         for retain_world in [false, true] {
-            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD)?;
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
