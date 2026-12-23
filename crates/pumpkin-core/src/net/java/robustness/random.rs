@@ -1,7 +1,7 @@
 //! Random input for everything that a player in the world can send.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
@@ -822,9 +822,23 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     Ok(())
 }
 
-/// Several players send at once, while every region ticks on its own thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
+    random_packets_to_threads(&[]).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn random_packets_to_a_whole_world_do_no_harm() -> TestResult {
+    random_packets_to_threads(&["minecraft:overworld"]).await
+}
+
+/// Several players send at once, while the world ticks on threads of its own. Some of them travel,
+/// so regions grow together and split while the packets come.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one loop over the state of the players"
+)]
+async fn random_packets_to_threads(whole_worlds: &[&str]) -> TestResult {
     /// Two of the players share a region.
     const HOMES: [i32; 4] = [0, 0, 200, 400];
 
@@ -834,7 +848,7 @@ async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
         config.region_threading = RegionThreadingConfig {
             enabled: true,
             threads: 3,
-            ..Default::default()
+            whole_worlds: whole_worlds.iter().map(ToString::to_string).collect(),
         };
     })
     .await?;
@@ -867,12 +881,14 @@ async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
         ids[0] != ids[1] && ids[1] != ids[2] && !of_home(400).is_root()
     };
     let start = Instant::now();
-    while !apart() {
+    while whole_worlds.is_empty() && !apart() {
         assert!(start.elapsed() < LIMIT, "no regions");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     let start = Instant::now();
+    let mut travels = 0;
+    let mut borders = BTreeSet::new();
     let mut sent = [const { Vec::new() }; HOMES.len()];
     let (mut handled, mut joins) = (0, 0);
     while start.elapsed() < duration {
@@ -885,6 +901,25 @@ async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
             let ticks = player.get_entity().tick_count.load(Ordering::Relaxed);
             sent[index].clear();
             input.entities = entity_ids(&world, player);
+            let is_operator = player.permission_lvl.load() == PermissionLvl::Four;
+            if is_operator && input.chance(15) {
+                // Into a region, next to one, and between two.
+                let x = 16 * input.pick(&[0, 200, 400, 12, 100, 385]);
+                let mut payload = Vec::new();
+                payload.write_string(&format!("tp @s {x}.5 64 0.5"))?;
+                let travel = RawPacket {
+                    id: SChatCommand::to_id(CURRENT_MC_VERSION),
+                    payload: payload.into(),
+                };
+                assert!(player.queue_inbound(travel));
+                travels += 1;
+            }
+            // Otherwise the server ignores every move after the first forged one.
+            *player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            borders.insert(world.region_at(player.get_entity().chunk_pos.load()).id);
             for _ in 0..PACKETS_PER_TICK {
                 let packet = input.packet(&packets);
                 sent[index].push(describe(&packet));
@@ -910,7 +945,10 @@ async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
             break;
         }
     }
-    report(&format!("{handled} packets, {joins} more joins"));
+    report(&format!(
+        "{handled} packets, {joins} more joins, {travels} travels, {} regions",
+        borders.len()
+    ));
     server.stop();
     let stopped = tokio::task::spawn_blocking(move || ticker.join()).await?;
     assert!(stopped.is_ok() && found.0.is_empty(), "{found:#?}");
