@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/events/block_events.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -160,10 +161,13 @@ message EntityExhaustionEvent {
 
 message EntityExplodeEvent {
   int32 entity_id = 1;
-  double pos_x = 2;
-  double pos_y = 3;
-  double pos_z = 4;
+  patchbukkit.common.UUID world_uuid = 2;
+  patchbukkit.common.Vec3 position = 3;
+  repeated BlockAt blocks = 4;
   float yield_rate = 5;
+  ExplosionResult result = 6;
+  patchbukkit.common.UUID entity_uuid = 7;
+  string entity_type = 8;
 }
 
 message EntityInteractEvent {

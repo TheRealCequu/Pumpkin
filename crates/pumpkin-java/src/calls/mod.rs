@@ -32,6 +32,19 @@ pub mod server;
 pub mod sound;
 pub mod world;
 
+/// How often a chunk that nobody else needs may unload between loading and using it.
+const MOST_RETRIES: usize = 20;
+
+/// Repeats what answers `None` when the chunk it has just loaded is gone again.
+pub fn while_loaded<T>(mut work: impl FnMut() -> CallResult<Option<T>>) -> CallResult<T> {
+    for _ in 0..MOST_RETRIES {
+        if let Some(answer) = work()? {
+            return Ok(answer);
+        }
+    }
+    Err("the chunk is unloaded again and again".into())
+}
+
 /// Reads an id that a call needs.
 pub fn id(uuid: Option<&common::Uuid>) -> CallResult<Uuid> {
     let uuid = uuid.ok_or("an id is missing")?;

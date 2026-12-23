@@ -141,7 +141,7 @@ def normal(t, line):
     values = {"async": line["async"], "cancelled": line["cancelled"]}
     for getter, value in line["values"].items():
         text = str(value)
-        for label in ("Player", "Other"):
+        for label in ("Player", "Other", "Builder"):
             text = text.replace(t.name_of(label), label)
         values[getter] = re.sub(
             r"\b(world) (-?\d+) (-?\d+) (-?\d+)",

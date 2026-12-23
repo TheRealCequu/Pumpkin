@@ -139,10 +139,10 @@ fn get_hinge(
         if (!has_right_door || has_left_door) && score >= 0 {
             let offset = facing.to_offset();
             let hit = place_context.cursor_pos;
-            if (offset.x >= 0 || hit.z > 0.5)
-                && (offset.x <= 0 || hit.z < 0.5)
-                && (offset.z >= 0 || hit.x < 0.5)
-                && (offset.z <= 0 || hit.x > 0.5)
+            if (offset.x >= 0 || hit.z >= 0.5)
+                && (offset.x <= 0 || hit.z <= 0.5)
+                && (offset.z >= 0 || hit.x <= 0.5)
+                && (offset.z <= 0 || hit.x >= 0.5)
             {
                 DoorHinge::Left
             } else {
@@ -258,14 +258,25 @@ impl BlockBehaviour for DoorBlock {
                 .replaceable()
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            let mut door_props = DoorProperties::from_state_id(args.state_id);
-            door_props.half = DoubleBlockHalf::Upper;
+    fn second_half(
+        &self,
+        _world: &World,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let mut upper = DoorProperties::from_state_id(state);
+        if upper.half != DoubleBlockHalf::Lower {
+            return None;
+        }
+        upper.half = DoubleBlockHalf::Upper;
+        Some((position.up(), upper.to_state_id(state.to_block())))
+    }
 
+    fn placed(&self, args: PlacedArgs<'_>) {
+        if let Some((upper, state)) = self.second_half(args.world, args.position, args.state_id) {
             args.world.set_block_state(
-                &args.position.offset(BlockDirection::Up.to_offset()),
-                door_props.to_state_id(args.block),
+                &upper,
+                state,
                 BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
             );
         }

@@ -1,9 +1,18 @@
 use std::sync::Arc;
 
+use pumpkin_data::BlockDirection;
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{Hand, math::position::BlockPos};
 
 use crate::{entity::player::Player, world::World};
+
+/// How a player uses a bucket.
+#[derive(Clone, Copy, Debug)]
+pub struct BucketClick {
+    pub position: BlockPos,
+    pub face: BlockDirection,
+    pub hand: Hand,
+}
 
 /// An event that occurs when a player empties a bucket.
 #[cancellable]
@@ -19,6 +28,9 @@ pub struct PlayerBucketEmptyEvent {
 
     /// The bucket item used.
     pub bucket: String,
+
+    /// The block that the player has clicked, its side, and the hand with the bucket.
+    pub clicked: BucketClick,
 }
 
 impl PlayerBucketEmptyEvent {
@@ -28,12 +40,14 @@ impl PlayerBucketEmptyEvent {
         player: Arc<Player>,
         block_pos: BlockPos,
         bucket: String,
+        clicked: BucketClick,
     ) -> Self {
         Self {
             world,
             player,
             block_pos,
             bucket,
+            clicked,
             cancelled: false,
         }
     }
@@ -51,8 +65,11 @@ pub struct PlayerBucketFillEvent {
     /// The target block position being targeted for filling.
     pub block_pos: BlockPos,
 
-    /// The bucket item used.
+    /// The filled bucket that the player gets.
     pub bucket: String,
+
+    /// The block that the player has clicked, its side, and the hand with the bucket.
+    pub clicked: BucketClick,
 }
 
 impl PlayerBucketFillEvent {
@@ -62,12 +79,14 @@ impl PlayerBucketFillEvent {
         player: Arc<Player>,
         block_pos: BlockPos,
         bucket: String,
+        clicked: BucketClick,
     ) -> Self {
         Self {
             world,
             player,
             block_pos,
             bucket,
+            clicked,
             cancelled: false,
         }
     }

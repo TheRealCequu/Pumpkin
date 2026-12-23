@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/events/block_events.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -107,18 +108,20 @@ message PlayerBedLeaveEvent {
 
 message PlayerBucketEmptyEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
+  BlockAt block = 2;
+  BlockAt clicked = 3;
+  int32 face = 4;
   string bucket = 5;
+  bool off_hand = 6;
 }
 
 message PlayerBucketFillEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string bucket = 5;
+  BlockAt block = 2;
+  BlockAt clicked = 3;
+  int32 face = 4;
+  string filled_bucket = 5;
+  bool off_hand = 6;
 }
 
 message PlayerBucketEntityEvent {
@@ -345,10 +348,9 @@ message PlayerNameEntityEvent {
 
 message PlayerOpenSignEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  bool is_front = 5;
+  BlockAt block = 2;
+  bool front = 3;
+  string cause = 4;
 }
 
 message PlayerPermissionCheckEvent {

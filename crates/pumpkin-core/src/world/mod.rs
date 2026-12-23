@@ -28,6 +28,7 @@ use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -61,6 +62,7 @@ pub use spawner::{
 pub mod stopwatches;
 
 use crate::block::RandomTickArgs;
+use crate::net::java::chunk_data::{CChunkData, section_biomes};
 use crate::world::chunker::is_within_chebyshev_distance;
 use crate::{block::BlockEvent, entity::item::ItemEntity};
 use crate::{
@@ -184,7 +186,7 @@ use pumpkin_world::{
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
-    level::{ChunkSaveHook, Level, UnloadHoldArea},
+    level::{ChunkSaveHook, Level, LoadedChunkChange, UnloadHoldArea},
     tick::{TickPriority, order},
 };
 pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
@@ -208,6 +210,9 @@ pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, wea
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::plugin::api::events::world::{
+    lightning_strike::LightningCause, time_skip::TimeSkipReason, weather_change::WeatherCause,
+};
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
@@ -464,6 +469,10 @@ pub struct World {
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
+    /// Chunks that plugins hold, apart from those that commands force.
+    plugin_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Chunks that are only here because a listener looked at them while they unloaded.
+    chunks_reloaded_by_listeners: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Mode changes temporarily replace the block entity, so the edit lock must outlive it.
     pub(crate) command_block_edit_lock: std::sync::Mutex<()>,
     /// Block entities indexed by chunk, so ticking only visits the currently
@@ -497,6 +506,39 @@ impl PartialEq for World {
 }
 
 impl Eq for World {}
+
+/// A block that stands and whose neighbours and players don't know of it.
+const SILENT_PLACEMENT: BlockFlags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+    .union(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK)
+    .union(BlockFlags::UPDATE_KNOWN_SHAPE);
+
+std::thread_local! {
+    /// What this thread changes, while somebody wants to know.
+    static CHANGES: RefCell<Option<RecordedChanges>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+pub(crate) struct RecordedChanges {
+    /// In the order in which they have changed.
+    pub blocks: Vec<ChangedBlock>,
+    /// The items that would lie there. Nothing has spawned them yet.
+    pub drops: Vec<(Vector3<f64>, ItemStack)>,
+}
+
+/// Puts back what was recorded outside, after a panic too.
+struct OuterChanges(Option<RecordedChanges>);
+
+impl Drop for OuterChanges {
+    fn drop(&mut self) {
+        CHANGES.set(self.0.take());
+    }
+}
+
+pub(crate) struct ChangedBlock {
+    pub position: BlockPos,
+    old: BlockStateId,
+    pub new: BlockStateId,
+}
 
 struct BlockChange {
     previous: BlockStateId,
@@ -681,6 +723,8 @@ impl World {
             pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
+            plugin_chunks: std::sync::Mutex::default(),
+            chunks_reloaded_by_listeners: std::sync::Mutex::default(),
             server,
             command_block_edit_lock: std::sync::Mutex::new(()),
             block_entities: DashMap::default(),
@@ -962,6 +1006,96 @@ impl World {
         }
         true
     }
+
+    /// Sends a loaded chunk again to everybody who has it. Returns `false` if it is not loaded.
+    pub fn resend_chunk(&self, position: Vector2<i32>) -> bool {
+        let Some(chunk) = self.level.read_chunk_sync(&position, Arc::clone) else {
+            return false;
+        };
+        let biomes = section_biomes(&chunk, &self.level);
+        let packet = CChunkData::new(&chunk, &biomes, self.dimension.has_skylight);
+        self.broadcast_to_chunk_except(position, &[], &packet);
+        true
+    }
+
+    /// Keeps a chunk loaded and ticking for plugins, or lets it go. Returns whether that is new.
+    pub fn hold_chunk(self: &Arc<Self>, chunk: Vector2<i32>, hold: bool) -> bool {
+        self.force(&self.plugin_chunks, chunk, hold)
+    }
+
+    /// Keeps a chunk loaded and ticking, or lets it go. Returns whether that is new.
+    pub fn set_chunk_forced(self: &Arc<Self>, chunk: Vector2<i32>, forced: bool) -> bool {
+        self.force(&self.forced_chunks, chunk, forced)
+    }
+
+    fn force(
+        self: &Arc<Self>,
+        chunks: &std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+        chunk: Vector2<i32>,
+        forced: bool,
+    ) -> bool {
+        let mut chunks = chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = if forced {
+            chunks.insert(chunk)
+        } else {
+            chunks.remove(&chunk)
+        };
+        if !changed {
+            return false;
+        }
+        // Still under the lock of the set, or two calls could leave a ticket behind.
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if forced {
+            loading.add_force_ticket(chunk);
+        } else {
+            loading.remove_force_ticket(chunk);
+        }
+        loading.send_change();
+        drop(loading);
+        drop(chunks);
+        self.update_active_chunks();
+        true
+    }
+
+    /// Moves the spawn point of the server into this world.
+    pub fn set_spawn_location(self: &Arc<Self>, position: BlockPos, yaw: f32, pitch: f32) {
+        let previous = self.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.spawn_dimension = self.dimension.minecraft_name.to_string();
+            info.spawn_x = position.0.x;
+            info.spawn_y = position.0.y;
+            info.spawn_z = position.0.z;
+            info.spawn_yaw = yaw;
+            info.spawn_pitch = pitch;
+            info
+        });
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        // Otherwise the next start of the server knows nothing of it.
+        if let Err(error) = server.save_world_spawn(self) {
+            error!("Failed to save the spawn point: {error}");
+        }
+        server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::world::spawn_change::SpawnChangeEvent::new(
+                self.clone(),
+                BlockPos::new(previous.spawn_x, previous.spawn_y, previous.spawn_z),
+                previous.spawn_yaw,
+                previous.spawn_pitch,
+                position,
+                yaw,
+                pitch,
+            ),
+        );
+    }
+
     /// Lets chunks tick that something loaded since the last tick, or no longer needs. In a whole
     /// world the next tick does it if another thread calls this.
     pub fn update_active_chunks(self: &Arc<Self>) {
@@ -987,6 +1121,12 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         self.collect_portal_chunks(&mut forced_chunks);
+        forced_chunks.extend(
+            self.plugin_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter(),
+        );
         forced_chunks.extend(
             self.game_test_forced_chunks
                 .lock()
@@ -1062,8 +1202,14 @@ impl World {
         // An active position can unload and reload between drains, and the replacement chunk
         // needs its own migration.
         for change in self.level.loaded_chunk_changes() {
-            if let pumpkin_world::level::LoadedChunkChange::Loaded(pos) = change {
-                self.post(pos, |mail| mail.loaded_chunks.push(pos));
+            match change {
+                LoadedChunkChange::Loaded { pos, .. } => self.post(pos, |mail| {
+                    mail.loaded_chunks.push(pos);
+                    mail.chunk_changes.push(change);
+                }),
+                LoadedChunkChange::Unloaded(pos) => {
+                    self.post(pos, |mail| mail.chunk_changes.push(change));
+                }
             }
         }
 
@@ -1091,11 +1237,14 @@ impl World {
                     // TODO: a refused chunk is read and logged again every tick, see
                     // `request_entity_chunk`.
                     let chunk = world.level.get_entity_chunk(pos).await;
-                    let still_forced = world
-                        .forced_chunks
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .contains(&pos)
+                    let still_forced = [&world.forced_chunks, &world.plugin_chunks]
+                        .into_iter()
+                        .any(|chunks| {
+                            chunks
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .contains(&pos)
+                        })
                         || world
                             .game_test_forced_chunks
                             .lock()
@@ -1124,6 +1273,75 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&pos);
             }
+        }
+    }
+
+    /// Tells the plugins which chunks of `region` have loaded and unloaded. Only its own tick
+    /// does this, because a listener may change blocks there and hold or load other chunks.
+    fn announce_chunk_changes(self: &Arc<Self>, region: &Arc<RegionState>) {
+        let changes = region.take(|mail| std::mem::take(&mut mail.chunk_changes));
+        for change in changes {
+            let (LoadedChunkChange::Loaded { pos, .. } | LoadedChunkChange::Unloaded(pos)) = change;
+            if !self.owns(region, pos) {
+                self.post(pos, |mail| mail.chunk_changes.push(change));
+                continue;
+            }
+            let reloaded = |set: fn(&mut FxHashSet<Vector2<i32>>, Vector2<i32>) -> bool| {
+                set(
+                    &mut self
+                        .chunks_reloaded_by_listeners
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    pos,
+                )
+            };
+            match change {
+                LoadedChunkChange::Loaded { new, .. } => {
+                    let known = reloaded(|chunks, pos| chunks.contains(&pos));
+                    if known && !self.level.is_chunk_retained(&pos) {
+                        continue;
+                    }
+                    reloaded(|chunks, pos| chunks.remove(&pos));
+                    self.fire_chunk_load(pos, new);
+                }
+                LoadedChunkChange::Unloaded(pos) => {
+                    if reloaded(|chunks, pos| chunks.remove(&pos)) {
+                        continue;
+                    }
+                    self.unload_chunk(pos);
+                    // A listener that looks at the chunk loads it again. Telling it of that
+                    // unloading too would never end.
+                    if self.level.is_chunk_loaded(&pos) && !self.level.is_chunk_retained(&pos) {
+                        reloaded(FxHashSet::insert);
+                    }
+                }
+            }
+        }
+
+        // Somebody needs them by now, so they are loaded for the plugins too.
+        let needed: Vec<_> = self
+            .chunks_reloaded_by_listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extract_if(|pos| {
+                self.owns(region, *pos)
+                    && self.level.is_chunk_loaded(pos)
+                    && self.level.is_chunk_retained(pos)
+            })
+            .collect();
+        for pos in needed {
+            self.fire_chunk_load(pos, false);
+        }
+    }
+
+    fn fire_chunk_load(self: &Arc<Self>, pos: Vector2<i32>, new: bool) {
+        if let Some(server) = self.server.upgrade() {
+            let event = crate::plugin::api::events::world::chunk_load::ChunkLoad::new(
+                self.clone(),
+                pos,
+                new,
+            );
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -3320,6 +3538,7 @@ impl World {
             self.update_tickets();
         }
         self.activate_chunks(region);
+        self.announce_chunk_changes(region);
         if region.is_root() {
             self.tick_environment();
         }
@@ -3911,37 +4130,34 @@ impl World {
             self.level.level_channel.notify();
         }
 
+        self.worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tick();
+        self.advance_weather();
         let should_reset_weather = {
             let mut weather = self
                 .weather
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            weather.tick_weather(self);
+            weather.tick_levels(self);
             self.can_have_weather()
                 && weather.should_advance_cycle(self)
                 && (weather.raining || weather.thundering)
         };
 
         if self.should_skip_night() {
-            let level_time = {
-                let mut guard = self
-                    .level_time
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let time = time_of_day + 24000;
-                guard.set_time(time - time % 24000);
-                guard.clone()
-            };
-            level_time.send_time(self);
-
-            self.wake_up_all_players();
+            let morning = time_of_day + 24000;
+            let skipped = self.skip_time(
+                morning - morning % 24000 - time_of_day,
+                TimeSkipReason::NightSkip,
+            );
+            if skipped.is_some() {
+                self.wake_up_all_players();
+            }
 
             if should_reset_weather {
-                let mut weather = self
-                    .weather
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                weather.reset_weather_cycle(self);
+                self.set_weather(0, 0, false, false, WeatherCause::Sleep);
             }
         }
     }
@@ -4678,11 +4894,15 @@ impl World {
                     self.clone(),
                     top_pos,
                     &Block::SNOW,
+                    new_state_id,
                 );
-                if self.fire_block_event(&top_pos, top_block, event).is_some() {
-                    self.set_block_state_if(&top_pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
-                        id == top_state_id
-                    });
+                if let Some(event) = self.fire_block_event(&top_pos, top_block, event) {
+                    self.set_block_state_if(
+                        &top_pos,
+                        event.new_state_id,
+                        BlockFlags::NOTIFY_ALL,
+                        |id| id == top_state_id,
+                    );
                 }
             }
         }
@@ -4798,19 +5018,11 @@ impl World {
             }
             self.spawn_entity(horse);
         }
-        let bolt = crate::entity::r#type::from_type(
-            &EntityType::LIGHTNING_BOLT,
+        self.strike_lightning_by(
             pos.to_f64().add_raw(0.5, 0.0, 0.5),
-            self,
-            uuid::Uuid::new_v4(),
+            is_trap,
+            LightningCause::Weather,
         );
-        if let Some(lightning) = bolt
-            .cast_any()
-            .downcast_ref::<crate::entity::lightning::LightningBoltEntity>()
-        {
-            lightning.set_visual_only(is_trap);
-        }
-        self.spawn_entity(bolt);
     }
 
     fn find_lightning_target_around(&self, pos: BlockPos) -> BlockPos {
@@ -4934,15 +5146,21 @@ impl World {
     }
 
     pub fn set_time_of_day(&self, time: i64) {
+        self.change_time(|_| time);
+    }
+
+    fn change_time(&self, change: impl FnOnce(i64) -> i64) -> i64 {
         let level_time = {
             let mut guard = self
                 .level_time
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let time = change(guard.time_of_day);
             guard.set_time(time);
             guard.clone()
         };
         level_time.send_time(self);
+        level_time.time_of_day
     }
 
     pub fn is_raining(&self) -> bool {
@@ -5019,7 +5237,9 @@ impl World {
             let world_arc = server.get_world_from_dimension(&self.dimension);
             let mut event =
                 crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
-                    world_arc, raining,
+                    world_arc,
+                    raining,
+                    WeatherCause::Plugin,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -5043,6 +5263,95 @@ impl World {
             .thundering
     }
 
+    /// Counts the weather down and changes it when its time has come.
+    fn advance_weather(&self) {
+        let wanted = {
+            let mut weather = self
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.can_have_weather() || !weather.should_advance_cycle(self) {
+                return;
+            }
+            weather.advance_cycle()
+        };
+        self.change_thunder(wanted.1, WeatherCause::Natural);
+        self.change_rain(wanted.0, WeatherCause::Natural);
+    }
+
+    /// Lets it rain or stops the rain. Returns `false` if a plugin is against it.
+    pub fn change_rain(&self, raining: bool, cause: WeatherCause) -> bool {
+        if self.is_raining() == raining {
+            return true;
+        }
+        if let Some(server) = self.server.upgrade() {
+            let event = crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
+                server.get_world_from_dimension(&self.dimension),
+                raining,
+                cause,
+            );
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+        }
+        self.weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_raining(self, raining);
+        true
+    }
+
+    /// Lets it thunder or stops that. Returns `false` if a plugin is against it.
+    pub fn change_thunder(&self, thundering: bool, cause: WeatherCause) -> bool {
+        if self.is_thundering() == thundering {
+            return true;
+        }
+        if let Some(server) = self.server.upgrade() {
+            let event = crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
+                server.get_world_from_dimension(&self.dimension),
+                thundering,
+                cause,
+            );
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
+            }
+        }
+        self.weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .thundering = thundering;
+        true
+    }
+
+    /// Vanilla `MinecraftServer.setWeatherParameters`.
+    pub fn set_weather(
+        &self,
+        clear_time: i32,
+        weather_time: i32,
+        raining: bool,
+        thundering: bool,
+        cause: WeatherCause,
+    ) {
+        let mut weather = self
+            .weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        weather.clear_weather_time = clear_time;
+        weather.rain_time = weather_time;
+        weather.thunder_time = weather_time;
+        drop(weather);
+        self.change_rain(raining, cause);
+        self.change_thunder(thundering, cause);
+    }
+
     fn can_have_weather(&self) -> bool {
         self.dimension.has_skylight
             && !self.dimension.has_ceiling
@@ -5059,7 +5368,9 @@ impl World {
             let world_arc = server.get_world_from_dimension(&self.dimension);
             let mut event =
                 crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
-                    world_arc, thundering,
+                    world_arc,
+                    thundering,
+                    WeatherCause::Plugin,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -6094,11 +6405,12 @@ impl World {
         }
     }
 
-    pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+    /// Returns `false` if a plugin is against the explosion.
+    pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) -> bool {
         let position = explosion.center();
         let power = explosion.power();
         let Some(block_count) = explosion.explode_inner(self) else {
-            return;
+            return false;
         };
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
@@ -6115,6 +6427,7 @@ impl World {
                 sound.clone(),
             ));
         }
+        true
     }
 
     pub(crate) fn despawn_dead_java_player_for_bedrock(&self, subject: &Entity) {
@@ -8049,6 +8362,49 @@ impl World {
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
     }
 
+    /// Puts the block of a player there, with its block entity, and tells nobody yet.
+    /// [`Self::announce_placed_block`] does that, unless [`Self::take_placed_block_back`] is called.
+    /// Returns whether `replaced` was still there.
+    pub(crate) fn put_placed_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        replaced: BlockStateId,
+        placed: BlockStateId,
+    ) -> bool {
+        self.set_block_state_if(position, placed, SILENT_PLACEMENT, |current| {
+            current == replaced && current != placed
+        })
+        .is_some()
+    }
+
+    /// Does nothing if there is another block by now. Its state may be another one, because the
+    /// neighbours change it.
+    pub(crate) fn take_placed_block_back(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        replaced: BlockStateId,
+    ) {
+        // The clients may have been told of what a listener has put there.
+        self.set_block_state(
+            position,
+            replaced,
+            SILENT_PLACEMENT | BlockFlags::NOTIFY_LISTENERS,
+        );
+    }
+
+    pub(crate) fn announce_placed_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        replaced: BlockStateId,
+        placed: BlockStateId,
+    ) {
+        let change = BlockChange {
+            previous: replaced,
+            outgoing_entity: None,
+        };
+        self.on_block_state_set(position, change, placed, BlockFlags::NOTIFY_ALL);
+    }
+
     /// Replaces the moving block at `position` with the state from `final_state` and removes its
     /// block entity in the same chunk access. If the chunk unloads first, both stay saved and
     /// the move finishes after the reload. Returns whether the block was replaced.
@@ -8109,7 +8465,8 @@ impl World {
         detach: bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.level
+        let change = self
+            .level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
                 let mut outgoing_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
@@ -8176,7 +8533,54 @@ impl World {
                     outgoing_entity,
                 })
             })
-            .flatten()
+            .flatten();
+        if let Some(change) = &change {
+            CHANGES.with_borrow_mut(|changes| {
+                if let Some(changes) = changes {
+                    changes.blocks.push(ChangedBlock {
+                        position: *position,
+                        old: change.previous,
+                        new: block_state_id,
+                    });
+                }
+            });
+        }
+        change
+    }
+
+    /// Runs `work` and returns the blocks that it has changed on this thread. The items that it
+    /// drops are up to the caller.
+    pub(crate) fn recording_changes<R>(work: impl FnOnce() -> R) -> (R, RecordedChanges) {
+        let _outer = OuterChanges(CHANGES.replace(Some(RecordedChanges::default())));
+        let result = work();
+        (result, CHANGES.take().unwrap_or_default())
+    }
+
+    /// Undoes changes, except where there is another block by now, and tells nobody.
+    pub(crate) fn take_changes_back(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        for change in changes.iter().rev() {
+            self.set_block_state_if(&change.position, change.old, SILENT_PLACEMENT, |current| {
+                current == change.new
+            });
+        }
+    }
+
+    /// Does the changes again that [`Self::take_changes_back`] has undone, and tells nobody.
+    pub(crate) fn make_changes_again(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        for change in changes {
+            self.set_block_state_if(&change.position, change.new, SILENT_PLACEMENT, |current| {
+                current == change.old
+            });
+        }
+    }
+
+    /// Tells the clients that changes are undone.
+    pub(crate) fn send_changes_back(&self, changes: &[ChangedBlock]) {
+        for change in changes {
+            if let Some(current) = self.get_block_state_id_if_loaded(&change.position) {
+                self.send_block_updated(&change.position, change.new, current);
+            }
+        }
     }
 
     /// Everything `set_block_state` does after the chunk write: callbacks, neighbour updates,
@@ -8474,8 +8878,14 @@ impl World {
             None
         };
         let state_id = broken_block_state.id;
-        let experience =
-            self.fire_block_break_event(position, broken_block, state_id, cause, &mut flags)?;
+        let experience = self.fire_block_break_event(
+            position,
+            broken_block,
+            state_id,
+            cause,
+            mining_tool,
+            &mut flags,
+        )?;
         let state = self.player_will_destroy(
             position,
             broken_block,
@@ -8546,7 +8956,7 @@ impl World {
                 self,
                 broken_block,
                 position,
-                true,
+                mining_tool.is_none(),
                 &params,
                 entity,
                 items,
@@ -8561,6 +8971,10 @@ impl World {
         };
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
+        }
+        // The heart drops its experience itself.
+        if broken_block != &Block::CREAKING_HEART {
+            crate::block::drop_experience(self, position, experience, true);
         }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
@@ -8653,8 +9067,11 @@ impl World {
         broken_block: &'static Block,
         state: BlockStateId,
         cause: Option<&Arc<Player>>,
+        mining_tool: Option<&ItemStack>,
         flags: &mut BlockFlags,
     ) -> Option<u32> {
+        // The flag says that the player has the wrong tool or is creative.
+        let mined = mining_tool.filter(|_| !flags.contains(BlockFlags::SKIP_DROPS));
         if flags.contains(BlockFlags::SKIP_DROPS)
             && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
             && (self
@@ -8670,13 +9087,16 @@ impl World {
             cause.cloned(),
             broken_block,
             *position,
-            cause
-                .filter(|_| broken_block == &Block::CREAKING_HEART)
-                .map_or(0, |player| {
+            match cause {
+                Some(player) if broken_block == &Block::CREAKING_HEART => {
                     crate::block::blocks::creaking_heart::CreakingHeartBlock::break_experience(
                         self, state, player,
                     )
+                }
+                _ => mined.map_or(0, |tool| {
+                    crate::block::roll_experience(broken_block, Some(tool))
                 }),
+            },
             !flags.contains(BlockFlags::SKIP_DROPS),
         );
         if let Some(server) = self.server.upgrade() {
@@ -9069,7 +9489,7 @@ impl World {
         &self,
         block: &Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         self.level
@@ -9080,7 +9500,7 @@ impl World {
         &self,
         fluid: &'static Fluid,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         self.level
@@ -9146,6 +9566,14 @@ impl World {
     /// Spawns `stack` as an item entity at exactly `spawn_pos`, unless a plugin cancels it.
     pub fn spawn_item_at(self: &Arc<Self>, spawn_pos: Vector3<f64>, stack: ItemStack) {
         if stack.is_empty() {
+            return;
+        }
+        let recorded = CHANGES.with_borrow_mut(|changes| {
+            changes
+                .as_mut()
+                .map(|changes| changes.drops.push((spawn_pos, stack.clone())))
+        });
+        if recorded.is_some() {
             return;
         }
         let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);
@@ -9232,18 +9660,30 @@ impl World {
     }
 
     pub fn strike_lightning(self: &Arc<Self>, pos: Vector3<f64>, effect_only: bool) {
-        use pumpkin_data::entity::EntityType;
-        use uuid::Uuid;
-        let server_ref = self.server.upgrade();
-        if let Some(server_ref) = server_ref {
-            let mut event =
+        self.strike_lightning_by(pos, effect_only, LightningCause::Custom);
+    }
+
+    /// Lets a lightning bolt strike. Returns `false` if a plugin is against it.
+    pub fn strike_lightning_by(
+        self: &Arc<Self>,
+        pos: Vector3<f64>,
+        effect_only: bool,
+        cause: LightningCause,
+    ) -> bool {
+        if let Some(server) = self.server.upgrade() {
+            let event =
                 crate::plugin::api::events::world::lightning_strike::LightningStrikeEvent::new(
+                    self.clone(),
                     pos,
                     effect_only,
+                    cause,
                 );
-            event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
-            if event.cancelled {
-                return;
+            if server
+                .plugin_manager
+                .fire_blocking(&server, event)
+                .cancelled
+            {
+                return false;
             }
         }
 
@@ -9251,17 +9691,16 @@ impl World {
             &EntityType::LIGHTNING_BOLT,
             pos,
             self,
-            Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
         );
-
         if let Some(bolt) = lightning
             .cast_any()
             .downcast_ref::<crate::entity::lightning::LightningBoltEntity>()
         {
             bolt.set_visual_only(effect_only);
         }
-
         self.spawn_entity(lightning);
+        true
     }
 
     /* ItemScatterer.java */
@@ -10977,7 +11416,7 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
-    pub async fn save(&self) -> Result<(), String> {
+    pub async fn save(self: &Arc<Self>) -> Result<(), String> {
         // The containers, then the entities, before this waits for a file: the less time between
         // them, the fewer items a crash can double or delete.
         let chunks: Vec<Vector2<i32>> = self
@@ -11016,6 +11455,7 @@ impl World {
         result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
+            self.clone(),
         );
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire(&server, save_event).await;
@@ -11151,9 +11591,12 @@ impl World {
         }
     }
 
-    pub fn unload_chunk(&self, chunk_pos: Vector2<i32>) {
-        let unload_event =
-            crate::plugin::api::events::world::chunk_unload::ChunkUnloadEvent::new(chunk_pos);
+    /// Tells the plugins that the chunk is gone.
+    pub fn unload_chunk(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
+        let unload_event = crate::plugin::api::events::world::chunk_unload::ChunkUnloadEvent::new(
+            self.clone(),
+            chunk_pos,
+        );
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire_blocking(&server, unload_event);
         }
@@ -11205,12 +11648,34 @@ impl World {
         }
     }
 
-    pub fn skip_time(&self, skip_amount: i64) {
-        let time_event =
-            crate::plugin::api::events::world::time_skip::TimeSkipEvent::new(skip_amount);
+    /// Moves the time of the world, unless a plugin is against it. Returns the time then,
+    /// `None` if one was.
+    pub fn skip_time(self: &Arc<Self>, amount: i64, reason: TimeSkipReason) -> Option<i64> {
+        self.ask_for_time(amount, reason)
+            .map(|amount| self.change_time(|now| now.saturating_add(amount).max(0)))
+    }
+
+    /// Like [`Self::skip_time`], to an exact time.
+    pub fn skip_time_to(self: &Arc<Self>, time: i64, reason: TimeSkipReason) -> Option<i64> {
+        let wanted = time - self.get_time_of_day();
+        self.ask_for_time(wanted, reason)
+            .map(|amount| self.change_time(|_| time.saturating_add(amount - wanted).max(0)))
+    }
+
+    /// The amount that the plugins allow, `None` if they are against it.
+    fn ask_for_time(self: &Arc<Self>, amount: i64, reason: TimeSkipReason) -> Option<i64> {
         if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, time_event);
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                crate::plugin::api::events::world::time_skip::TimeSkipEvent::new(
+                    self.clone(),
+                    reason,
+                    amount,
+                ),
+            );
+            return (!event.cancelled).then_some(event.skip_amount);
         }
+        Some(amount)
     }
 
     pub fn trigger_raid(&self, pos: BlockPos) {

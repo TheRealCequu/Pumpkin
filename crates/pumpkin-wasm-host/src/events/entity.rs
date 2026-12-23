@@ -428,23 +428,19 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            position: pumpkin_util::math::vector3::Vector3::new(
-                data.position.0,
-                data.position.1,
-                data.position.2,
-            ),
-            yield_rate: data.yield_rate,
-            affected_blocks: data
-                .affected_blocks
-                .into_iter()
-                .map(from_wasm_block_position)
-                .collect(),
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityExplodeEvent from WASM");
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.yield_rate = data.yield_rate;
+        self.affected_blocks = data
+            .affected_blocks
+            .into_iter()
+            .map(from_wasm_block_position)
+            .collect();
+        self.cancelled = data.cancelled;
     }
 }
 

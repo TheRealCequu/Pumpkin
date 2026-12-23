@@ -3,12 +3,17 @@ package org.patchbukkit.world;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
+import static net.bytebuddy.matcher.ElementMatchers.takesNoArguments;
 
 import io.papermc.paper.world.chunk.ChunkGenerationState;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.description.method.MethodDescription;
@@ -21,6 +26,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ChunkHolder;
+import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ChunkResult;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -40,6 +46,7 @@ import net.minecraft.world.level.redstone.Orientation;
 import org.bukkit.Chunk;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.patchbukkit.bootstrap.BridgePatcher;
 import org.patchbukkit.bridge.NativeFastPathFfi;
 
@@ -47,6 +54,8 @@ import org.patchbukkit.bridge.NativeFastPathFfi;
 public final class WorldHooks {
 
     private static final String SOURCE = "WorldHooks";
+    /** Plugins that load whole areas in advance ask for about fifty chunks at once. */
+    private static final int MOST_LOADERS = 32;
 
     private WorldHooks() {}
 
@@ -91,6 +100,15 @@ public final class WorldHooks {
         );
         BridgePatcher.register(ThreadedLevelLightEngine.class, SOURCE, builder -> builder
             .visit(Advice.to(Nothing.class).on(named("checkBlock").or(named("updateSectionStatus"))))
+        );
+        BridgePatcher.register(ChunkMap.class, SOURCE, builder -> builder
+            .method(named("resendBiomesForChunks"))
+            .intercept(MethodDelegation.to(ResendBiomes.class))
+        );
+        BridgePatcher.register(CraftChunk.class, SOURCE, builder -> builder
+            .method(named("getPersistentDataContainer").and(takesNoArguments())
+                .or(named("getTileEntities").and(takesArguments(boolean.class))))
+            .intercept(MethodDelegation.to(CraftChunkMethods.class))
         );
         BridgePatcher.register(CraftWorld.class, SOURCE, builder -> builder
             .method(coordinates(named("isChunkGenerated")
@@ -362,6 +380,49 @@ public final class WorldHooks {
         }
     }
 
+    public static final class ResendBiomes {
+        public static void resendBiomesForChunks(@Argument(0) List<ChunkAccess> chunks) {
+            for (ChunkAccess chunk : chunks) {
+                if (chunk instanceof ShadowChunk shadow && shadow.getLevel() instanceof ServerLevel level) {
+                    WorldSettings.resendChunk(level, shadow.getPos().x(), shadow.getPos().z());
+                }
+            }
+        }
+    }
+
+    public static final class CraftChunkMethods {
+        private static ShadowChunk shadow(CraftChunk chunk) {
+            ServerLevel level = ((CraftWorld) chunk.getWorld()).getHandle();
+            WorldHooks.load(id(level), chunk.getX(), chunk.getZ(), true);
+            return ShadowChunks.get(level, chunk.getX(), chunk.getZ());
+        }
+
+        public static PersistentDataContainer getPersistentDataContainer(@This CraftChunk chunk) {
+            return ChunkValues.get(shadow(chunk));
+        }
+
+        /** Others may add and remove some meanwhile. */
+        public static org.bukkit.block.BlockState[] getTileEntities(
+            @This CraftChunk chunk,
+            @Argument(0) boolean useSnapshot
+        ) {
+            return shadow(chunk).blockEntities.keySet().stream()
+                .map(pos -> chunk.getWorld().getBlockAt(pos.getX(), pos.getY(), pos.getZ()).getState(useSnapshot))
+                .filter(org.bukkit.block.TileState.class::isInstance)
+                .toArray(org.bukkit.block.BlockState[]::new);
+        }
+    }
+
+    /** Waiting for a chunk blocks a thread, and those that Java shares are few. */
+    private static final Executor LOADERS = loaders();
+
+    private static Executor loaders() {
+        ThreadPoolExecutor loaders = new ThreadPoolExecutor(MOST_LOADERS, MOST_LOADERS, 10, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(), Thread.ofPlatform().daemon().name("Java chunk loader ", 1).factory());
+        loaders.allowCoreThreadTimeOut(true);
+        return loaders;
+    }
+
     public static final class CraftWorldMethods {
         public static boolean isChunkGenerated(@This CraftWorld world, @Argument(0) int x, @Argument(1) int z) {
             UUID id = world.getUID();
@@ -381,10 +442,10 @@ public final class WorldHooks {
             @Argument(0) int x,
             @Argument(1) int z
         ) {
-            return CompletableFuture.supplyAsync(() -> getChunkGenerationState(world, x, z));
+            return CompletableFuture.supplyAsync(() -> getChunkGenerationState(world, x, z), LOADERS);
         }
 
-        /** The server unloads chunks that nobody needs. A plugin can't hurry it. */
+        /** The server unloads chunks that nobody needs. A plugin can only wait for it. */
         public static boolean unloadChunkRequest(@This CraftWorld world, @Argument(0) int x, @Argument(1) int z) {
             return true;
         }
@@ -395,7 +456,7 @@ public final class WorldHooks {
             @Argument(1) int z,
             @Argument(2) boolean save
         ) {
-            return !world.isChunkLoaded(x, z);
+            return !world.isChunkLoaded(x, z) || WorldSettings.unloadChunk(world.getHandle(), x, z);
         }
 
         public static Chunk[] getLoadedChunks(@This CraftWorld world) {
@@ -434,7 +495,7 @@ public final class WorldHooks {
                 return;
             }
             UUID id = world.getUID();
-            CompletableFuture.supplyAsync(() -> load(id, x, z, generate)).whenCompleteAsync((there, failure) -> {
+            CompletableFuture.supplyAsync(() -> load(id, x, z, generate), LOADERS).whenCompleteAsync((there, failure) -> {
                 if (failure != null) level.getServer().server.getLogger().log(
                     java.util.logging.Level.SEVERE, "Chunk " + x + ", " + z + " could not be loaded", failure);
                 done.accept(failure == null && there ? new CraftChunk(level, x, z) : null);
@@ -457,7 +518,7 @@ public final class WorldHooks {
                         load(id, x, z, true);
                     }
                 }
-            }).whenCompleteAsync((nothing, failure) -> {
+            }, LOADERS).whenCompleteAsync((nothing, failure) -> {
                 if (failure != null) world.getHandle().getServer().server.getLogger().log(
                     java.util.logging.Level.SEVERE, "The chunks could not be loaded", failure);
                 done.run();

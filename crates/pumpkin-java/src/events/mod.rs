@@ -36,7 +36,7 @@ mod entity;
 mod inventory;
 mod player;
 mod server;
-mod world;
+pub mod world;
 
 /// The thread that plugins get an event on.
 pub enum Lane {

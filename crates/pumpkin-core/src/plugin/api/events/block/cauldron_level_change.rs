@@ -1,3 +1,4 @@
+use pumpkin_data::BlockStateId;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
@@ -26,6 +27,9 @@ pub struct CauldronLevelChangeEvent {
     pub new_level: i32,
     pub reason: CauldronChangeReason,
     pub entity: Option<Arc<dyn EntityBase>>,
+
+    /// The state that the cauldron gets.
+    pub new_state_id: BlockStateId,
 }
 
 impl CauldronLevelChangeEvent {
@@ -37,6 +41,7 @@ impl CauldronLevelChangeEvent {
         new_level: i32,
         reason: CauldronChangeReason,
         entity: Option<Arc<dyn EntityBase>>,
+        new_state_id: BlockStateId,
     ) -> Self {
         Self {
             block_pos,
@@ -45,6 +50,7 @@ impl CauldronLevelChangeEvent {
             new_level,
             reason,
             entity,
+            new_state_id,
             cancelled: false,
         }
     }

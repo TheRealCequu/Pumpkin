@@ -1710,6 +1710,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
                 pos.x, pos.y, pos.z,
             )),
             is_front_text,
+            pumpkin_core::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
         );
         Ok(())
     }

@@ -10,6 +10,8 @@ use crate::block::{
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::block_dispense::BlockDispenseEvent;
+use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 use crate::block::entities::dropper::DropperBlockEntity;
@@ -26,6 +28,7 @@ use pumpkin_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
 };
 use pumpkin_macros::pumpkin_block;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::tick::TickPriority;
@@ -82,6 +85,29 @@ const fn to_data3d(facing: Facing) -> i32 {
         Facing::West => 4,
         Facing::Up => 1,
         Facing::Down => 0,
+    }
+}
+
+impl DropperBlock {
+    fn throw(world: &Arc<World>, position: &BlockPos, facing: Facing, event: BlockDispenseEvent) {
+        if event.item.is_empty() {
+            return;
+        }
+        let mut pos = position.to_centered_f64().add(&(to_normal(facing) * 0.7));
+        pos.y -= match facing {
+            Facing::Up | Facing::Down => 0.125,
+            _ => 0.15625,
+        };
+
+        let entity = Entity::new(world.clone(), pos, &EntityType::ITEM);
+        let item_entity = Arc::new(ItemEntity::new_with_velocity(
+            entity,
+            event.item,
+            event.velocity,
+            40,
+        ));
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        world.spawn_entity(item_entity);
     }
 }
 
@@ -203,19 +229,7 @@ impl BlockBehaviour for DropperBlock {
                 }
 
                 // No container found, dispense item into the world
-                let Some(drop_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
-                else {
-                    return;
-                };
                 let facing = to_normal(props.facing);
-                let mut pos = args.position.to_centered_f64().add(&(facing * 0.7));
-
-                pos.y -= match props.facing {
-                    Facing::Up | Facing::Down => 0.125,
-                    _ => 0.15625,
-                };
-
-                let entity = Entity::new(args.world.clone(), pos, &EntityType::ITEM);
                 let rd = rng().random::<f64>().mul_add(0.1, 0.2);
 
                 let velocity = Vector3::new(
@@ -223,15 +237,28 @@ impl BlockBehaviour for DropperBlock {
                     triangle(&mut rng(), 0.2, 0.017_227_5 * 6.),
                     triangle(&mut rng(), facing.z * rd, 0.017_227_5 * 6.),
                 );
+                let mut event = BlockDispenseEvent::new(
+                    *args.position,
+                    args.world.clone(),
+                    item.copy_with_count(1),
+                    velocity,
+                );
+                if let Some(server) = args.world.server.upgrade() {
+                    event = server.plugin_manager.fire_blocking(&server, event);
+                }
+                if !event.cancelled
+                    && HopperBlockEntity::take_one(dropper, slot_index, &item).is_none()
+                {
+                    return;
+                }
 
-                let item_entity = Arc::new(ItemEntity::new_with_velocity(
-                    entity, drop_item, velocity, 40,
-                ));
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                args.world.spawn_entity(item_entity);
-
-                args.world
-                    .sync_world_event(WorldEvent::SoundDispenserDispense, *args.position, 0);
+                let sound = if event.cancelled {
+                    WorldEvent::SoundDispenserFail
+                } else {
+                    Self::throw(args.world, args.position, props.facing, event);
+                    WorldEvent::SoundDispenserDispense
+                };
+                args.world.sync_world_event(sound, *args.position, 0);
 
                 args.world.sync_world_event(
                     WorldEvent::ParticlesShootSmoke,

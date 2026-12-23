@@ -19,11 +19,13 @@ use pumpkin_world::{
         format::LightContainer,
         palette::{BlockPalette, SectionBiomePalette},
     },
+    level::UnloadHoldArea,
     tick::TickPriority,
     world::BlockFlags,
 };
 use uuid::Uuid;
 
+use super::while_loaded;
 use crate::host::{
     access::{Access, claim_block, claim_chunk, claim_world},
     ffi::{CallError, CallResult, guarded},
@@ -68,14 +70,15 @@ const fn uuid(high: i64, low: i64) -> Uuid {
 extern "C" fn get_block_state_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
     answer("NativeFastPathFfi.getBlockStateId", || {
         let position = BlockPos::new(x, y, z);
-        let world = claim_block(uuid(high, low), &position, Access::Read)?;
-        if !world.is_in_build_limit(position) {
-            return Ok(Block::VOID_AIR.default_state.id.as_u16().into());
-        }
-        world
-            .get_block_state_id_if_loaded(&position)
-            .map(|state| state.as_u16().into())
-            .ok_or_else(|| format!("the chunk of {position} was unloaded again").into())
+        while_loaded(|| {
+            let world = claim_block(uuid(high, low), &position, Access::Read)?;
+            if !world.is_in_build_limit(position) {
+                return Ok(Some(Block::VOID_AIR.default_state.id.as_u16().into()));
+            }
+            Ok(world
+                .get_block_state_id_if_loaded(&position)
+                .map(|state| state.as_u16().into()))
+        })
     })
 }
 
@@ -95,12 +98,15 @@ extern "C" fn set_block_state_id(
             .ok()
             .and_then(BlockStateId::new)
             .ok_or_else(|| format!("there is no block state {state}"))?;
-        let world = claim_block(uuid(high, low), &position, Access::Write)?;
-        if !world.is_in_build_limit(position) {
-            return Ok(0);
-        }
-        let before = world.set_block_state(&position, state, block_flags(flags));
-        Ok((before != state).into())
+        while_loaded(|| {
+            let world = claim_block(uuid(high, low), &position, Access::Write)?;
+            if !world.is_in_build_limit(position) {
+                return Ok(Some(0));
+            }
+            Ok(world
+                .set_block_state_if(&position, state, block_flags(flags), |_| true)
+                .map(|before| (before != state).into()))
+        })
     })
 }
 
@@ -184,10 +190,11 @@ extern "C" fn is_chunk_loaded(high: i64, low: i64, x: c_int, z: c_int) -> c_int 
 /// Loads the chunk and looks at it.
 fn read_chunk<T>(world: Uuid, x: i32, z: i32, read: impl Fn(&ChunkData) -> T) -> CallResult<T> {
     let chunk = Vector2::new(x, z);
-    claim_chunk(world, chunk, Access::Read)?
-        .level
-        .read_chunk_sync(&chunk, |chunk| read(chunk))
-        .ok_or_else(|| format!("chunk {x}, {z} was unloaded again").into())
+    while_loaded(|| {
+        Ok(claim_chunk(world, chunk, Access::Read)?
+            .level
+            .read_chunk_sync(&chunk, |chunk| read(chunk)))
+    })
 }
 
 fn outside() -> CallError {
@@ -238,6 +245,9 @@ extern "C" fn read_section_biomes(
 ) -> c_int {
     answer("NativeFastPathFfi.readSectionBiomes", || {
         let chunk = Vector2::new(x, z);
+        // Nothing may unload the chunk before it is read.
+        let found = claim_world(uuid(high, low), Access::Read)?;
+        let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
         let world = claim_chunk(uuid(high, low), chunk, Access::Read)?;
         let level = &world.level;
         let palette = level
@@ -309,11 +319,14 @@ extern "C" fn read_section_light(
 extern "C" fn get_biome_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
     answer("NativeFastPathFfi.getBiomeId", || {
         let position = BlockPos::new(x, y, z);
-        claim_chunk(uuid(high, low), position.chunk_position(), Access::Read)?
-            .level
-            .try_get_biome(&position)
-            .map(|biome| biome.id.into())
-            .ok_or_else(|| format!("{position} has no biome").into())
+        while_loaded(|| {
+            Ok(
+                claim_chunk(uuid(high, low), position.chunk_position(), Access::Read)?
+                    .level
+                    .try_get_biome(&position)
+                    .map(|biome| biome.id.into()),
+            )
+        })
     })
 }
 
@@ -332,15 +345,13 @@ extern "C" fn set_biome_id(
             .and_then(Biome::from_id)
             .ok_or_else(|| format!("there is no biome {biome}"))?;
         let position = BlockPos::new(x, y, z);
-        let world = claim_block(uuid(high, low), &position, Access::Write)?;
-        if !world.is_in_build_limit(position) {
-            return Ok(0);
-        }
-        world
-            .level
-            .set_biome(&position, biome)
-            .ok_or_else(|| format!("the chunk of {position} was unloaded again"))?;
-        Ok(1)
+        while_loaded(|| {
+            let world = claim_block(uuid(high, low), &position, Access::Write)?;
+            if !world.is_in_build_limit(position) {
+                return Ok(Some(0));
+            }
+            Ok(world.level.set_biome(&position, biome).map(|_| 1))
+        })
     })
 }
 
@@ -348,6 +359,9 @@ extern "C" fn set_biome_id(
 extern "C" fn get_light(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
     answer("NativeFastPathFfi.getLight", || {
         let position = BlockPos::new(x, y, z);
+        // Nothing may unload the chunk before it is read.
+        let found = claim_world(uuid(high, low), Access::Read)?;
+        let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
         let world = claim_chunk(uuid(high, low), position.chunk_position(), Access::Read)?;
         let block = world.get_block_light_level(&position).unwrap_or(0);
         Ok(c_int::from(
@@ -446,8 +460,7 @@ extern "C" fn update_block(
                 );
             }
             5 | 6 => {
-                let delay = u8::try_from(more >> 3)
-                    .map_err(|_| format!("a tick can't be {} ticks away", more >> 3))?;
+                let delay = more >> 3;
                 let priority = TickPriority::by_value((more & 7) - 3);
                 if kind == 5 {
                     world.schedule_block_tick(block()?, position, delay, priority);

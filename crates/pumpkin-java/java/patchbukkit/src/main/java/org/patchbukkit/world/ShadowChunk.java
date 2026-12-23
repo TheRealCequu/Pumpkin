@@ -26,7 +26,9 @@ import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.ticks.LevelChunkTicks;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
+import patchbukkit.world.ChunkRequest;
 import patchbukkit.world.GetChunkBlockEntitiesRequest;
+import patchbukkit.world.SetChunkDataRequest;
 import patchbukkit.world.WorldCalls;
 
 /**
@@ -73,6 +75,21 @@ final class ShadowChunk extends LevelChunk {
             sections[i] = ShadowSection.create(factory, level.getWorld().getUID(), x, i, z, level.getMinY() + (i << 4));
         }
         return sections;
+    }
+
+    ChunkRequest request() {
+        return ChunkRequest.newBuilder()
+            .setWorldUuid(BridgeUtils.convertUuid(world)).setX(getPos().x()).setZ(getPos().z()).build();
+    }
+
+    @Override
+    public long getInhabitedTime() {
+        return WorldCalls.getChunkData(request()).getInhabitedTime();
+    }
+
+    @Override
+    public void setInhabitedTime(long ticks) {
+        WorldCalls.setChunkData(SetChunkDataRequest.newBuilder().setChunk(request()).setInhabitedTime(ticks).build());
     }
 
     UUID world() {

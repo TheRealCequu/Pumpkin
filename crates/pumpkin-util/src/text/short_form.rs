@@ -3,7 +3,6 @@ use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
 use std::fmt::Formatter;
-use uuid::Uuid;
 
 /// A component in `ComponentSerialization.CODEC`'s forms: a string is that
 /// text, a list is its first component with the rest as `extra`, a compound
@@ -200,27 +199,6 @@ pub(super) fn optional_component<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<TextComponentBase>>, D::Error> {
     Ok(Option::<HoverComponents>::deserialize(deserializer)?.map(|c| c.0))
-}
-
-/// The id of an entity (`UUIDUtil.LENIENT_CODEC`): a text or four numbers.
-pub(super) fn uuid<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Cow<'static, str>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Id {
-        Text(String),
-        Numbers([i32; 4]),
-    }
-    Ok(match Id::deserialize(deserializer)? {
-        Id::Text(text) => text.into(),
-        Id::Numbers(numbers) => {
-            let id = numbers
-                .iter()
-                .fold(0, |id, part| id << 32 | u128::from(part.cast_unsigned()));
-            Uuid::from_u128(id).to_string().into()
-        }
-    })
 }
 
 /// A style flag (`Codec.BOOL`): a boolean, or a number as NBT writes it

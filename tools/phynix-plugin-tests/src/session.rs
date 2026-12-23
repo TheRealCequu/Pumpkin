@@ -12,8 +12,9 @@ use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::{
         client::play::{
-            CChunkBatchEnd, CCommandSuggestions, CKeepAlive, CPlayDisconnect, CPlayPing,
-            CPlayerPosition, CRespawn,
+            CChunkBatchEnd, CChunkData, CCommandSuggestions, CGameEvent, CKeepAlive, CParticle,
+            CPlayDisconnect, CPlayPing, CPlayerPosition, CRespawn, CSetBorderLerpSize,
+            CSetBorderSize, CSoundEffect, GameEvent,
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -22,7 +23,7 @@ use pumpkin_protocol::{
             SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
             SContainerButtonClick, SInteract, SKeepAlive, SPlayPong, SPlayerAction, SPlayerInput,
             SPlayerLoaded, SPlayerPosition, SPlayerPositionRotation, SSetHeldItem, SSwingArm,
-            SUseItem, SUseItemOn, SlotActionType, Status,
+            SUpdateSign, SUseItem, SUseItemOn, SlotActionType, Status,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -48,6 +49,24 @@ const GRAVITY: f64 = 0.08;
 const AIR_DRAG: f64 = 0.98;
 /// How long an action may wait for the server when the script says nothing else.
 const PATIENCE: f64 = 20.0;
+
+/// What a player sees or hears, as the name of an event.
+fn seen(id: i32, payload: &[u8]) -> Option<&'static str> {
+    let version = CURRENT_MC_VERSION;
+    let game_event = |event: GameEvent| {
+        id == CGameEvent::to_id(version) && payload.first() == Some(&(event as u8))
+    };
+    match id {
+        _ if game_event(GameEvent::BeginRaining) => Some("rain starts"),
+        _ if game_event(GameEvent::EndRaining) => Some("rain ends"),
+        id if id == CChunkData::to_id(version) => Some("chunk"),
+        id if id == CParticle::to_id(version) => Some("particles"),
+        id if id == CSoundEffect::to_id(version) => Some("sound"),
+        id if id == CSetBorderSize::to_id(version) => Some("border size"),
+        id if id == CSetBorderLerpSize::to_id(version) => Some("border moves"),
+        _ => None,
+    }
+}
 
 const fn default_view_distance() -> i8 {
     5
@@ -136,6 +155,11 @@ pub enum Action {
         button: i32,
     },
     Close,
+    /// Writes on the front of a sign, as if its window were done.
+    Sign {
+        at: [i32; 3],
+        lines: [String; 4],
+    },
     Respawn,
 }
 
@@ -526,6 +550,17 @@ impl Session {
                 })
                 .await?;
             }
+            Action::Sign { at, lines } => {
+                self.send(&SUpdateSign {
+                    location: BlockPos::new(at[0], at[1], at[2]),
+                    is_front_text: true,
+                    line_1: &lines[0],
+                    line_2: &lines[1],
+                    line_3: &lines[2],
+                    line_4: &lines[3],
+                })
+                .await?;
+            }
             Action::Respawn => {
                 let respawn = SClientCommand::new(VarInt(SClientCommand::PERFORM_RESPAWN));
                 self.send(&respawn).await?;
@@ -695,6 +730,9 @@ impl Session {
             id => {
                 self.respawning |= id == CRespawn::to_id(*version);
                 let output = &self.output;
+                if let Some(name) = seen(id, payload) {
+                    output.event(json!({"event": name}));
+                }
                 self.view.apply(packet, &mut |event| output.event(event));
                 let acknowledged = self.view.acknowledged;
                 for (_, waiting) in self

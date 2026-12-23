@@ -11,6 +11,7 @@ use crate::command::argument_types::time::TimeArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::plugin::world::time_skip::TimeSkipReason;
 use pumpkin_util::identifier::Identifier;
 
 const DESCRIPTION: &str = "Query or modify the world time and clocks.";
@@ -187,15 +188,7 @@ impl CommandExecutor for ActionExecutor {
                 } else {
                     TimeArgumentType::get(context, "time")?
                 };
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_time(time_count.into());
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world.skip_time_to(time_count.into(), TimeSkipReason::Command);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,
@@ -209,16 +202,9 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Add => {
                 let time_count = TimeArgumentType::get(context, "time")?;
-                let (level_time, total_ticks) = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.add_time(time_count.into());
-                    let total_ticks = guard.time_of_day;
-                    (guard.clone(), total_ticks)
-                };
-                level_time.send_time(world);
+                let total_ticks = world
+                    .skip_time(time_count.into(), TimeSkipReason::Command)
+                    .unwrap_or_else(|| world.get_time_of_day());
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,

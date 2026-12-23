@@ -48,6 +48,7 @@ import org.bukkit.entity.Player;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.command.CommandCalls;
 import patchbukkit.command.CommandRequest;
 import patchbukkit.command.CommandResult;
@@ -250,6 +251,7 @@ public final class CommandBridge {
         } catch (RuntimeException | LinkageError e) {
             failed(source, line, e);
         } finally {
+            ShadowBlockEntities.flush();
             Mirrors.end();
         }
         return result.build().toByteArray();
