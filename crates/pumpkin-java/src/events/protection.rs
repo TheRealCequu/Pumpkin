@@ -28,7 +28,7 @@ use pumpkin_data::{Block, BlockStateId, block_properties::FarmlandLikeProperties
 use pumpkin_util::math::position::BlockPos;
 
 use super::{
-    JavaEvent,
+    Connection, JavaEvent,
     block::{at, state_id},
     entity::find,
     listen,
@@ -39,24 +39,48 @@ use crate::{
     proto::patchbukkit::events::{self, Event, ItemContainer, NewBlock, event::Data},
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.block.BlockGrowEvent" => listen::<BlockGrowEvent>(),
-        "org.bukkit.event.block.MoistureChangeEvent" => listen::<MoistureChangeEvent>(),
-        "org.bukkit.event.block.SpongeAbsorbEvent" => listen::<SpongeAbsorbEvent>(),
-        "org.bukkit.event.entity.EntityChangeBlockEvent"
-        | "org.bukkit.event.entity.EntityBreakDoorEvent" => listen::<EntityChangeBlockEvent>(),
-        "org.bukkit.event.entity.EntityInteractEvent" => listen::<EntityInteractEvent>(),
-        "org.bukkit.event.inventory.InventoryMoveItemEvent" => listen::<InventoryMoveItemEvent>(),
-        "org.bukkit.event.inventory.InventoryPickupItemEvent" => {
-            listen::<InventoryPickupItemEvent>();
-        }
-        "org.bukkit.event.world.PortalCreateEvent" => listen::<PortalCreateEvent>(),
-        "org.bukkit.event.world.StructureGrowEvent" => listen::<StructureGrowEvent>(),
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.block.BlockGrowEvent",
+        listen::<BlockGrowEvent>,
+    ),
+    (
+        "org.bukkit.event.block.MoistureChangeEvent",
+        listen::<MoistureChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.block.SpongeAbsorbEvent",
+        listen::<SpongeAbsorbEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityChangeBlockEvent",
+        listen::<EntityChangeBlockEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityBreakDoorEvent",
+        listen::<EntityChangeBlockEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityInteractEvent",
+        listen::<EntityInteractEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryMoveItemEvent",
+        listen::<InventoryMoveItemEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryPickupItemEvent",
+        listen::<InventoryPickupItemEvent>,
+    ),
+    (
+        "org.bukkit.event.world.PortalCreateEvent",
+        listen::<PortalCreateEvent>,
+    ),
+    (
+        "org.bukkit.event.world.StructureGrowEvent",
+        listen::<StructureGrowEvent>,
+    ),
+];
 
 fn new_block(world: &World, position: BlockPos, state: BlockStateId) -> NewBlock {
     NewBlock {

@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ fn get_archaeology_loot(
             .as_any()
             .downcast_ref::<BrushableBlockBlockEntity>()
     {
-        if let Ok(mut item_guard) = brushable.item.lock()
+        if let Ok(mut item_guard) = brushable.item.lock().ignore_poison()
             && let Some(item) = item_guard.take()
             && !item.is_empty()
         {
@@ -58,7 +59,11 @@ fn get_archaeology_loot(
                     },
                 );
             }
-            let seed = brushable.loot_table_seed.lock().map_or(0, |g| *g);
+            let seed = brushable
+                .loot_table_seed
+                .lock()
+                .ignore_poison()
+                .map_or(0, |g| *g);
             let actual_seed = if seed == 0 { rand::random() } else { seed };
             let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
             if let Some(table) = world

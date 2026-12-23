@@ -16,7 +16,7 @@ use pumpkin_core::plugin::vehicle::vehicle_move::VehicleMoveEvent;
 use pumpkin_util::{Hand, math::vector3::Vector3};
 
 use super::{
-    JavaEvent,
+    Connection, JavaEvent,
     block::{at, vec3},
     entity::{find, known},
     interaction::new_entity,
@@ -31,32 +31,63 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.entity.ProjectileHitEvent" => listen::<ProjectileHitEvent>(),
-        "org.bukkit.event.entity.ExpBottleEvent" => listen::<ExpBottleEvent>(),
-        "org.bukkit.event.entity.ExplosionPrimeEvent" => listen::<ExplosionPrimeEvent>(),
-        "org.bukkit.event.vehicle.VehicleMoveEvent" => listen::<VehicleMoveEvent>(),
-        "org.bukkit.event.entity.EntityShootBowEvent" => listen::<EntityShootBowEvent>(),
-        "org.bukkit.event.entity.EntityTransformEvent" => listen::<EntityTransformEvent>(),
-        "com.destroystokyo.paper.event.entity.EntityZapEvent"
-        | "org.bukkit.event.entity.PigZapEvent" => {
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.entity.ProjectileHitEvent",
+        listen::<ProjectileHitEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.ExpBottleEvent",
+        listen::<ExpBottleEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.ExplosionPrimeEvent",
+        listen::<ExplosionPrimeEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleMoveEvent",
+        listen::<VehicleMoveEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityShootBowEvent",
+        listen::<EntityShootBowEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityTransformEvent",
+        listen::<EntityTransformEvent>,
+    ),
+    (
+        "com.destroystokyo.paper.event.entity.EntityZapEvent",
+        || {
             listen::<EntityZapEvent>();
             listen::<PigZapEvent>();
-        }
-        "org.bukkit.event.entity.EntityKnockbackEvent"
-        | "org.bukkit.event.entity.EntityKnockbackByEntityEvent" => {
-            listen::<EntityKnockbackEvent>();
-        }
-        "io.papermc.paper.event.entity.EntityKnockbackEvent"
-        | "io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent"
-        | "com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent" => {
-            listen::<EntityKnockbackByEntityEvent>();
-        }
-        _ => return false,
-    }
-    true
-}
+        },
+    ),
+    ("org.bukkit.event.entity.PigZapEvent", || {
+        listen::<EntityZapEvent>();
+        listen::<PigZapEvent>();
+    }),
+    (
+        "org.bukkit.event.entity.EntityKnockbackEvent",
+        listen::<EntityKnockbackEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityKnockbackByEntityEvent",
+        listen::<EntityKnockbackEvent>,
+    ),
+    (
+        "io.papermc.paper.event.entity.EntityKnockbackEvent",
+        listen::<EntityKnockbackByEntityEvent>,
+    ),
+    (
+        "io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent",
+        listen::<EntityKnockbackByEntityEvent>,
+    ),
+    (
+        "com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent",
+        listen::<EntityKnockbackByEntityEvent>,
+    ),
+];
 
 impl JavaEvent for ProjectileHitEvent {
     fn to_java(&self) -> Option<Event> {

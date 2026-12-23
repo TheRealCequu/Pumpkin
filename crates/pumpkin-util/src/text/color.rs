@@ -61,20 +61,9 @@ impl<'de> Deserialize<'de> for Color {
         if s == "reset" {
             Ok(Self::Reset)
         } else if let Some(hex) = s.strip_prefix('#') {
-            if s.len() != 7 {
-                return Err(serde::de::Error::custom(
-                    "Hex color must be in the format '#RRGGBB'",
-                ));
-            }
-
-            let r = u8::from_str_radix(&hex[0..2], 16)
-                .map_err(|_| serde::de::Error::custom("Invalid red component in hex color"))?;
-            let g = u8::from_str_radix(&hex[2..4], 16)
-                .map_err(|_| serde::de::Error::custom("Invalid green component in hex color"))?;
-            let b = u8::from_str_radix(&hex[4..6], 16)
-                .map_err(|_| serde::de::Error::custom("Invalid blue component in hex color"))?;
-
-            Ok(Self::Rgb(RGBColor::new(r, g, b)))
+            Self::from_hex_str(hex).ok_or_else(|| {
+                serde::de::Error::custom("Hex color must be in the format '#RRGGBB'")
+            })
         } else {
             Ok(Self::Named(NamedColor::try_from(s.as_str()).map_err(
                 |()| serde::de::Error::custom("Invalid named color"),
@@ -156,7 +145,7 @@ impl Color {
     /// An RGB color, or `None` if the hex string is invalid.
     #[must_use]
     pub fn from_hex_str(hex: &str) -> Option<Self> {
-        if hex.len() != 6 {
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;

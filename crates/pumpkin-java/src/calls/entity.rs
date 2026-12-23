@@ -44,7 +44,7 @@ use crate::{
     host::{
         access::{Access, Claim, claim_block, claim_entity, claim_world, find_spawning},
         ffi::CallResult,
-        lock,
+        lock, players,
     },
     proto::patchbukkit::{
         common,
@@ -237,6 +237,12 @@ pub fn find_entities(query: entity::EntityQuery) -> CallResult<EntityStates> {
         Some(world) => vec![Arc::clone(&*claim_world(id(Some(world))?, Access::Read)?)],
         None => crate::server()?.worlds.load().to_vec(),
     };
+    // Plugins get events for them, but the worlds don't list them.
+    let outside = match &query.what {
+        Some(What::Uuid(uuid)) => players::find(id(Some(uuid))?),
+        Some(What::Id(id)) => players::find_entity(*id),
+        _ => None,
+    };
     let find: Search = match query.what {
         Some(What::Uuid(uuid)) => {
             let uuid = id(Some(&uuid))?;
@@ -264,12 +270,20 @@ pub fn find_entities(query: entity::EntityQuery) -> CallResult<EntityStates> {
         }
         None => Box::new(all),
     };
-    let entities = worlds
+    let mut entities: Vec<_> = worlds
         .iter()
         .flat_map(|world| find(world))
         .filter(|entity| !entity.get_entity().is_removed())
         .map(|entity| state(entity.as_ref()))
         .collect();
+    if let Some(player) = outside
+        && entities.is_empty()
+        && worlds
+            .iter()
+            .any(|world| Arc::ptr_eq(world, &player.world()))
+    {
+        entities.push(state(player.as_ref()));
+    }
     Ok(EntityStates { entities })
 }
 

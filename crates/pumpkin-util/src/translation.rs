@@ -1,6 +1,8 @@
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::HashMap,
+    hash::{Hash, Hasher},
     str::FromStr,
     sync::{LazyLock, Mutex},
 };
@@ -239,6 +241,61 @@ fn placeholder_at(bytes: &[u8], start: usize) -> Option<(Placeholder, usize)> {
     Some((Placeholder::Indexed(index), end + 1))
 }
 
+/// Bytes of components that one text may put in place of its placeholders, over all levels. An
+/// argument can appear many times in a text that is an argument itself, so a short component could
+/// become a text without end.
+const MAX_SUBSTITUTED_BYTES: usize = 4 << 20;
+
+thread_local! {
+    /// What the outermost translation on this thread may still substitute.
+    static SUBSTITUTIONS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// Held while a component is rendered as a whole, because its siblings share the budget, too.
+pub(crate) struct SubstitutionScope {
+    outermost: bool,
+}
+
+impl SubstitutionScope {
+    pub(crate) fn enter() -> Self {
+        let outermost = SUBSTITUTIONS_LEFT.get().is_none();
+        if outermost {
+            SUBSTITUTIONS_LEFT.set(Some(MAX_SUBSTITUTED_BYTES));
+        }
+        Self { outermost }
+    }
+
+    /// Whether a copy of `component` still fits.
+    fn spend(component: &TextComponentBase) -> bool {
+        let mut size = HashedBytes(0);
+        component.hash(&mut size);
+        let left = SUBSTITUTIONS_LEFT.get().unwrap_or(0).checked_sub(size.0);
+        SUBSTITUTIONS_LEFT.set(Some(left.unwrap_or(0)));
+        left.is_some()
+    }
+}
+
+impl Drop for SubstitutionScope {
+    fn drop(&mut self) {
+        if self.outermost {
+            SUBSTITUTIONS_LEFT.set(None);
+        }
+    }
+}
+
+/// Counts what goes into a hash, which is everything that a component holds.
+struct HashedBytes(usize);
+
+impl Hasher for HashedBytes {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 as u64
+    }
+}
+
 /// Reorders substitution placeholders within a translation string.
 ///
 /// # Arguments
@@ -263,6 +320,13 @@ pub fn reorder_substitutions(
     // A placeholder may repeat an index (`%1$s ... %1$s`), so the arguments are
     // read from rather than drained. Freeze them for that read-only access.
     let with = with.into_boxed_slice();
+    let _scope = SubstitutionScope::enter();
+    let argument = |index: usize| {
+        with.get(index)
+            .filter(|argument| SubstitutionScope::spend(argument))
+            .cloned()
+            .unwrap_or_else(|| literal(""))
+    };
 
     let bytes = translation.as_bytes();
     let mut substitutions: Vec<TextComponentBase> = vec![];
@@ -283,14 +347,11 @@ pub fn reorder_substitutions(
         substitutions.push(match placeholder {
             Placeholder::Escape => literal("%"),
             Placeholder::Next => {
-                let taken = with.get(next_idx).cloned().unwrap_or_else(|| literal(""));
+                let taken = argument(next_idx);
                 next_idx += 1;
                 taken
             }
-            Placeholder::Indexed(index) => with
-                .get(index.clamp(1, with.len().max(1)) - 1)
-                .cloned()
-                .unwrap_or_else(|| literal("")),
+            Placeholder::Indexed(index) => argument(index.clamp(1, with.len().max(1)) - 1),
         });
         ranges.push(SubstitutionRange { start: i, end });
         i = end + 1;
@@ -310,6 +371,7 @@ pub fn substitute_translation(
         return translation.to_string();
     }
 
+    let _scope = SubstitutionScope::enter();
     let (substitutions, indices) = reorder_substitutions(translation, with);
     let mut result = String::new();
     let mut pos = 0;
@@ -845,6 +907,7 @@ mod tests {
             translate: "commands.scoreboard.players.get.success".into(),
             bedrock_translate: Some("commands.scoreboard.players.get.success".into()),
             with: vec![arg("7")],
+            fallback: None,
         });
         assert_eq!(message.0.to_bedrock_legacy(Locale::EnUs), "7");
     }

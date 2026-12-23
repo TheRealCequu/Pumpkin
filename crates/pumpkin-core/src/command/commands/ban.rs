@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -7,7 +8,7 @@ use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::game_profile::GameProfileArgumentType;
-use crate::command::context::command_context::CommandContext;
+use crate::command::context::{command_context::CommandContext, command_source::CommandSource};
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
@@ -23,9 +24,14 @@ const ERROR_BAN_FAILED: CommandErrorType<0> = CommandErrorType::new(
     translation::bedrock::COMMANDS_BAN_FAILED,
 );
 
-fn ban_profile(context: &CommandContext, profile: &GameProfile, reason: Option<String>) -> bool {
-    let server = context.source.server();
-    let mut banned_players = server.data.banned_player_list.write().unwrap();
+fn ban_profile(source: &CommandSource, profile: &GameProfile, reason: Option<String>) -> bool {
+    let server = source.server();
+    let mut banned_players = server
+        .data
+        .banned_player_list
+        .write()
+        .ignore_poison()
+        .unwrap();
 
     let reason = reason.unwrap_or_else(|| "Banned by an operator.".to_string());
 
@@ -43,7 +49,7 @@ fn ban_profile(context: &CommandContext, profile: &GameProfile, reason: Option<S
 
     banned_players.banned_players.push(BannedPlayerEntry::new(
         profile,
-        context.source.name.clone(),
+        source.name.clone(),
         None,
         reason.clone(),
     ));
@@ -51,7 +57,7 @@ fn ban_profile(context: &CommandContext, profile: &GameProfile, reason: Option<S
     banned_players.save();
     drop(banned_players);
 
-    context.source.send_feedback(
+    source.send_feedback(
         TextComponent::translate_cross(
             translation::java::COMMANDS_BAN_SUCCESS,
             translation::bedrock::COMMANDS_BAN_SUCCESS,
@@ -81,25 +87,26 @@ struct BanExecutor {
 
 impl CommandExecutor for BanExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
         let reason = if self.has_reason {
             Some(StringArgumentType::get(context, "reason")?.to_string())
         } else {
             None
         };
 
-        let mut count: usize = 0;
-        for target in &targets {
-            if ban_profile(context, target, reason.clone()) {
-                count += 1;
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let mut count: usize = 0;
+            for target in targets {
+                if ban_profile(source, target, reason.clone()) {
+                    count += 1;
+                }
             }
-        }
 
-        if count == 0 {
-            Err(ERROR_BAN_FAILED.create_without_context())
-        } else {
-            Ok(count as i32)
-        }
+            if count == 0 {
+                Err(ERROR_BAN_FAILED.create_without_context())
+            } else {
+                Ok(count as i32)
+            }
+        })
     }
 }
 

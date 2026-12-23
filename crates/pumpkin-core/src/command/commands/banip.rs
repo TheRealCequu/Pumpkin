@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::net::IpAddr;
 use std::str::FromStr;
 
@@ -55,7 +56,7 @@ fn ban_ip(context: &CommandContext, target: &str, reason: Option<String>) -> Com
 
     let target_ip = parse_ip(target, server)?;
 
-    let mut banned_ips = server.data.banned_ip_list.write().unwrap();
+    let mut banned_ips = server.data.banned_ip_list.write().ignore_poison().unwrap();
 
     if banned_ips.get_entry(&target_ip).is_some() {
         return Err(ERROR_BANIP_FAILED.create_without_context());

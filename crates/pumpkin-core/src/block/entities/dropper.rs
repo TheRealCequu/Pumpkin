@@ -1,4 +1,5 @@
 use crate::block::entities::BlockEntity;
+use crate::containment::IgnorePoison;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
 use pumpkin_nbt::compound::NbtCompound;
@@ -107,7 +108,7 @@ impl BlockEntity for DropperBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
+        if let Ok(items) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(items.as_slice(), &mut nbt);
         }
         Some(nbt)

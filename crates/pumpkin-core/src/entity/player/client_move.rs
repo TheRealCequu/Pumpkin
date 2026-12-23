@@ -13,11 +13,13 @@ use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
+use tracing::debug;
 
 use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
+use crate::plugin::player::player_teleport::TeleportCause;
 use crate::plugin::player::player_toggle_flight_event::PlayerToggleFlightEvent;
 use crate::plugin::player::player_toggle_sneak_event::PlayerToggleSneakEvent;
 use crate::plugin::player::player_toggle_sprint_event::PlayerToggleSprintEvent;
@@ -26,6 +28,24 @@ use crate::world::chunker;
 
 use super::Player;
 use super::statistics::StatisticCategory;
+
+/// Vanilla: whoever sinks faster than this per move falls and does not float.
+pub(crate) const FLOATING_MIN_RISE: f64 = -0.031_25;
+
+/// Vanilla `handlePlayerPositionChange`: squared blocks per move packet beyond the speed the
+/// server gave the player.
+const MOVED_TOO_QUICKLY_THRESHOLD_SQ: f64 = 100.0;
+const MOVED_TOO_QUICKLY_GLIDING_THRESHOLD_SQ: f64 = 300.0;
+/// More packets than this in one tick count as a single one.
+const MAX_MOVE_PACKETS_PER_TICK: u32 = 5;
+
+/// The moves a client sent since the last tick of its player.
+#[derive(Clone, Copy, Default)]
+pub struct MovesThisTick {
+    start: Vector3<f64>,
+    last: Vector3<f64>,
+    packets: u32,
+}
 
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
@@ -215,7 +235,7 @@ impl Player {
 
         let entity = self.get_entity();
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
+        let target = requested.position.map(|pos| {
             Vector3::new(
                 Self::clamp_horizontal(pos.x),
                 Self::clamp_vertical(pos.y),
@@ -238,34 +258,56 @@ impl Player {
             return ClientMoveOutcome::Applied;
         }
 
-        if self.sleeping_since.load().is_some()
-            && let Some(pos) = target
-            && (pos - last_pos).length_squared() > 1.0
-        {
+        if self.is_sleeping() {
+            if target.is_some_and(|pos| (pos - last_pos).length_squared() > 1.0) {
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+            return ClientMoveOutcome::Ignored;
+        }
+
+        if self.moved_too_quickly(server, last_pos, target.unwrap_or(last_pos)) {
+            debug!("{} moved too quickly!", self.gameprofile.name);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
 
-        if let Some(pos) = target
-            && pos != last_pos
+        if (target.is_some_and(|pos| pos != last_pos) || self.look_changed(requested))
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
         {
-            let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+            let world = self.world();
+            let Some(player) = world.get_player_by_uuid(self.gameprofile.id) else {
                 return ClientMoveOutcome::Ignored;
             };
-            let mut cancelled = false;
-            send_cancellable_blocking! {{
-                server;
-                PlayerMoveEvent::new(player, last_pos, pos);
-                'after: {
-                    target = Some(event.to);
-                }
-                'cancelled: {
-                    cancelled = true;
-                }
-            }}
-            if cancelled {
+            let to = target.unwrap_or(last_pos);
+            let from_look = (entity.yaw.load(), entity.pitch.load());
+            let to_look = (
+                requested.yaw.map_or(from_look.0, wrap_degrees),
+                requested
+                    .pitch
+                    .map_or(from_look.1, |pitch| pitch.clamp(-90.0, 90.0)),
+            );
+            let event = server.plugin_manager.fire_blocking(
+                server,
+                PlayerMoveEvent::new(player.clone(), last_pos, to, from_look, to_look),
+            );
+            // A listener may have teleported the player.
+            if entity.pos.load() != last_pos || !Arc::ptr_eq(&self.world(), &world) {
+                return ClientMoveOutcome::Ignored;
+            }
+            if event.cancelled {
                 self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+            if event.to != to || event.to_look != to_look || !Arc::ptr_eq(&event.to_world, &world) {
+                let (yaw, pitch) = event.to_look;
+                player.teleport_with_cause(
+                    event.to,
+                    Some(yaw),
+                    Some(pitch),
+                    event.to_world,
+                    TeleportCause::Plugin,
+                );
                 return ClientMoveOutcome::Rejected;
             }
         }
@@ -273,6 +315,9 @@ impl Player {
         let pos = target.unwrap_or(last_pos);
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
+        let mut moves = self.moves_this_tick.load();
+        moves.last = entity.pos.load();
+        self.moves_this_tick.store(moves);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
         let distance = last_pos.squared_distance_to_vec(&pos).sqrt();
@@ -308,7 +353,8 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = !self.is_spectator()
+            let floating = delta.y >= FLOATING_MIN_RISE
+                && !self.is_spectator()
                 && !allow_flight
                 && !may_fly
                 && !self
@@ -360,6 +406,45 @@ impl Player {
         self.progress_motion(delta);
 
         ClientMoveOutcome::Applied
+    }
+
+    /// Vanilla `handlePlayerPositionChange`: measures the way since the start of the tick, against
+    /// what the packets since then may cover.
+    fn moved_too_quickly(&self, server: &Server, from: Vector3<f64>, to: Vector3<f64>) -> bool {
+        if !server.tick_rate_manager.runs_normally() {
+            return false;
+        }
+        let mut moves = self.moves_this_tick.load();
+        if moves.packets == 0 || moves.last != from {
+            // Also after the server moved the player, by a teleport for example.
+            moves.start = from;
+        }
+        moves.packets += 1;
+        moves.last = from;
+        self.moves_this_tick.store(moves);
+
+        let entity = self.get_entity();
+        let gliding = entity.is_fall_flying();
+        let level_info = self.world().level_info.load_full();
+        let rules = &level_info.game_rules;
+        if self.is_changing_dimension.load(Ordering::Relaxed)
+            || !rules.player_movement_check
+            || gliding && !rules.elytra_movement_check
+        {
+            return false;
+        }
+        let threshold = if gliding {
+            MOVED_TOO_QUICKLY_GLIDING_THRESHOLD_SQ
+        } else {
+            MOVED_TOO_QUICKLY_THRESHOLD_SQ
+        };
+        let packets = if moves.packets > MAX_MOVE_PACKETS_PER_TICK {
+            1
+        } else {
+            moves.packets
+        };
+        moves.start.squared_distance_to_vec(&to) - entity.velocity.load().length_squared()
+            > threshold * f64::from(packets)
     }
 
     /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a

@@ -10,8 +10,8 @@ use std::{
 
 use rayon::prelude::*;
 
-use super::{RegionScope, RegionState};
-use crate::{server::Server, world::World};
+use super::{RegionScope, RegionState, mark_server_tick_thread};
+use crate::{containment::uncontained, server::Server, world::World};
 
 /// A quarter of the time a tick has.
 const BUSY_TICK: Duration = Duration::from_micros(12_500);
@@ -28,6 +28,9 @@ impl SimulationPool {
         let threads = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|i| format!("Simulation-{i}"))
+            // Without region threading they run the server tick. With it, everything they do is
+            // in the scope of a region, which counts first.
+            .start_handler(|_| mark_server_tick_thread())
             .build()?;
         let idle = AtomicUsize::new(threads.current_num_threads());
         Ok(Self { threads, idle })
@@ -133,9 +136,11 @@ impl<'a> RegionJobs<'a> {
     }
 
     fn spread(&self, count: usize, work: impl Fn(usize) + Sync) {
+        // One of the helpers may be in the middle of something that is contained.
+        let work = |index| uncontained(|| work(index));
         let pool = match self.helpers {
             Helpers::All => {
-                (0..count).into_par_iter().with_max_len(1).for_each(&work);
+                (0..count).into_par_iter().with_max_len(1).for_each(work);
                 return;
             }
             Helpers::Idle(pool) => pool,
@@ -232,7 +237,18 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
 
     use super::*;
-    use crate::entity::ai::test_support;
+    use crate::{
+        entity::ai::test_support,
+        world::region::{ThreadContext, ThreadOrigin},
+    };
+
+    #[test]
+    fn a_server_tick_on_the_pool_is_known_as_one() -> Result<(), rayon::ThreadPoolBuildError> {
+        let origin = SimulationPool::new(1)?.install(|| ThreadContext::capture().origin());
+        // Otherwise a command of a plugin in this tick waits for the next one.
+        assert_eq!(origin, ThreadOrigin::ServerTick);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_region_does_not_wait_for_the_jobs_of_another()

@@ -40,7 +40,7 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
 };
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::{
     calls::{entity::state, itemstack, message},
     proto::patchbukkit::{
@@ -49,51 +49,114 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.block.BlockBreakEvent" => listen::<BlockBreakEvent>(),
-        "org.bukkit.event.block.BlockBurnEvent" => listen::<BlockBurnEvent>(),
-        "org.bukkit.event.block.BlockDamageEvent" => listen::<BlockDamageEvent>(),
-        // Whoever hears of what a dispenser throws also hears of what it puts on somebody.
-        "org.bukkit.event.block.BlockDispenseEvent" => {
-            listen::<BlockDispenseEvent>();
-            listen::<BlockDispenseArmorEvent>();
-        }
-        "org.bukkit.event.block.BlockDispenseArmorEvent" => listen::<BlockDispenseArmorEvent>(),
-        // A break is also an event about experience.
-        "org.bukkit.event.block.BlockExpEvent" => {
-            listen::<BlockExpEvent>();
-            listen::<BlockBreakEvent>();
-        }
-        "org.bukkit.event.block.BlockExplodeEvent" => listen::<BlockExplodeEvent>(),
-        "org.bukkit.event.block.BlockFadeEvent" => listen::<BlockFadeEvent>(),
-        "org.bukkit.event.block.BlockFertilizeEvent" => listen::<BlockFertilizeEvent>(),
-        "org.bukkit.event.block.BlockFormEvent" => {
-            listen::<BlockFormEvent>();
-            listen::<EntityBlockFormEvent>();
-        }
-        "org.bukkit.event.block.EntityBlockFormEvent" => listen::<EntityBlockFormEvent>(),
-        "org.bukkit.event.block.BlockFromToEvent" => listen::<BlockFromToEvent>(),
-        "org.bukkit.event.block.BlockIgniteEvent" => listen::<BlockIgniteEvent>(),
-        "org.bukkit.event.block.BlockPistonExtendEvent" => listen::<BlockPistonExtendEvent>(),
-        "org.bukkit.event.block.BlockPistonRetractEvent" => listen::<BlockPistonRetractEvent>(),
-        "org.bukkit.event.block.BlockPhysicsEvent" => listen::<BlockPhysicsEvent>(),
-        "org.bukkit.event.block.BlockPlaceEvent"
-        | "org.bukkit.event.block.BlockMultiPlaceEvent" => {
-            listen::<BlockPlaceEvent>();
-        }
-        "org.bukkit.event.block.BlockSpreadEvent" => listen::<BlockSpreadEvent>(),
-        "org.bukkit.event.block.CauldronLevelChangeEvent" => listen::<CauldronLevelChangeEvent>(),
-        "org.bukkit.event.block.LeavesDecayEvent" => listen::<LeavesDecayEvent>(),
-        "org.bukkit.event.block.SignChangeEvent" => listen::<SignChangeEvent>(),
-        "org.bukkit.event.entity.EntityExplodeEvent" => listen::<EntityExplodeEvent>(),
-        "org.bukkit.event.player.PlayerBucketEmptyEvent" => listen::<PlayerBucketEmptyEvent>(),
-        "org.bukkit.event.player.PlayerBucketFillEvent" => listen::<PlayerBucketFillEvent>(),
-        "io.papermc.paper.event.player.PlayerOpenSignEvent" => listen::<PlayerOpenSignEvent>(),
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.block.BlockBreakEvent",
+        listen::<BlockBreakEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockBurnEvent",
+        listen::<BlockBurnEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockDamageEvent",
+        listen::<BlockDamageEvent>,
+    ),
+    // Whoever hears of what a dispenser throws also hears of what it puts on somebody.
+    ("org.bukkit.event.block.BlockDispenseEvent", || {
+        listen::<BlockDispenseEvent>();
+        listen::<BlockDispenseArmorEvent>();
+    }),
+    (
+        "org.bukkit.event.block.BlockDispenseArmorEvent",
+        listen::<BlockDispenseArmorEvent>,
+    ),
+    // A break is also an event about experience.
+    ("org.bukkit.event.block.BlockExpEvent", || {
+        listen::<BlockExpEvent>();
+        listen::<BlockBreakEvent>();
+    }),
+    (
+        "org.bukkit.event.block.BlockExplodeEvent",
+        listen::<BlockExplodeEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockFadeEvent",
+        listen::<BlockFadeEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockFertilizeEvent",
+        listen::<BlockFertilizeEvent>,
+    ),
+    ("org.bukkit.event.block.BlockFormEvent", || {
+        listen::<BlockFormEvent>();
+        listen::<EntityBlockFormEvent>();
+    }),
+    (
+        "org.bukkit.event.block.EntityBlockFormEvent",
+        listen::<EntityBlockFormEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockFromToEvent",
+        listen::<BlockFromToEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockIgniteEvent",
+        listen::<BlockIgniteEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockPistonExtendEvent",
+        listen::<BlockPistonExtendEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockPistonRetractEvent",
+        listen::<BlockPistonRetractEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockPhysicsEvent",
+        listen::<BlockPhysicsEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockPlaceEvent",
+        listen::<BlockPlaceEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockMultiPlaceEvent",
+        listen::<BlockPlaceEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockSpreadEvent",
+        listen::<BlockSpreadEvent>,
+    ),
+    (
+        "org.bukkit.event.block.CauldronLevelChangeEvent",
+        listen::<CauldronLevelChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.block.LeavesDecayEvent",
+        listen::<LeavesDecayEvent>,
+    ),
+    (
+        "org.bukkit.event.block.SignChangeEvent",
+        listen::<SignChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityExplodeEvent",
+        listen::<EntityExplodeEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerBucketEmptyEvent",
+        listen::<PlayerBucketEmptyEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerBucketFillEvent",
+        listen::<PlayerBucketFillEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.PlayerOpenSignEvent",
+        listen::<PlayerOpenSignEvent>,
+    ),
+];
 
 pub(super) fn at(world: &World, pos: BlockPos) -> BlockAt {
     BlockAt {

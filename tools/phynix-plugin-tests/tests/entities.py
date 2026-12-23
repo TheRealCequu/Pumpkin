@@ -256,6 +256,8 @@ def entity_spawn(t):
     t.equal("a player keeps a mark", "12", t.server.probe(f"mark-player {bot.name} 12"))
     bot.leave()
     t.rejoin(bot)
+    # The server answers after the join event.
+    bot.sync()
     t.equal("the mark is there after a rejoin", "12", t.server.probe(f"mark-player {bot.name}"))
 
 
@@ -394,7 +396,7 @@ def entity_blast_events(t):
     ground()
     during(t, "EntityExplodeEvent", "cancel", lambda: (tnt(), time.sleep(1)))
     t.equal("a plugin forbids it", True, t.server_block((x, y - 1, z), "dirt"))
-    t.equal("a plugin spares blocks", [True], during(t, "EntityExplodeEvent", "event-spare", lambda: (tnt(), time.sleep(1)))[1])
+    t.equal("a plugin spares blocks", [True], during(t, "EntityExplodeEvent", "event-spare-below", lambda: (tnt(), time.sleep(1)))[1])
     left = [t.server_block(place, "dirt") for place in ((x, y - 1, z), (x + 1, y - 1, z), (x, y - 1, z + 1))]
     t.equal("only the one breaks", [False, True, True], left)
     ground()

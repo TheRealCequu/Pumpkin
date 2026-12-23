@@ -199,7 +199,7 @@ def settings_of_a_plugin(t):
     """Time, weather, rules, difficulty, border and spawn from a plugin, and the events about them."""
     bot = t.bot("Viewer", op=True)
     ask = t.server.probe
-    settings = lambda: ask("settings world")
+    settings = lambda: ask("world-settings world")
     ask("record 8 TimeSkipEvent WeatherChangeEvent ThunderChangeEvent SpawnChangeEvent LightningStrikeEvent WorldSaveEvent")
     t.same_as_paper("the sea level", ask("sea-level world"))
     t.same_as_paper("the border at first", settings()["border"])
@@ -262,7 +262,7 @@ def settings_of_a_plugin(t):
     t.equal("the spawn", True, ask(f"world-set world setSpawnLocation {t.x + 3} {t.y} {t.z}"))
     t.equal("where it is", f"{t.x + 3}.0,{t.y}.0,{t.z}.0 0.0", settings()["spawn"])
     mark = bot.mark()
-    ask(f"show {place(t.at(2, 2))}")
+    ask(f"show-effects {place(t.at(2, 2))}")
     t.equal("the client gets the sound and the particles", [True, True],
             [bool(bot.wait(kind, since=mark)) for kind in ("sound", "particles")])
     t.equal("lightning", "lightning_bolt", ask(f"lightning {place(t.at(5, 5))}"))

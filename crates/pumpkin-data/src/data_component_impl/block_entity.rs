@@ -107,17 +107,18 @@ impl DataComponentImpl for BucketEntityDataImpl {
 
 #[derive(Clone)]
 pub struct ContainerImpl {
-    pub items: Vec<(u8, crate::item_stack::ItemStack)>,
+    pub items: super::SharedList<(u8, crate::item_stack::ItemStack)>,
 }
 impl PartialEq for ContainerImpl {
     fn eq(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
-            && self.items.iter().all(|(slot, stack)| {
-                other
-                    .items
-                    .iter()
-                    .any(|(other_slot, other)| slot == other_slot && stack.are_equal(other))
-            })
+        self.items.is_same(&other.items)
+            || self.items.len() == other.items.len()
+                && self.items.iter().all(|(slot, stack)| {
+                    other
+                        .items
+                        .iter()
+                        .any(|(other_slot, other)| slot == other_slot && stack.are_equal(other))
+                })
     }
 }
 impl Eq for ContainerImpl {}
@@ -127,6 +128,10 @@ impl std::fmt::Debug for ContainerImpl {
     }
 }
 impl ContainerImpl {
+    pub const EMPTY: Self = Self {
+        items: super::SharedList::new(),
+    };
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let mut items = Vec::new();
         if let NbtTag::List(l) = tag {
@@ -141,7 +146,9 @@ impl ContainerImpl {
                 }
             }
         }
-        Some(Self { items })
+        Some(Self {
+            items: items.into(),
+        })
     }
 }
 impl DataComponentImpl for ContainerImpl {
@@ -280,7 +287,9 @@ impl DataComponentImpl for ContainerLootImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("loot_table", self.loot_table.clone());
-        compound.put_long("seed", self.seed);
+        if self.seed != 0 {
+            compound.put_long("seed", self.seed);
+        }
         NbtTag::Compound(compound)
     }
     default_impl!(ContainerLoot);

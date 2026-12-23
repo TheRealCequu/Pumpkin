@@ -422,9 +422,11 @@ final class BlockEvents {
     /** The entity, or one that is like it: it may be gone already, or not in Java's world yet. */
     private static Entity entity(EntityAt data) {
         if (data.getType().equals("player")) return Convert.player(data.getUuid());
+        Entity known = ShadowEntities.named(data.getId());
+        if (known != null) return known;
         ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
-        net.minecraft.world.entity.Entity known = level.getEntity(data.getId());
-        if (known != null) return known.getBukkitEntity();
+        net.minecraft.world.entity.Entity mirrored = level.getEntity(data.getId());
+        if (mirrored != null) return mirrored.getBukkitEntity();
         net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getType()))
             .create(level, EntitySpawnReason.LOAD);
         if (entity == null) throw new IllegalStateException("Java can't create a " + data.getType());

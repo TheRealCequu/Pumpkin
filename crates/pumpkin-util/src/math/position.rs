@@ -51,10 +51,9 @@ impl BlockPosIterator {
         end_y: i32,
         end_z: i32,
     ) -> Self {
-        let count_x = end_x - start_x + 1;
-        let count_y = end_y - start_y + 1;
-        let count_z = end_z - start_z + 1;
-        let count = (count_x * count_y * count_z) as usize;
+        let count = Self::axis_len(start_x, end_x)
+            .saturating_mul(Self::axis_len(start_y, end_y))
+            .saturating_mul(Self::axis_len(start_z, end_z));
         Self {
             start_x,
             start_y,
@@ -63,6 +62,15 @@ impl BlockPosIterator {
             end_y,
             index: 0,
             count,
+        }
+    }
+
+    /// The number of blocks from `start` to `end`, zero for a reversed range.
+    const fn axis_len(start: i32, end: i32) -> usize {
+        if end < start {
+            0
+        } else {
+            (end as i64 - start as i64 + 1) as usize
         }
     }
 }
@@ -75,16 +83,16 @@ impl Iterator for BlockPosIterator {
             return None;
         }
 
-        let size_x = (self.end_x - self.start_x + 1) as usize;
-        let size_y = (self.end_y - self.start_y + 1) as usize;
+        let size_x = Self::axis_len(self.start_x, self.end_x);
+        let size_y = Self::axis_len(self.start_y, self.end_y);
 
         let x_offset = self.index % size_x;
         let y_offset = (self.index / size_x) % size_y;
         let z_offset = (self.index / size_x) / size_y;
 
-        let x = self.start_x + x_offset as i32;
-        let y = self.start_y + y_offset as i32;
-        let z = self.start_z + z_offset as i32;
+        let x = self.start_x.wrapping_add(x_offset as i32);
+        let y = self.start_y.wrapping_add(y_offset as i32);
+        let z = self.start_z.wrapping_add(z_offset as i32);
 
         self.index += 1;
         Some(BlockPos::new(x, y, z))
@@ -892,6 +900,17 @@ mod test {
             NbtOps,
             is_error
         );
+    }
+
+    #[test]
+    fn a_box_of_more_than_i32_max_blocks_is_counted_right() {
+        let blocks = BlockPos::iterate(BlockPos::new(0, 0, 0), BlockPos::new(1299, 1299, 1299));
+        assert_eq!(blocks.count, 1300 * 1300 * 1300);
+        let whole = BlockPos::iterate(
+            BlockPos::new(i32::MIN, 0, i32::MIN),
+            BlockPos::new(i32::MAX, 0, i32::MAX),
+        );
+        assert_eq!(whole.take(2).count(), 2);
     }
 
     #[test]

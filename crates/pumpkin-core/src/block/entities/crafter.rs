@@ -1,5 +1,7 @@
 use crate::block::entities::BlockEntity;
+use crate::containment::IgnorePoison;
 use crate::world::World;
+use pumpkin_data::Block;
 use pumpkin_data::block_properties::CrafterLikeProperties;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::crafting::recipes::RecipeInputInventory;
@@ -110,6 +112,10 @@ impl BlockEntity for CrafterBlockEntity {
             self.crafting_ticks_remaining.store(next, Ordering::Relaxed);
             if next == 0 {
                 let state = world.get_block_state(&self.position);
+                // A command on another thread can replace the block during the tick.
+                if state.id.to_block() != &Block::CRAFTER {
+                    return;
+                }
                 let mut props = CrafterLikeProperties::from_state_id(state.id);
                 if props.crafting {
                     props.crafting = false;
@@ -153,7 +159,7 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-        if let Ok(items) = self.items.try_read() {
+        if let Ok(items) = self.items.try_read().ignore_poison() {
             sync_write_items_to_nbt(items.as_slice(), &mut nbt);
         }
         nbt.put_int(
@@ -164,7 +170,7 @@ impl BlockEntity for CrafterBlockEntity {
             "triggered",
             i32::from(self.triggered.load(Ordering::Relaxed)),
         );
-        if let Ok(disabled) = self.disabled_slots.try_read() {
+        if let Ok(disabled) = self.disabled_slots.try_read().ignore_poison() {
             let disabled_vec: Vec<i32> = disabled
                 .iter()
                 .enumerate()
@@ -179,7 +185,7 @@ impl BlockEntity for CrafterBlockEntity {
         &self,
         _state_id: pumpkin_data::BlockStateId,
     ) -> Option<NbtCompound> {
-        let disabled = self.disabled_slots.try_read().ok()?;
+        let disabled = self.disabled_slots.try_read().ignore_poison().ok()?;
         let mut mask = 0u16;
         for (i, &is_disabled) in disabled.iter().enumerate() {
             if is_disabled {

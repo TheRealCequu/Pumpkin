@@ -51,7 +51,7 @@ pub use networking::lan_broadcast::LANBroadcastConfig;
 pub use networking::management::ManagementServerConfig;
 pub use networking::packet_limiter::PacketLimiterConfig;
 pub use performance::PerformanceConfig;
-pub use plugins::{PluginOverride, PluginsConfig};
+pub use plugins::{JavaPluginsConfig, PluginOverride, PluginsConfig};
 pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
 pub use telemetry::TelemetryConfig;
@@ -146,6 +146,19 @@ impl LoadConfiguration for PumpkinConfig {
         Some(Path::new("pumpkin.toml"))
     }
 
+    fn check_guards(source: &str, config_dir: &Path) -> Result<(), String> {
+        settings::check_guards(source)?;
+        // A file that lost its end, for example on a full disk, has lost the setting.
+        let invited = fs::read_to_string(config_dir.join("data/whitelist.json"));
+        if settings::lacks(source, "white_list") && invited.is_ok_and(|list| list.contains("uuid"))
+        {
+            return Err(
+                "white_list is missing, but there are players on the whitelist".to_string(),
+            );
+        }
+        Ok(())
+    }
+
     fn correct(&mut self) -> Vec<String> {
         let networking = &mut self.advanced.networking;
         let (java, bedrock) = (&mut networking.java, &mut networking.bedrock);
@@ -191,9 +204,8 @@ impl LoadConfiguration for PumpkinConfig {
         corrected
     }
 
-    fn validate(&self) {
-        let checked = self.check();
-        assert!(checked.is_ok(), "{}", checked.err().unwrap_or_default());
+    fn validate(&self) -> Result<(), String> {
+        self.check()
     }
 
     fn fill_in(&self, source: &str) -> Result<Option<String>, String> {
@@ -402,6 +414,11 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().spawn_protection)]
     #[setting(live)]
     pub spawn_protection: u32,
+    /// Minutes after which a player who does nothing is kicked. Set to 0 to never do that.
+    /// `/setidletimeout` changes it until the next restart.
+    #[toml(default = Self::default().player_idle_timeout)]
+    #[setting(restart)]
+    pub player_idle_timeout: i32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
     #[toml(default = Self::default().status_contact_details)]
@@ -441,6 +458,7 @@ impl Default for BasicConfiguration {
             accepts_transfers: true,
             allow_flight: false,
             spawn_protection: 16,
+            player_idle_timeout: 0,
             status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),
@@ -461,16 +479,18 @@ impl BasicConfiguration {
 /// Provides default implementations for loading, merging with defaults,
 /// and writing missing values back to disk. Also requires validation logic.
 pub trait LoadConfiguration {
-    /// Load configuration from the given directory.
+    /// Loads the configuration from the given directory.
     ///
     /// Creates the directory if it doesn't exist, reads the TOML file,
     /// merges it with defaults, writes missing fields, and validates the result.
-    /// Reports errors to stderr and replaces invalid settings with defaults while retaining
-    /// valid settings.
-    #[must_use]
+    /// Reports a wrong value to stderr and uses the default for it.
+    ///
+    /// # Errors
+    /// If the file can't be read, or not well enough to know who may join. The error is a sentence
+    /// for the owner, and nothing has changed then.
     // NOTE: Logger may not be ready.
     #[expect(clippy::print_stdout, clippy::print_stderr)]
-    fn load(config_dir: &Path) -> Self
+    fn load(config_dir: &Path) -> Result<Self, String>
     where
         Self: Sized + Default + Serialize + for<'de> FromToml<'de>,
     {
@@ -479,36 +499,39 @@ pub trait LoadConfiguration {
             let _ = fs::create_dir(config_dir);
         }
 
-        let mut path = config_dir.join(Self::get_path());
-        if let Some(old_path) = Self::old_path().map(|old| config_dir.join(old))
-            && !path.exists()
-            && old_path.exists()
-        {
-            match fs::rename(&old_path, &path) {
-                Ok(()) => println!("Renamed {} to {}", old_path.display(), path.display()),
-                Err(err) => {
-                    eprintln!("Couldn't rename {}: {err}", old_path.display());
-                    path = old_path;
-                }
-            }
-        }
-
-        let mut config = if path.exists() {
-            let file_content = match fs::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) => {
-                    eprintln!(
-                        "Couldn't read configuration file at {}: {err}\nFalling back to default configuration settings.",
-                        path.display()
-                    );
-                    return Self::default();
-                }
-            };
-
-            let (merged_config, changed, diagnostics) =
-                parse_configuration::<Self>(&file_content, &path);
+        let mut path = Self::path_in(config_dir);
+        // A link to something that is missing is not the same as no file.
+        let config = if path.symlink_metadata().is_ok() {
+            let file_content = fs::read_to_string(&path)
+                .map_err(|err| format!("Can't read {}: {err}", path.display()))?;
+            let (mut merged_config, changed, diagnostics) =
+                read_configuration::<Self>(&file_content, &path)?;
+            Self::check_guards(&file_content, config_dir).map_err(|problem| {
+                format!(
+                    "{} can't be used: {problem}. Nothing was changed",
+                    path.display()
+                )
+            })?;
+            let corrections = merged_config.correct();
+            merged_config
+                .validate()
+                .map_err(|problem| format!("{} can't be used: {problem}", path.display()))?;
             for diagnostic in &diagnostics {
                 eprintln!("{diagnostic}");
+            }
+            for correction in &corrections {
+                eprintln!("{}: {correction}", path.display());
+            }
+
+            let new_path = config_dir.join(Self::get_path());
+            if path != new_path {
+                match fs::rename(&path, &new_path) {
+                    Ok(()) => {
+                        println!("Renamed {} to {}", path.display(), new_path.display());
+                        path = new_path;
+                    }
+                    Err(err) => eprintln!("Couldn't rename {}: {err}", path.display()),
+                }
             }
 
             if changed && diagnostics.is_empty() {
@@ -562,11 +585,19 @@ pub trait LoadConfiguration {
             content
         };
 
-        for correction in config.correct() {
-            eprintln!("{}: {correction}", path.display());
-        }
-        config.validate();
-        config
+        Ok(config)
+    }
+
+    /// Reads the configuration and changes nothing on disk. `None` if there is no readable file.
+    /// Unlike [`Self::load`] it doesn't validate.
+    #[must_use]
+    fn read(config_dir: &Path) -> Option<Self>
+    where
+        Self: Sized + Default + Serialize + for<'de> FromToml<'de>,
+    {
+        let path = Self::path_in(config_dir);
+        let content = fs::read_to_string(&path).ok()?;
+        Some(parse_configuration::<Self>(&content, &path).0)
     }
 
     /// The file in this directory that [`Self::load`] has read.
@@ -574,7 +605,7 @@ pub trait LoadConfiguration {
     fn path_in(config_dir: &Path) -> PathBuf {
         let path = config_dir.join(Self::get_path());
         match Self::old_path().map(|old| config_dir.join(old)) {
-            Some(old) if !path.exists() && old.exists() => old,
+            Some(old) if path.symlink_metadata().is_err() && old.exists() => old,
             _ => path,
         }
     }
@@ -588,6 +619,11 @@ pub trait LoadConfiguration {
         None
     }
 
+    /// Fails if a setting that keeps somebody out is there, but not where it has an effect.
+    fn check_guards(_source: &str, _config_dir: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Puts the nearest allowed value where one is too high or too low, so that the server still
     /// starts. Returns a sentence about each. The file stays as it is.
     fn correct(&mut self) -> Vec<String> {
@@ -595,13 +631,85 @@ pub trait LoadConfiguration {
     }
 
     /// Validates the configuration after loading or merging.
-    fn validate(&self);
+    fn validate(&self) -> Result<(), String>;
 
     /// The text of the file with the values that are missing in it. `None` if none is missing.
     ///
     /// # Errors
     /// If the text can't be changed without changing something else too.
     fn fill_in(&self, source: &str) -> Result<Option<String>, String>;
+}
+
+/// Settings whose default can let in somebody the owner has kept out, or start another world.
+const GUARDS: [&str; 10] = [
+    "white_list",
+    "enforce_whitelist",
+    "op_permission_level",
+    "commands",
+    "networking.proxy",
+    "networking.management",
+    "networking.java.address",
+    "networking.bedrock.address",
+    "plugins",
+    "default_level_name",
+];
+
+/// The parser gives up after this many mistakes.
+const MAX_MISTAKES: usize = 25;
+
+/// Like [`parse_configuration`], but fails if a mistake can hide more than one harmless setting.
+fn read_configuration<T>(source: &str, path: &Path) -> Result<(T, bool, Vec<String>), String>
+where
+    T: Default + Serialize + for<'de> FromToml<'de>,
+{
+    let arena = toml_spanner::Arena::new();
+    let mut document = toml_spanner::parse_recoverable(source, &arena);
+    let broken = document.errors().len();
+    let errors = match document.to_allowing_errors::<T>() {
+        Ok((_, errors)) | Err(errors) => errors.errors,
+    };
+    let is_harmless = |index: usize, error: &toml_spanner::Error| {
+        let is_guard = error.path().is_some_and(|path| {
+            let path = path.to_string();
+            GUARDS.iter().any(|guard| {
+                path.strip_prefix(guard)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        });
+        // Every other mistake in the text can take the lines after it along.
+        let is_one_value =
+            index >= broken || matches!(error.kind(), toml_spanner::ErrorKind::UnquotedString);
+        error.path().is_some() && is_one_value && !is_guard && errors.len() < MAX_MISTAKES
+    };
+    if let Some((_, error)) = errors
+        .iter()
+        .enumerate()
+        .find(|(index, error)| !is_harmless(*index, error))
+    {
+        let (line, _) = line_and_start(source, error);
+        let what = if settings::holds_secret(source, error) {
+            "there is a mistake near a secret".to_string()
+        } else {
+            error.message(source).trim_end().replace('\n', " ")
+        };
+        let setting = settings::place(source, error)
+            .map_or_else(String::new, |setting| format!(" ({setting})"));
+        return Err(format!(
+            "{} can't be read, line {line}{setting}: {what}. Nothing was changed",
+            path.display()
+        ));
+    }
+    Ok(parse_configuration(source, path))
+}
+
+/// The number of the line with the mistake, and where the line starts.
+fn line_and_start(source: &str, error: &toml_spanner::Error) -> (usize, usize) {
+    let offset = source.floor_char_boundary((error.span().start as usize).min(source.len()));
+    let before = &source[..offset];
+    (
+        before.bytes().filter(|byte| *byte == b'\n').count() + 1,
+        before.rfind('\n').map_or(0, |index| index + 1),
+    )
 }
 
 fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
@@ -657,15 +765,10 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
     );
     let span = error.span().range();
     let offset = source.floor_char_boundary(span.start.min(source.len()));
-    let line_start = source[..offset].rfind('\n').map_or(0, |index| index + 1);
+    let (line, line_start) = line_and_start(source, error);
     let line_end = source[offset..]
         .find('\n')
         .map_or(source.len(), |index| offset + index);
-    let line = source[..line_start]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count()
-        + 1;
     let column = source[line_start..offset].chars().count() + 1;
     let end = source
         .floor_char_boundary(span.end.min(line_end))
@@ -807,7 +910,7 @@ mod tests {
         );
         fs::write(dir.path().join("phynix.toml"), source).unwrap();
 
-        let networking = PumpkinConfig::load(dir.path()).advanced.networking;
+        let networking = PumpkinConfig::load(dir.path()).unwrap().advanced.networking;
         assert_eq!(networking.java.motd, "ü".repeat(2000));
         assert_eq!(networking.java.view_distance.get(), 64);
         assert_eq!(networking.java.simulation_distance.get(), 2);
@@ -858,7 +961,7 @@ mod tests {
                 "{diagnostics:?}"
             );
 
-            let loaded = PumpkinConfig::load(dir.path());
+            let loaded = PumpkinConfig::load(dir.path()).unwrap();
             assert!(loaded.advanced.networking.java.online_mode);
             assert!(loaded.advanced.networking.java.encryption);
             assert_eq!(loaded.basic.default_level_name, "kids");
@@ -882,7 +985,7 @@ mod tests {
                     .contains("Invalid setting `networking.java.encryption`")),
                 "{diagnostics:?}"
             );
-            config.validate();
+            config.validate().unwrap();
         }
     }
 
@@ -1040,7 +1143,7 @@ default_level_name = "my-precious-world"
         let path = dir.path().join(PumpkinConfig::get_path());
         fs::write(&path, BAD_FIELD_TYPE).expect("write config");
 
-        let config = PumpkinConfig::load(dir.path());
+        let config = PumpkinConfig::load(dir.path()).unwrap();
 
         assert_eq!(config.basic.default_level_name, "my-precious-world");
         assert!(config.basic.hardcore);
@@ -1053,12 +1156,60 @@ default_level_name = "my-precious-world"
     }
 
     #[test]
+    fn a_file_that_could_open_the_server_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        for (source, line) in [
+            ("tps = 20.0\nwhite_list = yes\n", "line 2 (white_list)"),
+            ("[networking.proxy.velocity]\nenabled = 1\n", "line 2"),
+            ("[networking.java\nmotd = \"a\"\n", "line 1"),
+            ("motd = \"\"\"a\nwhite_list = true\n", "(motd)"),
+            ("tps = 20.0\n<<<<<<< mine\nwhite_list = true\n", "line 2"),
+            ("white_list = true\nwhite_list = false\n", "line 2"),
+            (
+                "[networking.java]\nkeep_alive_time = 0\n",
+                "keep_alive_time",
+            ),
+            ("tps = 20.0\nwhite-list = true\n", "line 2 (white-list)"),
+            ("[world]\nwhite_list = true\n", "line 2 (white_list)"),
+            ("[whitelist]\nenabled = true\n", "line 1 (whitelist)"),
+            (
+                "[commands.overrides.say]\nenabled = false\nwhite_list = true\n",
+                "line 3",
+            ),
+            ("default_level_name = 5\n", "line 1"),
+            ("[networking.java]\naddress = 25565\n", "line 2"),
+        ] {
+            fs::write(&path, source).unwrap();
+            let error = PumpkinConfig::load(dir.path()).err().unwrap();
+            assert!(error.contains(line), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        }
+        let command = "white_list = true\n[commands.overrides.whitelist]\npermission_level = 4\n";
+        fs::write(&path, command).unwrap();
+        assert!(PumpkinConfig::load(dir.path()).unwrap().basic.white_list);
+        fs::create_dir(dir.path().join("data")).unwrap();
+        let list = dir.path().join("data/whitelist.json");
+        fs::write(&path, "tps = 20.0\n").unwrap();
+        fs::write(&list, r#"[{"uuid": "a", "name": "b"}]"#).unwrap();
+        let error = PumpkinConfig::load(dir.path()).err().unwrap();
+        assert!(error.contains("white_list is missing"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "tps = 20.0\n");
+        fs::write(&path, b"motd = \"\xff\"\nwhite_list = true").unwrap();
+        assert!(PumpkinConfig::load(dir.path()).is_err());
+        let secret = "[networking.proxy.velocity]\nsecret = xyzzy\n";
+        fs::write(&path, secret).unwrap();
+        let error = PumpkinConfig::load(dir.path()).err().unwrap();
+        assert!(!error.contains("xyzzy"), "{error}");
+    }
+
+    #[test]
     fn missing_values_are_still_filled_in() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(PumpkinConfig::get_path());
         fs::write(&path, MISSING_VALUES).expect("write config");
 
-        let config = PumpkinConfig::load(dir.path());
+        let config = PumpkinConfig::load(dir.path()).unwrap();
 
         assert_eq!(config.basic.default_level_name, "my-precious-world");
 

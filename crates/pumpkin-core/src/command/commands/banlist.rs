@@ -2,6 +2,7 @@ use crate::command::argument_builder::{ArgumentBuilder, command, literal};
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::containment::IgnorePoison;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -29,7 +30,7 @@ impl CommandExecutor for BanListCommandExecutor {
         let data = &context.server().data;
 
         if self.players {
-            let lock = data.banned_player_list.read().unwrap();
+            let lock = data.banned_player_list.read().ignore_poison().unwrap();
             for entry in &lock.banned_players {
                 entries.push(BanListEntry {
                     name: entry.name.clone(),
@@ -40,7 +41,7 @@ impl CommandExecutor for BanListCommandExecutor {
         }
 
         if self.ips {
-            let lock = data.banned_ip_list.read().unwrap();
+            let lock = data.banned_ip_list.read().ignore_poison().unwrap();
             for entry in &lock.banned_ips {
                 entries.push(BanListEntry {
                     name: entry.ip.to_string(),

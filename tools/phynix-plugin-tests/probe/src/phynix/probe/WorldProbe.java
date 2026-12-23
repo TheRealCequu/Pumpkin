@@ -287,9 +287,11 @@ record WorldProbe(Probe probe, List<String> arrived) {
             return 1;
         });
         changes(actions);
-        // Counts how often a block changes meanwhile. With another block to set first.
+        // Counts how often a block changes meanwhile. With another block to set or a command to run first.
         actions.put("watch-block", call -> {
-            if (call.has(5)) {
+            if (call.has(5) && call.word(5).equals("run")) {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), call.rest(6));
+            } else if (call.has(5)) {
                 call.block(5).setBlockData(Bukkit.createBlockData(call.word(9)));
             }
             int changes = 0;
@@ -314,7 +316,7 @@ record WorldProbe(Probe probe, List<String> arrived) {
         // "explode world 0 0 0 3 true true": with fire, and with broken blocks.
         actions.put("explode", call -> call.world(0).createExplosion(call.location(0), call.number(4),
             call.has(5) && Boolean.parseBoolean(call.word(5)), !call.has(6) || Boolean.parseBoolean(call.word(6))));
-        actions.put("settings", call -> settings(call.world(0)));
+        actions.put("world-settings", call -> settings(call.world(0)));
         actions.put("world-set", call -> set(call.world(0), call.word(1), List.of(call.rest(2).split(" "))));
         actions.put("border-set", call -> {
             set(call.world(0).getWorldBorder(), call.word(1), List.of(call.rest(2).split(" ")));
@@ -322,7 +324,7 @@ record WorldProbe(Probe probe, List<String> arrived) {
         });
         actions.put("rule", call -> rule(call.world(0), RULES.stream().filter(rule -> rule.getKey().getKey().equals(call.word(1))).findFirst().orElseThrow(), call.word(2)));
         actions.put("lightning", call -> call.world(0).strikeLightning(call.location(0)).getType().getKey().getKey());
-        actions.put("show", call -> {
+        actions.put("show-effects", call -> {
             call.world(0).spawnParticle(Particle.FLAME, call.location(0), 3);
             call.world(0).playSound(call.location(0), Sound.BLOCK_BELL_USE, 1, 1);
             return "shown";

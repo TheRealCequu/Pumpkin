@@ -13,7 +13,7 @@ use pumpkin_core::{
             creeper_power::CreeperPowerEvent,
             entity_combust::{CombustedBy, EntityCombustEvent},
             entity_damage::{DamageDefense, EntityDamageEvent},
-            entity_death::EntityDeathEvent,
+            entity_death::{EntityDeathEvent, PlayerDeathEvent},
             entity_dismount::EntityDismountEvent,
             entity_mount::EntityMountEvent,
             entity_potion_effect::{EffectCause, EntityEffectRemoveEvent, EntityPotionEffectEvent},
@@ -43,7 +43,7 @@ use pumpkin_util::Hand;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use tracing::warn;
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::{
     calls::{
         entity::{potion_effect, spawns_for_java, state, vector},
@@ -57,54 +57,125 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.entity.EntityDamageEvent"
-        | "org.bukkit.event.entity.EntityDamageByEntityEvent"
-        | "org.bukkit.event.entity.EntityDamageByBlockEvent" => listen::<EntityDamageEvent>(),
-        "org.bukkit.event.entity.EntityDeathEvent" => listen::<EntityDeathEvent>(),
-        "org.bukkit.event.entity.EntityRegainHealthEvent" => listen::<EntityRegainHealthEvent>(),
-        "org.bukkit.event.entity.EntityPotionEffectEvent" => {
-            listen::<EntityPotionEffectEvent>();
-            listen::<EntityEffectRemoveEvent>();
-        }
-        "org.bukkit.event.entity.EntityTargetEvent"
-        | "org.bukkit.event.entity.EntityTargetLivingEntityEvent" => listen::<EntityTargetEvent>(),
-        "org.bukkit.event.entity.EntityCombustEvent"
-        | "org.bukkit.event.entity.EntityCombustByEntityEvent"
-        | "org.bukkit.event.entity.EntityCombustByBlockEvent" => listen::<EntityCombustEvent>(),
-        "org.bukkit.event.entity.CreeperPowerEvent" => listen::<CreeperPowerEvent>(),
-        "org.bukkit.event.entity.PotionSplashEvent" => listen::<PotionSplashEvent>(),
-        "org.bukkit.event.entity.LingeringPotionSplashEvent" => {
-            listen::<LingeringPotionSplashEvent>();
-        }
-        "org.bukkit.event.entity.AreaEffectCloudApplyEvent" => {
-            listen::<AreaEffectCloudApplyEvent>();
-        }
-        "org.bukkit.event.entity.EntityUnleashEvent"
-        | "org.bukkit.event.player.PlayerUnleashEntityEvent" => listen::<EntityUnleashEvent>(),
-        "org.bukkit.event.entity.PlayerLeashEntityEvent" => listen::<PlayerLeashEntityEvent>(),
-        "org.bukkit.event.entity.EntityMountEvent" => listen::<EntityMountEvent>(),
-        "org.bukkit.event.entity.EntityDismountEvent" => listen::<EntityDismountEvent>(),
-        "org.bukkit.event.vehicle.VehicleDamageEvent" => listen::<VehicleDamageEvent>(),
-        "org.bukkit.event.vehicle.VehicleDestroyEvent" => listen::<VehicleDestroyEvent>(),
-        "org.bukkit.event.vehicle.VehicleEnterEvent" => listen::<VehicleEnterEvent>(),
-        "org.bukkit.event.vehicle.VehicleExitEvent" => listen::<VehicleExitEvent>(),
-        "org.bukkit.event.entity.SpawnerSpawnEvent" => listen::<SpawnerSpawnEvent>(),
-        _ => {
-            let Some(kinds) = spawn_kinds(class) else {
-                return false;
-            };
-            WANTED.fetch_or(kinds, Relaxed);
-            listen::<EntitySpawnEvent>();
-            // Bukkit's event of a spawner is an `EntitySpawnEvent` too.
-            if class == "org.bukkit.event.entity.EntitySpawnEvent" {
-                listen::<SpawnerSpawnEvent>();
-            }
-        }
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.entity.EntityDamageEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDamageByEntityEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDamageByBlockEvent",
+        listen::<EntityDamageEvent>,
+    ),
+    ("org.bukkit.event.entity.EntityDeathEvent", || {
+        listen::<EntityDeathEvent>();
+        listen::<PlayerDeathEvent>();
+    }),
+    (
+        "org.bukkit.event.entity.EntityRegainHealthEvent",
+        listen::<EntityRegainHealthEvent>,
+    ),
+    ("org.bukkit.event.entity.EntityPotionEffectEvent", || {
+        listen::<EntityPotionEffectEvent>();
+        listen::<EntityEffectRemoveEvent>();
+    }),
+    (
+        "org.bukkit.event.entity.EntityTargetEvent",
+        listen::<EntityTargetEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityTargetLivingEntityEvent",
+        listen::<EntityTargetEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustByEntityEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustByBlockEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.CreeperPowerEvent",
+        listen::<CreeperPowerEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.PotionSplashEvent",
+        listen::<PotionSplashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.LingeringPotionSplashEvent",
+        listen::<LingeringPotionSplashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.AreaEffectCloudApplyEvent",
+        listen::<AreaEffectCloudApplyEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityUnleashEvent",
+        listen::<EntityUnleashEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerUnleashEntityEvent",
+        listen::<EntityUnleashEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.PlayerLeashEntityEvent",
+        listen::<PlayerLeashEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityMountEvent",
+        listen::<EntityMountEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityDismountEvent",
+        listen::<EntityDismountEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleDamageEvent",
+        listen::<VehicleDamageEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleDestroyEvent",
+        listen::<VehicleDestroyEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleEnterEvent",
+        listen::<VehicleEnterEvent>,
+    ),
+    (
+        "org.bukkit.event.vehicle.VehicleExitEvent",
+        listen::<VehicleExitEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.SpawnerSpawnEvent",
+        listen::<SpawnerSpawnEvent>,
+    ),
+    ("org.bukkit.event.entity.CreatureSpawnEvent", || {
+        listen_to_spawns(Kind::Creature as u8)
+    }),
+    ("org.bukkit.event.entity.ItemSpawnEvent", || {
+        listen_to_spawns(Kind::Item as u8)
+    }),
+    ("org.bukkit.event.entity.ProjectileLaunchEvent", || {
+        listen_to_spawns(Kind::Other as u8)
+    }),
+    ("org.bukkit.event.vehicle.VehicleCreateEvent", || {
+        listen_to_spawns(Kind::Vehicle as u8)
+    }),
+    // All but the vehicles are one of these too.
+    ("org.bukkit.event.entity.EntitySpawnEvent", || {
+        listen_to_spawns(Kind::Creature as u8 | Kind::Item as u8 | Kind::Other as u8);
+        listen::<SpawnerSpawnEvent>();
+    }),
+];
 
 /// What Bukkit has a spawn event of its own for.
 #[derive(Clone, Copy)]
@@ -139,19 +210,9 @@ impl Kind {
     }
 }
 
-/// The kinds of entities that this Bukkit event is about.
-fn spawn_kinds(class: &str) -> Option<u8> {
-    Some(match class {
-        "org.bukkit.event.entity.CreatureSpawnEvent" => Kind::Creature as u8,
-        "org.bukkit.event.entity.ItemSpawnEvent" => Kind::Item as u8,
-        "org.bukkit.event.entity.ProjectileLaunchEvent" => Kind::Other as u8,
-        "org.bukkit.event.vehicle.VehicleCreateEvent" => Kind::Vehicle as u8,
-        // All but the vehicles are one of these too.
-        "org.bukkit.event.entity.EntitySpawnEvent" => {
-            Kind::Creature as u8 | Kind::Item as u8 | Kind::Other as u8
-        }
-        _ => return None,
-    })
+fn listen_to_spawns(kinds: u8) {
+    WANTED.fetch_or(kinds, Relaxed);
+    listen::<EntitySpawnEvent>();
 }
 
 /// An entity by its id, in the world of the event or in any.

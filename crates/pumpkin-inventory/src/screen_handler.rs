@@ -154,6 +154,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// Checks if the player is in creative mode.
     fn is_creative(&self) -> bool;
 
+    /// Whether the player is neither dead nor dying.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Checks if the player is in spectator mode.
     fn is_spectator(&self) -> bool {
         false
@@ -274,6 +279,13 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
+    if !player.is_alive() {
+        // The death has emptied the inventory already.
+        if !stack.is_empty() {
+            player.drop_item(stack, false);
+        }
+        return;
+    }
     player.get_inventory().offer_or_drop_stack(stack, player);
 }
 
@@ -315,6 +327,11 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Checks if the player can still use this container.
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        !self.get_behaviour().is_closed && self.still_valid(player)
+    }
+
+    /// Whether what the menu belongs to is still there and within reach.
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.get_behaviour()
             .validity_checks
             .iter()
@@ -422,8 +439,9 @@ pub trait ScreenHandler: Send + Sync {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+            // Taken out first: a panic while giving it must not leave it in both places.
+            let stack = std::mem::replace(&mut *cursor_stack_lock, ItemStack::EMPTY.clone());
+            offer_or_drop_stack(player, stack);
         }
     }
 
@@ -613,11 +631,24 @@ pub trait ScreenHandler: Send + Sync {
         let slots_len = self.get_behaviour().slots.len();
 
         for i in 0..slots_len {
-            let slot = self.get_behaviour().slots[i].clone();
-            let stack = slot.get_cloned_stack();
+            let behaviour = self.get_behaviour_mut();
+            let slot = behaviour.slots[i].clone();
+            // Compared in place: this runs every tick, and a copy of a full container is large.
+            let mut changed = None;
+            slot.update_stack(&mut |stack| {
+                if !behaviour.tracked_stacks[i].are_equal(stack)
+                    || !behaviour.disable_sync
+                        && !behaviour.previous_tracked_stacks[i].is_in_sync(stack)
+                {
+                    changed = Some(stack.clone());
+                }
+                false
+            });
 
-            self.update_tracked_slot(i, stack.clone());
-            self.check_slot_updates(i, stack);
+            if let Some(stack) = changed {
+                self.update_tracked_slot(i, stack.clone());
+                self.check_slot_updates(i, stack);
+            }
         }
 
         self.check_cursor_stack_updates();
@@ -632,7 +663,9 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Checks if a slot index is valid.
     fn is_slot_valid(&self, slot: i32) -> bool {
-        slot == -1 || slot == -999 || slot < self.get_behaviour().slots.len() as i32
+        slot == -1
+            || slot == SLOT_INDEX_OUTSIDE
+            || usize::try_from(slot).is_ok_and(|slot| slot < self.get_behaviour().slots.len())
     }
 
     /// Disables synchronization (for batch operations).
@@ -851,7 +884,9 @@ pub trait ScreenHandler: Send + Sync {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut to_pick_up = cursor_stack.get_max_stack_size() - cursor_stack.item_count;
+            let mut to_pick_up = cursor_stack
+                .get_max_stack_size()
+                .saturating_sub(cursor_stack.item_count);
 
             for (index, slot) in behavior.slots.iter().enumerate() {
                 if to_pick_up == 0 {
@@ -869,7 +904,9 @@ pub trait ScreenHandler: Send + Sync {
 
                 let taken_stack = slot.safe_take(
                     item_stack.item_count.min(to_pick_up),
-                    cursor_stack.get_max_stack_size() - cursor_stack.item_count,
+                    cursor_stack
+                        .get_max_stack_size()
+                        .saturating_sub(cursor_stack.item_count),
                     player,
                 );
                 to_pick_up -= add_to_cursor(&mut cursor_stack, taken_stack, player);
@@ -897,6 +934,9 @@ pub trait ScreenHandler: Send + Sync {
                     && slot.can_insert(&cursor_stack)
                     && (stack.are_items_and_components_equal(&cursor_stack) || stack.is_empty())
                     && slot.get_max_item_count_for_stack(&cursor_stack) > stack.item_count
+                    && (drag_button == 2
+                        || usize::from(cursor_stack.item_count) > behaviour.drag_slots.len())
+                    && !behaviour.drag_slots.contains(&(slot_index as u32))
                 {
                     behaviour.drag_slots.push(slot_index as u32);
                 }
@@ -917,61 +957,10 @@ pub trait ScreenHandler: Send + Sync {
                     .cursor_stack
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let initial_count = cursor_stack.item_count;
-                let slots_count = behaviour.drag_slots.len();
-                for slot_index in &behaviour.drag_slots {
-                    let Some(slot) = behaviour.slots.get(*slot_index as usize).cloned() else {
-                        continue;
-                    };
-                    if behaviour.can_put_in_slot(*slot_index as usize)
-                        && slot.can_insert(&cursor_stack)
-                    {
-                        let wanted_count = match drag_button {
-                            0 => (initial_count as usize)
-                                .checked_div(slots_count)
-                                .map_or(0, |c| c as u8),
-                            1 => 1,
-                            2 => {
-                                cursor_stack.item_count = cursor_stack.get_max_stack_size();
-                                cursor_stack.item_count
-                            }
-                            _ => 0,
-                        };
-                        let max_count = slot.get_max_item_count_for_stack(&cursor_stack);
-                        let mut inserting_count = 0;
-                        slot.update_stack(&mut |stack| {
-                            if !stack.is_empty()
-                                && !stack.are_items_and_components_equal(&cursor_stack)
-                            {
-                                return false;
-                            }
-                            inserting_count = wanted_count
-                                .min(max_count.saturating_sub(stack.item_count))
-                                .min(cursor_stack.item_count);
-                            if inserting_count == 0 {
-                                return false;
-                            }
-                            if stack.is_empty() {
-                                *stack = cursor_stack.copy_with_count(0);
-                            }
-                            stack.increment(inserting_count);
-                            true
-                        });
-                        if inserting_count > 0 {
-                            if drag_button != 2 {
-                                cursor_stack.decrement(inserting_count);
-                            }
-                            if cursor_stack.is_empty() {
-                                *cursor_stack = ItemStack::EMPTY.clone();
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if drag_button == 2 {
-                    *cursor_stack = ItemStack::EMPTY.clone();
-                }
+                behaviour.spread(drag_button, &mut cursor_stack, |slot, insert| {
+                    behaviour.slots[slot].update_stack(insert);
+                });
+                drop(cursor_stack);
                 behaviour.drag_slots.clear();
             }
         } else if action_type == SlotActionType::Throw {
@@ -1509,6 +1498,8 @@ pub struct ScreenHandlerBehaviour {
     pub container_slots: usize,
     /// The menu closes as soon as one of these fails.
     pub validity_checks: Vec<ValidityCheck>,
+    /// The menu has given back its items, so whatever still goes into it would be lost.
+    pub is_closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1525,7 +1516,109 @@ pub enum ClickType {
     Unknown,
 }
 
+/// What the last packet of a drag does.
+pub enum DragEnd {
+    Nothing,
+    /// A drag over a single slot is a click on it.
+    Click(usize),
+    Spread(DragResult),
+}
+
+/// The slots of a drag with what they hold afterwards, and what stays on the cursor.
+#[derive(Clone)]
+pub struct DragResult {
+    pub slots: Vec<(usize, ItemStack)>,
+    pub cursor: ItemStack,
+}
+
 impl ScreenHandlerBehaviour {
+    /// Works out how the current drag ends when `button` is the one of its last packet.
+    #[must_use]
+    pub fn drag_end(&self, button: i32, player: &dyn InventoryPlayer) -> DragEnd {
+        let drag_button = (button >> 2) & 3;
+        match self.drag_slots.as_slice() {
+            [] => return DragEnd::Nothing,
+            [slot] => return DragEnd::Click(*slot as usize),
+            _ if drag_button == 2 && !player.has_infinite_materials() => return DragEnd::Nothing,
+            _ => {}
+        }
+        let mut cursor = self
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut slots = Vec::new();
+        self.spread(drag_button, &mut cursor, |slot, insert| {
+            let mut stack = self.slots[slot].get_cloned_stack();
+            if insert(&mut stack) {
+                slots.push((slot, stack));
+            }
+        });
+        if slots.is_empty() {
+            DragEnd::Nothing
+        } else {
+            DragEnd::Spread(DragResult { slots, cursor })
+        }
+    }
+
+    /// Spreads `cursor` over the slots of the drag. `update` gets each slot with what to do to
+    /// its stack.
+    fn spread(
+        &self,
+        drag_button: i32,
+        cursor: &mut ItemStack,
+        mut update: impl FnMut(usize, &mut dyn FnMut(&mut ItemStack) -> bool),
+    ) {
+        let slots_count = self.drag_slots.len();
+        let share = match drag_button {
+            0 => usize::from(cursor.item_count)
+                .checked_div(slots_count)
+                .map_or(0, |count| count as u8),
+            1 => 1,
+            2 => {
+                cursor.item_count = cursor.get_max_stack_size();
+                cursor.item_count
+            }
+            _ => 0,
+        };
+        for index in &self.drag_slots {
+            let index = *index as usize;
+            let Some(slot) = self.slots.get(index) else {
+                continue;
+            };
+            if !self.can_put_in_slot(index) || !slot.can_insert(cursor) {
+                continue;
+            }
+            let max_count = slot.get_max_item_count_for_stack(cursor);
+            let mut inserted = 0;
+            update(index, &mut |stack| {
+                if !stack.is_empty() && !stack.are_items_and_components_equal(cursor) {
+                    return false;
+                }
+                inserted = share
+                    .min(max_count.saturating_sub(stack.item_count))
+                    .min(cursor.item_count);
+                if inserted == 0 {
+                    return false;
+                }
+                if stack.is_empty() {
+                    *stack = cursor.copy_with_count(0);
+                }
+                stack.increment(inserted);
+                true
+            });
+            if inserted > 0 && drag_button != 2 {
+                cursor.decrement(inserted);
+                if cursor.is_empty() {
+                    break;
+                }
+            }
+        }
+        if drag_button == 2 || cursor.is_empty() {
+            *cursor = ItemStack::EMPTY.clone();
+        }
+    }
+
     #[must_use]
     pub fn new(sync_id: u8, window_type: Option<WindowType>) -> Self {
         Self {
@@ -1547,14 +1640,17 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
             validity_checks: Vec::new(),
+            is_closed: false,
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
     }
 

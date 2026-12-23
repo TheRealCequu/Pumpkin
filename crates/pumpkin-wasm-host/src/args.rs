@@ -205,7 +205,7 @@ pub(crate) mod tests {
     };
 
     /// A source without server, world or entity
-    pub(crate) fn source() -> Arc<CommandSource> {
+    pub fn source() -> Arc<CommandSource> {
         Arc::new(CommandSource {
             output: CommandSender::Dummy,
             world: None,

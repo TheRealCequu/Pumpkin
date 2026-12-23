@@ -131,6 +131,7 @@ node_modules
 run/
 
 # Benchmarking
+__pycache__/
 *perf.data*
 *flamegraph.svg
 *dhat*

@@ -2208,7 +2208,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let other = self.take(other)?;
         let player = self.get(&player)?;
-        player.hide_player(other.gameprofile.id);
+        player.hide_entity(&(other as Arc<dyn EntityBase>));
         Ok(())
     }
 
@@ -2219,7 +2219,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let other = self.take(other)?;
         let player = self.get(&player)?;
-        player.show_player(other.gameprofile.id);
+        player.show_entity(&(other as Arc<dyn EntityBase>));
         Ok(())
     }
 
@@ -3765,7 +3765,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
         run_blocking(accessor, move || {
-            player.close_handled_screen();
+            player.close_screen(pumpkin_core::plugin::player::InventoryCloseReason::Plugin);
         })
         .await
     }
@@ -4394,7 +4394,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         options: pumpkin::plugin::player::JavaKickOptions,
     ) -> wasmtime::Result<()> {
-        let (player, reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let (player, mut reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let player = state.get(&player)?.clone();
             let reason = state.take(options.reason)?;
@@ -4417,12 +4417,15 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        reason.clone().to_pretty_console(),
+                        reason.clone(),
+                        pumpkin_core::net::DisconnectReason::Kicked,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
+                reason = event.message;
             }
 
             let send_packet = options.teardown_policy
@@ -4861,12 +4864,14 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        options.message.clone(),
+                        pumpkin_util::text::TextComponent::text(options.message.clone()),
+                        disconnect_reason,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
             }
 
             let send_packet = options.teardown_policy

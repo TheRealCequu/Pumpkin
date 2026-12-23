@@ -1,4 +1,5 @@
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 
 use crate::entity::player::Player;
@@ -22,6 +23,26 @@ pub struct PlayerChatEvent {
 
     /// The optional 256-byte cryptographic signature of the message.
     pub signature: Option<Vec<u8>>,
+
+    /// What every recipient gets, if a handler has formatted the message itself. Then it does
+    /// not go to anybody else.
+    pub deliveries: Option<Vec<ChatDelivery>>,
+}
+
+/// A chat message as one player gets it.
+#[derive(Clone)]
+pub struct ChatDelivery {
+    pub recipient: Arc<Player>,
+
+    /// The text instead of the message itself.
+    pub content: Option<TextComponent>,
+
+    /// One of the constants in [`pumpkin_data::world`], such as `CHAT` or `RAW`.
+    pub chat_type: u8,
+
+    pub sender_name: TextComponent,
+
+    pub target_name: Option<TextComponent>,
 }
 
 impl PlayerChatEvent {
@@ -46,6 +67,7 @@ impl PlayerChatEvent {
             message,
             recipients,
             signature,
+            deliveries: None,
             cancelled: false,
         }
     }

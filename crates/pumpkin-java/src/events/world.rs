@@ -10,27 +10,44 @@ use pumpkin_core::plugin::world::{
     world_save::WorldSaveEvent,
 };
 
-use super::{JavaEvent, listen};
+use super::{Connection, JavaEvent, listen};
 use crate::proto::patchbukkit::events::{self, Event, event::Data};
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.world.ChunkLoadEvent" => listen::<ChunkLoad>(),
-        "org.bukkit.event.world.ChunkUnloadEvent" => listen::<ChunkUnloadEvent>(),
-        "org.bukkit.event.world.WorldSaveEvent" => listen::<WorldSaveEvent>(),
-        "org.bukkit.event.weather.LightningStrikeEvent" => listen::<LightningStrikeEvent>(),
-        "org.bukkit.event.weather.ThunderChangeEvent" => listen::<ThunderChangeEvent>(),
-        "org.bukkit.event.weather.WeatherChangeEvent" => listen::<WeatherChangeEvent>(),
-        "org.bukkit.event.world.ClockTimeSkipEvent" | "org.bukkit.event.world.TimeSkipEvent" => {
-            listen::<TimeSkipEvent>();
-        }
-        "org.bukkit.event.world.SpawnChangeEvent" => listen::<SpawnChangeEvent>(),
-        // Java fires them itself, when it learns of the world.
-        "org.bukkit.event.world.WorldInitEvent" | "org.bukkit.event.world.WorldLoadEvent" => {}
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    ("org.bukkit.event.world.ChunkLoadEvent", listen::<ChunkLoad>),
+    (
+        "org.bukkit.event.world.ChunkUnloadEvent",
+        listen::<ChunkUnloadEvent>,
+    ),
+    (
+        "org.bukkit.event.world.WorldSaveEvent",
+        listen::<WorldSaveEvent>,
+    ),
+    (
+        "org.bukkit.event.weather.LightningStrikeEvent",
+        listen::<LightningStrikeEvent>,
+    ),
+    (
+        "org.bukkit.event.weather.ThunderChangeEvent",
+        listen::<ThunderChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.weather.WeatherChangeEvent",
+        listen::<WeatherChangeEvent>,
+    ),
+    (
+        "org.bukkit.event.world.ClockTimeSkipEvent",
+        listen::<TimeSkipEvent>,
+    ),
+    (
+        "org.bukkit.event.world.TimeSkipEvent",
+        listen::<TimeSkipEvent>,
+    ),
+    (
+        "org.bukkit.event.world.SpawnChangeEvent",
+        listen::<SpawnChangeEvent>,
+    ),
+];
 
 impl JavaEvent for ChunkLoad {
     fn to_java(&self) -> Option<Event> {

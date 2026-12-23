@@ -87,16 +87,14 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
 
 #[cfg(test)]
 mod tests {
-    use crate::plugin::world::SpawnChangeEvent;
     use std::sync::Arc;
 
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
-    use super::*;
     use crate::{
         command::CommandSender,
         entity::ai::test_support,
-        plugin::{BoxFuture, EventPriority, EventRwHandler},
+        plugin::{BoxFuture, EventPriority, EventRwHandler, world::SpawnChangeEvent},
         server::Server,
     };
 

@@ -4,7 +4,7 @@ use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
-use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu, write_failed};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
@@ -215,17 +215,15 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
-                    {
+                    let made_up = level.chunk_source.get().and_then(|source| source(pos));
+                    let chunk = made_up.map_or_else(
+                        || {
+                            let world_gen = level.world_gen.load();
+                            Chunk::Proto(Box::new(ProtoChunk::new(pos.x, pos.y, &world_gen)))
+                        },
+                        Chunk::Level,
+                    );
+                    if send.send((pos, RecvChunk::IO(chunk))).is_err() {
                         break;
                     }
                 }
@@ -314,7 +312,7 @@ pub async fn io_write_work(
                     .save_chunks(&level.level_folder, vec)
                     .await
                 {
-                    error!("Failed to save chunks: {:?}", e);
+                    write_failed(format_args!("Failed to save chunks: {e:?}"));
                 }
                 false
             }
@@ -324,7 +322,7 @@ pub async fn io_write_work(
         release_chunk_writes(&lock, positions);
 
         if upgrade_failed {
-            error!("Failed to upgrade chunks for saving");
+            write_failed(format_args!("Failed to upgrade chunks for saving"));
             break;
         }
     }

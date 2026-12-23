@@ -15,6 +15,7 @@ use rand::RngExt;
 use tokio::{net::UdpSocket, sync::RwLock, time};
 use tracing::{error, info};
 
+use crate::containment::contain_future;
 use crate::server::Server;
 
 pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
@@ -68,26 +69,27 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         buf.truncate(length);
 
         tokio::spawn(async move {
-            if let Err(err) = handle_packet(
+            let answer = handle_packet(
                 buf,
                 valid_challenge_tokens,
                 server,
                 socket,
                 addr,
                 query_addr,
-            )
-            .await
-            {
+            );
+            if let Ok(Err(err)) = contain_future("a query", answer).await {
                 error!("Interior 0 bytes found! Cannot encode query response! {err}");
             }
         });
     }
 }
 
+/// Until the next clean-up. Anybody can ask for one, with any sender address.
+const MAX_CHALLENGES: usize = 10_000;
+
 // Errors of packets that don't meet the format aren't returned since we won't handle them anyway
 // The only errors that are thrown are because of a null terminator in a CString
 // since those errors need to be corrected by server owner
-#[expect(clippy::too_many_lines)]
 #[inline]
 async fn handle_packet(
     buf: Vec<u8>,
@@ -113,7 +115,10 @@ async fn handle_packet(
                         let _ = socket.send_to(encoded.as_slice(), addr).await;
                     }
 
-                    clients.write().await.insert(challenge_token, addr);
+                    let mut clients = clients.write().await;
+                    if clients.len() < MAX_CHALLENGES {
+                        clients.insert(challenge_token, addr);
+                    }
                 }
             }
             PacketType::Status => {
@@ -157,7 +162,7 @@ async fn handle_packet(
                         let response = CFullStatus {
                             session_id: packet.session_id,
                             hostname: CString::new(
-                                server.advanced_config.networking.java.motd.as_str(),
+                                server.management_hub.settings.motd.load().as_str(),
                             )?,
                             version: CString::new(CURRENT_MC_VERSION)?,
                             plugins: CString::new(plugins)?,
@@ -169,8 +174,7 @@ async fn handle_packet(
                                     .map_or("world", |w| w.get_world_name()),
                             )?,
                             num_players: server.get_player_count(),
-                            max_players: server.advanced_config.networking.java.max_players
-                                as usize,
+                            max_players: server.max_players() as usize,
                             host_port: bound_addr.port(),
                             host_ip: CString::new(bound_addr.ip().to_string())?,
                             players,
@@ -183,7 +187,7 @@ async fn handle_packet(
                         let response = CBasicStatus {
                             session_id: packet.session_id,
                             motd: CString::new(
-                                server.advanced_config.networking.java.motd.as_str(),
+                                server.management_hub.settings.motd.load().as_str(),
                             )?,
                             map: CString::new(
                                 server
@@ -193,8 +197,7 @@ async fn handle_packet(
                                     .map_or("world", |w| w.get_world_name()),
                             )?,
                             num_players: server.get_player_count(),
-                            max_players: server.advanced_config.networking.java.max_players
-                                as usize,
+                            max_players: server.max_players() as usize,
                             host_port: bound_addr.port(),
                             host_ip: CString::new(bound_addr.ip().to_string())?,
                         };

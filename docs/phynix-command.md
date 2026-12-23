@@ -60,6 +60,9 @@ A setting that your hosting panel passes as a start option wins over the file. T
 | `/phynix plugins` | The plugins. `load`, `unload` and `hotreload on` or `off` work as in `/plugin` |
 | `/phynix performance` | What the server is busy with, which entities there are, and which limits are on |
 | `/phynix performance clear items` | Removes dropped items. `experience`, `arrows` and `tnt` work as well |
+| `/phynix benchmark` | How far a benchmark is, or the last result. [What it measures](benchmark.md) |
+| `/phynix benchmark start` | Says what a benchmark does to your players, then asks. Confirm within two minutes |
+| `/phynix benchmark stop` | Stops it |
 | `/phynix server` | Version and how long it has been running |
 | `/phynix server save` | Saves everything |
 | `/phynix server reload` | Loads the datapacks again |

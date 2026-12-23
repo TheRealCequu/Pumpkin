@@ -40,7 +40,9 @@ pub fn may(source: &CommandSource, part: &str, need: Need) -> bool {
     let player = match &source.output {
         CommandSender::Console => return true,
         CommandSender::Player(player) => player,
-        CommandSender::CommandBlock(..) | CommandSender::Dummy => return false,
+        CommandSender::CommandBlock(..) | CommandSender::Plugin(..) | CommandSender::Dummy => {
+            return false;
+        }
     };
     let Some(server) = &source.server else {
         return false;
@@ -62,7 +64,7 @@ pub fn may_change_plugins(source: &CommandSource, permission: &str) -> bool {
                         && player.has_permission(server, permission)
                 })
         }
-        CommandSender::CommandBlock(..) | CommandSender::Dummy => false,
+        CommandSender::CommandBlock(..) | CommandSender::Plugin(..) | CommandSender::Dummy => false,
     }
 }
 

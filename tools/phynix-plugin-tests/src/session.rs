@@ -21,13 +21,14 @@ use pumpkin_protocol::{
         server::play::{
             FLAG_ON_GROUND, SAttack, SChatCommand, SChatMessage, SChunkBatch, SClickSlot,
             SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
-            SContainerButtonClick, SInteract, SKeepAlive, SPlayPong, SPlayerAction, SPlayerInput,
-            SPlayerLoaded, SPlayerPosition, SPlayerPositionRotation, SSetHeldItem, SSwingArm,
-            SUpdateSign, SUseItem, SUseItemOn, SlotActionType, Status,
+            SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SPlayPong,
+            SPlayResourcePack, SPlayerAction, SPlayerInput, SPlayerLoaded, SPlayerPosition,
+            SPlayerPositionRotation, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem, SUseItemOn,
+            SlotActionType, Status,
         },
     },
     packet::MultiVersionJavaPacket,
-    ser::{NetworkReadExt, NetworkReadSliceExt},
+    ser::NetworkReadExt,
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use serde::Deserialize;
@@ -38,7 +39,7 @@ use tokio::{
     time::{Instant, MissedTickBehavior, interval},
 };
 
-use crate::view::{View, block_text};
+use crate::view::{View, block_text, read_text};
 
 const CLIENT_TICK: Duration = Duration::from_millis(50);
 /// Vanilla walking speed of 4.317 m/s in blocks per tick.
@@ -161,6 +162,16 @@ pub enum Action {
         lines: [String; 4],
     },
     Respawn,
+    /// A message of a mod in this channel.
+    Payload {
+        channel: String,
+        text: String,
+    },
+    /// What became of a resource pack, as the number of the packet.
+    Pack {
+        pack: uuid::Uuid,
+        result: i32,
+    },
 }
 
 pub type Requests = UnboundedReceiver<(u64, Action)>;
@@ -282,29 +293,49 @@ pub async fn run(
     }
 }
 
+/// The error if a packet could not be sent. Other errors end the session.
+fn lost_connection(result: Result<(), String>) -> Result<Option<String>, String> {
+    match result {
+        Err(err) if err.starts_with("Failed to") => Ok(Some(err)),
+        other => other.map(|()| None),
+    }
+}
+
 impl Session {
     async fn play(&mut self, mut reader: Reader, requests: &mut Requests) -> Result<(), String> {
         let mut client_ticks = interval(CLIENT_TICK);
         client_ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        // Whoever is thrown out may notice it at its own next packet, before it reads why.
+        let mut closed: Option<String> = None;
         loop {
             // Reading a packet can't be cancelled half way, so the same read goes on.
             let mut read = pin!(reader.get_raw_packet());
             let packet = loop {
-                tokio::select! {
+                let sent = tokio::select! {
                     packet = &mut read => break packet,
-                    _ = client_ticks.tick() => self.client_tick().await?,
-                    request = requests.recv() => match request {
+                    _ = client_ticks.tick(), if closed.is_none() => self.client_tick().await,
+                    request = requests.recv(), if closed.is_none() => match request {
                         Some((id, Action::Leave)) => {
                             self.output.answer(id, Ok(Value::Null));
                             return Ok(());
                         }
-                        Some((id, action)) => self.act(id, action).await?,
+                        Some((id, action)) => self.act(id, action).await,
                         None => return Ok(()),
                     },
+                };
+                closed = lost_connection(sent)?;
+            };
+            let handled = match packet {
+                Ok(packet) if closed.is_none() => self.handle(&packet).await,
+                Ok(packet) if packet.id == CPlayDisconnect::to_id(CURRENT_MC_VERSION) => {
+                    return Err(kick_reason(&packet.payload));
+                }
+                Ok(_) => continue,
+                Err(err) => {
+                    return Err(closed.unwrap_or_else(|| format!("Connection lost: {err}")));
                 }
             };
-            self.handle(&packet.map_err(|err| format!("Connection lost: {err}"))?)
-                .await?;
+            closed = lost_connection(handled)?;
         }
     }
 
@@ -510,6 +541,20 @@ impl Session {
                 .await?;
                 self.swing().await?;
             }
+            Action::Payload { channel, text } => {
+                self.send(&SCustomPayload {
+                    channel: &channel,
+                    data: text.as_bytes(),
+                })
+                .await?;
+            }
+            Action::Pack { pack, result } => {
+                self.send(&SPlayResourcePack {
+                    uuid: pack,
+                    result: VarInt(result),
+                })
+                .await?;
+            }
             Action::Drop { all } => {
                 let status = if all {
                     Status::DropItemStack
@@ -544,7 +589,7 @@ impl Session {
                 .await?;
             }
             Action::Close => {
-                let window = self.view.window.take().map_or(0, |window| window.id);
+                let window = self.view.close_window().map_or(0, |window| window.id);
                 self.send(&SCloseContainer {
                     window_id: VarInt(window),
                 })
@@ -570,26 +615,31 @@ impl Session {
         Ok(())
     }
 
+    async fn walk_on(&mut self) -> Result<bool, String> {
+        let Some((request, to)) = self.walk else {
+            return Ok(false);
+        };
+        let way = [to[0] - self.position.x, to[1] - self.position.z];
+        let distance = way[0].hypot(way[1]);
+        if distance <= WALK_SPEED {
+            self.position.x = to[0];
+            self.position.z = to[1];
+            self.walk = None;
+            self.send(&SPlayerInput { input: 0 }).await?;
+            self.output.answer(request, Ok(json!({"arrived": true})));
+        } else {
+            self.position.x += way[0] / distance * WALK_SPEED;
+            self.position.z += way[1] / distance * WALK_SPEED;
+        }
+        Ok(true)
+    }
+
     /// The packets of vanilla `LocalPlayer.sendPosition` and `Minecraft.tick`.
     async fn client_tick(&mut self) -> Result<(), String> {
         self.ticks += 1;
-        let mut moved = self.fall();
-        if let Some((request, to)) = self.walk {
-            let way = [to[0] - self.position.x, to[1] - self.position.z];
-            let distance = way[0].hypot(way[1]);
-            if distance <= WALK_SPEED {
-                self.position.x = to[0];
-                self.position.z = to[1];
-                self.walk = None;
-                self.send(&SPlayerInput { input: 0 }).await?;
-                self.output.answer(request, Ok(json!({"arrived": true})));
-            } else {
-                self.position.x += way[0] / distance * WALK_SPEED;
-                self.position.z += way[1] / distance * WALK_SPEED;
-            }
-            moved = true;
-        }
-        if moved || self.ticks - self.last_position_tick >= POSITION_REMINDER_INTERVAL {
+        let fell = self.fall();
+        let walked = self.walk_on().await?;
+        if fell || walked || self.ticks - self.last_position_tick >= POSITION_REMINDER_INTERVAL {
             self.send_position(false).await?;
         }
         if self
@@ -720,7 +770,7 @@ impl Session {
                 for _ in 0..payload.get_var_int().map_err(malformed)?.0 {
                     texts.push(payload.get_str().map_err(malformed)?);
                     if payload.get_bool().map_err(malformed)? {
-                        payload.get_component(version).map_err(malformed)?;
+                        read_text(&mut payload).map_err(malformed)?;
                     }
                 }
                 if let Some(waiting) = self.completions.remove(&id) {

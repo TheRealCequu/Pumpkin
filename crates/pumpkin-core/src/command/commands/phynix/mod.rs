@@ -47,8 +47,8 @@ pub use config::hide_secret;
 
 const DESCRIPTION: &str = "Shows and changes everything about the server.";
 const PERMISSION: &str = "pumpkin:command.phynix";
-const NAME: &str = "phynix";
-const ALIASES: &[&str] = &["version", "ver", "about", "pumpkin"];
+pub const NAME: &str = "phynix";
+pub const ALIASES: &[&str] = &["version", "ver", "about", "pumpkin"];
 const PARTS: [&str; 8] = [
     config::PART,
     regions::PART,

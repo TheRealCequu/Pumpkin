@@ -1,10 +1,12 @@
 use crate::chunk::io::write_file_atomically;
-use pumpkin_nbt::compound::NbtCompound;
-use std::fs::{File, create_dir_all};
+use pumpkin_datafix::{DataFixType, FixContext, update_to_current};
+use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag};
+use std::fs::{self, create_dir_all};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use tracing::{debug, error};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 
 /// Manages the storage and retrieval of player data from disk and memory cache.
@@ -68,49 +70,63 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
-    /// Loads player data from NBT file or cache.
+    /// Loads the data of a player. Damaged data is kept under another name, and the save before it
+    /// is used. Returns `false` with empty data for a player who has none.
     ///
-    /// This function first checks if player data exists in the cache.
-    /// If not, it attempts to load the data from a .dat file on disk.
-    ///
-    /// # Arguments
-    ///
-    /// * `uuid` - The UUID of the player to load data for.
-    ///
-    /// # Returns
-    ///
-    /// A Result containing either the player's NBT data or an error.
+    /// # Errors
+    /// If the disk doesn't give the data. The player must not join then, or their next save would
+    /// replace it.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
             return Ok((false, NbtCompound::new()));
         }
 
-        // If not in cache, load from disk
-        let path = self.get_player_data_path(uuid);
-        if !path.exists() {
-            debug!("No player data file found for {uuid}");
-            return Ok((false, NbtCompound::new()));
+        let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut was_damaged = false;
+        for end in ["dat", "dat_old"] {
+            let path = self.get_player_data_path(uuid).with_extension(end);
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(PlayerDataError::Io(e)),
+            };
+            match read_gzip_compound_tag(io::Cursor::new(bytes)) {
+                Ok(mut nbt) => {
+                    if was_damaged {
+                        warn!("Using the previous save of player {uuid}");
+                    }
+                    if let Some(version) = nbt.get_int("DataVersion") {
+                        update_to_current(
+                            DataFixType::Player,
+                            &mut nbt,
+                            version,
+                            &FixContext::default(),
+                        );
+                    }
+                    return Ok((true, nbt));
+                }
+                Err(e) => {
+                    was_damaged = true;
+                    let seconds = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let kept = self
+                        .data_path
+                        .join(format!("{uuid}_corrupted_{seconds}.{end}"));
+                    fs::rename(&path, &kept)?;
+                    error!(
+                        "The data of player {uuid} is damaged ({e}) and was kept as {}",
+                        kept.display()
+                    );
+                }
+            }
         }
-
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                error!("Failed to open player data file for {uuid}: {e}");
-                return Err(PlayerDataError::Io(e));
-            }
-        };
-
-        match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file) {
-            Ok(nbt) => {
-                debug!("Loaded player data for {uuid} from disk");
-                Ok((true, nbt))
-            }
-            Err(e) => {
-                error!("Failed to read player data for {uuid}: {e}");
-                Err(PlayerDataError::Nbt(e.to_string()))
-            }
+        if was_damaged {
+            error!("There is no other save of player {uuid}, so they start anew");
         }
+        Ok((false, NbtCompound::new()))
     }
 
     /// Saves player data to NBT file and updates cache.
@@ -162,6 +178,12 @@ impl PlayerDataStorage {
         if !is_current() {
             return Ok(());
         }
+        // It is only for the case that the new one gets damaged, so a player can be saved without.
+        let old = path.with_extension("dat_old");
+        if path.exists() {
+            let _ = fs::remove_file(&old);
+            let _ = fs::hard_link(&path, &old).or_else(|_| fs::copy(&path, &old).map(drop));
+        }
         // A crash in the middle of the write must not destroy the previous save.
         if let Err(e) = write_file_atomically(&path, &bytes, true) {
             error!("Failed to write player data file for {uuid}: {e}");
@@ -169,5 +191,69 @@ impl PlayerDataStorage {
         }
         debug!("Saved player data for {uuid} to disk");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use uuid::Uuid;
+
+    use super::PlayerDataStorage;
+
+    #[test]
+    fn keeps_damaged_data_and_uses_the_save_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(folder.path(), true);
+        let id = Uuid::nil();
+        for level in [1, 2] {
+            let mut player = NbtCompound::new();
+            player.put_int("XpLevel", level);
+            storage.save_player_data(&id, player).unwrap();
+        }
+        let path = storage.get_player_data_path(&id);
+        let kept = || {
+            fs::read_dir(folder.path())
+                .unwrap()
+                .filter_map(|file| fs::read(file.unwrap().path()).ok())
+                .filter(|content| content == b"damaged")
+                .count()
+        };
+
+        fs::write(&path, "damaged").unwrap();
+        let (is_there, player) = storage.load_player_data(&id).unwrap();
+        assert!(is_there);
+        assert_eq!(player.get_int("XpLevel"), Some(1));
+        storage.save_player_data(&id, player).unwrap();
+        assert_eq!(kept(), 1);
+        assert!(path.with_extension("dat_old").exists());
+
+        // A disk that doesn't answer is no new player.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(storage.load_player_data(&id).is_err());
+    }
+
+    #[test]
+    fn updates_players_of_an_older_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(folder.path(), true);
+        let mut attribute = NbtCompound::new();
+        attribute.put_string("id", "minecraft:nameplate_distance".to_owned());
+        let mut player = NbtCompound::new();
+        player.put_int("DataVersion", 4671);
+        player.put_list("attributes", vec![NbtTag::Compound(attribute)]);
+        storage.save_player_data(&Uuid::nil(), player).unwrap();
+
+        let (_, player) = storage.load_player_data(&Uuid::nil()).unwrap();
+        let Some([NbtTag::Compound(attribute)]) = player.get_list("attributes") else {
+            panic!("the attributes are lost");
+        };
+        assert_eq!(
+            attribute.get_string("id"),
+            Some("minecraft:name_tag_distance")
+        );
     }
 }

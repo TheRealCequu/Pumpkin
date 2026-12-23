@@ -2,6 +2,8 @@ package phynix.probe;
 
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
@@ -28,6 +30,8 @@ public final class Probe extends JavaPlugin {
     private Recorder recorder;
     /** How long onDisable sleeps, for the test of a plugin that hangs at the stop. */
     volatile long disableMillis;
+    /** How many lines onDisable logs. */
+    volatile int disableLines;
 
     @Override
     public void onEnable() {
@@ -61,21 +65,57 @@ public final class Probe extends JavaPlugin {
             ((org.bukkit.event.Cancellable) call.event()).setCancelled(true);
             return "cancelled";
         });
+        // Only the first time, for an action that causes the event it runs in.
+        actions.put("once", new Action() {
+            private final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+
+            @Override
+            public Object run(Call call) throws Exception {
+                return done.getAndSet(true) ? "not again" : Probe.this.call(call.event(), call.words(), 0);
+            }
+        });
         new WorldProbe(this).register(actions);
         new EntityProbe(this).register(actions);
-        new PlayerProbe().register(actions);
+        new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
+        new MenuProbe(this).register(actions);
         new CommandProbe(this).register(actions);
+        new ServerProbe().register(actions);
         new ThreadProbe(this).register(actions);
+        new LogProbe(this).register(actions);
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
             writeState("placeholder", new NameExpansion().register());
         }
+        try {
+            hangAtStart();
+        } catch (IOException | ClassNotFoundException error) {
+            throw new IllegalStateException(error);
+        }
         writeState("state", "enabled");
+    }
+
+    /** Once, if the file `hang-at-start` says where: in onEnable or in ServerLoadEvent. */
+    private void hangAtStart() throws IOException, ClassNotFoundException {
+        Path order = Path.of("hang-at-start");
+        if (!Files.exists(order)) {
+            return;
+        }
+        String where = Files.readString(order).strip();
+        Files.delete(order);
+        String[] hang = {"start", "now", "hang"};
+        if (where.equals("enable")) {
+            run("start", null, hang, 2);
+        } else {
+            Recorder.listen(this, "ServerLoadEvent", new Listener() { }, EventPriority.NORMAL, event -> run("start", event, hang, 2));
+        }
     }
 
     @Override
     public void onDisable() {
         writeState("state", "disabling");
+        for (int line = 1; line <= disableLines; line++) {
+            getLogger().info("last words " + line);
+        }
         try {
             Thread.sleep(disableMillis);
         } catch (InterruptedException error) {

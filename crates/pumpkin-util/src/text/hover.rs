@@ -98,6 +98,7 @@ pub enum HoverEvent {
         id: Cow<'static, str>,
         /// The entity's UUID
         /// The UUID cannot use `uuid::Uuid` because its serialization parses it into bytes, so its double bytes serialized.
+        #[serde(deserialize_with = "super::short_form::uuid")]
         uuid: Cow<'static, str>,
         /// Optional custom name for the entity.
         #[serde(
@@ -152,6 +153,17 @@ impl HoverEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_id_of_an_entity_in_both_ways() {
+        for uuid in [r#""00000001-0000-0002-0000-0003ffffffff""#, "[1,2,3,-1]"] {
+            let json = format!(r#"{{"action":"show_entity","id":"minecraft:pig","uuid":{uuid}}}"#);
+            let HoverEvent::ShowEntity { uuid, .. } = serde_json::from_str(&json).unwrap() else {
+                panic!("{json}")
+            };
+            assert_eq!(uuid, "00000001-0000-0002-0000-0003ffffffff");
+        }
+    }
 
     #[test]
     fn item_components_must_be_an_object() {

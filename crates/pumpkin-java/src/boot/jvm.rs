@@ -5,17 +5,18 @@ use std::{
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
     thread,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use jni::{
     Env, InitArgsBuilder, JNIVersion, JavaVM, NativeMethod, jni_sig, jni_str, objects::JLongArray,
     strings::JNIString,
 };
-use tokio::sync::oneshot;
+use tokio::{process::Command, sync::oneshot};
 
-use super::Prepared;
+use super::{Prepared, java_home::JavaHome};
 use crate::{
     calls::fast_path,
     host::{async_pool::STACK_SIZE, ffi::SERVICES},
@@ -23,9 +24,9 @@ use crate::{
 
 /// The Java half, or `None` if it was not built before this crate.
 #[cfg(not(no_java_bridge))]
-pub static BRIDGE: Option<&[u8]> = Some(include_bytes!(env!("PHYNIX_JAVA_BRIDGE")));
+static BRIDGE: Option<&[u8]> = Some(include_bytes!(env!("PHYNIX_JAVA_BRIDGE")));
 #[cfg(no_java_bridge)]
-pub static BRIDGE: Option<&[u8]> = None;
+static BRIDGE: Option<&[u8]> = None;
 
 const OPTIONS: &[&str] = &[
     // Signals belong to the server.
@@ -41,6 +42,27 @@ const OPTIONS: &[&str] = &[
     // Protobuf would use an API of Java that warns on every start.
     "-Dcom.google.protobuf.useUnsafe=false",
 ];
+
+/// Asks Java whether it can start with these options. Inside of the server it would end the
+/// whole process instead of returning an error.
+pub async fn check(java: &JavaHome, options: &[String]) -> anyhow::Result<()> {
+    let output = Command::new(java.executable())
+        .args(OPTIONS)
+        .args(options)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("Java could not be started")?;
+    ensure!(
+        output.status.success(),
+        "Java does not start with these options, look at max_memory_mb and arguments of plugins.java:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
 
 /// Starts the virtual machine and the Java main thread, which then waits for jobs.
 pub async fn start(prepared: &Prepared) -> anyhow::Result<()> {
@@ -58,10 +80,19 @@ pub async fn start(prepared: &Prepared) -> anyhow::Result<()> {
     started.await.context("Java crashed while it started")?
 }
 
-/// The jar of the Java half. Developers try another one without a build of the server.
+/// Developers try another jar without a build of the server.
+fn other_bridge() -> Option<PathBuf> {
+    env::var_os("PHYNIX_JAVA_BRIDGE").map(PathBuf::from)
+}
+
+pub fn has_bridge() -> bool {
+    BRIDGE.is_some() || other_bridge().is_some()
+}
+
+/// The jar of the Java half.
 fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
-    if let Some(jar) = env::var_os("PHYNIX_JAVA_BRIDGE") {
-        return Ok(jar.into());
+    if let Some(jar) = other_bridge() {
+        return Ok(jar);
     }
     let folder = cache.join("bridge");
     fs::create_dir_all(&folder)
@@ -69,7 +100,10 @@ fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
     let file = folder.join("patchbukkit.jar");
     let jar = BRIDGE.context("This build has no Java plugin support.")?;
     if !fs::read(&file).is_ok_and(|old| old == jar) {
-        fs::write(&file, jar).with_context(|| format!("Could not write {}", file.display()))?;
+        let part = file.with_extension("part");
+        fs::write(&part, jar)
+            .and_then(|()| fs::rename(&part, &file))
+            .with_context(|| format!("Could not write {}", file.display()))?;
     }
     Ok(file)
 }
@@ -86,6 +120,7 @@ fn options(prepared: &Prepared) -> anyhow::Result<Vec<String>> {
         format!("-XX:ThreadStackSize={}", STACK_SIZE / 1024),
     ];
     options.extend(OPTIONS.iter().map(|&option| option.to_owned()));
+    options.extend_from_slice(&prepared.options);
     Ok(options)
 }
 
@@ -126,12 +161,17 @@ fn connect(env: &mut Env<'_>) -> jni::errors::Result<()> {
             &[(&names).into(), (&addresses).into()],
         )?;
     }
-    let addresses = long_array(env, &fast_path::addresses())?;
+    let (names, addresses): (Vec<_>, Vec<_>) = fast_path::functions()
+        .map(|(name, function)| (name, (function as usize).cast_signed() as i64))
+        .into_iter()
+        .unzip();
+    let names = env.new_string(names.join(","))?;
+    let addresses = long_array(env, &addresses)?;
     env.call_static_method(
         jni_str!("org/patchbukkit/bridge/NativeFastPathFfi"),
         jni_str!("init"),
-        jni_sig!("([J)V"),
-        &[(&addresses).into()],
+        jni_sig!("(Ljava/lang/String;[J)V"),
+        &[(&names).into(), (&addresses).into()],
     )?;
 
     let class = env.find_class(jni_str!("org/patchbukkit/bridge/NativeLoop"))?;
@@ -139,8 +179,8 @@ fn connect(env: &mut Env<'_>) -> jni::errors::Result<()> {
     unsafe {
         let method =
             NativeMethod::from_raw_parts(jni_str!("run"), jni_str!("()V"), work as *mut c_void);
-        env.register_native_methods(&class, &[method])?;
-    }
+        env.register_native_methods(&class, &[method])
+    }?;
     env.call_static_method(&class, jni_str!("start"), jni_sig!("()V"), &[])?;
     Ok(())
 }

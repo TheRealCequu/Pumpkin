@@ -101,6 +101,9 @@ pub const MAX_NBT_COUNT: u8 = 99;
 
 static ITEM_STACK_ID_GEN: ItemStackIdGenerator = ItemStackIdGenerator::new();
 
+/// How many points of durability damage are rolled one by one against Unbreaking.
+const MAX_DURABILITY_ROLLS: i32 = 4096;
+
 impl ItemStack {
     #[must_use]
     pub fn new(item_count: u8, item: &'static Item) -> Self {
@@ -335,7 +338,7 @@ impl ItemStack {
     #[must_use]
     pub fn get_max_stack_size(&self) -> u8 {
         self.get_data_component::<MaxStackSizeImpl>()
-            .map_or(1, |value| value.size)
+            .map_or(1, |value| value.size.max(1))
     }
 
     /// The stack returned to the crafting input after one item is consumed.
@@ -483,10 +486,22 @@ impl ItemStack {
         // Hoist armor check and enchantment level outside loop to avoid repeated lookups.
         let is_armor = self.is_armor();
         let unbreaking_level = self.get_enchantment_level(&Enchantment::UNBREAKING);
+        if unbreaking_level <= 0 {
+            return Some((amount, max_damage));
+        }
         let mut applied = 0;
-        // TODO: Short-circuit once applied >= (max_damage - current_damage) to avoid
-        // iterating the full amount for high-damage hits on high-durability items.
-        for _ in 0..amount {
+        let breaks_at = max_damage.saturating_sub(self.get_damage()).max(1);
+        // Once the item breaks, more damage changes nothing.
+        for rolled in 0..amount {
+            if applied >= breaks_at {
+                break;
+            }
+            // Vanilla also stops rolling each point for large amounts and approximates the rest.
+            if rolled >= MAX_DURABILITY_ROLLS {
+                let scaled = i64::from(applied) * i64::from(amount) / i64::from(rolled);
+                applied = i32::try_from(scaled).unwrap_or(i32::MAX);
+                break;
+            }
             if Self::should_apply_durability_damage_with(is_armor, unbreaking_level) {
                 applied += 1;
             }
@@ -655,7 +670,10 @@ impl ItemStack {
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()
         {
-            return item_name.name.to_string();
+            return match &item_name.component {
+                Some(component) => component.as_ref().clone().get_text(),
+                None => item_name.name.to_string(),
+            };
         }
         self.item.registry_key.to_string()
     }
@@ -1112,6 +1130,26 @@ mod tests {
         ItemStack::new(1, &Item::IRON_SWORD)
     }
 
+    /// Each line is an item as in `/give` and the bytes that Paper 26.4.1 writes for it.
+    #[test]
+    fn items_written_by_paper_keep_every_value() {
+        for line in include_str!("paper_items.txt").lines() {
+            let (name, hex) = line.split_once('\t').unwrap();
+            let bytes: Vec<u8> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|byte| u8::from_str_radix(str::from_utf8(byte).unwrap(), 16).unwrap())
+                .collect();
+            let vanilla = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes))).unwrap();
+            let stack = ItemStack::read_item_stack(&vanilla.root_tag).expect(name);
+            let written = stack.to_nbt().unwrap();
+            assert!(
+                pumpkin_nbt::tag::compare_compound(&vanilla.root_tag, &written),
+                "{name} became {written:?}"
+            );
+        }
+    }
+
     fn stack_nbt(count: Option<NbtTag>) -> NbtCompound {
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", "minecraft:stone".to_string());
@@ -1363,12 +1401,7 @@ mod tests {
         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
         stack.patch.push((
             DataComponent::ItemName,
-            Some(
-                ItemNameImpl {
-                    name: Cow::Borrowed("filled_map.mansion"),
-                }
-                .to_dyn(),
-            ),
+            Some(ItemNameImpl::translate(Cow::Borrowed("filled_map.mansion")).to_dyn()),
         ));
 
         let compound = stack.to_nbt().expect("stack saves");
@@ -2002,5 +2035,31 @@ mod tests {
             assert!(!shulker.are_equal(&filled(other)));
             assert!(!filled(other).are_equal(&shulker));
         }
+    }
+
+    #[test]
+    fn a_huge_amount_of_damage_is_not_rolled_point_by_point() {
+        let mut sword = iron_sword();
+        sword.set_data_component(EnchantmentsImpl {
+            enchantment: vec![(&Enchantment::UNBREAKING, 3)].into(),
+        });
+        sword.set_data_component(MaxDamageImpl {
+            max_damage: i32::MAX,
+        });
+        let _ = sword.damage_item(i32::MAX - 1);
+        // A quarter of the damage is left by Unbreaking III.
+        let share = f64::from(sword.get_damage()) / f64::from(i32::MAX);
+        assert!((0.2..0.3).contains(&share), "{share}");
+
+        // An item that has used up all of its durability still breaks.
+        sword.set_data_component(MaxDamageImpl { max_damage: 250 });
+        sword.set_damage(250);
+        assert!((0..200).any(|_| matches!(sword.damage_item(1), DamageResult::Broken)));
+    }
+
+    #[test]
+    fn a_stack_of_at_most_zero_items_does_not_exist() {
+        assert!(MaxStackSizeImpl::read_data(&NbtTag::Int(0)).is_none());
+        assert!(MaxStackSizeImpl::read_data(&NbtTag::Int(256)).is_none());
     }
 }

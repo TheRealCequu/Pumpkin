@@ -52,8 +52,8 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use super::{
-    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingEndArrival,
-    PendingPortalTeleport, World, entities::entity_islands, natural_spawner::SpawnState,
+    BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingArrival, PendingPortalTeleport,
+    World, entities::entity_islands, natural_spawner::SpawnState,
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
@@ -78,7 +78,7 @@ pub struct Mailbox {
     pub block_entity_migrations: Vec<Vector2<i32>>,
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
-    pub end_arrivals: Vec<PendingEndArrival>,
+    pub arrivals: Vec<PendingArrival>,
     /// Entity id and what happens to it.
     pub remote_effects: Vec<(i32, RemoteEffect)>,
     /// Vehicle id and rider.
@@ -95,7 +95,7 @@ impl Mailbox {
             .extend(other.block_entity_migrations);
         self.wet_vein_retries.extend(other.wet_vein_retries);
         self.portal_teleports.extend(other.portal_teleports);
-        self.end_arrivals.extend(other.end_arrivals);
+        self.arrivals.extend(other.arrivals);
         self.remote_effects.extend(other.remote_effects);
         self.mounts.extend(other.mounts);
     }
@@ -103,7 +103,7 @@ impl Mailbox {
 
 /// What a region does to an entity that another one ticks. A death takes the inventory, and only
 /// there no packet of the player uses it at the same time.
-pub(crate) enum RemoteEffect {
+pub enum RemoteEffect {
     /// For the owner of the pearl.
     PearlLanding(PearlLanding),
     Damage {
@@ -380,6 +380,8 @@ pub struct WorldRegions {
     threaded: OnceLock<Regionizer<RegionCell>>,
     /// The world is never split, and its root region ticks on a thread of its own.
     whole: AtomicBool,
+    /// Plugins still prepare the new world, so its own thread does not tick it yet.
+    pub(crate) initializing: AtomicBool,
     /// The active chunks of every section, one bit per chunk. Only kept for region threading.
     active: DashMap<Section, u64, FxBuildHasher>,
     /// The world unloads and must not get new regions.
@@ -406,6 +408,7 @@ impl WorldRegions {
             root: Arc::new(RegionState::new(ROOT_REGION, 0, world_age)),
             threaded: OnceLock::new(),
             whole: AtomicBool::new(false),
+            initializing: AtomicBool::new(false),
             active: DashMap::default(),
             closed: AtomicBool::new(false),
             dropped_ticks: AtomicI64::new(0),

@@ -321,6 +321,9 @@ pub struct LinearV2File {
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
+
+    /// At most this many chunks were in buckets that are damaged.
+    lost_chunks: usize,
 }
 
 impl LinearV2File {
@@ -335,6 +338,7 @@ impl LinearV2File {
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
             unsynced: false,
+            lost_chunks: 0,
         }
     }
 
@@ -442,6 +446,7 @@ impl LinearV2File {
         let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
+        let mut lost_chunks = 0;
         let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
@@ -467,6 +472,7 @@ impl LinearV2File {
                 // Skip the corrupted bucket rather than aborting the whole
                 // file — the remaining buckets may be intact.
                 buf.advance(compressed_size);
+                lost_chunks += Self::chunks_per_bucket(grid_size);
                 continue;
             }
 
@@ -496,6 +502,7 @@ impl LinearV2File {
             buckets,
             staged: false,
             unsynced: false,
+            lost_chunks,
         })
     }
 }
@@ -521,6 +528,10 @@ impl RegionFile for LinearV2File {
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::empty(path, region)),
             Err(err) => Err(ChunkReadingError::IoError(err)),
         }
+    }
+
+    fn lost_chunks(&self) -> usize {
+        self.lost_chunks
     }
 
     fn has_chunk(&self, index: usize) -> bool {

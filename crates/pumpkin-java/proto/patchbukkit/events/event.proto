@@ -20,6 +20,7 @@ option java_package = "patchbukkit.events";
 
 service EventsCalls {
   rpc RegisterEvent(RegisterEventRequest) returns (google.protobuf.Empty);
+  rpc GetConnectedEvents(patchbukkit.common.EmptyRequest) returns (GetConnectedEventsResponse);
 }
 
 message Event {
@@ -306,6 +307,9 @@ message Event {
     EntityToggleSitEvent entity_toggle_sit = 280;
     PlayerItemFrameChangeEvent player_item_frame_change = 290;
     EntityZapEvent entity_zap = 291;
+    AsyncTabCompleteEvent async_tab_complete = 281;
+    PlayerServerFullCheckEvent player_server_full_check = 282;
+    PlayerConfigureEvent player_configure = 283;
   }
 }
 
@@ -313,4 +317,9 @@ message RegisterEventRequest {
   // The Bukkit class the plugin listens to.
   string event_type = 1;
   string plugin_name = 2;
+}
+
+message GetConnectedEventsResponse {
+  // The Bukkit classes that the server knows.
+  repeated string event_types = 1;
 }

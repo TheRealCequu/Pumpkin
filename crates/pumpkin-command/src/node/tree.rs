@@ -191,6 +191,34 @@ impl<S: CommandSource> Tree<S> {
         node
     }
 
+    /// Puts a command in the place of the one with the same name, without merging the two.
+    /// Returns the old one, which stays in the tree for whoever still redirects to it.
+    pub fn replace_in_root(
+        &mut self,
+        node: impl Into<CommandDetachedNode<S>>,
+    ) -> (CommandNodeId, Option<CommandNodeId>) {
+        let node = node.into();
+        let name = node.meta.literal.to_string();
+        let node = CommandNodeId(self.attach(node.into()).0);
+        (node, self.set_root_child(&name, Some(node)))
+    }
+
+    /// Lets `name` lead to this command, or to none. Returns the command it led to.
+    pub fn set_root_child(
+        &mut self,
+        name: &str,
+        node: Option<CommandNodeId>,
+    ) -> Option<CommandNodeId> {
+        let children = self[ROOT_NODE_ID].children_mut_ref();
+        if let Some(node) = node {
+            children.insert(name.to_owned(), node.into());
+            self.command_node_mappings.insert(name.to_owned(), node)
+        } else {
+            children.remove(name);
+            self.command_node_mappings.remove(name)
+        }
+    }
+
     /// Adds a child to a given node.
     ///
     /// # Panics

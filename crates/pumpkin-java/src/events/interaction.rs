@@ -19,7 +19,7 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_util::Hand;
 
 use super::{
-    JavaEvent,
+    Connection, JavaEvent,
     block::at,
     entity::{find, source},
     listen,
@@ -33,25 +33,44 @@ use crate::{
     },
 };
 
-pub fn connect(class: &str) -> bool {
-    match class {
-        "org.bukkit.event.entity.EntityPlaceEvent" => listen::<EntityPlaceEvent>(),
-        "org.bukkit.event.hanging.HangingBreakEvent"
-        | "org.bukkit.event.hanging.HangingBreakByEntityEvent" => listen::<HangingBreakEvent>(),
-        "org.bukkit.event.hanging.HangingPlaceEvent" => listen::<HangingPlaceEvent>(),
-        "org.bukkit.event.player.PlayerArmorStandManipulateEvent" => {
-            listen::<PlayerArmorStandManipulateEvent>();
-        }
-        "org.bukkit.event.player.PlayerBucketEntityEvent"
-        | "org.bukkit.event.player.PlayerBucketFishEvent" => listen::<PlayerBucketEntityEvent>(),
-        "org.bukkit.event.player.PlayerShearEntityEvent" => listen::<PlayerShearEntityEvent>(),
-        "io.papermc.paper.event.player.PlayerItemFrameChangeEvent" => {
-            listen::<PlayerItemFrameChangeEvent>();
-        }
-        _ => return false,
-    }
-    true
-}
+pub const EVENTS: &[Connection] = &[
+    (
+        "org.bukkit.event.entity.EntityPlaceEvent",
+        listen::<EntityPlaceEvent>,
+    ),
+    (
+        "org.bukkit.event.hanging.HangingBreakEvent",
+        listen::<HangingBreakEvent>,
+    ),
+    (
+        "org.bukkit.event.hanging.HangingBreakByEntityEvent",
+        listen::<HangingBreakEvent>,
+    ),
+    (
+        "org.bukkit.event.hanging.HangingPlaceEvent",
+        listen::<HangingPlaceEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerArmorStandManipulateEvent",
+        listen::<PlayerArmorStandManipulateEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerBucketEntityEvent",
+        listen::<PlayerBucketEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerBucketFishEvent",
+        listen::<PlayerBucketEntityEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerShearEntityEvent",
+        listen::<PlayerShearEntityEvent>,
+    ),
+    (
+        "io.papermc.paper.event.player.PlayerItemFrameChangeEvent",
+        listen::<PlayerItemFrameChangeEvent>,
+    ),
+];
 
 fn by_id(id: i32) -> Option<EntityState> {
     find(None, id).map(|entity| state(entity.as_ref()))

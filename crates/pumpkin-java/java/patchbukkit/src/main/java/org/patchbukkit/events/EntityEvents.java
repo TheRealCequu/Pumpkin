@@ -424,7 +424,7 @@ final class EntityEvents {
         return patchbukkit.entity.EntityState.newBuilder().setId(entity.getEntityId()).build();
     }
 
-    // ---- Explosions ----
+    // ---- Blocks ----
 
     private static Block block(org.bukkit.World world, patchbukkit.events.BlockPosition position) {
         return world.getBlockAt(position.getX(), position.getY(), position.getZ());

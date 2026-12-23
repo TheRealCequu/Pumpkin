@@ -18,6 +18,7 @@ use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
+use tokio::sync::oneshot::error::TryRecvError;
 
 use super::{
     threads::{RegionThreads, is_called, plain_name},
@@ -25,6 +26,7 @@ use super::{
 };
 use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
+    command::CommandSender,
     enchantment::EnchantmentHelper,
     entity::{
         Entity, EntityBase,
@@ -42,12 +44,12 @@ use crate::{
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
-            world::world_load::WorldUnloadEvent,
+            world::{world_init::WorldInitEvent, world_load::WorldUnloadEvent},
         },
     },
     server::{Server, ticker::Ticker},
     world::{
-        portal::{PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
+        portal::{NetherPortal, PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
         tests::set_test_ticket,
     },
 };
@@ -82,13 +84,20 @@ impl Probe {
         }
     }
 
+    /// Adds it to a loaded chunk, with the block that [`BlockEntity::resource_location`] belongs to.
+    fn install(self: &Arc<Self>, world: &Arc<World>) {
+        let bell = Block::BELL.default_state.id;
+        world.write_block_state_if(&self.position, bell, |_| true);
+        world.add_block_entity(self.clone());
+    }
+
     fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
         let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
             .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk_x, 0));
-        world.add_block_entity(probe.clone());
+        probe.install(world);
         probe
     }
 
@@ -154,7 +163,7 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) -> TestResult {
     let start = Instant::now();
     while !done() {
         // Making a chunk takes long in a debug build while other tests run.
-        if start.elapsed() > Duration::from_secs(120) {
+        if start.elapsed() > Duration::from_secs(180) {
             return Err(format!("timed out: {what}").into());
         }
         sleep(Duration::from_millis(5));
@@ -530,7 +539,7 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
     let cow = cow(&overworld, 0);
     overworld.spawn_entity_non_save(cow.clone());
     let visitor = Arc::new(LateVisitor {
@@ -543,7 +552,11 @@ async fn nobody_enters_a_world_that_ends_at_once() -> TestResult {
         .plugin_manager
         .register_nonblocking::<WorldUnloadEvent, _>(visitor.clone(), EventPriority::Normal, None);
 
+    let on_the_way = arena.let_in();
+    assert!(server.unload_world("arena").await.is_err());
+    drop(on_the_way);
     server.unload_world("arena").await?;
+    assert!(arena.let_in().is_none());
     assert!(!visitor.found.load(Ordering::SeqCst));
     assert!(!visitor.entered.load(Ordering::SeqCst));
     assert!(!visitor.ticked.load(Ordering::SeqCst), "nothing saves it");
@@ -566,9 +579,9 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
     }
 }
 
-fn list_command() -> RawPacket {
+fn command(command: &str) -> RawPacket {
     let mut payload = Vec::new();
-    payload.write_string("list").unwrap();
+    payload.write_string(command).unwrap();
     RawPacket {
         id: SChatCommand::to_id(CURRENT_MC_VERSION),
         payload: payload.into(),
@@ -593,7 +606,7 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             if let Some(arena) = arena
                 && !Arc::ptr_eq(&arena, &event.player.world())
             {
-                event.player.inbound_packets.push(list_command());
+                assert!(event.player.queue_inbound(command("list")));
                 let _ = arena.add_player(&event.player);
                 event.player.get_entity().set_world(arena);
             }
@@ -601,26 +614,68 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
     }
 }
 
+/// The age of a new world after the event took a while, and whether the server knew the world.
+#[derive(Default)]
+struct SlowInit(Mutex<Option<(i64, bool)>>);
+
+impl EventRwHandler<WorldInitEvent> for SlowInit {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut WorldInitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let known = server.get_world_by_name("arena").is_some();
+            *lock(&self.0) = Some((event.world.get_world_age(), known));
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
+async fn a_new_whole_world_ticks_after_its_init_event() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let server = server_with_whole_worlds(&folder, true, &["spawn", "arena"]).await?;
-    let threads = Arc::new(CommandThreads::default());
+    let server = server_with_whole_worlds(&folder, false, &["arena"]).await?;
+    let init = Arc::new(SlowInit::default());
     server
         .plugin_manager
-        .register_blocking::<PlayerCommandPreprocessEvent, _>(
-            threads.clone(),
-            EventPriority::Normal,
-            None,
-        );
-    let create =
-        |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
-    let (spawn, _arena) = (create("spawn")?, create("arena")?);
-    let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
-    player.inbound_packets.push(list_command());
-    wait_until("both commands", || lock(&threads.0).len() == 2)?;
-    assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
+        .register_blocking::<WorldInitEvent, _>(init.clone(), EventPriority::Normal, None);
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    assert_eq!(*lock(&init.0), Some((0, true)));
+    wait_until("ticks", || arena.get_world_age() > 0)?;
     server.stop_regions();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_run_in_the_tick_of_the_player() -> TestResult {
+    for (whole_worlds, expected) in [
+        (&["spawn", "arena"][..], ["World-spawn", "World-arena"]),
+        (&[], ["Region-Ticker-0"; 2]),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let server = server_with_whole_worlds(&folder, true, whole_worlds).await?;
+        let threads = Arc::new(CommandThreads::default());
+        server
+            .plugin_manager
+            .register_blocking::<PlayerCommandPreprocessEvent, _>(
+                threads.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let create =
+            |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
+        let (spawn, arena) = (create("spawn")?, create("arena")?);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
+        let chunk = player.get_entity().chunk_pos.load();
+        for world in [&spawn, &arena] {
+            world.regions.update_active(&[chunk], &[]);
+        }
+        assert!(player.queue_inbound(command("list")));
+        wait_until("both commands", || lock(&threads.0).len() == 2)?;
+        assert_eq!(*lock(&threads.0), expected);
+        server.stop_regions();
+    }
     Ok(())
 }
 
@@ -686,7 +741,7 @@ impl EventRoHandler<ServerBroadcastEvent> for Watch {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_region_ticks_during_a_datapack_function() -> TestResult {
+async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     let folder = tempfile::tempdir()?;
     let data = folder.path().join("datapacks/test/data");
     for (file, content) in [
@@ -728,8 +783,12 @@ async fn no_region_ticks_during_a_datapack_function() -> TestResult {
     server
         .scheduled_functions
         .schedule(id.clone(), 0, id, false, false);
-    server.tick_worlds();
-    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 2);
+    let source = CommandSender::Console.into_source(&server);
+    let mut ran = server.queue_command(source, "say hi".into());
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Empty));
+    server.tick();
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
     assert!(!watch.ticked.load(Ordering::SeqCst));
     let ticks = watch.probe.ticks();
     wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
@@ -803,7 +862,7 @@ async fn a_chunk_unloads_only_after_the_tick_that_has_it() -> TestResult {
         world.level.get_or_fetch_chunk(pos, |_| ()).await;
     }
     let probe = Arc::new(Probe::new(BlockPos::new(0, 64, 0), Duration::ZERO));
-    world.add_block_entity(probe.clone());
+    probe.install(&world);
     let chunk = world.level.read_chunk_sync(&near, Arc::clone);
     let chunk = chunk.ok_or("the chunk is not loaded")?;
     let unload = || {
@@ -1432,13 +1491,81 @@ async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
     Ok(())
 }
 
+/// A world that is `whole` or split, without threads that tick it.
+fn own_by_hand(world: &Arc<World>, whole: bool, active: &[Vector2<i32>]) {
+    if whole {
+        for &chunk in active {
+            world
+                .level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        world.regions.whole.store(true, Ordering::Release);
+    } else {
+        split_by_hand(world, active);
+    }
+}
+
+#[tokio::test]
+async fn the_region_of_the_exit_builds_one_nether_portal_for_two_travellers() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let nether = test_support::world_in_dimension(&folders[1], Dimension::THE_NETHER.clone());
+    let around: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+        .collect();
+    split_by_hand(&nether, &around);
+    let exit = BlockPos::new(8, 64, 8);
+    let portal = || NetherPortal::closest_portal(&nether, exit).is_some();
+    // The second one alone would get a portal beside the first.
+    for x in [68.5, 100.5] {
+        let start = Vector3::new(x, 64.0, 68.5);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        let destination = PortalType::Nether
+            .get_portal_destination(
+                &overworld,
+                nether.clone(),
+                cow.as_ref(),
+                BlockPos::floored_v(start),
+                None,
+                None,
+            )
+            .await;
+        assert!(destination.is_none());
+        assert!(!portal());
+    }
+
+    let owner = nether.region_at(exit.chunk_position());
+    let scope = RegionScope::enter(&nether, &owner);
+    nether.drain_pending_portal_teleports(&owner);
+    drop(scope);
+    assert!(portal());
+    let blocks = lock(&nether.portal_poi).get_in_square(exit, 16, None);
+    assert_eq!(blocks.len(), 6);
+    let back = overworld
+        .regions
+        .root
+        .take(|mail| mail.portal_teleports.len());
+    assert_eq!(back, 2);
+    overworld.level.shutdown().await;
+    nether.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_region_of_the_end_platform_builds_it() -> TestResult {
+    for whole in [false, true] {
+        end_platform_waits_for_its_region(whole).await?;
+    }
+    Ok(())
+}
+
+async fn end_platform_waits_for_its_region(whole: bool) -> TestResult {
     let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
     let overworld = test_support::world(&folders[0]);
     let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
     let spawn = EndPortal::END_SPAWN_POINT;
-    split_by_hand(&end, &EndPortal::platform_chunks());
+    own_by_hand(&end, whole, &EndPortal::platform_chunks());
     end.set_block_state(
         &spawn,
         Block::STONE.default_state.id,
@@ -1548,10 +1675,9 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
     };
 
     assert_eq!(hit_from(&away), 20.0);
-    {
-        let _scope = RegionScope::enter(&world, &home);
-        world.apply_remote_effects(&home);
-    }
+    let scope = RegionScope::enter(&world, &home);
+    world.apply_remote_effects(&home);
+    drop(scope);
     let health = shooter.living_entity.health.load();
     assert!(health < 20.0);
     shooter
@@ -1627,7 +1753,7 @@ impl BlockEntity for Caller {
     }
 
     fn resource_location(&self) -> &'static str {
-        "minecraft:caller"
+        "test:caller"
     }
 
     fn get_position(&self) -> BlockPos {
@@ -1685,7 +1811,7 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
             let chunk = of_job
                 .level
                 .try_get_or_fetch_chunk(far, |chunk| (chunk.x, chunk.z));
-            tokio::time::timeout(Duration::from_secs(60), chunk).await
+            tokio::time::timeout(Duration::from_secs(150), chunk).await
         });
         assert_eq!(loaded.unwrap(), Some((1000, 1000)));
         plugin

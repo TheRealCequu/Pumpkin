@@ -452,7 +452,7 @@ impl ItemEntity {
                 && !container.items.is_empty()
             {
                 contents.extend(container.items.iter().map(|(_, item)| item.clone()));
-                stack.set_data_component(ContainerImpl { items: Vec::new() });
+                stack.set_data_component(ContainerImpl::EMPTY);
             }
             if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>()
                 && !bundle.items.is_empty()

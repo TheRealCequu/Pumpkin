@@ -165,26 +165,10 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         };
 
-        // A closed one may still be saved, which `evict_previous_session` waits for.
-        let is_open = |player: &Arc<Player>| !player.client.closed();
-        if let Some(online_player) = &server.session(profile.id).filter(is_open) {
-            debug!(
-                "Player (IP '{}', username '{}') tried to log in with the same UUID ('{}') as an online player (username '{}')",
-                logged(self.address),
-                &profile.name,
-                &profile.id,
-                &online_player.gameprofile.name
-            );
-            self.kick(TextComponent::translate_cross(
-                translation::java::MULTIPLAYER_DISCONNECT_DUPLICATE_LOGIN,
-                translation::bedrock::DISCONNECTIONSCREEN_LOGGEDINOTHERLOCATION,
-                [],
-            ))
-            .await;
-            return Some(PacketHandlerResult::Stop);
-        }
-
-        if let Some(online_player) = &server.get_player_by_name(&profile.name).filter(is_open) {
+        // `evict_previous_session` ends the previous session of the same account later.
+        let is_other =
+            |player: &Arc<Player>| player.gameprofile.id != profile.id && !player.client.closed();
+        if let Some(online_player) = &server.get_player_by_name(&profile.name).filter(is_other) {
             debug!(
                 "A player (IP '{}', attempted username '{}') tried to log in with the same username as an online player (UUID '{}', username '{}')",
                 logged(self.address),
