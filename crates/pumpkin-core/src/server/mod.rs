@@ -27,7 +27,7 @@ use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-use pumpkin_data::dimension::Dimension;
+use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::Pause;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -54,7 +54,7 @@ use pumpkin_world::world_info::{
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
@@ -63,7 +63,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::task::{Context, Poll};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -143,6 +143,25 @@ impl Default for SimulatedPlayerOptions {
     }
 }
 
+/// The data of a player that a login may load, see [`Server::claim_session`].
+struct SessionClaim<'a> {
+    server: &'a Server,
+    id: uuid::Uuid,
+}
+
+impl Drop for SessionClaim<'_> {
+    fn drop(&mut self) {
+        // The session of an admitted player goes on.
+        self.server.sessions.send_if_modified(|sessions| {
+            let unused = sessions.get(&self.id).is_some_and(Option::is_none);
+            if unused {
+                sessions.remove(&self.id);
+            }
+            unused
+        });
+    }
+}
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
@@ -203,6 +222,10 @@ pub struct Server {
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
+    /// The players whose data is in use, from before it is loaded until it is saved again, and
+    /// `None` until they are admitted. A player who changes worlds or is leaving is in no world's
+    /// list, but nobody may load their data yet.
+    sessions: watch::Sender<FxHashMap<uuid::Uuid, Option<Arc<Player>>>>,
     /// Manages all maps on the server
     pub map_manager: Arc<MapManager>,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -266,6 +289,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// How long a new login waits for the previous session of the same UUID to be saved.
+    const SESSION_END_TIMEOUT: Duration = Duration::from_secs(10);
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -451,6 +477,7 @@ impl Server {
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
             scoreboard: Arc::default(),
             players: ArcSwap::default(),
+            sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),
                 level_info.load().map_id,
@@ -1354,6 +1381,18 @@ impl Server {
         profile: GameProfile,
         config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
+        // Of several logins that waited for the same session to end, only one may go on.
+        let Some(_claim) = self.claim_session(profile.id) else {
+            client.try_kick(
+                DisconnectReason::LoggedInOtherLocation,
+                &TextComponent::translate_cross(
+                    translation::java::MULTIPLAYER_DISCONNECT_DUPLICATE_LOGIN,
+                    translation::bedrock::DISCONNECTIONSCREEN_LOGGEDINOTHERLOCATION,
+                    [],
+                ),
+            );
+            return None;
+        };
         let gamemode = self
             .defaultgamemode
             .lock()
@@ -1541,6 +1580,9 @@ impl Server {
             server_listing: false,
             ..PlayerConfig::default()
         };
+        let Some(_claim) = self.claim_session(id) else {
+            return Err(format!("Player '{name}' is already online"));
+        };
         let mut player = Player::new(
             Arc::new(ClientPlatform::simulated_player(persistent)),
             profile,
@@ -1617,6 +1659,42 @@ impl Server {
         self.forget_player(player);
         // Break the Arc cycle between the player and its client.
         player.client.clear_player();
+        self.sessions.send_modify(|sessions| {
+            sessions.retain(|_, other| {
+                other
+                    .as_ref()
+                    .is_none_or(|other| !std::ptr::eq(other.as_ref(), player))
+            });
+        });
+    }
+
+    /// Reserves the data of the player with this UUID for a login, until the player is admitted
+    /// or the claim is dropped. `None` if it is in use.
+    fn claim_session(&self, id: uuid::Uuid) -> Option<SessionClaim<'_>> {
+        self.sessions
+            .send_if_modified(|sessions| {
+                let free = !sessions.contains_key(&id);
+                if free {
+                    sessions.insert(id, None);
+                }
+                free
+            })
+            .then(|| SessionClaim { server: self, id })
+    }
+
+    /// The player with this UUID, also while they change worlds or their data is being saved.
+    pub(crate) fn session(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
+        self.sessions.borrow().get(&id).cloned().flatten()
+    }
+
+    /// Waits until the data of the player with this UUID is saved and may be loaded again.
+    /// Returns `false` if their session is still there after [`Self::SESSION_END_TIMEOUT`].
+    pub(crate) async fn wait_for_session_end(&self, id: uuid::Uuid) -> bool {
+        let mut sessions = self.sessions.subscribe();
+        let ended = sessions.wait_for(|sessions| !sessions.contains_key(&id));
+        tokio::time::timeout(Self::SESSION_END_TIMEOUT, ended)
+            .await
+            .is_ok()
     }
 
     /// Adds the player to `world` unless shutdown already closed admission.
@@ -1625,7 +1703,13 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        let admitted = !*closed && world.add_player(player).is_ok();
+        if admitted {
+            self.sessions.send_modify(|sessions| {
+                sessions.insert(player.gameprofile.id, Some(player.clone()));
+            });
+        }
+        admitted
     }
 
     pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
