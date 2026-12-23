@@ -36,6 +36,15 @@ fn melts_into(block: &Block) -> BlockStateId {
 }
 
 fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
+    let evaporates = block != &Block::BRITTLE_ICE && world.water_evaporates(position);
+    let new_state = if evaporates {
+        BlockStateId::AIR
+    } else {
+        melts_into(block)
+    };
+    if !world.may_fade(position, new_state) {
+        return;
+    }
     if block == &Block::BRITTLE_ICE {
         world.break_block(
             position,
@@ -45,11 +54,7 @@ fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
         return;
     }
     world.emit_game_event(GameEvent::BlockDestroy.name(), position.to_centered_f64());
-    if world.water_evaporates(position) {
-        world.set_block_state(position, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
-    } else {
-        world.set_block_state(position, melts_into(block), BlockFlags::NOTIFY_ALL);
-    }
+    world.set_block_state(position, new_state, BlockFlags::NOTIFY_ALL);
 }
 
 fn player_destroy(args: &BrokenArgs<'_>) {
@@ -111,11 +116,11 @@ fn slightly_melt(
 
     let mut new_props = NetherWartLikeProperties::from_state_id(state_id);
     new_props.age = age + 1;
-    world.set_block_state(
-        pos,
-        new_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    let new_state = new_props.to_state_id(block);
+    if !world.may_fade(pos, new_state) {
+        return false;
+    }
+    world.set_block_state(pos, new_state, BlockFlags::NOTIFY_LISTENERS);
     if block == &Block::BRITTLE_ICE {
         world.play_block_sound(Sound::BlockBrittleIceCrack, SoundCategory::Blocks, *pos);
         if age == 0 {

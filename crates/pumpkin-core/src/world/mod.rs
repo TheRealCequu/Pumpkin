@@ -209,6 +209,7 @@ pub mod scoreboard;
 pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, weather};
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
+use crate::plugin::api::events::block::block_fade::BlockFadeEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::world::{
     lightning_strike::LightningCause, time_skip::TimeSkipReason, weather_change::WeatherCause,
@@ -10016,6 +10017,13 @@ impl World {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
+    }
+
+    /// Whether the plugins let the block at `position` fade into `new_state`.
+    pub fn may_fade(self: &Arc<Self>, position: &BlockPos, new_state: BlockStateId) -> bool {
+        let block = self.get_block(position);
+        let event = BlockFadeEvent::new(self.clone(), *position, block, new_state);
+        self.fire_block_event(position, block, event).is_some()
     }
 
     fn active_block_entities(
