@@ -15,6 +15,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.network.VirtualChannelManager;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
@@ -42,7 +43,9 @@ public final class SchedulerBridge {
         DedicatedServer server = HeadlessPaperServer.get();
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
+        NativeCall.changed();
 
+        run("The entities", ShadowEntities::tick);
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
         run("The Bukkit scheduler", () -> ((CraftScheduler) Bukkit.getScheduler()).mainThreadHeartbeat());

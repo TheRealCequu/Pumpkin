@@ -7,6 +7,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.event.Cancellable;
+import org.patchbukkit.bridge.NativeCall;
 import patchbukkit.events.Event;
 
 /**
@@ -24,6 +25,7 @@ public final class Dispatch {
 
     /** @return the event as the plugins left it, or {@code null} if it could not be fired */
     public static byte[] fire(byte[] message) throws InvalidProtocolBufferException {
+        NativeCall.changed();
         Event event = Event.parseFrom(message);
         Fired fired;
         try {

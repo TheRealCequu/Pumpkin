@@ -2,6 +2,8 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -89,31 +91,51 @@ message EntityCombustByEntityEvent {
   float duration = 3;
 }
 
+message DamageSource {
+  string type = 1;
+  patchbukkit.entity.EntityState direct_entity = 2;
+  patchbukkit.entity.EntityState causing_entity = 3;
+  patchbukkit.common.Vec3 position = 4;
+  // The block that hurts, for example a cactus.
+  patchbukkit.common.Location block = 5;
+}
+
+// A part of what a raised shield stops.
+message DamageReduction {
+  float base = 1;
+  float factor = 2;
+}
+
+// What a living entity takes off a hit. Nothing in it means that it does not work against this one.
+message DamageDefense {
+  float last_damage = 1;
+  float freezing_factor = 2;
+  float helmet_factor = 3;
+  repeated DamageReduction blocking = 4;
+  float armor = 5;
+  float armor_toughness = 6;
+  patchbukkit.itemstack.ItemStack weapon = 7;
+  int32 resistance_level = 8;
+  float protection = 9;
+  float absorption = 10;
+}
+
+// Also the one by an entity and the one by a block.
 message EntityDamageEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float damage = 2;
-  string damage_type = 3;
-}
-
-message EntityDamageByBlockEvent {
-  int32 entity_id = 1;
-  int32 damager_pos_x = 2;
-  int32 damager_pos_y = 3;
-  int32 damager_pos_z = 4;
-  float damage = 5;
-  string cause = 6;
-}
-
-message EntityDamageByEntityEvent {
-  int32 entity_id = 1;
-  int32 damager_id = 2;
-  float damage = 3;
-  string cause = 4;
+  DamageSource source = 3;
+  DamageDefense defense = 4;
+  // What plugins changed at the single parts of the damage, together.
+  float adjustment = 5;
 }
 
 message EntityDeathEvent {
-  int32 entity_id = 1;
-  int32 dropped_exp = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  DamageSource source = 2;
+  repeated patchbukkit.itemstack.ItemStack drops = 3;
+  int32 dropped_exp = 4;
+  float revive_health = 5;
 }
 
 message PlayerDeathEvent {

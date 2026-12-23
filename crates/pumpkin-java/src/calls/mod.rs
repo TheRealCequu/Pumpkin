@@ -26,6 +26,7 @@ pub mod itemstack;
 pub mod location;
 pub mod log;
 pub mod message;
+pub mod nbt;
 pub mod player;
 pub mod scheduler;
 pub mod server;
