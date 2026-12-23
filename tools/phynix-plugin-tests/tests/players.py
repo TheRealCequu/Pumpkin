@@ -222,3 +222,260 @@ def teleports(t):
     go(t.at(6))
     t.equal("a teleport inside another one", True, bot.alive())
     t.near("the outer one wins", spot(t.at(6)), where())
+
+
+def seen(viewer, other, expected):
+    """Whether a client has the other player in its world and in its tab list, after a while."""
+    deadline = time.monotonic() + 5
+    while True:
+        now = {"world": viewer.sees(other.name), "tab list": viewer.lists(other.name)}
+        if now == expected or time.monotonic() > deadline:
+            return now
+        time.sleep(0.2)
+
+
+HERE, HIDDEN = {"world": True, "tab list": True}, {"world": False, "tab list": False}
+
+
+@test(broken={"nobody hides": "hidden from one"})
+def hidden_players(t):
+    """A plugin hides a player from one client. The others go on seeing them."""
+    ghost, viewer, other = t.bot("Ghost"), t.bot("Viewer", at=t.at(4)), t.bot("Other", at=t.at(0, 4))
+    t.need(t.equal("seen first", HERE, seen(viewer, ghost, HERE)))
+    if not t.broken_by("nobody hides"):
+        t.equal("the plugin knows", False, t.server.probe(f"hide {viewer.name} {ghost.name}"))
+    t.equal("hidden from one", HIDDEN, seen(viewer, ghost, HIDDEN))
+    t.equal("the other one sees them", HERE, seen(other, ghost, HERE))
+    # Whoever comes back into sight is sent again.
+    t.put(ghost, t.far())
+    t.put(ghost, t.at(2))
+    time.sleep(1)
+    t.equal("still hidden after a teleport", HIDDEN, seen(viewer, ghost, HIDDEN))
+    t.equal("the plugin shows them", True, t.server.probe(f"show-again {viewer.name} {ghost.name}"))
+    t.equal("seen again", HERE, seen(viewer, ghost, HERE))
+    t.server.probe(f"hide {viewer.name} {ghost.name}")
+    ghost.leave()
+    t.rejoin(ghost)
+    t.equal("seen after coming back", HERE, seen(viewer, ghost, HERE))
+
+
+@test(broken={"nobody stores": "the data after coming back"})
+def kept_for_players(t):
+    """What a plugin stores on a player is there on the next visit."""
+    bot, other = t.bot("Keeper"), t.bot("Reader", at=t.at(4))
+    first = t.server.probe(f"played {bot.name}")
+    t.check("the first visit was just now", "less than a minute ago", first, abs(time.time() * 1000 - first["first"]) < 60_000)
+    if not t.broken_by("nobody stores"):
+        t.server.probe(f"store {bot.name} hello")
+    t.equal("the name in the list", "a star", t.server.probe(f"list-name {bot.name} a star"))
+    late = t.bot("Late", at=t.at(0, 4))
+
+    def names(viewer):
+        return [player["display_name"] for player in viewer.do("players") if player["name"] == bot.name]
+
+    for viewer in (other, late):
+        viewer.sync()
+        t.equal(f"the name in the list of {viewer.name[:4]}", ["a star"], names(viewer))
+    bot.leave()
+    t.rejoin(bot)
+    bot.sync()
+    t.equal("the data after coming back", "hello", t.server.probe(f"stored {bot.name}"))
+    again = t.server.probe(f"played {bot.name}")
+    t.equal("the first visit stays", first["first"], again["first"])
+    t.check("the last visit", "after the first one", again, again["last"] >= first["first"])
+
+
+@test(broken={"nobody changes anything": "the food of the client"})
+def changed_by_plugins(t):
+    """Food, experience, flight and the place to respawn, changed by a plugin."""
+    bot = t.bot("Changed")
+    if not t.broken_by("nobody changes anything"):
+        t.server.probe(f"game-mode {bot.name} ADVENTURE")
+        for change in ("food 7", "level 5", "exp 0.5", "flight true", "flying true"):
+            answer = t.server.probe(f"set {bot.name} {change}")
+        t.equal("the plugin reads it back", [7, 5, 0.5, True, True], answer)
+    bot.sync()
+    state = bot.state()
+    t.equal("the food of the client", 7, state["food"])
+    t.equal("the level of the client", 5, state["level"])
+    t.equal("the client flies", True, state["flying"])
+    t.equal("the game mode of the client", 2, state["game_mode"])
+    place = t.at(12, 8)
+    x, y, z = place
+    t.server.probe(f"respawn-at {bot.name} world {x} {y} {z}")
+    since = bot.mark()
+    t.console(f"kill {bot.name}")
+    t.need(t.equal("the bot dies", True, bot.wait("death", since=since) is not None))
+    since = bot.mark()
+    bot.do("respawn")
+    teleport = bot.wait("teleport", since=since)
+    t.near("respawns at the place of the plugin", place, teleport and teleport["position"], 1.5)
+
+
+@test(alone=True, broken={"nobody interferes": "the block may not react"})
+def plugins_interfere(t):
+    """A plugin forbids clicks and moves, changes a meal and a death."""
+    bot = t.bot("Meddled")
+    running = []
+
+    def when(event, words):
+        if not t.broken_by("nobody interferes"):
+            running.append(t.server.when(event, words))
+
+    def stop():
+        while running:
+            t.server.probe(f"stop {running.pop()}")
+
+    def answers(name):
+        return [line["answer"] for line in t.server.probe_answers(name) if line["answer"] != "listening"]
+
+    def stones():
+        return (bot.state()["inventory"][36] or {}).get("count")
+
+    # Clicks: a chest that stays shut, and a stone that stays in the hand.
+    t.chest(t.at(2, 0))
+    t.console(f"item replace entity {bot.name} hotbar.0 with minecraft:stone 8")
+    bot.hold(0)
+    clicks = t.server.when("PlayerInteractEvent", "clicked")
+    when("PlayerInteractEvent", "deny-block")
+    t.equal("the block may not react", None, bot.open(*t.at(2, 0), seconds=1.5))
+    stop()
+    when("PlayerInteractEvent", "deny-item")
+    bot.do("use_on", at=t.at(0, 2, -1), face=1)
+    t.equal("the item may not be used", "minecraft:air", bot.wait_block(*t.at(0, 2), "minecraft:stone", seconds=1.5))
+    bot.sync()
+    t.equal("the stones are all there", 8, stones())
+    stop()
+    # The arm of the bot swings after each click, and there is nothing in front of it.
+    swing = "LEFT_CLICK_AIR HAND SOUTH null STONE"
+    t.equal("what was clicked", ["RIGHT_CLICK_BLOCK HAND UP CHEST STONE", swing, "RIGHT_CLICK_BLOCK HAND UP GRASS_BLOCK STONE", swing],
+            answers(clicks))
+    t.server.probe(f"stop {clicks}")
+
+    # Moves: nobody gets away, and then they end somewhere else.
+    x, y, z = t.at()
+    when("PlayerMoveEvent", "cancel")
+    bot.do("walk", to=[x + 3.5, z + 0.5])
+    bot.sync()
+    t.near("a forbidden move", [x + 0.5, y, z + 0.5], bot.position(), 0.6)
+    stop()
+    place = t.at(6, 6)
+    when("PlayerMoveEvent", "once move-to world {} {} {}".format(*place))
+    bot.do("walk", to=[x + 1.5, z + 0.5])
+    bot.sync()
+    t.near("a move with another end", [place[0] + 0.5, place[1], place[2] + 0.5], bot.position(), 1.2)
+    stop()
+
+    # A meal that leaves something and fills less.
+    t.console(f"effect give {bot.name} minecraft:hunger 5 255")
+    time.sleep(6)
+    t.console(f"item replace entity {bot.name} hotbar.3 with minecraft:bread")
+    bot.hold(3)
+    bot.sync()
+    when("PlayerItemConsumeEvent", "leave-behind DIAMOND 2")
+    when("FoodLevelChangeEvent", "food-to 3")
+    bot.do("use", ticks=45)
+    bot.sync()
+    state = bot.state()
+    t.equal("the changed food level", 3, state["food"])
+    t.like("what the meal left", "diamond", str([item for item in state["inventory"] if item and "diamond" in str(item)]))
+    stop()
+
+    # A death without a loss.
+    t.server.probe(f"set {bot.name} level 9")
+    death = t.server.when("PlayerDeathEvent", "die-with 4") if not t.broken_by("nobody interferes") else None
+    mark = bot.mark()
+    t.console(f"kill {bot.name}")
+    t.equal("the message", "what a pity", bot.heard("pity|killed", mark))
+    bot.do("respawn")
+    bot.wait("teleport", since=mark)
+    time.sleep(1)
+    t.equal("the stones are still there", 8, stones())
+    t.equal("the new level", 4, bot.state()["level"])
+    if death:
+        first = answers(death)[0]
+        t.equal("the drops", ["2 DIAMOND", "8 STONE"], sorted(first["drops"]))
+        t.equal("the cause", "minecraft:generic_kill", first["cause"])
+
+
+@test(broken={"nobody listens to the channel": "the answer in the channel"})
+def what_plugins_send(t):
+    """Messages of mods, a resource pack, a scoreboard of one's own, and statistics."""
+    bot = t.bot("Modded")
+    channel, other = f"probe:{bot.name.lower()}", "probe:other"
+    if not t.broken_by("nobody listens to the channel"):
+        t.server.probe(f"echo-channel {channel}")
+    bot.do("payload", channel="minecraft:register", text=f"{channel}\0{other}")
+    bot.sync()
+    t.equal("the channels of the client", [channel, other], t.server.probe(f"channels {bot.name}"))
+    since = bot.mark()
+    bot.do("payload", channel=channel, text="hello")
+    answer = bot.wait("payload", "echo", since=since, seconds=4)
+    t.equal("the answer in the channel", [channel, "echo hello"], answer and [answer["channel"], answer["text"]])
+
+    pack = "0f7f0c4e-8f0e-4f0f-9b7a-1c2d3e4f5a6b"
+    answers = t.server.when("PlayerResourcePackStatusEvent", "pack-status")
+    since = bot.mark()
+    t.server.probe(f"pack {bot.name} {pack}")
+    sent = bot.wait("pack", since=since)
+    t.equal("the pack comes", pack, sent and sent["pack"])
+    for result in (3, 0):
+        bot.do("pack", pack=pack, result=result)
+    bot.sync()
+    t.equal("what became of the pack", ["ACCEPTED", "SUCCESSFULLY_LOADED"],
+            [line.get("answer") for line in t.server.probe_answers(answers)])
+    t.server.probe(f"stop {answers}")
+
+    since = bot.mark()
+    t.server.probe(f"board {bot.name} mine")
+    board = bot.wait("objective", since=since)
+    t.equal("the scoreboard", "mine", board and board["name"])
+
+    before = t.server.probe(f"statistic {bot.name} 1")
+    t.equal("the statistics", [before[0] + 4, 5, 0], t.server.probe(f"statistic {bot.name} 4"))
+
+
+@test(broken={"nobody changes the condition": "the health of the client"})
+def condition_of_players(t):
+    """Health, more hearts and effects, given by a plugin."""
+    bot = t.bot("Patient")
+    if not t.broken_by("nobody changes the condition"):
+        t.equal("the plugin reads it back", [30, 26, ["speed 1 600"], 1.5],
+                t.server.probe(f"condition {bot.name} 30 26 speed 600 1 1.5"))
+    bot.sync()
+    t.equal("the health of the client", 26, bot.state()["health"])
+    t.like("the effect on the server", "speed", t.query(f"data get entity {bot.name} active_effects", "entity data|no elements"))
+    t.equal("without the effect", [20, 20, [], 0], t.server.probe(f"condition {bot.name} 20 20"))
+    t.like("no effect on the server", "no elements|: \\[\\]", t.query(f"data get entity {bot.name} active_effects", "entity data|no elements"))
+
+
+@test(alone=True, broken={"nobody interferes": "the changed announcement"})
+def advancements_and_beds(t):
+    """A plugin changes what everybody reads, and keeps a player awake."""
+    bot = t.bot("Sleeper")
+
+    def answers(name):
+        return [line["answer"] for line in t.server.probe_answers(name) if line["answer"] != "listening"]
+
+    done = [] if t.broken_by("nobody interferes") else [t.server.when("PlayerAdvancementDoneEvent", "advancement hooray")]
+    since = bot.mark()
+    t.console(f"advancement grant {bot.name} only minecraft:story/mine_stone")
+    t.equal("the changed announcement", "hooray", bot.heard("hooray|Stone Age", since))
+    for name in done:
+        t.equal("the advancement", ["minecraft:story/mine_stone"], answers(name))
+        t.server.probe(f"stop {name}")
+
+    x, y, z = t.at(1, 0)
+    t.console(f"setblock {x} {y} {z + 1} minecraft:red_bed[facing=south,part=head]",
+              f"setblock {x} {y} {z} minecraft:red_bed[facing=south,part=foot]", "time set midnight")
+    time.sleep(1)
+    asked = t.server.when("PlayerBedEnterEvent", "bed")
+    bot.do("use_on", at=[x, y, z], face=1)
+    bot.sync()
+    t.equal("the bed", ["OK RED_BED"], answers(asked))
+    t.equal("kept awake", False, t.server.probe(f"asleep {bot.name}"))
+    t.server.probe(f"stop {asked}")
+    bot.do("use_on", at=[x, y, z], face=1)
+    # Who sleeps does not answer a sync.
+    time.sleep(1)
+    t.equal("asleep", True, t.server.probe(f"asleep {bot.name}"))

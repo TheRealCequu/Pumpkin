@@ -20,9 +20,10 @@ use pumpkin_protocol::{
         server::play::{
             FLAG_ON_GROUND, SAttack, SChatCommand, SChatMessage, SChunkBatch, SClickSlot,
             SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
-            SContainerButtonClick, SInteract, SKeepAlive, SPlayPong, SPlayerAction, SPlayerInput,
-            SPlayerLoaded, SPlayerPosition, SPlayerPositionRotation, SSetHeldItem, SSwingArm,
-            SUseItem, SUseItemOn, SlotActionType, Status,
+            SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SPlayPong,
+            SPlayResourcePack, SPlayerAction, SPlayerInput, SPlayerLoaded, SPlayerPosition,
+            SPlayerPositionRotation, SSetHeldItem, SSwingArm, SUseItem, SUseItemOn, SlotActionType,
+            Status,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -137,6 +138,16 @@ pub enum Action {
     },
     Close,
     Respawn,
+    /// A message of a mod in this channel.
+    Payload {
+        channel: String,
+        text: String,
+    },
+    /// What became of a resource pack, as the number of the packet.
+    Pack {
+        pack: uuid::Uuid,
+        result: i32,
+    },
 }
 
 pub type Requests = UnboundedReceiver<(u64, Action)>;
@@ -505,6 +516,20 @@ impl Session {
                 })
                 .await?;
                 self.swing().await?;
+            }
+            Action::Payload { channel, text } => {
+                self.send(&SCustomPayload {
+                    channel: &channel,
+                    data: text.as_bytes(),
+                })
+                .await?;
+            }
+            Action::Pack { pack, result } => {
+                self.send(&SPlayResourcePack {
+                    uuid: pack,
+                    result: VarInt(result),
+                })
+                .await?;
             }
             Action::Drop { all } => {
                 let status = if all {
