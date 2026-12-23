@@ -267,7 +267,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 player.remove().await;
                 player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
-                // `receive_velocity_plugin_response`) must then read the final saved data.
+                // `evict_previous_session`) must then read the final saved data.
                 server.remove_player(&player);
             }
         }

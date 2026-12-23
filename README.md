@@ -8,9 +8,7 @@ A Minecraft server in Rust that ticks distant parts of a world independently.
 
 </div>
 
-Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It adds the region threading
-known from [Folia](https://github.com/PaperMC/Folia) and the optimisations of a fork of
-[Canvas](https://github.com/CraftCanvasMC/Canvas):
+Phynix is based on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). What it adds:
 
 - **Regions:** nearby chunks form a region that ticks on its own schedule. One overloaded farm
   slows down its surroundings, not the whole server.
@@ -46,10 +44,10 @@ work, while the shared tick spreads its work over all cores.
 Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port of the panel, whatever
 `phynix.toml` says. There are two ways:
 
-- **With a Paper egg:** download `phynix-server.jar` from the
+- **With any egg that starts a `server.jar`:** download `phynix-server.jar` from the
   [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
   start. The jar unpacks the server into `.phynix` and starts it, which takes 220 MB of disk space.
-  To update, replace the file. Don't press "Reinstall", that downloads Paper again.
+  To update, replace the file. Don't press "Reinstall", that downloads the server of the egg again.
   - It needs Linux on x86_64 and a Docker image with glibc 2.35 or newer. Choose Java 17 or newer:
     Pterodactyl's images for Java 8, 11 and 16 are too old.
   - The Java in it only waits for the server and takes about 50 MB. `-Xmx` does not limit the server.
@@ -95,7 +93,7 @@ started from.
 ## Documentation
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
-- [Features of the Canvas fork](docs/fork-features.md): every option, and what is not ported
+- [Options for performance, PvP and fixes](docs/options.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else
 
@@ -119,8 +117,7 @@ None of this is in the repository yet:
 ## Credits and license
 
 Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) by its contributors and is
-licensed like it under the [GPL-3.0](LICENSE). The principle of the regions comes from Folia, many of
-the optimisations and options from Canvas and its fork.
+licensed like it under the [GPL-3.0](LICENSE). [NOTICE](NOTICE) names all projects it builds on.
 
 The plugin API (`pumpkin-plugin-api`, `pumpkin-plugin-wit`) is licensed under
 [MIT](crates/pumpkin-plugin-api/LICENSE-MIT) or

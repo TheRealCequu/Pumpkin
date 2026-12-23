@@ -37,8 +37,8 @@ use tracing::{debug, error, warn};
 use crate::{
     entity::player::ChatMode,
     net::{
-        EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter, PlayerConfig,
-        can_not_join,
+        DisconnectReason, EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter,
+        PlayerConfig, can_not_join,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
@@ -629,6 +629,50 @@ impl PendingConnection {
         }
     }
 
+    /// Kicks a still-registered session with this UUID and waits until it has been removed and
+    /// saved, so the new session cannot load stale player data or run next to a ghost. Runs last,
+    /// because the data is loaded right after it.
+    ///
+    /// Returns `false` when the old session is still there after the timeout (for example when a
+    /// plugin cancelled the kick); the caller must then reject the new login.
+    async fn evict_previous_session(server: &Server, profile: &GameProfile) -> bool {
+        let Some(old_player) = server.session(profile.id) else {
+            return true;
+        };
+        if !old_player.client.closed() {
+            warn!(
+                "Disconnecting stale session for {} ({}) on new login",
+                profile.name, profile.id
+            );
+            old_player.kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text("Logged in from another location"),
+            );
+        }
+        server.wait_for_session_end(profile.id).await
+    }
+
+    /// The end of every login, right before the data of the player is loaded.
+    pub(super) async fn enter_play(
+        &mut self,
+        server: &Server,
+        profile: GameProfile,
+    ) -> PacketHandlerResult {
+        self.connection_state.store(ConnectionState::Play);
+        if let Some(reason) = can_not_join(&profile, &self.address, server).await {
+            self.kick(reason).await;
+            return PacketHandlerResult::Stop;
+        }
+        if !Self::evict_previous_session(server, &profile).await {
+            self.kick(TextComponent::text(
+                "Your previous session is still closing, please try again",
+            ))
+            .await;
+            return PacketHandlerResult::Stop;
+        }
+        PacketHandlerResult::ReadyToPlay(profile, self.config.clone().unwrap_or_default())
+    }
+
     async fn handle_config_packet(
         &mut self,
         server: &Arc<Server>,
@@ -661,14 +705,7 @@ impl PendingConnection {
                 let Some(profile) = self.gameprofile.clone() else {
                     return Ok(Some(PacketHandlerResult::Stop));
                 };
-                let config = self.config.clone().unwrap_or_default();
-                self.connection_state.store(ConnectionState::Play);
-                if let Some(reason) = can_not_join(&profile, &self.address, server).await {
-                    self.kick(reason).await;
-                    Ok(Some(PacketHandlerResult::Stop))
-                } else {
-                    Ok(Some(PacketHandlerResult::ReadyToPlay(profile, config)))
-                }
+                Ok(Some(self.enter_play(server, profile).await))
             }
             id if id == SKnownPacks::to_id(version) => {
                 if !std::mem::take(&mut self.awaiting_known_packs) {
