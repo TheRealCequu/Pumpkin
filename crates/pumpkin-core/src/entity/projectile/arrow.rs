@@ -5,6 +5,7 @@ use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Combuster;
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -697,23 +698,6 @@ impl EntityBase for ArrowEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
-        let (hit_pos, hit_entity) = match hit {
-            ProjectileHit::Block { hit_pos, .. } => (hit_pos, None),
-            ProjectileHit::Entity {
-                ref entity,
-                hit_pos,
-                ..
-            } => (hit_pos, Some(entity.get_entity().entity_id)),
-        };
-        let hit_event = crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
-            self.entity.entity_id,
-            hit_pos,
-            hit_entity,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, hit_event);
-        }
-
         match hit {
             ProjectileHit::Block {
                 pos,
@@ -946,7 +930,7 @@ impl ArrowEntity {
 
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
-            target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
+            target_entity.set_on_fire_by(Self::IGNITE_SECONDS, Combuster::Entity(&self.entity));
         }
 
         let shooter = self.owner.get_player(&world);
@@ -1048,7 +1032,11 @@ impl ArrowEntity {
         let push =
             Vector3::new(velocity.x, 0.0, velocity.z).normalize() * (knockback * 0.6 * resistance);
         if push.length_squared() > 0.0
-            && target.apply_push_impulse(Vector3::new(push.x, 0.1, push.z))
+            && target.accepts_push_impulses()
+            && let Some(push) = living
+                .entity
+                .may_be_pushed(Vector3::new(push.x, 0.1, push.z), &self.entity)
+            && target.apply_push_impulse(push)
         {
             living.entity.velocity_dirty.store(true, Ordering::Relaxed);
         }

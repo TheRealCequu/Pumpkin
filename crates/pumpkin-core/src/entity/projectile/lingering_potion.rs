@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::lingering_potion_splash::LingeringPotionSplashEvent;
 use std::sync::RwLock;
 
 use crate::entity::projectile::splash_potion::{
@@ -114,12 +115,42 @@ impl EntityBase for LingeringPotionEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
+        let effects = crate::item::potion::PotionContents::read_potion_effects(&stack);
+        let owner = self.thrown.owner.get(&world);
+        let cloud = crate::entity::area_effect_cloud::AreaEffectCloudEntity::create(
+            Entity::from_uuid(
+                Uuid::new_v4(),
+                world.clone(),
+                hit_pos,
+                &pumpkin_data::entity::EntityType::AREA_EFFECT_CLOUD,
+            ),
+            stack.clone(),
+            effects.clone(),
+            600,
+            3.0,
+            20,
+            20,
+            -0.5,
+            -100,
+            owner.as_deref().map(EntityBase::get_entity),
+        );
+        if world.cancelled_by_plugin(|| LingeringPotionSplashEvent {
+            entity_id: self.get_entity().entity_id,
+            location: BlockPos::floored_v(hit_pos),
+            potion_item: stack.item.registry_key.to_string(),
+            cloud: Some(cloud.clone()),
+            cancelled: false,
+        }) {
+            affect_entities_around(self, &world, &stack, owner.as_deref());
+            let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
+            rehydrate_axolotls_around(&world, &stack, &search_box);
+            extinguish_fire_if_water_potion(self.get_entity(), &world, hit_pos, &stack);
+            return;
+        }
+
         // Play impact particles
         world.send_entity_status(self.get_entity(), EntityStatus::Death, ActorEventID::Death);
 
-        let effects = crate::item::potion::PotionContents::read_potion_effects(&stack);
-
-        let owner = self.thrown.owner.get(&world);
         affect_entities_around(self, &world, &stack, owner.as_deref());
         let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
         rehydrate_axolotls_around(&world, &stack, &search_box);
@@ -191,36 +222,6 @@ impl EntityBase for LingeringPotionEntity {
 
         // Spawn and configure an `AreaEffectCloud` entity
         extinguish_fire_if_water_potion(self.get_entity(), &world, hit_pos, &stack);
-
-        if let Some(server) = world.server.upgrade() {
-            let mut event = crate::plugin::api::events::entity::lingering_potion_splash::LingeringPotionSplashEvent::new(
-                self.get_entity().entity_id,
-                block_pos,
-                stack.item.registry_key.to_string(),
-            );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
-
-        let cloud_entity = crate::entity::Entity::from_uuid(
-            Uuid::new_v4(),
-            world.clone(),
-            hit_pos,
-            &pumpkin_data::entity::EntityType::AREA_EFFECT_CLOUD,
-        );
-        let cloud = crate::entity::area_effect_cloud::AreaEffectCloudEntity::create(
-            cloud_entity,
-            stack,
-            effects,
-            600,
-            3.0,
-            20,
-            20,
-            -0.5,
-            -100,
-        );
 
         world.spawn_entity(cloud);
     }

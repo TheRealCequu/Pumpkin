@@ -1,3 +1,4 @@
+use crate::world::entity_consent::Combuster;
 use std::sync::Arc;
 
 use pumpkin_data::dimension::Dimension;
@@ -132,8 +133,12 @@ impl FireBlockBase {
             }
 
             // Apply fire ticks
-            if base_entity.fire_ticks.load(Ordering::Relaxed) >= 0 {
-                args.entity.set_on_fire_for(8.0);
+            if base_entity.fire_ticks.load(Ordering::Relaxed) >= 0
+                && !args
+                    .entity
+                    .set_on_fire_by(8.0, Combuster::Block(*args.position))
+            {
+                base_entity.fire_ticks.fetch_sub(1, Ordering::Relaxed);
             }
 
             // Regular fire vs soul fire damage

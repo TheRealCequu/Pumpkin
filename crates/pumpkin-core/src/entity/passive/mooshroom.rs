@@ -239,10 +239,14 @@ impl Shearable for MooshroomEntity {
         let entity = self.get_entity();
         let world = entity.world.load_full();
         world.play_sound(Sound::EntityMooshroomShear, category, &entity.pos.load());
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::COW,
             ConversionParams::single(false, false),
+            |into| {
+                self.get_entity()
+                    .may_transform(std::slice::from_ref(into), "SHEARED")
+            },
             |_| {
                 let pos = entity.pos.load();
                 world.spawn_particle(
@@ -265,6 +269,9 @@ impl Shearable for MooshroomEntity {
                 }
             },
         );
+        if converted.is_none() {
+            self.sheared.store(false, Ordering::Relaxed);
+        }
         true
     }
 

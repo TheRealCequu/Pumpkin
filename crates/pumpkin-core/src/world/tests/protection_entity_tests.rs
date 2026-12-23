@@ -9,6 +9,7 @@ use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
     damage::DamageType,
     data_component_impl::{EquipmentSlot, PotionContentsImpl},
+    effect::StatusEffect,
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -24,18 +25,39 @@ use super::protection_tests::{TestResult, listen, put, test_world};
 use crate::{
     block::BlockHitResult,
     entity::{
-        EntityBase,
+        Entity, EntityBase,
         ai::test_support,
+        area_effect_cloud::AreaEffectCloudEntity,
         decoration::{item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity},
+        lightning::LightningBoltEntity,
+        mob::conversion::{ConversionParams, convert_to},
         player::Player,
+        projectile::{
+            HitOutcome, ProjectileHit, hit_target_or_deflect_self,
+            lingering_potion::LingeringPotionEntity, splash_potion::SplashPotionEntity,
+        },
         r#type::from_type,
+    },
+    item::{
+        ItemBehaviour,
+        items::{bow::BowItem, crossbow::CrossbowItem},
     },
     plugin::api::events::{
         entity::{
             entity_change_block::EntityChangeBlockEvent,
+            entity_combust_by_block::EntityCombustByBlockEvent,
+            entity_combust_by_entity::EntityCombustByEntityEvent,
             entity_damage::EntityDamageEvent,
+            entity_knockback_by_entity::EntityKnockbackByEntityEvent,
             entity_place::EntityPlaceEvent,
+            entity_shoot_bow::EntityShootBowEvent,
+            entity_transform::EntityTransformEvent,
             entity_unleash::{EntityUnleashEvent, UnleashReason},
+            entity_zap::EntityZapEvent,
+            lingering_potion_splash::LingeringPotionSplashEvent,
+            pig_zap::PigZapEvent,
+            potion_splash::PotionSplashEvent,
+            projectile_hit::ProjectileHitEvent,
         },
         hanging::{HangingBreakCause, HangingBreakEvent, HangingPlaceEvent},
         player::{
@@ -53,7 +75,7 @@ use crate::{
         },
     },
     server::Server,
-    world::World,
+    world::{World, entity_consent::Combuster},
 };
 
 const CENTER: BlockPos = BlockPos::new(8, 65, 8);
@@ -649,16 +671,7 @@ async fn entities_and_players_change_blocks_only_with_the_leave_of_the_plugins()
                 .use_on_block(stack, &player, CENTER, face, cursor_pos, block, &server);
         })
     };
-    let water = {
-        let mut bottle = ItemStack::new(1, &Item::POTION);
-        bottle.set_data_component(PotionContentsImpl {
-            potion_id: Some(i32::from(Potion::WATER.id)),
-            custom_color: None,
-            custom_effects: Vec::new(),
-            custom_name: None,
-        });
-        bottle
-    };
+    let water = potion(&Item::POTION, &Potion::WATER);
     let one = |item| ItemStack::new(1, item);
     let nothing = || ItemStack::EMPTY.clone();
     let cases = [
@@ -739,5 +752,316 @@ async fn a_plugin_can_let_a_mob_change_blocks_that_the_game_rule_protects() -> T
         event.cancelled = false;
     });
     assert!(world.entity_may_change_block_unless(entity, &CENTER, dirt, true));
+    Ok(())
+}
+
+fn potion(item: &'static Item, potion: &Potion) -> ItemStack {
+    let mut bottle = ItemStack::new(1, item);
+    bottle.set_data_component(PotionContentsImpl {
+        potion_id: Some(i32::from(potion.id)),
+        custom_color: None,
+        custom_effects: Vec::new(),
+        custom_name: None,
+    });
+    bottle
+}
+
+fn bare(world: &Arc<World>, kind: &'static EntityType, position: Vector3<f64>) -> Entity {
+    Entity::new(world.clone(), position, kind)
+}
+
+fn top_hit() -> ProjectileHit {
+    ProjectileHit::Block {
+        pos: CENTER,
+        face: BlockDirection::Up,
+        hit_pos: CENTER.up().to_f64(),
+        normal: Vector3::new(0.0, 1.0, 0.0),
+        world_border: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projectiles_hit_only_with_the_leave_of_the_plugins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let (refuse, refused) = switch();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    listen::<ProjectileHitEvent>(&server, move |event| {
+        event.cancelled = refused();
+        let entity = event.hit_entity.as_ref();
+        log.lock().unwrap().push((
+            entity.map(|entity| entity.get_entity().entity_id),
+            event.hit_block,
+        ));
+    });
+
+    let above = CENTER.up().to_centered_f64();
+    for kind in [
+        &EntityType::ARROW,
+        &EntityType::TRIDENT,
+        &EntityType::SMALL_FIREBALL,
+        &EntityType::SHULKER_BULLET,
+    ] {
+        let cow = spawn(&world, &EntityType::COW, above);
+        let health = || cow.get_living_entity().map(|living| living.health.load());
+        let full = health();
+        let shot = spawn(&world, kind, above);
+        shot.get_entity().set_velocity(Vector3::new(0.0, -2.0, 0.0));
+        let fly = || {
+            let hit = ProjectileHit::Entity {
+                entity: cow.clone(),
+                hit_pos: above,
+                normal: Vector3::new(0.0, 1.0, 0.0),
+            };
+            hit_target_or_deflect_self(shot.as_ref(), hit, &server)
+        };
+        refuse.store(true, Ordering::Relaxed);
+        assert_eq!(fly(), HitOutcome::Ignored);
+        assert_eq!(health(), full, "{}", kind.resource_name);
+        assert!(!shot.get_entity().is_removed());
+        refuse.store(false, Ordering::Relaxed);
+        assert_eq!(fly(), HitOutcome::Hit);
+        assert!(health() < full, "{}", kind.resource_name);
+        let hit = (Some(cow.get_entity().entity_id), None);
+        assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), [hit, hit]);
+        cow.get_entity().remove();
+        shot.get_entity().remove();
+    }
+
+    put(&world, CENTER, &Block::CHORUS_FLOWER);
+    for refuses in [true, false] {
+        let shot = spawn(&world, &EntityType::SNOWBALL, above);
+        refuse.store(refuses, Ordering::Relaxed);
+        // The projectile ends either way, only the block doesn't notice it.
+        assert_eq!(
+            hit_target_or_deflect_self(shot.as_ref(), top_hit(), &server),
+            HitOutcome::Hit
+        );
+        assert_eq!(world.get_block_state(&CENTER).is_air(), !refuses);
+    }
+    let hit = (None, Some((CENTER, BlockDirection::Up)));
+    assert_eq!(*seen.lock().unwrap(), [hit, hit]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_shot_costs_neither_arrow_nor_durability() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let player = player(&server, &world)?;
+    let (refuse, refused) = switch();
+    listen::<EntityShootBowEvent>(&server, move |event| {
+        assert!(event.projectile.is_some() && event.hand == Hand::Right);
+        assert!(event.ammunition.item == &Item::ARROW);
+        event.cancelled = refused();
+    });
+    let inventory = player.inventory();
+    let shots = || {
+        let arrows = all(&world, &EntityType::ARROW);
+        for arrow in &arrows {
+            arrow.get_entity().remove();
+        }
+        arrows.len()
+    };
+
+    inventory.set_slot(9, ItemStack::new(5, &Item::ARROW));
+    inventory.set_stack_in_hand(Hand::Right, ItemStack::new(1, &Item::BOW));
+    let shoot = || {
+        let bow = inventory.get_stack_in_hand(Hand::Right);
+        let living = &player.living_entity;
+        living.set_active_hand(Hand::Right, bow.clone(), BowItem::USE_DURATION);
+        let drawn = BowItem::USE_DURATION - 20;
+        living.item_use_time.store(drawn, Ordering::Relaxed);
+        BowItem::release_bow(&player, &bow);
+        let damage = inventory.get_stack_in_hand(Hand::Right).get_damage();
+        (shots(), inventory.get_slot(9).item_count, damage)
+    };
+    assert_eq!(shoot(), (0, 5, 0));
+    refuse.store(false, Ordering::Relaxed);
+    assert_eq!(shoot(), (1, 4, 1));
+
+    let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
+    assert!(CrossbowItem::load_mob_default_projectiles(&mut crossbow));
+    inventory.set_stack_in_hand(Hand::Right, crossbow);
+    let shoot = || {
+        CrossbowItem.normal_use_with_hand(&Item::CROSSBOW, &player, 0.0, 0.0, Hand::Right);
+        let crossbow = inventory.get_stack_in_hand(Hand::Right);
+        let charged = CrossbowItem::is_charged(&crossbow);
+        (shots(), charged, crossbow.get_damage())
+    };
+    refuse.store(true, Ordering::Relaxed);
+    assert_eq!(shoot(), (0, true, 0));
+    refuse.store(false, Ordering::Relaxed);
+    assert_eq!(shoot(), (1, false, 1));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_choose_whom_a_potion_works_on() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let player = player(&server, &world)?;
+    let at = CENTER.up().to_f64();
+    let spared = spawn(&world, &EntityType::COW, at);
+    let weakened = spawn(&world, &EntityType::COW, at);
+    let poison = |entity: &Arc<dyn EntityBase>| {
+        let living = entity.get_living_entity()?;
+        let effect = living.get_effect(&StatusEffect::POISON);
+        living.remove_effect(&StatusEffect::POISON);
+        effect.map(|effect| effect.duration)
+    };
+    let (refuse, refused) = switch();
+    let (first, second) = (
+        spared.get_entity().entity_id,
+        weakened.get_entity().entity_id,
+    );
+    listen::<PotionSplashEvent>(&server, move |event| {
+        event.cancelled = refused();
+        assert!(event.intensities[&second] > 0.9);
+        event.intensities.remove(&first);
+        event.intensities.insert(second, 0.5);
+    });
+    let throw = || {
+        let bottle = SplashPotionEntity::new(bare(&world, &EntityType::SPLASH_POTION, at));
+        *bottle.item_stack.write().unwrap() = potion(&Item::SPLASH_POTION, &Potion::POISON);
+        bottle.on_hit(top_hit());
+        (poison(&spared), poison(&weakened))
+    };
+    assert_eq!(throw(), (None, None));
+    refuse.store(false, Ordering::Relaxed);
+    // Poison lasts 900 ticks.
+    assert_eq!(throw(), (None, Some(450)));
+
+    let (refuse, refused) = switch();
+    listen::<LingeringPotionSplashEvent>(&server, move |event| {
+        assert!(event.cloud.is_some());
+        event.cancelled = refused();
+    });
+    let clouds = || {
+        let bottle = LingeringPotionEntity::new_shot(
+            bare(&world, &EntityType::LINGERING_POTION, at),
+            player.get_entity(),
+        );
+        *bottle.item_stack.write().unwrap() = potion(&Item::LINGERING_POTION, &Potion::POISON);
+        bottle.on_hit(top_hit());
+        all(&world, &EntityType::AREA_EFFECT_CLOUD)
+    };
+    assert!(clouds().is_empty());
+    refuse.store(false, Ordering::Relaxed);
+    let clouds = clouds();
+    let cloud = clouds[0]
+        .cast_any()
+        .downcast_ref::<AreaEffectCloudEntity>()
+        .ok_or("no cloud")?;
+    let owner = cloud.owner.get(&world).ok_or("nobody threw the cloud")?;
+    assert_eq!(owner.get_entity().entity_id, player.entity_id());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fire_and_pushes_need_the_leave_of_the_plugins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let (refuse, refused) = switch();
+    let answer = refused.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (by_block, by_entity) = (seen.clone(), seen.clone());
+    listen::<EntityCombustByBlockEvent>(&server, move |event| {
+        event.cancelled = refused();
+        by_block.lock().unwrap().push((None, event.duration));
+    });
+    let refused = answer.clone();
+    listen::<EntityCombustByEntityEvent>(&server, move |event| {
+        event.cancelled = refused();
+        by_entity
+            .lock()
+            .unwrap()
+            .push((Some(event.combuster_id), event.duration));
+        event.duration = 1.0;
+    });
+    listen::<EntityKnockbackByEntityEvent>(&server, move |event| event.cancelled = answer());
+
+    let cow = spawn(&world, &EntityType::COW, CENTER.to_f64());
+    let ravager = spawn(&world, &EntityType::RAVAGER, CENTER.to_f64());
+    let entity = cow.get_entity();
+    let burn = |set_on_fire: &dyn Fn()| {
+        entity.fire_ticks.store(0, Ordering::Relaxed);
+        set_on_fire();
+        entity.fire_ticks.load(Ordering::Relaxed)
+    };
+    let in_lava = || cow.lava_ignite(CENTER);
+    let attacked = || {
+        cow.set_on_fire_by(8.0, Combuster::Entity(ravager.get_entity()));
+    };
+    let push = || {
+        entity.velocity.store(Vector3::default());
+        cow.push_by_entity(Vector3::new(0.0, 1.0, 0.0), ravager.get_entity());
+        entity.velocity.load().y
+    };
+    assert_eq!((burn(&in_lava), burn(&attacked), push()), (0, 0, 0.0));
+    refuse.store(false, Ordering::Relaxed);
+    assert_eq!((burn(&in_lava), burn(&attacked), push()), (300, 20, 1.0));
+    let (lava, attack) = ((None, 15.0), (Some(ravager.get_entity().entity_id), 8.0));
+    assert_eq!(*seen.lock().unwrap(), [lava, attack, lava, attack]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_transformation_leaves_the_mob_as_it_was() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let (refuse, refused) = switch();
+    let (zap, villager_zap, transform) = (refused.clone(), refused.clone(), refused);
+    listen::<PigZapEvent>(&server, move |event| event.cancelled = zap());
+    listen::<EntityZapEvent>(&server, move |event| event.cancelled = villager_zap());
+    listen::<EntityTransformEvent>(&server, move |event| event.cancelled = transform());
+
+    let at = CENTER.to_f64();
+    let bolt = LightningBoltEntity::new(bare(&world, &EntityType::LIGHTNING_BOLT, at));
+    let pig = spawn(&world, &EntityType::PIG, at);
+    let villager = spawn(&world, &EntityType::VILLAGER, at);
+    let zombie = spawn(&world, &EntityType::ZOMBIE, at);
+    let zombie_mob = zombie.get_mob().ok_or("no mob")?;
+    let sword = ItemStack::new(1, &Item::IRON_SWORD);
+    zombie_mob
+        .get_mob_entity()
+        .set_item_slot(&EquipmentSlot::MAIN_HAND, sword);
+    let act = || {
+        pig.on_lightning_strike(pig.as_ref(), &bolt);
+        villager.on_lightning_strike(villager.as_ref(), &bolt);
+        convert_to(
+            zombie_mob,
+            &EntityType::DROWNED,
+            ConversionParams::single(true, true),
+            |into| {
+                zombie
+                    .get_entity()
+                    .may_transform(std::slice::from_ref(into), "DROWNED")
+            },
+            |_| {},
+        );
+        [&pig, &villager, &zombie].map(|mob| mob.get_entity().is_removed())
+    };
+    let holds_sword = |mob: &Arc<dyn EntityBase>| {
+        mob.get_living_entity()
+            .is_some_and(|living| living.held_item(mob.as_ref()).item == &Item::IRON_SWORD)
+    };
+    assert_eq!(act(), [false; 3]);
+    assert!(holds_sword(&zombie));
+    assert_eq!(
+        pig.get_entity().fire_ticks.load(Ordering::Relaxed).max(0),
+        0
+    );
+    let new = [
+        &EntityType::ZOMBIFIED_PIGLIN,
+        &EntityType::WITCH,
+        &EntityType::DROWNED,
+    ];
+    assert!(new.iter().all(|kind| all(&world, kind).is_empty()));
+    refuse.store(false, Ordering::Relaxed);
+    assert_eq!(act(), [true; 3]);
+    assert!(new.iter().all(|kind| all(&world, kind).len() == 1));
+    assert!(holds_sword(&all(&world, &EntityType::DROWNED)[0]));
     Ok(())
 }

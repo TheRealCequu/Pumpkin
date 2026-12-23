@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockDirection, damage::DamageType};
+use pumpkin_data::{BlockDirection, damage::DamageType, item_stack::ItemStack};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
@@ -15,10 +15,15 @@ use crate::{
     entity::{Entity, EntityBase, event_entity, player::Player},
     plugin::api::events::{
         entity::{
+            entity_combust::EntityCombustEvent,
+            entity_combust_by_block::EntityCombustByBlockEvent,
+            entity_combust_by_entity::EntityCombustByEntityEvent,
             entity_damage::{DamageDefense, EntityDamageEvent},
             entity_damage_by_block::EntityDamageByBlockEvent,
             entity_damage_by_entity::EntityDamageByEntityEvent,
             entity_place::EntityPlaceEvent,
+            entity_shoot_bow::EntityShootBowEvent,
+            entity_transform::EntityTransformEvent,
         },
         hanging::{HangingBreakByEntityEvent, HangingBreakCause, HangingBreakEvent},
     },
@@ -122,6 +127,80 @@ impl Hit<'_> {
             }
         }
         Some((amount, adjustment))
+    }
+}
+
+/// What sets an entity on fire.
+#[derive(Clone, Copy)]
+pub enum Combuster<'a> {
+    Unknown,
+    Block(BlockPos),
+    Entity(&'a Entity),
+}
+
+impl Entity {
+    /// The seconds that the plugins let the entity burn, `None` if they are against it.
+    pub(crate) fn may_burn(&self, mut seconds: f32, by: Combuster<'_>) -> Option<f32> {
+        let world = self.world.load_full();
+        let id = self.entity_id;
+        if let Some(event) = world.plugin_event(|| EntityCombustEvent::new(id, seconds)) {
+            if event.cancelled {
+                return None;
+            }
+            seconds = event.duration_secs;
+        }
+        let (cancelled, duration) = match by {
+            Combuster::Unknown => return Some(seconds),
+            Combuster::Block(pos) => world
+                .plugin_event(|| EntityCombustByBlockEvent::new(id, pos, seconds))
+                .map(|event| (event.cancelled, event.duration)),
+            Combuster::Entity(by) => world
+                .plugin_event(|| EntityCombustByEntityEvent::new(id, by.entity_id, seconds))
+                .map(|event| (event.cancelled, event.duration)),
+        }
+        .unwrap_or((false, seconds));
+        (!cancelled).then_some(duration)
+    }
+
+    /// Whether the plugins let the entity turn `into` others, which aren't in the world yet.
+    pub(crate) fn may_transform(&self, into: &[Arc<dyn EntityBase>], reason: &str) -> bool {
+        let Some(first) = into.first() else {
+            return true;
+        };
+        !self
+            .world
+            .load()
+            .cancelled_by_plugin(|| EntityTransformEvent {
+                entity_id: self.entity_id,
+                new_entity_id: first.get_entity().entity_id,
+                transform_reason: reason.to_string(),
+                new_entities: into.to_vec(),
+                cancelled: false,
+            })
+    }
+
+    /// Whether the plugins let the shooter shoot `projectile`, which isn't in the world yet.
+    pub(crate) fn may_shoot(
+        &self,
+        weapon: &ItemStack,
+        ammunition: &ItemStack,
+        projectile: &Arc<dyn EntityBase>,
+        hand: Hand,
+        force: f32,
+    ) -> bool {
+        !self
+            .world
+            .load()
+            .cancelled_by_plugin(|| EntityShootBowEvent {
+                entity_id: self.entity_id,
+                weapon_name: format!("minecraft:{}", weapon.item.registry_key),
+                force,
+                weapon: weapon.clone(),
+                ammunition: ammunition.clone(),
+                projectile: Some(projectile.clone()),
+                hand,
+                cancelled: false,
+            })
     }
 }
 

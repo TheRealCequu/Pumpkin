@@ -331,14 +331,25 @@ pub fn split_on_removal(cube: &dyn CubeMob) {
     let team = cube.get_team_name();
     let half_size = size / 2;
     let xz_offset = entity.entity_dimension.load().width / 2.0;
+    let mut children = Vec::new();
     for i in 0..count {
         let xd = ((i % 2) as f32 - 0.5) * xz_offset;
         let zd = ((i / 2) as f32 - 0.5) * xz_offset;
-        conversion::split_on_death(cube, entity.entity_type, team.as_deref(), |child| {
-            if let Some(child) = child.as_cube_mob() {
-                cube.set_up_split_cube(child, half_size, xd, zd);
-            }
-        });
+        children.extend(conversion::split_on_death(
+            cube,
+            entity.entity_type,
+            |child| {
+                if let Some(child) = child.as_cube_mob() {
+                    cube.set_up_split_cube(child, half_size, xd, zd);
+                }
+            },
+        ));
+    }
+    if !entity.may_transform(&children, "SPLIT") {
+        return;
+    }
+    for child in &children {
+        conversion::spawn_split_child(cube, child, team.as_deref());
     }
 }
 
