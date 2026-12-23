@@ -5,8 +5,8 @@ use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
-use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
+use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
@@ -1475,7 +1475,7 @@ impl Server {
     /// # Note
     ///
     /// You still have to spawn the `Player` in a `World` to let them join and make them visible.
-    fn load_player_world(
+    pub(crate) fn load_player_world(
         &self,
         id: &uuid::Uuid,
     ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
@@ -1483,17 +1483,29 @@ impl Server {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
+        let Ok(Some(mut data)) = self.player_data_storage.load_data(id) else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
             return Some((respawn_world, Some(data)));
         };
-        let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
-        };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+        let main = self.basic_config.get_world_path();
+        let path = data.get_string(EXTRA_WORLD).map_or_else(
+            || Some(main.clone()),
+            |name| world_storage_path(&main, Path::new(name)),
+        );
+        let world = Dimension::from_name(dimension_key)
+            .zip(path)
+            .and_then(|(dimension, path)| self.find_world(&path, dimension))
+            .filter(|world| !world.is_unloading());
+        if let Some(world) = world {
+            return Some((world, Some(data)));
+        }
+        warn!("The world a player left in isn't loaded, so they join at the spawn");
+        // Their coordinates mean nothing in another world.
+        data.child_tags
+            .retain(|key, _| !PLACE_OF_PLAYER.contains(&key.as_ref()));
+        Some((respawn_world, Some(data)))
     }
 
     pub fn add_player(
@@ -1532,9 +1544,11 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
-            // The data file itself proves this is a returning player. Older Bedrock
-            // sessions could persist HasPlayedBefore as false and mask a valid Pos.
-            player.has_played_before.store(true, Ordering::Relaxed);
+            // Older Bedrock sessions could persist HasPlayedBefore as false and mask a valid Pos.
+            // Without one, the player goes to the spawn like a new one.
+            player
+                .has_played_before
+                .store(nbt_data.get_list("Pos").is_some(), Ordering::Relaxed);
         }
 
         // Wrap in Arc after data is loaded
@@ -2626,6 +2640,9 @@ fn is_new_world(folder: &Path) -> bool {
 
 /// Resolves a portable world name below `root`. The primary world also accepts its own name.
 /// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
+/// What only counts in the world a player left in.
+const PLACE_OF_PLAYER: [&str; 4] = ["Pos", "Motion", "fall_distance", "RootVehicle"];
+
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
     let folder = world_folder(name);
     if folder.as_os_str().is_empty() {

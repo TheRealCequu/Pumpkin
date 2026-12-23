@@ -2,7 +2,7 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use bytes::Bytes;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-use pumpkin_data::{item::Item, item_stack::ItemStack};
+use pumpkin_data::{dimension::Dimension, item::Item, item_stack::ItemStack};
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::{
     ClientPacket, RawPacket, ServerPacket,
@@ -12,7 +12,7 @@ use pumpkin_protocol::{
     },
     packet::MultiVersionJavaPacket,
 };
-use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_util::{math::vector3::Vector3, version::JavaMinecraftVersion};
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
 
@@ -318,5 +318,50 @@ async fn a_login_waits_until_the_previous_session_is_saved() -> TestResult {
     for world in server.worlds.load().iter() {
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+/// Their coordinates only count in the world they left in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn players_come_back_to_the_world_they_left() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = encrypting_server(&folder).await?;
+    let main = server.worlds.load()[0].clone();
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    let profile = GameProfile {
+        id: Uuid::from_u128(1),
+        name: "Steve".into(),
+        properties: ArcSwap::default(),
+        profile_actions: None,
+    };
+    let join = || {
+        let connection = configured_connection(&server, &profile);
+        let client = JavaClient::from_pending(connection, profile.clone(), PlayerConfig::default());
+        server
+            .add_player(
+                Arc::new(ClientPlatform::Java(client)),
+                profile.clone(),
+                None,
+            )
+            .ok_or("the server did not admit the player")
+    };
+    let place = Vector3::new(100.5, 70.0, -30.5);
+
+    let (player, _) = join()?;
+    for world in [&main, &arena] {
+        player.living_entity.entity.set_pos(place);
+        player.living_entity.entity.world.store(world.clone());
+        server
+            .player_data_storage
+            .extract_data_and_save_player(&player)?;
+        let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+        assert!(Arc::ptr_eq(&joined, world));
+        assert!(data.ok_or("no data")?.get_list("Pos").is_some());
+    }
+
+    server.unload_world("arena").await?;
+    let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+    assert!(Arc::ptr_eq(&joined, &main));
+    assert!(data.ok_or("no data")?.get_list("Pos").is_none());
     Ok(())
 }

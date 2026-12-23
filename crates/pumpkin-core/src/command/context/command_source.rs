@@ -33,6 +33,8 @@ pub const REQUIRES_ENTITY: CommandErrorType<0> = CommandErrorType::new(
 pub enum Origin {
     /// Anything that is not a person, or not certainly.
     Program,
+    /// A line of a function. It can do what a command block can, whoever runs the function.
+    Function,
     /// The output typed it.
     Typed,
     /// The output clicked on it in the menu of `/phynix`.
@@ -480,6 +482,12 @@ impl CommandSource {
                 )
             });
         }
+        if self.origin == Origin::Function
+            && let Some(server) = &self.server
+            && !self.function_may(server, permission)
+        {
+            return false;
+        }
         self.server.as_ref().map_or(
             matches!(
                 self.output,
@@ -487,6 +495,20 @@ impl CommandSource {
             ),
             |server| self.output.has_permission(server, permission),
         )
+    }
+
+    /// Vanilla compiles functions with permission level 2, so more isn't in them for anybody.
+    fn function_may(&self, server: &Server, permission: &str) -> bool {
+        let default = server
+            .permission_manager
+            .get_permission(permission)
+            .map(|permission| permission.default.clone());
+        match default {
+            Some(PermissionDefault::Allow) => true,
+            Some(PermissionDefault::Op(level)) => level <= PermissionLvl::Two,
+            // Only somebody who was given it has it, and the console is nobody.
+            Some(PermissionDefault::Deny) | None => self.output.is_player(),
+        }
     }
 
     /// Returns whether this source has the permission provided.

@@ -408,6 +408,9 @@ const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
+/// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
+pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
+
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
     let value = uuid.as_u128();
     let mut root_vehicle = NbtCompound::new();
@@ -10003,10 +10006,11 @@ impl EntityBase for Player {
                 .clamp(0, super::breath::DROWNING_INTERVAL - 1),
         );
 
-        nbt.put_string(
-            "Dimension",
-            self.world().dimension.minecraft_name.to_string(),
-        );
+        let world = self.world();
+        nbt.put_string("Dimension", world.dimension.minecraft_name.to_string());
+        if let Some(name) = world.extra_world_name() {
+            nbt.put_string(EXTRA_WORLD, name);
+        }
 
         if let Some(respawn) = self
             .respawn_point
