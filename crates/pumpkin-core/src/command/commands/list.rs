@@ -29,8 +29,8 @@ struct ListCommandExecutor(ListMode);
 impl CommandExecutor for ListCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let players: Vec<Arc<Player>> = context
-            .server()
-            .get_all_players()
+            .source
+            .visible_players()
             .into_iter()
             .filter(|player| player.client.visible_in_list())
             .collect();

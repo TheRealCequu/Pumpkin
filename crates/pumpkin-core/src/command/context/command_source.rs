@@ -382,6 +382,16 @@ impl CommandSource {
         self.output.as_player()
     }
 
+    /// The players whom this source may know of. A plugin can hide some from the asking player.
+    #[must_use]
+    pub fn visible_players(&self) -> Vec<Arc<Player>> {
+        let mut players = self.server().get_all_players();
+        if let Some(viewer) = self.as_player() {
+            players.retain(|player| viewer.can_see(&player.gameprofile.id));
+        }
+        players
+    }
+
     /// Gets the player as a result:
     ///
     /// - If this source actually contains a player, it returns that wrapped in an [`Ok`].
