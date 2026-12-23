@@ -122,7 +122,7 @@ impl ScreenHandler for BeaconScreenHandler {
         &mut self.behaviour
     }
 
-    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.beacon.still_valid(player)
     }
 

@@ -483,6 +483,28 @@ async fn the_recipe_book_takes_nothing_for_nothing() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_closed_menu_takes_no_items() -> TestResult {
+    let game = joined().await?;
+    let inventory = game.player.inventory();
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    game.open(CraftingTableScreenHandler::new(1, inventory, None));
+    // While plugins hear of the closing, the menu is still the player's current one.
+    let menu = game.player.current_screen_handler.lock().unwrap().clone();
+    game.player.close_handled_screen();
+    *game.player.current_screen_handler.lock().unwrap() = menu;
+
+    let source = slot(ContainerName::HotBar, 0);
+    game.request(vec![take(
+        1,
+        source,
+        slot(ContainerName::CraftingInput, 32),
+    )]);
+
+    assert_eq!(game.count(&Item::DIAMOND), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_spectator_moves_no_items() -> TestResult {
     let game = joined().await?;
     let chest = Arc::new(SimpleInventory::new(27));
