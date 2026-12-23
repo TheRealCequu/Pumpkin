@@ -3,7 +3,10 @@
 mod random;
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -47,7 +50,10 @@ use crate::{
     containment,
     entity::{EntityBase, ai::test_support, player::Player},
     net::PacketRateLimiter,
-    plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketReceivedEvent},
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,
+        server::packet::PacketReceivedEvent,
+    },
     serve_java_connection,
     server::Server,
 };
@@ -253,6 +259,45 @@ impl CommandExecutor for PanicCommand {
         );
         Ok(1)
     }
+}
+
+/// Breaks the first join, as broken data of the player would.
+struct PanicOnLogin(AtomicBool);
+
+impl EventRwHandler<PlayerLoginEvent> for PanicOnLogin {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            assert!(self.0.swap(true, Ordering::Relaxed), "broken join");
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_during_the_join_leaves_room_for_the_next_try() -> TestResult {
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server.plugin_manager.register_blocking(
+        Arc::new(PanicOnLogin(AtomicBool::new(false))),
+        EventPriority::Normal,
+        None,
+    );
+    let (first, second) = (
+        Client::join(&server, "Unlucky").await,
+        Client::join(&server, "Unlucky").await,
+    );
+    assert_eq!(fatal_panics("broken join"), Vec::<String>::new());
+    assert!(first.is_err());
+    second?;
+    server.stop();
+    Ok(())
 }
 
 /// The player holds diamonds, breaks something, and has to find the same diamonds after it.

@@ -3604,11 +3604,6 @@ impl Player {
         true
     }
 
-    #[cfg(test)]
-    pub(crate) fn queued_packets(&self) -> usize {
-        self.inbound_packets.len()
-    }
-
     const fn inbound_size(packet: &RawPacket) -> usize {
         size_of::<RawPacket>() + packet.payload.len()
     }

@@ -8,8 +8,8 @@ use std::{
 };
 
 use pumpkin_data::{
-    Block, BlockStateId, dimension::Dimension, entity::EntityType, item::Item,
-    item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+    Block, BlockStateId, data_component::DataComponent, dimension::Dimension, entity::EntityType,
+    item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_protocol::{
@@ -28,6 +28,7 @@ use super::{TestResult, take_panics, watch_panics};
 use crate::{
     command::node::{
         attached::NodeId,
+        dispatcher::CommandDispatcher,
         tree::{ROOT_NODE_ID, Tree},
     },
     entity::{EntityBase, ai::test_support, player::Player, r#type::from_type},
@@ -43,26 +44,26 @@ fn play_packets() -> Vec<(i32, &'static str)> {
         };
     }
     packets![
-        SAttack "e", SBlockEntityTagQuery "vP", SBundleItemSelected "vv", SChangeDifficulty "v",
-        SChangeGameMode "b", SChatAck "v", SChatCommand "S", SChatCommandSigned "Sll0vbbbb",
-        SCookieResponse "SR", SConfigurationAcknowledged "", SCustomClickAction "SR", SChatMessage "Sll0vbbbb",
-        SChunkBatch "f", SClickSlot "Ivhbvv00", SClickSlot "Ivhbvvhxx", SClientCommand "v",
-        SClientInformationPlay "SbvBbvBBv", SClientTickEnd "", SCommandSuggestion "vS",
+        SAttack "e", SBlockEntityTagQuery "vP", SBundleItemSelected "vv", SChangeDifficulty "3",
+        SChangeGameMode "3", SChatAck "v", SChatAck "0", SChatCommand "S", SChatCommandSigned "Sll0vbbbb",
+        SCookieResponse "Sc", SConfigurationAcknowledged "", SCustomClickAction "ST", SChatMessage "Sll0vbbbb", SChatMessage "Sll000000",
+        SChunkBatch "f", SClickSlot "Ivhb60x", SClickSlot "Ivhb61hxx", SClientCommand "2",
+        SClientInformationPlay "Sb2Bb1BB2", SClientTickEnd "", SCommandSuggestion "vS",
         SConfirmTeleport "vdddff", SContainerButtonClick "Iv", SContainerSlotStateChanged "vIB",
         SCustomPayload "SR", SDebugSampleSubscription "v", SDebugSubscriptionRequest "v",
-        SEditBook "vvSSBS", SEntityTagQuery "ve", SInteract "evRB", SJigsawGenerate "PvB",
-        SLockDifficulty "B", SMoveVehicle "dddffB", SPaddleBoat "BB", SPickItemFromBlock "PB",
-        SPickItemFromEntity "eB", SPlaceRecipe "IvB", SPlayPingRequest "l", SPlayPong "R",
-        SPlayResourcePack "Uv", SPlayerAbilities "b", SPlayerAction "vPbv",
-        SPlayerCommand "evv", SPlayerInput "b", SPlayerLoaded "", SPlayerPosition "dddb",
-        SPlayerPositionRotation "dddffb", SPlayerRotation "ffb", SPlayerSession "UlRR",
+        SEditBook "vps", SEntityTagQuery "ve", SInteract "e10B", SInteract "e1VB", SJigsawGenerate "PvB",
+        SLockDifficulty "B", SMoveVehicle "dydffB", SPaddleBoat "BB", SPickItemFromBlock "PB",
+        SPickItemFromEntity "eB", SPlaceRecipe "IvB", SPlayPingRequest "l", SPlayPong "i",
+        SPlayResourcePack "Uv", SPlayerAbilities "b", SPlayerAction "7P5v",
+        SPlayerCommand "e6v", SPlayerInput "b", SPlayerLoaded "", SPlayerPosition "dydb",
+        SPlayerPositionRotation "dydffb", SPlayerRotation "ffb", SPlayerSession "UlCC",
         SRecipeBookChangeSettings "vBB", SRecipeBookSeenRecipe "v", SRenameItem "S",
-        SSeenAdvancement "vS", SSelectTrade "v", SSetBeacon "OvOv", SSetCommandBlock "PSvb",
-        SSetCommandMinecart "eSB", SSetCreativeSlot "hK", SSetGameRule "vvS", SSetHeldItem "h",
+        SSeenAdvancement "0S", SSeenAdvancement "1", SSelectTrade "v", SSetBeacon "oo", SSetCommandBlock "PSvb",
+        SSetCommandMinecart "eSB", SSetCreativeSlot "hK", SSetGameRule "g", SSetHeldItem "09", SSetHeldItem "09", SSetHeldItem "h",
         SSetJigsawBlock "PSSSSSvv", SSetPlayerGround "b", SSetStructureBlock "PvvSbbbbbbvvSfLb",
-        SSetTestBlock "PvS", SSpectateEntity "e", SSwingArm "", STeleportToEntity "U",
-        STestInstanceBlockAction "PvR", SUpdateSign "PSSSSv", SUseItem "vvff",
-        SUseItemOn "vPvfffBBv", SUseItemOn "vPvfffBBv", SUseItemOn "vPvfffBBv", SCloseContainer "I",
+        SSetTestBlock "P3S", SSpectateEntity "e", SSwingArm "", STeleportToEntity "U",
+        STestInstanceBlockAction "P6svvvvB2t", SUpdateSign "PSSSSv", SUseItem "1vff",
+        SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SCloseContainer "I",
     ]
 }
 
@@ -74,8 +75,10 @@ struct Input {
 }
 
 impl Input {
-    const TEXTS: [&'static str; 10] = [
+    const TEXTS: [&'static str; 12] = [
         "",
+        "true",
+        "1",
         "a",
         "ä",
         "§k\u{1F600}",
@@ -172,9 +175,175 @@ impl Input {
         out.write_var_int(&VarInt(value)).unwrap();
     }
 
+    /// Tags as a text component has them, and all others.
+    fn tag(&mut self, kind: u8, depth: u32, out: &mut Vec<u8>) {
+        let count: i32 = self.random.random_range(0..if depth > 3 { 1 } else { 4 });
+        match kind {
+            1..=6 => {
+                for _ in 0..[1, 2, 4, 8, 4, 8][usize::from(kind) - 1] {
+                    out.push(self.random.random());
+                }
+            }
+            7 | 11 | 12 => {
+                out.extend_from_slice(&count.to_be_bytes());
+                for _ in 0..count * [1, 4, 8][usize::from(kind.saturating_sub(10))] {
+                    out.push(self.random.random());
+                }
+            }
+            8 => {
+                let text = self.pick(&Self::TEXTS).replace('\0', "");
+                out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+                out.extend_from_slice(text.as_bytes());
+            }
+            9 => {
+                let kind = self.pick(&[8, 10, 10, 3, 9]);
+                out.push(kind);
+                out.extend_from_slice(&count.to_be_bytes());
+                for _ in 0..count {
+                    self.tag(kind, depth + 1, out);
+                }
+            }
+            _ => {
+                const NAMES: [&str; 19] = [
+                    "text",
+                    "translate",
+                    "with",
+                    "extra",
+                    "color",
+                    "nbt",
+                    "keybind",
+                    "selector",
+                    "score",
+                    "hover_event",
+                    "click_event",
+                    "action",
+                    "value",
+                    "id",
+                    "Items",
+                    "Slot",
+                    "count",
+                    "components",
+                    "Pos",
+                ];
+                for _ in 0..count {
+                    let name = self.pick(&NAMES);
+                    let kind = self.pick(&[1, 3, 6, 8, 8, 8, 9, 9, 10, 10, 11, 12]);
+                    out.push(kind);
+                    out.extend_from_slice(&(name.len() as u16).to_be_bytes());
+                    out.extend_from_slice(name.as_bytes());
+                    self.tag(kind, depth + 1, out);
+                }
+                out.push(0);
+            }
+        }
+    }
+
+    /// The inside of a compound that is a text component.
+    fn text_component(&mut self, depth: u32, out: &mut Vec<u8>) {
+        const KINDS: [(u8, &str); 6] = [
+            (8, "text"),
+            (8, "translate"),
+            (8, "keybind"),
+            (8, "color"),
+            (9, "extra"),
+            (9, "with"),
+        ];
+        let first = self.random.random_range(0..3);
+        let more = self.random.random_range(3..6);
+        let last = if depth < 6 { more } else { 3 };
+        for (kind, name) in [KINDS[first], KINDS[last]] {
+            out.push(kind);
+            out.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            out.extend_from_slice(name.as_bytes());
+            let value = match name {
+                "color" => self.pick(&["red", "#12abEF", "#ä2345"]),
+                "translate" => self.pick(&[
+                    "%1$s%1$s",
+                    "%s %2$s%%",
+                    "chat.type.text",
+                    "%",
+                    "%1$",
+                    "ä%9$s",
+                ]),
+                "extra" | "with" => {
+                    let count: i32 = self.random.random_range(1..4);
+                    out.push(10);
+                    out.extend_from_slice(&count.to_be_bytes());
+                    for _ in 0..count {
+                        self.text_component(depth + 1, out);
+                    }
+                    continue;
+                }
+                _ => self.pick(&Self::TEXTS[1..5]),
+            };
+            out.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            out.extend_from_slice(value.as_bytes());
+        }
+        out.push(0);
+    }
+
+    fn component(&mut self) -> (DataComponent, &'static str) {
+        use DataComponent as C;
+        self.pick(&[
+            (C::CustomData, "n"),
+            (C::MaxStackSize, "v"),
+            (C::MaxDamage, "v"),
+            (C::Damage, "v"),
+            (C::RepairCost, "v"),
+            (C::CustomName, "t"),
+            (C::ItemName, "t"),
+            (C::ItemModel, "S"),
+            (C::Lore, "1t"),
+            (C::Enchantments, "19v"),
+            (C::Food, "vfB"),
+            (C::Consumable, "f600B0"),
+            (C::DyedColor, "i"),
+            (C::MapId, "v"),
+            (C::PotionContents, "o0"),
+            (C::WritableBookContent, "1S0"),
+            (C::WrittenBookContent, "S0S31t0B"),
+            (C::BlockEntityData, "9n"),
+            (C::EntityData, "9n"),
+            (C::FireworkExplosion, "41i1iBB"),
+            (C::Fireworks, "v141i1iBB"),
+            (C::Container, "21k"),
+            (C::BundleContents, "1k"),
+            (C::ChargedProjectiles, "1k"),
+            (C::Bees, "19nvv"),
+        ])
+    }
+
+    /// An item inside of another one, whose components have no length.
+    fn nested_item(&mut self, depth: u32, out: &mut Vec<u8>) {
+        let item = self.random.random_range(1..1600);
+        Self::var_int(out, item);
+        let count = self.pick(&[1, 1, 64, 99, 127]);
+        Self::var_int(out, count);
+        let components = i32::from(depth < 40 && self.chance(80));
+        Self::var_int(out, components);
+        Self::var_int(out, 0);
+        if components == 1 {
+            if self.chance(60) {
+                Self::var_int(out, i32::from(DataComponent::BundleContents.to_id()));
+                Self::var_int(out, 1);
+                self.nested_item(depth + 1, out);
+            } else {
+                let (component, fields) = self.component();
+                Self::var_int(out, i32::from(component.to_id()));
+                self.fields(fields, out);
+            }
+        }
+    }
+
+    fn fields(&mut self, fields: &str, out: &mut Vec<u8>) {
+        for field in fields.chars() {
+            self.field(field, out);
+        }
+    }
+
     /// The untrusted item of the creative inventory, with components a client made up.
     fn item(&mut self, out: &mut Vec<u8>) {
-        let count = self.pick(&[0, 1, 1, 1, 64, 99, 127, 255, -1]);
+        let count = self.pick(&[0, 1, 1, 1, 1, 1, 64, 64, 64, 99, 99, 127, 255, -1]);
         Self::var_int(out, count);
         if count == 0 {
             return;
@@ -186,18 +355,24 @@ impl Input {
         let removed = self.random.random_range(0..2);
         Self::var_int(out, removed);
         for _ in 0..components {
-            let component = self.random.random_range(0..115);
-            Self::var_int(out, component);
             let mut data = Vec::new();
-            for _ in 0..self.random.random_range(0..4) {
-                let field = self.pick(b"vvBbfSOR");
-                self.field(char::from(field), &mut data);
+            if self.chance(80) {
+                let (component, fields) = self.component();
+                Self::var_int(out, i32::from(component.to_id()));
+                self.fields(fields, &mut data);
+            } else {
+                let component = self.random.random_range(0..123);
+                Self::var_int(out, component);
+                for _ in 0..self.random.random_range(0..4) {
+                    let field = self.pick(b"vvBbfSoRt");
+                    self.field(char::from(field), &mut data);
+                }
             }
             Self::var_int(out, data.len() as i32);
             out.extend_from_slice(&data);
         }
         for _ in 0..removed {
-            let component = self.random.random_range(0..115);
+            let component = self.random.random_range(0..123);
             Self::var_int(out, component);
         }
     }
@@ -227,7 +402,88 @@ impl Input {
                 };
                 Self::var_int(out, value);
             }
-            'B' | '0' | 'O' => out.push(u8::from(field != '0' && self.chance(50))),
+            'B' => out.push(u8::from(self.chance(50))),
+            // A fixed 0 or 1, or a choice up to the digit.
+            '0'..='9' => {
+                let last = field as i32 - '0' as i32;
+                let value = if last < 2 {
+                    last
+                } else if self.chance(98) {
+                    self.random.random_range(0..=last)
+                } else {
+                    self.int()
+                };
+                Self::var_int(out, value);
+            }
+            'i' => {
+                let value = self.int();
+                out.extend_from_slice(&value.to_be_bytes());
+            }
+            'o' | 's' | 'c' => {
+                let some = self.chance(60);
+                out.push(u8::from(some));
+                if some {
+                    self.field(
+                        match field {
+                            'o' => 'v',
+                            's' => 'S',
+                            _ => 'C',
+                        },
+                        out,
+                    );
+                }
+            }
+            'C' => {
+                let mut data = Vec::new();
+                self.field('R', &mut data);
+                Self::var_int(out, data.len() as i32);
+                out.extend_from_slice(&data);
+            }
+            // Pages, game rules, a text component, a compound and a tag with its length.
+            'p' | 'g' => {
+                let count = self.random.random_range(0..4);
+                Self::var_int(out, count);
+                for _ in 0..count {
+                    if field == 'g' {
+                        let rule = self.random.random_range(0..60);
+                        Self::var_int(out, rule);
+                    }
+                    self.field('S', out);
+                }
+            }
+            't' if self.chance(75) => {
+                out.push(10);
+                self.text_component(0, out);
+            }
+            't' => {
+                let kind = self.pick(&[8, 10, 10, 10, 9]);
+                out.push(kind);
+                self.tag(kind, 0, out);
+            }
+            'n' => {
+                out.push(10);
+                self.tag(10, 0, out);
+            }
+            'T' => {
+                let mut data = Vec::new();
+                self.field('t', &mut data);
+                Self::var_int(out, data.len() as i32);
+                out.extend_from_slice(&data);
+            }
+            'V' => {
+                let position = self.random.random::<[u8; 6]>();
+                out.push(position[0] & !4);
+                out.extend_from_slice(&position[1..]);
+            }
+            'k' => self.nested_item(0, out),
+            'y' => {
+                let y = if self.chance(90) {
+                    self.random.random_range(63.0..67.0)
+                } else {
+                    self.number()
+                };
+                out.extend_from_slice(&y.to_be_bytes());
+            }
             'b' => {
                 let value = if self.chance(70) {
                     self.int() as u8
@@ -246,10 +502,7 @@ impl Input {
             }
             'f' => out.extend_from_slice(&(self.number() as f32).to_be_bytes()),
             'd' => {
-                let mut value = self.number();
-                if self.chance(30) {
-                    value += 64.0;
-                }
+                let value = self.number();
                 out.extend_from_slice(&value.to_be_bytes());
             }
             'l' => {
@@ -293,15 +546,13 @@ impl Input {
     fn packet(&mut self, packets: &[(i32, &'static str)]) -> RawPacket {
         let (id, fields) = self.pick(packets);
         let mut payload = Vec::new();
-        let garbage = self.chance(4);
-        for field in if garbage { "RRR" } else { fields }.chars() {
-            self.field(field, &mut payload);
-        }
-        if self.chance(4) && !payload.is_empty() {
+        let garbage = self.chance(1);
+        self.fields(if garbage { "RRR" } else { fields }, &mut payload);
+        if self.chance(1) && !payload.is_empty() {
             let end = self.random.random_range(0..payload.len());
             payload.truncate(end);
         }
-        if self.chance(4) && !payload.is_empty() {
+        if self.chance(1) && !payload.is_empty() {
             let at = self.random.random_range(0..payload.len());
             payload[at] = self.random.random();
         }
@@ -311,6 +562,9 @@ impl Input {
         }
     }
 }
+
+const PACKETS_PER_TICK: usize = 60;
+const TOO_LONG: Duration = Duration::from_secs(2);
 
 /// Seconds of a random test. More with `ROBUSTNESS_SECONDS`, from another `ROBUSTNESS_SEED`.
 fn random_input() -> (Duration, Input) {
@@ -396,6 +650,11 @@ fn describe(packet: &RawPacket) -> String {
     format!("{:#x} {:02x?}", packet.id, &packet.payload[..])
 }
 
+#[expect(clippy::print_stderr, reason = "says how much a long run tried")]
+fn report(tried: &str) {
+    eprintln!("{tried}");
+}
+
 /// Sends packets that no client would send, and ticks the world they leave behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn random_play_packets_do_no_harm() -> TestResult {
@@ -406,11 +665,14 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let packets = play_packets();
     let (duration, mut input) = random_input();
     let mut found = BTreeMap::new();
+    // The first one loads much that stays.
+    tokio::task::block_in_place(|| server.tick());
     let start = Instant::now();
     let mut player: Option<Arc<Player>> = None;
     let mut round = 0;
-    let (mut handled, mut kicked) = (0, 0);
-    let mut kinds = std::collections::BTreeSet::new();
+    let mut handled = 0;
+    let mut kicks = BTreeMap::<i32, usize>::new();
+    let mut kinds = BTreeMap::<i32, usize>::new();
     while start.elapsed() < duration {
         if round % 40 == 0 {
             furnish(&world, &mut input);
@@ -425,73 +687,93 @@ async fn random_play_packets_do_no_harm() -> TestResult {
                 }
             }
         }
-        let current = match player.take().filter(|player| !player.client.closed()) {
-            Some(player) => player,
-            None => random_player(&server, &world, &mut input)?,
-        };
-        if round % 20 == 0 {
-            equip(&current, &mut input);
-        }
         round += 1;
-        input.container = current
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sync_id();
-        input.entities = world
-            .entities
-            .load()
-            .iter()
-            .map(|e| e.get_entity().entity_id)
-            .collect();
-        input.entities.push(current.entity_id());
+        let mut sent = Vec::new();
+        for step in 0..PACKETS_PER_TICK {
+            let new = player.is_none();
+            let current = match player.take() {
+                Some(player) => player,
+                None => random_player(&server, &world, &mut input)?,
+            };
+            if new || step == 0 || input.chance(5) {
+                equip(&current, &mut input);
+            }
+            input.container = current
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sync_id();
+            input.entities = world
+                .entities
+                .load()
+                .iter()
+                .map(|e| e.get_entity().entity_id)
+                .collect();
+            input.entities.push(current.entity_id());
 
-        let sent: Vec<_> = (0..30).map(|_| input.packet(&packets)).collect();
-        for packet in &sent {
-            let _ = current.queue_inbound(RawPacket {
-                id: packet.id,
-                payload: packet.payload.clone(),
+            let packet = input.packet(&packets);
+            let id = packet.id;
+            let described = describe(&packet);
+            assert!(current.queue_inbound(packet));
+            let before = Instant::now();
+            tokio::task::block_in_place(|| {
+                let _claim = current.get_entity().claim_tick();
+                current.process_inbound_packets(|_| true);
             });
+            if before.elapsed() > TOO_LONG {
+                found.insert(
+                    format!("slow {described}"),
+                    format!("{:?}", before.elapsed()),
+                );
+            }
+            for panic in take_panics() {
+                found.entry(panic).or_insert_with(|| described.clone());
+            }
+            handled += 1;
+            *kinds.entry(id).or_default() += 1;
+            sent.push(described);
+            if current.client.closed() {
+                *kicks.entry(id).or_default() += 1;
+                crate::end_session(&server, &current).await;
+            } else {
+                player = Some(current);
+            }
         }
-        let tick = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let before = Instant::now();
+        let ticked = catch_unwind(AssertUnwindSafe(|| {
             tokio::task::block_in_place(|| server.tick());
         }));
-        let took = tick.elapsed();
-        let done = sent.len() - current.queued_packets().min(sent.len());
-        handled += done;
-        kicked += usize::from(current.client.closed());
-        kinds.extend(sent[..done].iter().map(|packet| packet.id));
-        if took > Duration::from_secs(2) {
+        if before.elapsed() > TOO_LONG {
             found.insert(
-                format!("slow {round}"),
-                format!(
-                    "{took:?}: {:?}",
-                    sent.iter().map(describe).collect::<Vec<_>>()
-                ),
+                format!("slow tick {round}"),
+                format!("{:?} after {sent:?}", before.elapsed()),
             );
         }
         for panic in take_panics() {
-            let packet = sent.get(done.wrapping_sub(1)).map(describe);
             found
                 .entry(panic)
-                .or_insert_with(|| format!("round {round}, {packet:?}"));
+                .or_insert_with(|| format!("tick {round} after {sent:?}"));
         }
-        if result.is_err() || current.client.closed() {
-            crate::end_session(&server, &current).await;
-        } else {
-            player = Some(current);
+        if ticked.is_err()
+            && let Some(player) = player.take()
+        {
+            crate::end_session(&server, &player).await;
         }
     }
+    report(&format!(
+        "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
+    ));
     assert!(found.is_empty(), "{found:#?}");
     // Or this proved nothing.
-    let ids: std::collections::BTreeSet<_> = packets.iter().map(|(id, _)| *id).collect();
-    assert_eq!(
-        kinds, ids,
-        "{handled} packets handled, {kicked} players kicked"
-    );
+    for (id, _) in packets {
+        let (sent, ended) = (kinds.get(&id), kicks.get(&id).copied().unwrap_or(0));
+        assert!(
+            sent.is_some_and(|sent| ended * 10 < *sent * 9),
+            "packet {id:#x}: {ended} of {sent:?} refused"
+        );
+    }
     server.stop();
     Ok(())
 }
@@ -550,6 +832,7 @@ async fn random_commands_do_no_harm() -> TestResult {
     furnish(&world, &mut input);
     let mut found = BTreeMap::new();
     let start = Instant::now();
+    let (mut executed, mut worked, mut parsed) = (0, 0, 0);
     while start.elapsed() < duration {
         let player = random_player(&server, &world, &mut input)?;
         player.permission_lvl.store(PermissionLvl::Four);
@@ -565,15 +848,21 @@ async fn random_commands_do_no_harm() -> TestResult {
                 let before = Instant::now();
                 let _ = catch_unwind(AssertUnwindSafe(|| {
                     tokio::task::block_in_place(|| {
+                        parsed += 1;
                         let _ = dispatcher.suggest(text, &source);
                         if execute {
-                            dispatcher.handle_command(&source, text);
+                            executed += 1;
+                            if let Err(error) = dispatcher.execute_input(text, &source) {
+                                CommandDispatcher::send_error_to_source(&source, error, text);
+                            } else {
+                                worked += 1;
+                            }
                         } else {
                             let _ = dispatcher.parse_input(text, &source);
                         }
                     });
                 }));
-                if before.elapsed() > Duration::from_secs(2) {
+                if before.elapsed() > TOO_LONG {
                     found.insert(format!("slow {text}"), format!("{:?}", before.elapsed()));
                 }
                 for panic in take_panics() {
@@ -593,7 +882,11 @@ async fn random_commands_do_no_harm() -> TestResult {
         }
         crate::end_session(&server, &player).await;
     }
+    report(&format!(
+        "{parsed} inputs, {executed} executed, {worked} succeeded"
+    ));
     assert!(found.is_empty(), "{found:#?}");
+    assert!(worked > 0);
     server.stop();
     Ok(())
 }
