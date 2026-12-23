@@ -5,6 +5,7 @@ use std::sync::{
 };
 
 use crate::block::entities::PropertyDelegate;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_data::data_component_impl::BrewingFuelImpl;
 use pumpkin_data::item::Item;
@@ -306,6 +307,7 @@ impl BrewingStandBlockEntity {
         }
 
         if let Some(remainder) = dropped_remainder {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(&self.position, remainder);
         }
 
@@ -425,6 +427,7 @@ impl BrewingStandBlockEntity {
         };
 
         if let Some(remainder) = dropped_remainder {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(&self.position, remainder);
         }
 
