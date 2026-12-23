@@ -489,10 +489,8 @@ mod tests {
             BlockFlags::NOTIFY_ALL,
         );
         // What a player who has the box open still sees
-        let open = world
-            .get_block_entity(&pos)
-            .and_then(BlockEntity::get_inventory)
-            .ok_or("missing shulker box")?;
+        let block_entity = world.get_block_entity(&pos).ok_or("missing shulker box")?;
+        let open = block_entity.clone().get_inventory().ok_or("no inventory")?;
         open.set_stack(3, ItemStack::new(5, &Item::DIAMOND));
 
         let drops = crate::block::finish_loot(
@@ -500,6 +498,7 @@ mod tests {
             &Block::SHULKER_BOX,
             &pos,
             None,
+            Some(block_entity.as_ref()),
             vec![ItemStack::new(1, &Item::SHULKER_BOX)],
         );
         let contents = drops
