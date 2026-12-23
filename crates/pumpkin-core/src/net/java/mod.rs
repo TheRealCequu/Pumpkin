@@ -4,7 +4,10 @@ use std::net::SocketAddr;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    sync::{Arc, OnceLock},
+};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
@@ -187,6 +190,8 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    /// Set with the first player, so that a packet doesn't look for the server each time.
+    plugin_manager: OnceLock<Arc<crate::plugin::PluginManager>>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
@@ -302,6 +307,7 @@ impl JavaClient {
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
             player: ArcSwap::from_pointee(None),
+            plugin_manager: OnceLock::new(),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
@@ -365,6 +371,10 @@ impl JavaClient {
     }
 
     pub fn set_player(&self, player: Arc<Player>) {
+        if let Some(server) = player.world().server.upgrade() {
+            self.plugin_manager
+                .get_or_init(|| server.plugin_manager.clone());
+        }
         self.player.store(Arc::new(Some(player)));
     }
 
@@ -673,12 +683,12 @@ impl JavaClient {
         {
             return None;
         }
+        if !self.plugin_manager.get()?.has_handlers::<PacketSentEvent>() {
+            return None;
+        }
         let player = self.player.load_full();
         let player = player.as_ref().clone()?;
         let server = player.world().server.upgrade()?;
-        if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
-            return None;
-        }
 
         Some(OutgoingEvent {
             player,
