@@ -7,6 +7,7 @@ use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::generation::structure::template::BlockPlacer;
 use pumpkin_world::level::Level;
 
+use crate::block::entities::is_block_entity_of;
 use crate::world::World;
 
 impl World {
@@ -47,7 +48,11 @@ impl<'a> WorldBlockPlacer<'a> {
     pub fn finalize(&self) {
         for nbt in &self.block_entity_nbts {
             if let Some(block_entity) = crate::block::entities::block_entity_from_nbt(nbt) {
-                self.world.add_block_entity(block_entity);
+                // A later part of the structure can have replaced the block.
+                let block = self.world.get_block(&block_entity.get_position());
+                if is_block_entity_of(block_entity.as_ref(), block) {
+                    self.world.add_block_entity(block_entity);
+                }
             }
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
@@ -66,7 +71,10 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
         let block_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        Level::set_block_state(&self.world.level, &block_pos, state.id);
+        let replaced = Level::set_block_state(&self.world.level, &block_pos, state.id).to_block();
+        if replaced.has_block_entity() && replaced != state.id.to_block() {
+            self.world.remove_block_entity(&block_pos);
+        }
         self.changed_positions.push((block_pos, state.id));
     }
 
@@ -88,5 +96,34 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
             HeightMap::OceanFloorWg | HeightMap::OceanFloor => return None,
         };
         Some(self.world.get_heightmap_height(heightmap, x, z) + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_structure_leaves_no_block_entity_of_the_old_blocks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let detector = Block::DAYLIGHT_DETECTOR.default_state.id;
+        world.set_block_state(&pos, detector, BlockFlags::empty());
+        assert!(world.get_block_entity(&pos).is_some());
+        WorldBlockPlacer::new(&world).set_block_state(&pos.0, Block::STONE.default_state);
+        assert!(world.get_block_entity(&pos).is_none());
+        server.stop();
+        Ok(())
     }
 }
