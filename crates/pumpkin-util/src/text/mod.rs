@@ -2113,11 +2113,6 @@ impl<'de> Deserialize<'de> for ProfileNbt {
             }
             _ => return Err(serde::de::Error::custom("expected a name or a compound")),
         }
-        // The profile is sent on as it is, and NBT can't hold a string over 65535 bytes.
-        let mut writer = pumpkin_nbt::serializer::NbtWriteHelperJava::new(std::io::sink());
-        if profile.clone().serialize_content(&mut writer).is_err() {
-            return Err(serde::de::Error::custom("the profile doesn't fit in NBT"));
-        }
         Ok(Self(profile))
     }
 }
@@ -2154,7 +2149,11 @@ const MAX_PROPERTIES: usize = 16;
 fn is_valid_property_map(properties: &serde_json::Value) -> bool {
     use serde_json::Value;
     // Vanilla counts a string's length in UTF-16 units.
-    let fits = |text: &str, max| text.encode_utf16().nth(max).is_none();
+    let fits = |text: &str, max| {
+        text.encode_utf16().nth(max).is_none()
+            // NBT writes a string over 65535 bytes as an empty one.
+            && pumpkin_nbt::cesu8::to_java_cesu8(text).len() <= usize::from(u16::MAX)
+    };
     let string_fits = |text: &Value, max| text.as_str().is_some_and(|text| fits(text, max));
     match properties {
         Value::Array(list) => {
