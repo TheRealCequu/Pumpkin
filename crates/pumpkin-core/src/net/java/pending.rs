@@ -178,11 +178,11 @@ impl PendingConnection {
 
     /// When the client must have got further.
     fn deadline(&self) -> Instant {
-        let whole = match self.connection_state.load() {
-            ConnectionState::Config => CONFIGURATION_TIMEOUT,
-            _ => LOGIN_TIMEOUT,
-        };
-        (self.since + whole).min(Instant::now() + HANDSHAKE_IDLE_TIMEOUT)
+        if self.connection_state.load() == ConnectionState::Config {
+            // Silence is normal here: the player may be looking at the question for a resource pack.
+            return self.since + CONFIGURATION_TIMEOUT;
+        }
+        (self.since + LOGIN_TIMEOUT).min(Instant::now() + HANDSHAKE_IDLE_TIMEOUT)
     }
 
     pub fn close(&self) {
