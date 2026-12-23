@@ -32,6 +32,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryC
 use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
+use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -414,6 +415,7 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        let idle_timeout = basic_config.player_idle_timeout;
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -521,7 +523,7 @@ impl Server {
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
-            player_idle_timeout: AtomicI32::new(0),
+            player_idle_timeout: AtomicI32::new(idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
@@ -1931,17 +1933,25 @@ impl Server {
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
             if let Err(err) = world.shutdown().await {
-                error!("Failed to save dimension during shutdown: {err}");
+                write_failed(format_args!(
+                    "Failed to save dimension during shutdown: {err}"
+                ));
             }
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
-            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
+            Ok(Err(err)) => {
+                write_failed(format_args!("Failed to save maps during shutdown: {err}"));
+            }
+            Err(err) => {
+                write_failed(format_args!(
+                    "Failed to join map save task during shutdown: {err}"
+                ));
+            }
         }
         if let Err(err) = self.save_all_world_info() {
-            error!("Failed to save level.dat: {err}");
+            write_failed(format_args!("Failed to save level.dat: {err}"));
         }
         self.world_locks().clear();
         info!("Completed worlds");

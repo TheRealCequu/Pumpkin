@@ -27,6 +27,7 @@ use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
+use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
 use rustyline::Editor;
 use rustyline::history::FileHistory;
@@ -601,13 +602,16 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        WRITE_FAILED.store(false, Ordering::Release);
 
         if let Err(e) = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
         {
-            error!("Error saving all players during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players during shutdown: {e}"
+            ));
         }
 
         if let Err(e) = self
@@ -616,7 +620,9 @@ impl PumpkinServer {
             .save_all_players(&self.server.get_all_players())
             .await
         {
-            error!("Error saving all players advancements during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players advancements during shutdown: {e}"
+            ));
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -635,7 +641,12 @@ impl PumpkinServer {
 
         self.server.shutdown().await;
 
-        info!("Completed save!");
+        if WRITE_FAILED.load(Ordering::Acquire) {
+            error!("The save is incomplete, see the errors above");
+            SERVER_EXIT_CODE.store(1, Ordering::Release);
+        } else {
+            info!("Completed save!");
+        }
     }
 
     #[allow(clippy::too_many_lines)]
