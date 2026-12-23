@@ -836,7 +836,7 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
     let of_ticker = server.clone();
     let ticker = std::thread::spawn(move || Ticker::run(&of_ticker));
     let ticks = {
-        let (server, probes) = (server.clone(), probes.clone());
+        let server = server.clone();
         move || {
             let server_ticks = u64::from(server.tick_count.load(Ordering::SeqCst).cast_unsigned());
             [server_ticks, probes[0].ticks(), probes[1].ticks()]
@@ -884,6 +884,29 @@ async fn a_plugin_stops_all_other_ticks() -> TestResult {
     })?;
 
     let _stopped = server.stop_others()?;
+    // Longer than a tick, so the server waits at the gate.
+    sleep(Duration::from_millis(200));
     server.stop_token.cancel();
     wait_until("the end of all ticks", || ticker.is_finished())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ticks_in_order_stays_on_one_thread() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, false, &[]).await?;
+    let spawn = server.create_world("spawn".into(), Dimension::OVERWORLD)?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let probes: Vec<_> = [&spawn, &world]
+        .into_iter()
+        // As many as a helper would take some of.
+        .flat_map(|world| (0..80).map(|x| add_forced_probe(world, x)))
+        .collect();
+    server.tick_in_order();
+    let thread = std::thread::Builder::new().name("Only".into());
+    let done = thread.spawn(move || (0..3).for_each(|_| server.tick()))?;
+    done.join().map_err(|_| "a tick panicked")?;
+    for probe in probes {
+        assert_eq!(probe.threads(), ["Only"]);
+    }
+    Ok(())
 }
