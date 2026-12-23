@@ -1837,7 +1837,7 @@ impl BedrockClient {
                 let client = self.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.run_player_command(player, async move {
+                server.run_player_command(&req.command.clone(), async move {
                     client.handle_chat_command(&player_c, &server_c, req).await;
                 });
             }

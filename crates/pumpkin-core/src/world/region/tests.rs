@@ -535,9 +535,9 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
     }
 }
 
-fn list_command() -> RawPacket {
+fn command(command: &str) -> RawPacket {
     let mut payload = Vec::new();
-    payload.write_string("list").unwrap();
+    payload.write_string(command).unwrap();
     RawPacket {
         id: SChatCommand::to_id(CURRENT_MC_VERSION),
         payload: payload.into(),
@@ -562,7 +562,7 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             if let Some(arena) = arena
                 && !Arc::ptr_eq(&arena, &event.player.world())
             {
-                event.player.inbound_packets.push(list_command());
+                event.player.inbound_packets.push(command("list"));
                 let _ = arena.add_player(&event.player);
                 event.player.get_entity().set_world(arena);
             }
@@ -571,25 +571,39 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let server = server_with_whole_worlds(&folder, true, &["spawn", "arena"]).await?;
-    let threads = Arc::new(CommandThreads::default());
-    server
-        .plugin_manager
-        .register_blocking::<PlayerCommandPreprocessEvent, _>(
-            threads.clone(),
-            EventPriority::Normal,
-            None,
-        );
-    let create =
-        |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
-    let (spawn, _arena) = (create("spawn")?, create("arena")?);
-    let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
-    player.inbound_packets.push(list_command());
-    wait_until("both commands", || lock(&threads.0).len() == 2)?;
-    assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
-    server.stop_regions();
+async fn commands_run_in_the_tick_of_the_player() -> TestResult {
+    for (whole_worlds, expected) in [
+        (&["spawn", "arena"][..], ["World-spawn", "World-arena"]),
+        (&[], ["Region-Ticker-0"; 2]),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let server = server_with_whole_worlds(&folder, true, whole_worlds).await?;
+        let threads = Arc::new(CommandThreads::default());
+        server
+            .plugin_manager
+            .register_blocking::<PlayerCommandPreprocessEvent, _>(
+                threads.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let create =
+            |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
+        let (spawn, arena) = (create("spawn")?, create("arena")?);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
+        let chunk = player.get_entity().chunk_pos.load();
+        for world in [&spawn, &arena] {
+            world.regions.update_active(&[chunk], &[]);
+        }
+        player.inbound_packets.push(command("list"));
+        wait_until("both commands", || lock(&threads.0).len() == 2)?;
+        assert_eq!(*lock(&threads.0), expected);
+
+        // It may wait for a web request.
+        player.inbound_packets.push(command("ban Resident"));
+        wait_until("the ban", || lock(&threads.0).len() == 3)?;
+        assert!(!expected.contains(&lock(&threads.0)[2].as_str()));
+        server.stop_regions();
+    }
     Ok(())
 }
 

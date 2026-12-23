@@ -13,7 +13,7 @@ pub struct RegionThreadingConfig {
     #[toml(default = Self::default().threads)]
     pub threads: usize,
     /// Worlds that are not split, like `["spawn"]`. Each one is a single region with a thread of
-    /// its own, on top of `threads`. The whole world ticks on it, as plugins know it from Paper.
+    /// its own, on top of `threads`. The whole world ticks on it.
     /// `"*"` stands for every world.
     ///
     /// A world goes by the name of its folder or by its key, with or without `minecraft:`, in

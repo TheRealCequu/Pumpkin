@@ -611,19 +611,17 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
-    /// Runs the command of a player. In a whole world that happens in the tick that handles the
-    /// packet, as in vanilla.
-    // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Player, command: F)
+    /// Runs the command of a player in the tick that handles the packet, as vanilla does.
+    /// `handle` sends `command` to the dispatcher.
+    pub(crate) fn run_player_command<F>(self: &Arc<Self>, command: &str, handle: F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let world = player.world();
-        if world.regions.is_whole() && world.may_help_region() {
-            let _limits = ExemptionScope::suspend();
-            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
+        if command_queue::runs_outside_ticks(command) {
+            self.spawn_task(handle);
         } else {
-            self.spawn_task(command);
+            let _limits = ExemptionScope::suspend();
+            PluginManager::block_on_dispatch(self, std::pin::pin!(handle));
         }
     }
 

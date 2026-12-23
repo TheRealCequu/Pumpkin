@@ -42,9 +42,9 @@ Some worlds are better off in one piece, for example a spawn or a lobby.
 whole_worlds = ["spawn"]
 ```
 
-Such a world is one region from its loading to its unloading, as if Paper ran it and the rest of
-the server were Folia. The region owns every chunk of the world, also the loaded ones that don't
-tick, and ticks on a thread that nothing else uses. The thread is called `World-spawn`.
+Such a world is one region from its loading to its unloading, and one thread ticks all of it. The
+region owns every chunk of the world, also the loaded ones that don't tick. Nothing else uses the
+thread, which is called `World-spawn`.
 
 A world goes by the name of its folder or by its key, with or without `minecraft:`, in upper or
 lower case. The dimensions of the main world share a folder, so only its overworld goes by that
@@ -67,10 +67,10 @@ world may also come later, from a plugin. If no world has the name at start, the
   they all compete.
 - When it is overloaded, everything in it slows down together, its time of day too.
 
-Commands of its players run in its tick, as in vanilla. A command of a player who is somewhere else,
-of the console or of a plugin runs outside the tick, as in every region, and so do scheduled tasks
-and other world calls of plugins. Other threads also read its blocks. A slow command holds up the
-world, and a plugin that waits in a command for a packet of a player in that world never gets it.
+Commands of its players run in its tick, and those of the console while it stands still, see
+[Commands](#commands). Scheduled tasks and other world calls of Wasm and native plugins are not
+part of its tick: they run on another thread, at the same time as the tick, and so does a command
+that such a plugin sends. Other threads also read its blocks.
 
 It also works with `enabled = false`: the worlds in the list then tick on their own threads, and all
 others share the server tick.
@@ -101,12 +101,26 @@ A region tick may only change what its region owns. For everything else:
   tick, also with those that stopped being active meanwhile. `Level::hold_unloads` keeps such
   chunks loaded, and `World::retain_ticking_entities` tells whether a chunk is one of them.
 
-Block and chunk data can be read from every thread, like before. Commands, except those of players
-in a whole world, run outside the regions and see a world that keeps ticking. The functions that the server tick runs,
-`#minecraft:tick` and those of `/schedule`, are an exception: no region ticks meanwhile. A datapack
-with a tick function therefore ties the regions together again, and a slow one holds up the others.
+Block and chunk data can be read from every thread, like before.
 
 Never wait for a region in a plugin call. The region may be waiting for that plugin.
+
+## Commands
+
+- **Players:** the region of the player runs the command in its tick, right when it handles the
+  packet. A slow command holds up that region only. What it changes in other regions happens while
+  those keep ticking.
+- **Console:** the next server tick runs the command, and no region ticks meanwhile. So each one
+  waits for the ticks in progress, and a slow one holds up everything.
+- **Datapacks:** the same goes for the functions of `#minecraft:tick` and `/schedule`. A datapack
+  with a tick function therefore ties the regions together again.
+- `stop`, `ban`, `pardon`, `op`, `deop` and `whitelist` run outside the ticks. `stop` has to work
+  when a tick hangs, and the others may ask a web service for a player.
+- `save-all`, `spreadplayers`, `fetchprofile`, `test`, `plugin` and `perf` finish in the
+  background.
+
+A plugin that waits in a command for a packet of the same player, or for the next tick, never gets
+it.
 
 ## Tools
 
