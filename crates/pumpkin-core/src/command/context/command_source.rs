@@ -506,8 +506,7 @@ impl CommandSource {
         match default {
             Some(PermissionDefault::Allow) => true,
             Some(PermissionDefault::Op(level)) => level <= PermissionLvl::Two,
-            // Only somebody who was given it has it, and the console is nobody.
-            Some(PermissionDefault::Deny) | None => self.output.is_player(),
+            Some(PermissionDefault::Deny) | None => false,
         }
     }
 
