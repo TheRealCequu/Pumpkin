@@ -31,14 +31,18 @@ pub async fn run(options: DedicatedServerOptions) {
     if options.init_settings {
         exit(0);
     }
+    let settings_file = PumpkinConfig::path_in(&exec_dir);
 
+    let mut start_options = Vec::new();
     if let Some(port) = options.port {
         let networking = &mut config.advanced.networking;
         // Panels publish one port, so a query service that shares it moves along.
         if networking.query.address.port() == networking.java.address.port() {
             networking.query.address.set_port(port);
+            start_options.push(("networking.query.address", "--port"));
         }
         networking.java.address.set_port(port);
+        start_options.push(("networking.java.address", "--port"));
     }
 
     let vanilla_data = VanillaData::load();
@@ -174,6 +178,9 @@ pub async fn run(options: DedicatedServerOptions) {
     )
     .await
     .unwrap_or_else(|error| fail(error.to_string()));
+    pumpkin_server
+        .server
+        .use_settings_file(settings_file, start_options);
     let plugin_wait_time = pumpkin_server.init_plugins().await;
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);

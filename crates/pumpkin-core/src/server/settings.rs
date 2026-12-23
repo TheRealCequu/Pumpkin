@@ -1,0 +1,354 @@
+//! The settings of the running server.
+//!
+//! `Server::basic_config`, `advanced_config` and `telemetry_config` are always what is in use.
+//! Code that reads them where it needs them follows a change by itself, and its setting is
+//! `#[setting(live)]` in `pumpkin-config`. What keeps a copy or has to tell the players is in
+//! [`FOLLOWERS`].
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use pumpkin_config::settings::{Actor, Change, Changed, Settings, SettingsError, SettingsFile};
+
+use super::Server;
+use crate::command::commands::whitelist::kick_non_whitelisted_players;
+use crate::command::set_broadcast_console_to_ops;
+
+/// Takes a new value over from the settings.
+type Follow = fn(&Server);
+
+/// What doesn't read a setting anew each time. One that needs a restart or only counts for what
+/// comes later doesn't belong here.
+///
+/// Something runs once per change, even if several of its settings have changed. It runs too if a
+/// setting gets the value it had, because `/whitelist`, `/tick rate`, `/defaultgamemode` and the
+/// management interface change the copy alone.
+const FOLLOWERS: &[(&[&str], Follow)] = &[
+    (&["tps"], |server| {
+        server
+            .tick_rate_manager
+            .set_tick_rate(server, server.basic_config.tps);
+    }),
+    (&["default_gamemode"], |server| {
+        server
+            .defaultgamemode
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .gamemode = server.basic_config.default_gamemode;
+        let gamemode = format!("{:?}", server.basic_config.default_gamemode).to_lowercase();
+        let management = &server.management_hub.settings;
+        management.game_mode.store(Arc::new(gamemode));
+    }),
+    (&["white_list"], |server| {
+        let on = server.basic_config.white_list;
+        server.white_list.store(on, Ordering::Relaxed);
+        kick_non_whitelisted_players(server);
+    }),
+    (&["enforce_whitelist"], |server| {
+        let on = server.basic_config.enforce_whitelist;
+        let management = &server.management_hub.settings;
+        management.enforce_allowlist.store(on, Ordering::Relaxed);
+        kick_non_whitelisted_players(server);
+    }),
+    (
+        &[
+            "networking.java.motd",
+            "networking.java.max_players",
+            "use_favicon",
+            "favicon_path",
+            "status_contact_details",
+        ],
+        |server| {
+            let java = &server.advanced_config.networking.java;
+            server
+                .get_status()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .follow_settings(&server.basic_config, &java.motd, java.max_players);
+            let management = &server.management_hub.settings;
+            management.motd.store(Arc::new(java.motd.clone()));
+            management
+                .max_players
+                .store(java.max_players, Ordering::Relaxed);
+        },
+    ),
+    (&["commands.broadcast_console_to_ops"], |server| {
+        set_broadcast_console_to_ops(server.advanced_config.commands.broadcast_console_to_ops);
+    }),
+    // Players ask the management interface's copy, since that one can change it too.
+    (&["allow_flight"], |server| {
+        server
+            .management_hub
+            .settings
+            .allow_flight
+            .store(server.basic_config.allow_flight, Ordering::Relaxed);
+    }),
+    (
+        &["networking.management.status_heartbeat_interval"],
+        |server| {
+            let networking = &server.advanced_config.networking;
+            server
+                .management_hub
+                .settings
+                .status_heartbeat_interval
+                .store(
+                    networking.management.status_heartbeat_interval.into(),
+                    Ordering::Relaxed,
+                );
+        },
+    ),
+    // The rest is only what the management interface answers.
+    (
+        &[
+            "spawn_protection",
+            "force_gamemode",
+            "accepts_transfers",
+            "op_permission_level",
+            "networking.java.view_distance",
+            "networking.java.simulation_distance",
+        ],
+        |server| {
+            let (basic, java) = (
+                &server.basic_config,
+                &server.advanced_config.networking.java,
+            );
+            let management = &server.management_hub.settings;
+            management
+                .spawn_protection_radius
+                .store(basic.spawn_protection, Ordering::Relaxed);
+            management
+                .force_game_mode
+                .store(basic.force_gamemode, Ordering::Relaxed);
+            management
+                .accept_transfers
+                .store(basic.accepts_transfers, Ordering::Relaxed);
+            management
+                .operator_user_permission_level
+                .store(basic.op_permission_level as u8, Ordering::Relaxed);
+            management
+                .view_distance
+                .store(java.view_distance.get().into(), Ordering::Relaxed);
+            management
+                .simulation_distance
+                .store(java.simulation_distance.get().into(), Ordering::Relaxed);
+        },
+    ),
+];
+
+impl Server {
+    /// Says which file the settings are from, so that they can be changed and reloaded. Only the
+    /// first call counts. `start_options` is for [`SettingsFile::open`].
+    pub fn use_settings_file(
+        &self,
+        path: PathBuf,
+        start_options: Vec<(&'static str, &'static str)>,
+    ) {
+        self.settings_file
+            .get_or_init(|| SettingsFile::open(path, start_options));
+    }
+
+    /// Everything about the settings and their values. To change something use
+    /// [`Self::change_settings`], or parts of the server miss it.
+    #[must_use]
+    pub fn settings(&self) -> Settings<'_> {
+        Settings {
+            basic: &self.basic_config,
+            advanced: &self.advanced_config,
+            telemetry: &self.telemetry_config,
+            file: self.settings_file.get(),
+        }
+    }
+
+    /// Changes settings in the file and in the running server, all of them or none.
+    ///
+    /// It writes a file and waits for it, so it doesn't belong into a tick. It doesn't check
+    /// whether `who` is an operator either, only what [`Settings::may_change`] says.
+    ///
+    /// # Errors
+    /// If something isn't allowed, or the file can't be read or written. Nothing has changed then.
+    pub fn change_settings(
+        &self,
+        who: &Actor,
+        changes: &[Change],
+    ) -> Result<Vec<Changed>, SettingsError> {
+        self.settings()
+            .change(who, changes, |paths| self.follow_settings(paths))
+    }
+
+    /// Takes over what somebody has changed in the file. It doesn't belong into a tick either.
+    ///
+    /// # Errors
+    /// If there is a mistake in the file. Nothing has changed then.
+    pub fn reload_settings(&self, who: &Actor) -> Result<Vec<Changed>, SettingsError> {
+        self.settings()
+            .reload(who, |paths| self.follow_settings(paths))
+    }
+
+    /// What a command has set in place of a setting until the server restarts, if it did:
+    /// `/whitelist`, `/tick rate`, `/defaultgamemode`, or the management interface.
+    #[must_use]
+    pub fn setting_until_restart(&self, path: &str) -> Option<String> {
+        let basic = &self.basic_config;
+        let management = &self.management_hub.settings;
+        let differs = |now: bool, setting: bool| (now != setting).then(|| now.to_string());
+        match path {
+            "tps" => {
+                let now = self.tick_rate_manager.tickrate();
+                ((now - basic.tps).abs() > f32::EPSILON).then(|| now.to_string())
+            }
+            "default_gamemode" => {
+                let now = self
+                    .defaultgamemode
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .gamemode;
+                (now != basic.default_gamemode).then(|| format!("{now:?}"))
+            }
+            "white_list" => differs(self.white_list.load(Ordering::Relaxed), basic.white_list),
+            "allow_flight" => differs(
+                management.allow_flight.load(Ordering::Relaxed),
+                basic.allow_flight,
+            ),
+            _ => None,
+        }
+    }
+
+    fn follow_settings(&self, changed: &[String]) {
+        for (paths, follow) in FOLLOWERS {
+            if changed.iter().any(|path| paths.contains(&path.as_str())) {
+                follow(self);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FOLLOWERS;
+    use crate::entity::ai::test_support::{
+        java_sound_recipient, read_java_packets_through_marker, server,
+    };
+    use pumpkin_config::settings::{Actor, Change, To};
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CKeepAlive, CSetChunkCacheRadius, CSetSimulationDistance},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    use pumpkin_util::GameMode;
+    use std::sync::atomic::Ordering;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn console() -> Actor {
+        Actor {
+            name: "Console".to_string(),
+            console: true,
+        }
+    }
+
+    fn set(path: &str, value: &str) -> Change {
+        Change::new(path, To::Value(value.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_change_reaches_everything_that_keeps_a_copy() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        for path in FOLLOWERS.iter().flat_map(|(paths, _)| *paths) {
+            let effect = server.settings().get(path)?.setting.effect;
+            assert!(effect.is_live(), "{path} is {effect}");
+        }
+
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "# Mine\ntps = 20.0\n")?;
+        server.use_settings_file(file.clone(), Vec::new());
+        // Somebody used the command before. The setting is off already, but the owner says so now.
+        server.white_list.store(true, Ordering::Relaxed);
+        assert_eq!(
+            server.setting_until_restart("white_list").as_deref(),
+            Some("true")
+        );
+
+        server.change_settings(
+            &console(),
+            &[
+                set("tps", "10"),
+                set("white_list", "false"),
+                set("default_gamemode", "Creative"),
+                set("allow_flight", "true"),
+                set("networking.java.motd", "Hello"),
+                set("networking.java.max_players", "7"),
+                set("networking.management.status_heartbeat_interval", "9"),
+            ],
+        )?;
+
+        assert!((server.tick_rate_manager.tickrate() - 10.0).abs() < f32::EPSILON);
+        assert!(!server.white_list.load(Ordering::Relaxed));
+        assert_eq!(server.setting_until_restart("white_list"), None);
+        assert_eq!(
+            server.defaultgamemode.lock().unwrap().gamemode,
+            GameMode::Creative
+        );
+        assert_eq!(server.max_players(), 7);
+        let status = server.get_status().lock().unwrap().get_status_response(0);
+        assert_eq!(status.players.map(|players| players.max), Some(7));
+        assert!(serde_json::to_string(&status.description)?.contains("Hello"));
+        let management = &server.management_hub.settings;
+        assert!(management.allow_flight.load(Ordering::Relaxed));
+        assert_eq!(
+            management.status_heartbeat_interval.load(Ordering::Relaxed),
+            9
+        );
+
+        std::fs::write(
+            &file,
+            std::fs::read_to_string(&file)?.replace("10.0", "15.0"),
+        )?;
+        server.reload_settings(&console())?;
+        assert!((server.tick_rate_manager.tickrate() - 15.0).abs() < f32::EPSILON);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn players_get_new_distances_in_their_next_tick() -> TestResult {
+        const MARKER: i64 = 1;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (player, peer) = java_sound_recipient(&server, &world, "viewer")?;
+        player.tick(&server);
+
+        server.change_settings(
+            &console(),
+            &[
+                set("networking.java.view_distance", "5"),
+                set("networking.java.simulation_distance", "3"),
+            ],
+        )?;
+        player.tick(&server);
+
+        assert_eq!(player.watched_section.load().view_distance.get(), 5);
+        let client = player.client.java().ok_or("no Java client")?;
+        client.try_send_packet(&CKeepAlive::new(MARKER));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, MARKER).await?;
+        for (id, distance) in [
+            (CSetChunkCacheRadius::to_id(CURRENT_MC_VERSION), 5),
+            (CSetSimulationDistance::to_id(CURRENT_MC_VERSION), 3),
+        ] {
+            let sent: Vec<_> = packets.iter().filter(|packet| packet.id == id).collect();
+            assert_eq!(sent.len(), 1, "packet {id}");
+            assert_eq!(sent[0].payload.as_ref(), [distance]);
+        }
+        Ok(())
+    }
+}

@@ -1,9 +1,11 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for client packet rate limiting.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct PacketLimiterConfig {
     /// Whether the packet rate limiter is enabled.
     #[toml(default = Self::default().enabled)]
@@ -20,6 +22,7 @@ pub struct PacketLimiterConfig {
     /// Kick message when a client exceeds the packet rate limit.
     #[serde(alias = "kick-message")]
     #[toml(default = Self::default().kick_message, alias = "kick-message")]
+    #[setting(multiline)]
     pub kick_message: String,
 }
 

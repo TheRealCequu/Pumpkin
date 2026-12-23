@@ -9,9 +9,10 @@
 //! the spawns it let through, so it can count too many but hardly ever too few.
 
 use std::cell::Cell;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwapOption;
 use pumpkin_config::performance::{EntityLimitScope, EntityLimitsConfig};
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::dimension::Dimension;
@@ -255,6 +256,9 @@ impl Tally {
 }
 
 struct ExemptTypes {
+    /// The address of the limits they are from. New settings are at another one, and the old ones
+    /// stay where they are.
+    limits: usize,
     entities: FxHashSet<u16>,
     items: FxHashSet<u16>,
 }
@@ -266,6 +270,7 @@ impl ExemptTypes {
             id.strip_prefix("minecraft:").unwrap_or(id).to_string()
         };
         Self {
+            limits: std::ptr::from_ref(limits).addr(),
             entities: limits
                 .exempt_entity_types
                 .iter()
@@ -285,11 +290,24 @@ impl ExemptTypes {
 #[derive(Default)]
 pub struct EntityLimiter {
     tally: Mutex<Tally>,
-    exempt: OnceLock<ExemptTypes>,
+    exempt: ArcSwapOption<ExemptTypes>,
     /// World age of the last warning to a player.
     warned: Mutex<FxHashMap<Uuid, i64>>,
     /// Start of the current second and the dimension changes in it.
     transfers: Mutex<Option<(Instant, u32)>>,
+}
+
+impl EntityLimiter {
+    fn exempt_types(&self, limits: &EntityLimitsConfig) -> Arc<ExemptTypes> {
+        self.exempt
+            .load_full()
+            .filter(|types| types.limits == std::ptr::from_ref(limits).addr())
+            .unwrap_or_else(|| {
+                let types = Arc::new(ExemptTypes::new(limits));
+                self.exempt.store(Some(types.clone()));
+                types
+            })
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -463,11 +481,8 @@ impl World {
         if full {
             // Looking at the entity takes locks of its own.
             drop(tally);
-            let exempt = self
-                .entity_limiter
-                .exempt
-                .get_or_init(|| ExemptTypes::new(limits));
-            full = !is_exempt(entity, exempt, self);
+            let exempt = self.entity_limiter.exempt_types(limits);
+            full = !is_exempt(entity, &exempt, self);
             tally = lock(&self.entity_limiter.tally);
         }
         if spawns && !full {

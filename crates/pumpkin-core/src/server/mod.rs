@@ -26,7 +26,8 @@ use crate::{
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_config::settings::SettingsFile;
+use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
@@ -75,6 +76,7 @@ pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
 pub mod session_key_exchange;
+mod settings;
 pub mod status;
 pub mod structure_editor;
 mod test_environment;
@@ -109,9 +111,11 @@ impl Default for SimulatedPlayerOptions {
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
-    pub basic_config: BasicConfiguration,
-    pub advanced_config: AdvancedConfiguration,
-    pub telemetry_config: TelemetryConfig,
+    /// Read these where they are needed instead of keeping a copy, see [`settings`].
+    pub basic_config: Live<BasicConfiguration>,
+    pub advanced_config: Live<AdvancedConfiguration>,
+    pub telemetry_config: Live<TelemetryConfig>,
+    settings_file: std::sync::OnceLock<SettingsFile>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -273,6 +277,7 @@ impl Server {
                 );
                 let mut default_data =
                     LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                default_data.difficulty = basic_config.default_difficulty;
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
@@ -328,7 +333,6 @@ impl Server {
         let players_dir = world_path.join("players");
         let player_data_storage = ServerPlayerData::new(
             players_dir.join("data"),
-            Duration::from_secs(advanced_config.player_data.save_player_cron_interval),
             advanced_config.player_data.save_player_data,
         );
         let advancement_manager = Arc::new(AdvancementManager::new(
@@ -382,9 +386,10 @@ impl Server {
         );
 
         let server = Self {
-            basic_config,
-            advanced_config,
-            telemetry_config,
+            basic_config: basic_config.into(),
+            advanced_config: advanced_config.into(),
+            telemetry_config: telemetry_config.into(),
+            settings_file: std::sync::OnceLock::new(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
@@ -1892,7 +1897,7 @@ impl Server {
 
     /// Returns the maximum number of players allowed on the server.
     #[must_use]
-    pub const fn max_players(&self) -> u32 {
+    pub fn max_players(&self) -> u32 {
         self.advanced_config.networking.java.max_players
     }
 

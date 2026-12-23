@@ -2,8 +2,11 @@ use pumpkin_util::math::vector2::Vector2;
 use std::{num::NonZero, sync::Arc};
 
 use pumpkin_protocol::{
-    bedrock::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
-    java::client::play::CCenterChunk,
+    bedrock::client::{
+        chunk_radius_updated::CChunkRadiusUpdated,
+        network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
+    },
+    java::client::play::{CCenterChunk, CSetChunkCacheRadius, CSetSimulationDistance},
 };
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
@@ -13,6 +16,7 @@ use crate::{
         player::{HeldChunkTickets, Player},
     },
     net::ClientPlatform,
+    server::Server,
 };
 
 pub fn get_view_distance(player: &Player) -> NonZero<u8> {
@@ -43,8 +47,55 @@ pub fn is_within_chebyshev_distance(
     (target.x - center.x).abs().max((target.y - center.y).abs()) <= distance
 }
 
-#[allow(clippy::too_many_lines)]
+/// Follows a change of the view or simulation distance in the settings. The tick of the player
+/// calls it, so it runs where the player is.
+pub fn follow_settings(player: &Player, server: &Server) {
+    let networking = &server.advanced_config.networking;
+    let view_distance = match player.client.as_ref() {
+        ClientPlatform::Java(_) => networking.java.view_distance,
+        ClientPlatform::Bedrock(_) => networking.bedrock.view_distance,
+        ClientPlatform::SimulatedPlayer(_) => return,
+    };
+    let new = (view_distance, networking.java.simulation_distance);
+    let old = player.known_distances.load();
+    if old == Some(new) {
+        return;
+    }
+    let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) else {
+        return;
+    };
+    player.known_distances.store(Some(new));
+    // The packets of the login have told a new player.
+    let Some(old) = old else {
+        return;
+    };
+    match player.client.as_ref() {
+        ClientPlatform::Java(client) => {
+            if old.0 != new.0 {
+                client.try_send_packet(&CSetChunkCacheRadius::new(i32::from(new.0.get()).into()));
+            }
+            if old.1 != new.1 {
+                client.try_send_packet(&CSetSimulationDistance::new(i32::from(new.1.get()).into()));
+            }
+        }
+        ClientPlatform::Bedrock(client) => {
+            client.try_enqueue_client_packet(&CChunkRadiusUpdated {
+                chunk_radius: i32::from(get_view_distance(&player).get()).into(),
+            });
+        }
+        ClientPlatform::SimulatedPlayer(_) => {}
+    }
+    update_chunks(&player, true);
+}
+
 pub fn update_position(player: &Arc<Player>) {
+    update_chunks(player, false);
+}
+
+/// Loads the chunks around the player and gives up those that are too far away now.
+/// `renew_tickets` is for a change that only the tickets show.
+#[allow(clippy::too_many_lines)]
+fn update_chunks(player: &Arc<Player>, renew_tickets: bool) {
     if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
         return;
     }
@@ -64,7 +115,7 @@ pub fn update_position(player: &Arc<Player>) {
     let view_distance = get_view_distance(player);
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
-    if old_cylindrical == new_cylindrical {
+    if old_cylindrical == new_cylindrical && !renew_tickets {
         return;
     }
 

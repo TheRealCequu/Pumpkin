@@ -1,15 +1,17 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for in-game chat behaviour.
 ///
 /// Controls chat formatting, display, and anti-spam protection.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct ChatConfig {
     /// The custom chat format.
     /// `Note`: it does not apply when secure chat is enabled.
     #[toml(default = Self::default().format)]
+    #[setting(live)]
     pub format: String,
     /// Anti-spam protection settings for player chat and commands.
     #[toml(default = Self::default().anti_spam)]
@@ -26,9 +28,10 @@ impl Default for ChatConfig {
 }
 
 /// Configuration for chat and command anti-spam protection.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct AntiSpamConfig {
     /// Whether anti-spam protection is enabled.
     #[toml(default = Self::default().enabled)]

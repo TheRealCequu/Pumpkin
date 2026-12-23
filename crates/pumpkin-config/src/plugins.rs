@@ -1,17 +1,21 @@
 use std::collections::HashMap;
 
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Plugin system configuration.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "plugins that load from now on", console)]
 pub struct PluginsConfig {
     /// Whether the plugin system is enabled. If false, no plugins will be loaded.
     #[toml(default = Self::default().enabled)]
+    #[setting(restart)]
     pub enabled: bool,
     /// Whether to watch the plugins directory and automatically hot-reload modified plugins.
     #[toml(default = Self::default().hot_reload)]
+    #[setting(restart)]
     pub hot_reload: bool,
     /// Whether the server asks for confirmation in the console when a plugin requests new permissions.
     #[toml(default = Self::default().ask_permission_confirmation)]
@@ -58,6 +62,7 @@ pub struct PluginsConfig {
     pub overrides: HashMap<String, PluginOverride>,
     /// Whether the server should verify WASM plugin signatures before loading.
     #[toml(default = Self::default().verify_signatures)]
+    #[setting(restart)]
     pub verify_signatures: bool,
 }
 
@@ -81,9 +86,10 @@ impl Default for PluginsConfig {
 
 /// Settings for a single plugin, letting a server owner turn it off or change
 /// its permissions, unsigned execution policy, memory limit, or environment variables.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "plugins that load from now on", console)]
 pub struct PluginOverride {
     /// Whether this specific plugin is enabled. If set to `false`, the plugin will be ignored during loading.
     #[toml(default = Self::default().enabled)]
@@ -106,6 +112,7 @@ pub struct PluginOverride {
     pub loopback_only: Option<bool>,
     /// Custom environment variables passed directly to this plugin's WASI environment.
     #[toml(default = Self::default().environment)]
+    #[setting(secret)]
     pub environment: HashMap<String, String>,
 }
 

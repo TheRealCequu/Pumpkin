@@ -381,10 +381,8 @@ impl PumpkinServer {
             if server.advanced_config.networking.lan_broadcast.enabled {
                 info!("LAN broadcast is enabled. Starting...");
 
-                let lan_broadcast = LANBroadcast::new(
-                    &server.advanced_config.networking.lan_broadcast,
-                    &server.advanced_config.networking.java.motd,
-                );
+                let lan_broadcast =
+                    LANBroadcast::new(&server.advanced_config.networking.lan_broadcast);
                 server.spawn_task(lan_broadcast.start(server.clone(), addr));
             }
         }

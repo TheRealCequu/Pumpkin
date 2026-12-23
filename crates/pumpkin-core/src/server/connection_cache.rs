@@ -91,6 +91,16 @@ impl CachedStatus {
         }
     }
 
+    /// Takes over what the settings say now. The players stay.
+    pub fn follow_settings(&mut self, config: &BasicConfiguration, motd: &str, max_players: u32) {
+        let players = self.status_response.players.take();
+        self.status_response = Self::build_response(config, motd, max_players);
+        if let (Some(new), Some(old)) = (&mut self.status_response.players, players) {
+            new.online = old.online;
+            new.sample = old.sample;
+        }
+    }
+
     pub fn get_status_response(&self, client_protocol: i32) -> StatusResponse {
         let mut response = self.status_response.clone();
 

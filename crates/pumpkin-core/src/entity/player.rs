@@ -805,6 +805,8 @@ pub struct Player {
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
+    /// The view distance of the server and the simulation distance that the client was told.
+    pub(crate) known_distances: AtomicCell<Option<(NonZero<u8>, NonZero<u8>)>>,
     /// The last time the player performed an action (for idle timeout).
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
@@ -1167,6 +1169,7 @@ impl Player {
                 // Since 1 is not possible in vanilla it is used as uninit
                 NonZero::new(1).unwrap_or(NonZero::<u8>::MIN),
             )),
+            known_distances: AtomicCell::new(None),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
@@ -3626,6 +3629,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
@@ -9950,10 +9954,16 @@ impl EntityBase for Player {
         self.raid_omen_position
             .store(nbt.get("raid_omen_position").and_then(block_pos_from_tag));
 
+        let forced = self
+            .world()
+            .server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.force_gamemode);
         let gamemode = nbt
             .get_int("playerGameType")
             .or_else(|| nbt.get_byte("playerGameType").map(i32::from))
             .and_then(|val| GameMode::try_from(val).ok())
+            .filter(|_| !forced)
             .unwrap_or_else(|| self.gamemode.load());
 
         self.gamemode.store(gamemode);

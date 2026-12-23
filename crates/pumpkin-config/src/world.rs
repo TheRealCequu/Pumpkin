@@ -1,3 +1,4 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{chunk::ChunkConfig, lighting::LightingEngineConfig};
@@ -5,7 +6,7 @@ use crate::{chunk::ChunkConfig, lighting::LightingEngineConfig};
 /// Configuration for world and level-specific settings.
 ///
 /// Currently, it includes chunk-related options; more settings may be added later.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct LevelConfig {
     /// Configuration for chunk behaviour and management.
@@ -14,10 +15,12 @@ pub struct LevelConfig {
     /// Configuration for lighting engine propagation mode.
     #[serde(default)]
     #[toml(default = Self::default().lighting)]
+    #[setting(restart)]
     pub lighting: LightingEngineConfig,
     /// Number of ticks between autosave checks. If 0, autosave is disabled.
     #[serde(default = "default_autosave_ticks")]
     #[toml(default = Self::default().autosave_ticks)]
+    #[setting(live)]
     pub autosave_ticks: u64,
     /// Margins for ticking entities in parallel islands.
     #[serde(default)]
@@ -27,28 +30,33 @@ pub struct LevelConfig {
     /// Raise it for storage with high latency, such as network volumes.
     #[serde(default)]
     #[toml(default = Self::default().chunk_io_threads)]
+    #[setting(restart)]
     pub chunk_io_threads: usize,
     /// Lets pistons duplicate TNT, carpets and rails like in vanilla.
     #[serde(default)]
     #[toml(default = Self::default().allow_tnt_duplication)]
+    #[setting(live)]
     pub allow_tnt_duplication: bool,
     // TODO: More options
 }
 
 /// Safety margins for ticking entities in parallel islands. Lower values tick more entities in
 /// parallel but can let interactions run out of tick order.
-#[derive(Deserialize, Serialize, Clone, Copy, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Copy, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct EntityIslandsConfig {
     /// Blocks an entity whose tick is not audited can reach beyond its follow range.
     #[serde(deserialize_with = "EntityIslandsConfig::deserialize_unaudited_reach")]
     #[toml(default = Self::default().unaudited_reach, with = unaudited_reach)]
+    #[setting(range = 0..)]
     pub unaudited_reach: f64,
     /// Blocks a hit from such an entity can throw an audited one in a tick. Raise it for TNT
     /// cannons.
     #[serde(deserialize_with = "EntityIslandsConfig::deserialize_knockback_reach")]
     #[toml(default = Self::default().knockback_reach, with = knockback_reach)]
+    #[setting(range = 0..)]
     pub knockback_reach: f64,
 }
 

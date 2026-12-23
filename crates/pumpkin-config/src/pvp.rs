@@ -1,11 +1,13 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for player-versus-player mechanics.
 ///
 /// Controls whether PVP is enabled, combat effects, and player protections.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(live)]
 pub struct PVPConfig {
     /// Whether PVP is enabled on the server.
     #[toml(default = Self::default().enabled)]

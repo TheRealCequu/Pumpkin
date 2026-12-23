@@ -1,19 +1,22 @@
 use crate::{CompressionConfig, PacketLimiterConfig};
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZero;
 use std::path::PathBuf;
 
 /// Configuration for Bedrock authentication.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct BedrockAuthenticationConfig {
     /// Whether Xbox Live authentication is enabled/enforced.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Optional custom authentication/discovery URL.
     #[toml(default = Self::default().url)]
+    #[setting(console)]
     pub url: Option<String>,
     /// Connection timeout in milliseconds.
     #[toml(default = Self::default().connect_timeout)]
@@ -24,25 +27,30 @@ pub struct BedrockAuthenticationConfig {
 }
 
 /// Configuration for Bedrock's HTTP/WebRTC `NetherNet` transport.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct NetherNetConfig {
     /// Whether clients may connect using `NetherNet`.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// TCP signaling and shared UDP status/ICE address.
     #[toml(default = Self::default().address, with = toml_spanner::helper::parse_string)]
+    #[setting(console)]
     pub address: SocketAddr,
     /// Optional public IP advertised when the ICE address is behind NAT.
     #[serde(with = "optional_ip")]
     #[toml(default = Self::default().external_ip, with = optional_ip)]
+    #[setting(console)]
     pub external_ip: Option<IpAddr>,
     /// PKCS#8 P-384 identity key retained across restarts for Trust On First Use.
     #[toml(default = Self::default().identity_key)]
+    #[setting(console)]
     pub identity_key: PathBuf,
     /// Optional ICE server URLs. Use `external_ip` for NAT with the single-port UDP mux.
     #[toml(default = Self::default().stun_servers)]
+    #[setting(console)]
     pub stun_servers: Vec<String>,
 }
 
@@ -138,21 +146,26 @@ mod tests {
 }
 
 /// Configuration for Bedrock Edition client connections.
-#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct BedrockConfig {
     /// Whether Bedrock Edition Clients are Accepted.
     #[toml(default = Self::default().enabled)]
+    #[setting(restart)]
     pub enabled: bool,
     /// Whether online mode is enabled.
     #[toml(default = Self::default().online_mode)]
+    #[setting(restart)]
     pub online_mode: bool,
     /// The maximum number of players allowed on the server. Specifying `0` disables the limit.
     #[toml(default = Self::default().max_players)]
+    #[setting(live)]
     pub max_players: u32,
     /// The maximum view distance for players.
     #[toml(default = Self::default().view_distance, with = crate::toml_adapters::serde_value)]
+    #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
     pub view_distance: NonZero<u8>,
     /// The maximum simulated view distance.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
@@ -162,6 +175,7 @@ pub struct BedrockConfig {
     pub compression: CompressionConfig,
     /// Message of the Day; the server's description displayed on the status screen.
     #[toml(default = Self::default().motd)]
+    #[setting(live, multiline)]
     pub motd: String,
     /// Prefix prepended to Bedrock Edition player names, so they cannot collide with
     /// Java Edition account names on a cross-play server. Empty means no prefix.

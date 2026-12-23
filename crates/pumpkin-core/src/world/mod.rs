@@ -5357,6 +5357,12 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // The settings can change at any time, `chunker::follow_settings` tells the client then.
+        let distances = (
+            server.advanced_config.networking.java.view_distance,
+            server.advanced_config.networking.java.simulation_distance,
+        );
+        player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
             .send_packet(&CLogin::new(
@@ -5370,20 +5376,8 @@ impl World {
                     .max_players
                     .try_into()
                     .unwrap_or(u16::MAX.into()),
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .view_distance
-                    .get()
-                    .into(), //  TODO: view distance
-                server
-                    .advanced_config
-                    .networking
-                    .java
-                    .simulation_distance
-                    .get()
-                    .into(), // TODO: sim view dinstance
+                distances.0.get().into(),
+                distances.1.get().into(),
                 false,
                 true,
                 false,
