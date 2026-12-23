@@ -5,7 +5,10 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
+use futures::executor;
 use jni::{Env, JavaVM, errors::Error, jni_sig, jni_str, objects::JString};
+use pumpkin_region::gate;
+use tokio::task::unconstrained;
 
 pub mod access;
 pub mod async_pool;
@@ -68,6 +71,17 @@ fn exception_text(env: &mut Env<'_>, error: &Error) -> Option<String> {
         .and_then(|text| text.try_to_string(env));
     env.exception_clear();
     text.ok()
+}
+
+/// Waits for a Java thread. A tick waits without anything else on its thread, and a plugin can
+/// stop it meanwhile.
+async fn wait_for_java<F: Future>(answer: F) -> F::Output {
+    match crate::server() {
+        Ok(server) if gate::current_tick().is_some() => {
+            server.parked(|| executor::block_on(unconstrained(answer)))
+        }
+        _ => answer.await,
+    }
 }
 
 /// Locks a mutex, no matter whether a thread panicked with it.

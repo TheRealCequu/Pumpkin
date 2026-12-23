@@ -76,6 +76,7 @@ def commands_protected(t):
     bot.sync()
     seen = [event["text"] for event in bot.since(mark, "chat")]
     t.check("not through a plugin either", "no answer of Phynix", seen, not any("Pumpkin" in line for line in seen))
+    t.equal("which opens no menu", [], bot.since(mark, "dialog"))
     admin = t.bot("Admin", op=True)
     hiding = t.server.when("PlayerCommandSendEvent", "hide-command phynix seed")
     t.console(f"deop {admin.name}", f"op {admin.name}")
@@ -83,7 +84,12 @@ def commands_protected(t):
     t.equal("but not this one", True, knows_soon(admin, "phynix", True))
     t.server.probe(f"stop {hiding}")
     t.server.probe(f"deny {admin.name} phynix.command.phynix")
-    t.like("the operator has the server's own", "Phynix", admin.command("phynix", "."))
+    mark = admin.mark()
+    admin.command("phynix")
+    admin.wait("dialog", since=mark)
+    t.equal("the operator gets the server's menu", 1, len(admin.since(mark, "dialog")))
+    completed = admin.complete("/phynix ")
+    t.check("and completes it", "config and more", completed, "config" in completed)
     t.console("list")
     t.equal("nobody else answers", [], [line for line in t.server.said(since) if "Hello" in line])
 

@@ -51,10 +51,14 @@ impl Behavior for VillagerPanicTrigger {
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
-        if tick.time % 100 == 0
-            && let Some(villager) = tick.mob.cast_any().downcast_ref::<VillagerEntity>()
-        {
-            villager.spawn_golem_if_needed(tick.state, tick.world, tick.time, 3);
+        if tick.time % 100 == 0 {
+            let world = tick.world.clone();
+            let time = tick.time;
+            tick.defer(move |mob| {
+                if let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() {
+                    villager.spawn_golem_if_needed(&world, time, 3);
+                }
+            });
         }
     }
 

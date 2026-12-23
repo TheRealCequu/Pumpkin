@@ -16,9 +16,10 @@ use std::{
 
 use jni::Env;
 use pumpkin_core::world::{ThreadContext, ThreadOrigin};
+use pumpkin_region::gate::{self, CurrentTick};
 use tracing::error;
 
-use super::{JobError, lock, with_env};
+use super::{JobError, access, lock, wait_for_java, with_env};
 
 /// How long a waiting thread looks for the result before it sleeps. Most jobs are shorter than
 /// waking a thread up.
@@ -149,6 +150,7 @@ impl ServerThread {
     /// The body of the Java main thread. Returns when the thread was closed.
     pub(crate) fn work(&self) {
         IS_SERVER_THREAD.set(true);
+        gate::serve_ticks();
         while let Some(job) = self.shared.next() {
             *lock(&self.shared.running) = Some(Running {
                 what: job.what(),
@@ -186,7 +188,7 @@ impl Shared {
             if is_current() {
                 return logged(what, work);
             }
-            shared.submit(what, on_tick, work)?.await
+            wait_for_java(shared.submit(what, on_tick, work)?).await
         }
     }
 
@@ -205,6 +207,7 @@ impl Shared {
         let job = |context| {
             Arc::new(Job {
                 what,
+                tick: gate::current_tick(),
                 state: Mutex::new(State::Queued {
                     work,
                     context,
@@ -318,6 +321,7 @@ trait Run: Send + Sync {
 
 struct Job<T, F> {
     what: &'static str,
+    tick: CurrentTick,
     state: Mutex<State<T, F>>,
     finished: AtomicBool,
     /// A dropped future waits here for the end of a running job.
@@ -379,9 +383,10 @@ impl<T: Send, F: FnOnce() -> Result<T, JobError> + Send> Run for Job<T, F> {
 
         let work = || logged(self.what, work);
         let result = match &mut context {
-            Some(context) => context.enter(work),
+            Some(context) => self.tick.run(|| context.enter(work)),
             None => work(),
         };
+        access::end_job();
         self.finish(result, context);
     }
 

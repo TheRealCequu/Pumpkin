@@ -8,9 +8,7 @@ A Minecraft server in Rust that ticks distant parts of a world independently.
 
 </div>
 
-Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). It adds the region threading
-known from [Folia](https://github.com/PaperMC/Folia) and the optimisations of a fork of
-[Canvas](https://github.com/CraftCanvasMC/Canvas):
+Phynix is based on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). What it adds:
 
 - **Regions:** nearby chunks form a region that ticks on its own schedule. One overloaded farm
   slows down its surroundings, not the whole server.
@@ -36,6 +34,7 @@ The server writes `phynix.toml` and the world into the current directory. If the
 [region_threading]
 enabled = true
 threads = 0 # 0 picks three quarters of the CPU cores
+whole_worlds = [] # worlds with one thread of their own instead of regions, like ["spawn"]
 ```
 
 Turn it off if your players are always in one place: a region uses one thread for most of its
@@ -46,11 +45,19 @@ work, while the shared tick spreads its work over all cores.
 Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port of the panel, whatever
 `phynix.toml` says. There are two ways:
 
-- **With a Paper egg:** download `phynix-server.jar` from the
+- **With any egg that starts a `server.jar`:** download `phynix-server.jar` from the
   [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
-  start. The jar unpacks the server into `.phynix` and starts it. It needs Linux on x86_64 and a Docker
-  image with glibc 2.35 or newer. The Java in it only waits for the server and takes about 50 MB.
-  To update, replace the file. Don't press "Reinstall", that downloads Paper again.
+  start. The jar unpacks the server into `.phynix` and starts it, which takes 220 MB of disk space.
+  To update, replace the file. Don't press "Reinstall", that downloads the server of the egg again.
+  - It needs Linux on x86_64 and a Docker image with glibc 2.35 or newer. Choose Java 17 or newer:
+    Pterodactyl's images for Java 8, 11 and 16 are too old.
+  - The Java in it only waits for the server and takes about 50 MB. `-Xmx` does not limit the server.
+    Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
+  - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
+    `phynix.toml` (`[networking.bedrock]`) for all but one of them.
+  - From `server.properties` it only takes `server-port` and `server-ip`. **A folder in which
+    another server ran before starts without its whitelist, bans and operators, and does not read `world_nether` and
+    `world_the_end` either.** Set `white_list = true` in `phynix.toml` before you let players in.
 - **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
   server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
 
@@ -76,7 +83,8 @@ started from.
 ## Documentation
 
 - [Region threading](docs/regions.md): how regions work, and the rules for code that runs in them
-- [Features of the Canvas fork](docs/fork-features.md): every option, and what is not ported
+- [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
+- [Options for performance, PvP and fixes](docs/options.md)
 - [Benchmarks](docs/benchmarks.md)
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else
 
@@ -96,13 +104,11 @@ None of this is in the repository yet:
   their commands work in a first test. Several regions at once are not tested.
 - **Whole worlds:** single worlds, for example the spawn, that are not split into regions and tick
   on a thread of their own.
-- **`server.jar`:** a file to upload to a hosting panel, without installing Rust.
 
 ## Credits and license
 
 Phynix is a fork of [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin) by its contributors and is
-licensed like it under the [GPL-3.0](LICENSE). The principle of the regions comes from Folia, many of
-the optimisations and options from Canvas and its fork.
+licensed like it under the [GPL-3.0](LICENSE). [NOTICE](NOTICE) names all projects it builds on.
 
 The plugin API (`pumpkin-plugin-api`, `pumpkin-plugin-wit`) is licensed under
 [MIT](crates/pumpkin-plugin-api/LICENSE-MIT) or

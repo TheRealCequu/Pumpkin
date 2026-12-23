@@ -7,6 +7,7 @@
 #[macro_use]
 extern crate pumpkin_macros;
 
+use crate::command::context::command_source::Origin;
 use crate::crash::CrashReport;
 use crate::data::VanillaData;
 use crate::logging::{
@@ -32,7 +33,7 @@ use rustyline::Editor;
 use rustyline::history::FileHistory;
 use rustyline::{Config, error::ReadlineError};
 use std::collections::HashMap;
-use std::io::{ErrorKind, IsTerminal, stdin};
+use std::io::{BufRead, ErrorKind, IsTerminal, stdin};
 use std::process::exit;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -266,7 +267,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                 player.remove().await;
                 player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
-                // `receive_velocity_plugin_response`) must then read the final saved data.
+                // `evict_previous_session`) must then read the final saved data.
                 server.remove_player(&player);
             }
         }
@@ -347,6 +348,20 @@ impl PumpkinServer {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
 
+        let networking = &server.advanced_config.networking;
+        let proxy = &networking.proxy;
+        // The login asks for the others first.
+        let uses_bungeecord = networking.java.enabled
+            && proxy.enabled
+            && proxy.bungeecord.enabled
+            && !proxy.vine.enabled
+            && !proxy.velocity.enabled;
+        if uses_bungeecord && proxy.bungeecord.secret.is_empty() {
+            warn!(
+                "networking.proxy.bungeecord has no secret, so whoever reaches the port of this server directly can join as anybody, also as an operator. Only the proxy may reach it"
+            );
+        }
+
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
         } else {
@@ -381,10 +396,8 @@ impl PumpkinServer {
             if server.advanced_config.networking.lan_broadcast.enabled {
                 info!("LAN broadcast is enabled. Starting...");
 
-                let lan_broadcast = LANBroadcast::new(
-                    &server.advanced_config.networking.lan_broadcast,
-                    &server.advanced_config.networking.java.motd,
-                );
+                let lan_broadcast =
+                    LANBroadcast::new(&server.advanced_config.networking.lan_broadcast);
                 server.spawn_task(lan_broadcast.start(server.clone(), addr));
             }
         }
@@ -653,12 +666,10 @@ impl PumpkinServer {
                         let client_id = *master_client_id_counter;
                         *master_client_id_counter += 1;
 
-                        let formatted_address = if self.server.basic_config.scrub_ips {
-                            scrub_address(&format!("{client_addr}"))
-                        } else {
-                            format!("{client_addr}")
-                        };
-                        debug!("Accepted connection from Java Edition: {formatted_address} (id {client_id})");
+                        debug!(
+                            "Accepted connection from Java Edition: {} (id {client_id})",
+                            net::logged(client_addr)
+                        );
                         let server_clone = self.server.clone();
 
                         tasks.spawn(async move {
@@ -765,20 +776,42 @@ impl PumpkinServer {
     }
 }
 
+/// Runs what somebody typed into the console.
+async fn run_console_command(server: &Arc<Server>, line: &str) {
+    // Plugins get this one.
+    let shown = command::commands::phynix::hide_secret(line);
+    let event = ServerCommandEvent::new(shown.clone());
+    let event = server.plugin_manager.fire(server, event).await;
+    if event.cancelled {
+        return;
+    }
+    let (command, origin) = if event.command == shown {
+        (line, Origin::Typed)
+    } else {
+        // A plugin has made something else of it.
+        (event.command.as_str(), Origin::Program)
+    };
+    let source = command::CommandSender::Console
+        .into_source(server)
+        .with_origin(origin);
+    server
+        .command_dispatcher
+        .load()
+        .handle_command(&source, command);
+}
+
 fn setup_stdin_console(server: &Arc<Server>) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     std::thread::spawn(move || {
         while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let mut line = String::new();
-            if let Ok(size) = stdin().read_line(&mut line) {
-                // if no bytes were read, we may have hit EOF
-                if size == 0 {
-                    break;
-                }
-            } else {
+            let mut line = Vec::new();
+            // if no bytes were read, we may have hit EOF
+            if !matches!(stdin().lock().read_until(b'\n', &mut line), Ok(1..)) {
                 break;
             }
-            if line.is_empty() || line.as_bytes()[line.len() - 1] != b'\n' {
+            // A panel can send another encoding, which must not end the console.
+            let line = String::from_utf8_lossy(&line);
+            if !line.ends_with('\n') {
                 warn!("Console command was not terminated with a newline");
             }
             let command = line.trim();
@@ -802,14 +835,7 @@ fn setup_stdin_console(server: &Arc<Server>) {
             let Some(command) = command else {
                 break;
             };
-            let mut event = ServerCommandEvent::new(command);
-            event = server_clone.plugin_manager.fire(&server_clone, event).await;
-            if !event.cancelled {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
-                    &event.command,
-                );
-            }
+            run_console_command(&server_clone, &command).await;
         }
     });
 }
@@ -852,6 +878,9 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
                     stop_server();
                     break;
                 }
+                Err(ReadlineError::Io(err)) if err.kind() == ErrorKind::InvalidData => {
+                    warn!("Ignoring a console command that is not valid UTF-8");
+                }
                 Err(err) => {
                     error!("Error reading console input: {err}");
                     break;
@@ -874,14 +903,7 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             };
 
             if let Some(line) = result {
-                let mut event = ServerCommandEvent::new(line);
-                event = server.plugin_manager.fire(&server, event).await;
-                if !event.cancelled {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
-                        &event.command,
-                    );
-                }
+                run_console_command(&server, &line).await;
                 let _ = tx_reply.send(1).await;
             } else {
                 break;
@@ -890,12 +912,6 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
         drop(rx);
         debug!("Stopped console commands task");
     });
-}
-
-fn scrub_address(ip: &str) -> String {
-    ip.chars()
-        .map(|ch| if ch == '.' || ch == ':' { ch } else { 'x' })
-        .collect()
 }
 
 #[cfg(target_family = "unix")]

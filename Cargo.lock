@@ -418,6 +418,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "buffer-redux"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "431a9cc8d7efa49bc326729264537f5e60affce816c66edf434350778c9f4f54"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3305,6 +3314,7 @@ dependencies = [
 name = "pumpkin-config"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
+ "pumpkin-macros",
  "pumpkin-util",
  "rand 0.10.5",
  "serde",
@@ -3473,6 +3483,7 @@ name = "pumpkin-java"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "anyhow",
+ "futures",
  "hex",
  "jni",
  "prost",
@@ -3483,6 +3494,7 @@ dependencies = [
  "pumpkin-data",
  "pumpkin-nbt",
  "pumpkin-protocol",
+ "pumpkin-region",
  "pumpkin-util",
  "pumpkin-world",
  "reqwest",
@@ -4495,6 +4507,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56e1d6bd81c2d5feafd2419138df9183c45a10a492c4e873b8b0acb8eb2b549e"
 dependencies = [
  "bitflags 2.13.2",
+ "buffer-redux",
  "clipboard-win",
  "libc",
  "log",
@@ -5149,6 +5162,7 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "toml-spanner-macros",
+ "zmij",
 ]
 
 [[package]]

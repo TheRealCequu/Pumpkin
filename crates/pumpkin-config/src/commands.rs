@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use pumpkin_macros::Settings;
 use pumpkin_util::PermissionLvl;
 use serde::{Deserialize, Serialize};
 
@@ -7,25 +8,31 @@ use serde::{Deserialize, Serialize};
 ///
 /// Controls how commands are accepted, logged, and which permission
 /// level non-operator players receive by default.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct CommandsConfig {
     /// Whether commands from the console are accepted.
     #[toml(default = Self::default().use_console)]
+    #[setting(restart)]
     pub use_console: bool,
-    /// Whether to use rusty line for tty input.
+    /// Lets the console complete commands with Tab and remember what you typed.
     #[toml(default = Self::default().use_tty)]
+    #[setting(restart)]
     pub use_tty: bool,
     /// Whether commands from players are logged in the console.
     #[toml(default = Self::default().log_console)]
+    #[setting(live)]
     pub log_console: bool,
     /// Whether console command output is broadcast to online operators.
     /// Corresponds to vanilla's `broadcast-console-to-ops` server property.
     #[toml(default = Self::default().broadcast_console_to_ops)]
+    #[setting(live)]
     pub broadcast_console_to_ops: bool,
-    /// The `op` permission level of everyone that is not in the `ops` file.
+    /// The permission level of everyone who is not an operator. Leave it at 0. /phynix stays closed
+    /// for them at any level.
     #[toml(default = Self::default().default_op_level, with = crate::toml_adapters::serde_value)]
+    #[setting(next = "players who join from now on")]
     pub default_op_level: PermissionLvl,
     /// Per-command settings, so you can turn individual commands off or change
     /// who is allowed to use them.
@@ -47,7 +54,14 @@ pub struct CommandsConfig {
     /// enabled = false
     /// ```
     #[toml(default = Self::default().overrides)]
+    #[setting(restart)]
     pub overrides: HashMap<String, CommandOverride>,
+    /// Lets operators change from inside the game what only the console may change otherwise,
+    /// because it gives power over the machine and not only the game: plugins, addresses, files,
+    /// the management interface and passwords.
+    #[toml(default = Self::default().machine_settings_in_game)]
+    #[setting(live, console)]
+    pub machine_settings_in_game: bool,
 }
 
 impl Default for CommandsConfig {
@@ -59,15 +73,17 @@ impl Default for CommandsConfig {
             broadcast_console_to_ops: true,
             default_op_level: PermissionLvl::Zero,
             overrides: HashMap::new(),
+            machine_settings_in_game: false,
         }
     }
 }
 
 /// Settings for a single command, letting a server owner turn it off or change
 /// who is allowed to run it.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct CommandOverride {
     /// Whether this command can be used at all. When set to `false` the command
     /// is hidden completely: it won't run, won't show up in the command list,

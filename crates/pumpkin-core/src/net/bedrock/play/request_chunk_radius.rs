@@ -15,10 +15,8 @@ impl BedrockClient {
             return;
         };
 
-        let view_distance = chunk_radius.clamp(
-            2,
-            NonZero::<i32>::from(server.advanced_config.networking.bedrock.view_distance).get(),
-        );
+        let max = NonZero::<i32>::from(server.advanced_config.networking.bedrock.view_distance);
+        let view_distance = chunk_radius.clamp(2, max.get());
 
         self.try_enqueue_client_packet(&CChunkRadiusUpdated {
             chunk_radius: VarInt(view_distance),
@@ -29,8 +27,9 @@ impl BedrockClient {
             let old_vd = current_config.view_distance;
             let mut new_config = (**current_config).clone();
 
-            new_config.view_distance =
-                NonZero::new(view_distance as u8).unwrap_or(NonZero::<u8>::MIN);
+            // What the player wants, as the server may allow more later.
+            new_config.view_distance = NonZero::new(chunk_radius.clamp(2, u8::MAX.into()) as u8)
+                .unwrap_or(NonZero::<u8>::MIN);
             player.config.store(std::sync::Arc::new(new_config));
 
             old_vd

@@ -36,12 +36,22 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
     let from = request.sender.ok_or("a command needs a sender")?;
     let messages = Arc::new(Mutex::new(Vec::new()));
     let line = request.line.trim_start_matches('/');
+    // The command changes things as long as it runs, so the claims stay until it ends.
+    let mut claimed_player = None;
+    let mut claimed_world = None;
     let sender = match from.kind {
-        Some(Kind::Player(id)) => CommandSender::Player(Arc::clone(&*claim_player(
-            calls::id(Some(&id))?,
-            Access::Write,
-        )?)),
+        Some(Kind::Player(id)) => {
+            let player = claim_player(calls::id(Some(&id))?, Access::Write)?;
+            let sender = CommandSender::Player(Arc::clone(&*player));
+            claimed_player = Some(player);
+            sender
+        }
         _ => {
+            // A command that no player runs can change anything anywhere.
+            let main = server.worlds.load().first().map(|world| world.uuid);
+            claimed_world = main
+                .map(|main| claim_world(main, Access::Write))
+                .transpose()?;
             let messages = Arc::clone(&messages);
             CommandSender::Plugin(
                 level(from.permission_level),
@@ -62,10 +72,13 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
         source.name.clone_from(&executor.gameprofile.name);
         source.display_name = executor.get_display_name();
         source.entity = Some(Arc::<Player>::clone(&*executor));
+        claimed_player = Some(executor);
     }
     if let Some(location) = from.location {
         let world = calls::id(location.world.and_then(|world| world.uuid).as_ref())?;
-        source.world = Some(Arc::clone(&*claim_world(world, Access::Write)?));
+        let world = claim_world(world, Access::Write)?;
+        source.world = Some(Arc::clone(&*world));
+        claimed_world = Some(world);
         if let Some(position) = location.position {
             source.position.x = position.x;
             source.position.y = position.y;
@@ -78,6 +91,7 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
     if known {
         dispatcher.handle_command(&source, line);
     }
+    drop((claimed_player, claimed_world));
     let messages = std::mem::take(&mut *lock(&messages));
     Ok(CommandResult {
         known,

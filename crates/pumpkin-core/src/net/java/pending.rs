@@ -37,8 +37,8 @@ use tracing::{debug, error, warn};
 use crate::{
     entity::player::ChatMode,
     net::{
-        EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter, PlayerConfig,
-        can_not_join,
+        DisconnectReason, EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter,
+        PlayerConfig, can_not_join,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
@@ -634,6 +634,52 @@ impl PendingConnection {
         }
     }
 
+    /// Kicks a still-registered session with this UUID and waits until it has been removed and
+    /// saved, so the new session cannot load stale player data or run next to a ghost. Runs last,
+    /// because the data is loaded right after it.
+    ///
+    /// Returns `false` when the old session is still there after the timeout (for example when a
+    /// plugin cancelled the kick); the caller must then reject the new login.
+    async fn evict_previous_session(server: &Server, profile: &GameProfile) -> bool {
+        let Some(old_player) = server.session(profile.id) else {
+            return true;
+        };
+        if !old_player.client.closed() {
+            warn!(
+                "Disconnecting stale session for {} ({}) on new login",
+                profile.name, profile.id
+            );
+            old_player.kick(
+                DisconnectReason::Kicked,
+                &TextComponent::text("Logged in from another location"),
+            );
+        }
+        server.wait_for_session_end(profile.id).await
+    }
+
+    /// The end of every login, right before the data of the player is loaded.
+    pub(super) async fn enter_play(
+        &mut self,
+        server: &Arc<Server>,
+        profile: GameProfile,
+    ) -> PacketHandlerResult {
+        self.connection_state.store(ConnectionState::Play);
+        if let Some((_, reason)) =
+            can_not_join(&profile, &self.address, server, server.player_limit()).await
+        {
+            self.kick(reason).await;
+            return PacketHandlerResult::Stop;
+        }
+        if !Self::evict_previous_session(server, &profile).await {
+            self.kick(TextComponent::text(
+                "Your previous session is still closing, please try again",
+            ))
+            .await;
+            return PacketHandlerResult::Stop;
+        }
+        PacketHandlerResult::ReadyToPlay(profile, self.config.clone().unwrap_or_default())
+    }
+
     async fn handle_config_packet(
         &mut self,
         server: &Arc<Server>,
@@ -666,16 +712,7 @@ impl PendingConnection {
                 let Some(profile) = self.gameprofile.clone() else {
                     return Ok(Some(PacketHandlerResult::Stop));
                 };
-                let config = self.config.clone().unwrap_or_default();
-                self.connection_state.store(ConnectionState::Play);
-                if let Some((_, reason)) =
-                    can_not_join(&profile, &self.address, server, server.player_limit()).await
-                {
-                    self.kick(reason).await;
-                    Ok(Some(PacketHandlerResult::Stop))
-                } else {
-                    Ok(Some(PacketHandlerResult::ReadyToPlay(profile, config)))
-                }
+                Ok(Some(self.enter_play(server, profile).await))
             }
             id if id == SKnownPacks::to_id(version) => {
                 if !std::mem::take(&mut self.awaiting_known_packs) {
@@ -763,41 +800,42 @@ impl PendingConnection {
         server: &Arc<Server>,
         packet: SConfigResourcePack,
     ) {
+        use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
+
         let resource_config = &server.advanced_config.resource_pack.java;
-        if resource_config.enabled {
-            use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
-            match packet.response_result() {
-                ResourcePackResponseResult::Downloaded
-                | ResourcePackResponseResult::DownloadSuccess
-                | ResourcePackResponseResult::Discarded
-                | ResourcePackResponseResult::Unknown(_) => {
+        // The owner may have turned it off since the server asked, and then nobody is forced.
+        let force = resource_config.enabled && resource_config.force;
+        match packet.response_result() {
+            ResourcePackResponseResult::Downloaded
+            | ResourcePackResponseResult::DownloadSuccess
+            | ResourcePackResponseResult::Discarded
+            | ResourcePackResponseResult::Unknown(_) => {
+                self.start_known_packs(server).await;
+            }
+            ResourcePackResponseResult::Accepted => {}
+            ResourcePackResponseResult::Declined => {
+                if force {
+                    self.kick(TextComponent::text("Required resource pack was declined"))
+                        .await;
+                } else {
                     self.start_known_packs(server).await;
                 }
-                ResourcePackResponseResult::Accepted => {}
-                ResourcePackResponseResult::Declined => {
-                    if resource_config.force {
-                        self.kick(TextComponent::text("Required resource pack was declined"))
-                            .await;
-                    } else {
-                        self.start_known_packs(server).await;
-                    }
-                }
-                ResourcePackResponseResult::DownloadFail => {
-                    if resource_config.force {
-                        self.kick(TextComponent::text("Failed to download resource pack"))
-                            .await;
-                    } else {
-                        self.start_known_packs(server).await;
-                    }
-                }
-                ResourcePackResponseResult::InvalidUrl => {
-                    self.kick(TextComponent::text("Invalid resource pack URL"))
+            }
+            ResourcePackResponseResult::DownloadFail => {
+                if force {
+                    self.kick(TextComponent::text("Failed to download resource pack"))
                         .await;
+                } else {
+                    self.start_known_packs(server).await;
                 }
-                ResourcePackResponseResult::ReloadFailed => {
-                    self.kick(TextComponent::text("Failed to reload resource pack"))
-                        .await;
-                }
+            }
+            ResourcePackResponseResult::InvalidUrl => {
+                self.kick(TextComponent::text("Invalid resource pack URL"))
+                    .await;
+            }
+            ResourcePackResponseResult::ReloadFailed => {
+                self.kick(TextComponent::text("Failed to reload resource pack"))
+                    .await;
             }
         }
     }

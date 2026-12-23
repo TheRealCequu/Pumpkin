@@ -249,7 +249,7 @@ impl EntityBase for LightningBoltEntity {
             );
 
             let entities = world.get_all_at_box(&damage_box);
-            if let Ok(mut hit_guard) = self.hit_entities.lock() {
+            {
                 for hit_entity in entities {
                     if hit_entity.get_entity().entity_id == entity.entity_id {
                         continue;
@@ -261,7 +261,12 @@ impl EntityBase for LightningBoltEntity {
                         continue;
                     }
                     let hit_id = hit_entity.get_entity().entity_id;
-                    if hit_guard.insert(hit_id) {
+                    let is_new = self
+                        .hit_entities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(hit_id);
+                    if is_new {
                         hit_entity.on_lightning_strike(hit_entity.as_ref(), self);
                         if let Some(player) = self.get_cause() {
                             let type_name = format!(

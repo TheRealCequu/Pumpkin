@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::command::context::command_source::Origin;
 use crate::net::ClientPlatform;
 use crate::plugin::player::player_tab_complete::PlayerTabCompleteEvent;
 use pumpkin_protocol::java::client::play::CommandSuggestion;
@@ -82,7 +83,7 @@ async fn suggest(player: &Arc<Player>, server: &Arc<Server>, id: VarInt, buffer:
         }
         // The screen of a command block leaves the slash out.
         let slash = usize::from(buffer.starts_with('/'));
-        let source = player.get_command_source(server);
+        let source = player.get_command_source(server).with_origin(Origin::Typed);
         let line = buffer[slash..].to_owned();
         let task_server = server.clone();
         let suggestions = tokio::task::spawn_blocking(move || {

@@ -1,19 +1,24 @@
 use std::collections::HashMap;
 
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Plugin system configuration.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "plugins that load from now on", console)]
 pub struct PluginsConfig {
     /// Whether the plugin system is enabled. If false, no plugins will be loaded.
     #[toml(default = Self::default().enabled)]
+    #[setting(restart)]
     pub enabled: bool,
     /// Whether to watch the plugins directory and automatically hot-reload modified plugins.
     #[toml(default = Self::default().hot_reload)]
+    #[setting(restart)]
     pub hot_reload: bool,
-    /// Whether the server asks for confirmation in the console when a plugin requests new permissions.
+    /// Asks in the console when a plugin wants a new permission. What is allowed while this is off
+    /// stays allowed.
     #[toml(default = Self::default().ask_permission_confirmation)]
     pub ask_permission_confirmation: bool,
     /// Whether to allow loading unsigned WASM plugins.
@@ -25,15 +30,16 @@ pub struct PluginsConfig {
     /// List of permissions that are globally blocked for all plugins.
     #[toml(default = Self::default().blocked_permissions)]
     pub blocked_permissions: Vec<String>,
-    /// Whether host environment variables are inherited into WASI environments by default without explicit permissions.
+    /// Lets every plugin read the environment variables of this machine, which can contain
+    /// passwords.
     #[toml(default = Self::default().inherit_env)]
     pub inherit_env: bool,
     /// Whether network sockets in plugins are restricted to localhost/loopback by default.
     #[toml(default = Self::default().loopback_only)]
     pub loopback_only: bool,
-    /// Optional global maximum memory limit in megabytes (MB) per plugin instance.
-    /// If not set, memory is only constrained by the host system's available memory.
+    /// Most memory a plugin may use, in megabytes. Without a value there is no limit.
     #[toml(default = Self::default().max_memory_mb)]
+    #[setting(range = 16..)]
     pub max_memory_mb: Option<u64>,
     /// Per-plugin configuration and overrides, keyed by plugin name.
     ///
@@ -58,6 +64,7 @@ pub struct PluginsConfig {
     pub overrides: HashMap<String, PluginOverride>,
     /// Whether the server should verify WASM plugin signatures before loading.
     #[toml(default = Self::default().verify_signatures)]
+    #[setting(restart)]
     pub verify_signatures: bool,
 }
 
@@ -81,9 +88,10 @@ impl Default for PluginsConfig {
 
 /// Settings for a single plugin, letting a server owner turn it off or change
 /// its permissions, unsigned execution policy, memory limit, or environment variables.
-#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "plugins that load from now on", console)]
 pub struct PluginOverride {
     /// Whether this specific plugin is enabled. If set to `false`, the plugin will be ignored during loading.
     #[toml(default = Self::default().enabled)]
@@ -91,9 +99,9 @@ pub struct PluginOverride {
     /// Override whether this plugin is allowed to run if unsigned.
     #[toml(default = Self::default().allow_unsigned)]
     pub allow_unsigned: Option<bool>,
-    /// Optional maximum memory limit in megabytes (MB) for this specific plugin.
-    /// Overrides the global `max_memory_mb` setting if specified.
+    /// Most memory this plugin may use, in megabytes, instead of `plugins.max_memory_mb`.
     #[toml(default = Self::default().max_memory_mb)]
+    #[setting(range = 16..)]
     pub max_memory_mb: Option<u64>,
     /// Permissions pre-approved specifically for this plugin (skips interactive confirmation).
     #[toml(default = Self::default().allowed_permissions)]
@@ -106,6 +114,7 @@ pub struct PluginOverride {
     pub loopback_only: Option<bool>,
     /// Custom environment variables passed directly to this plugin's WASI environment.
     #[toml(default = Self::default().environment)]
+    #[setting(secret)]
     pub environment: HashMap<String, String>,
 }
 

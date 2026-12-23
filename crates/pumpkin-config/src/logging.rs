@@ -1,17 +1,20 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for server logging behavior.
 ///
 /// Controls log output, formatting, and file settings.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart)]
 pub struct LoggingConfig {
     /// Whether logging is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Minimum log level for console and file output ("trace", "debug", "info", "warn", "error", "off").
     #[toml(default = Self::default().level)]
+    #[setting(choices = ["off", "error", "warn", "info", "debug", "trace"])]
     pub level: String,
     /// Whether to include thread names in log output.
     #[toml(default = Self::default().threads)]
@@ -33,6 +36,7 @@ pub struct LoggingConfig {
     pub timestamp_format: String,
     /// Path to the log file.
     #[toml(default = Self::default().file)]
+    #[setting(console)]
     pub file: String,
 }
 

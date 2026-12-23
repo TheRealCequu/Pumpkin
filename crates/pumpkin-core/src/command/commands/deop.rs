@@ -28,27 +28,25 @@ impl CommandExecutor for DeopExecutor {
         let server = context.source.server();
         let mut config = server.data.operator_config.write().unwrap();
 
-        let mut deopped = Vec::new();
+        let mut removed = Vec::new();
         for profile in &targets {
             if let Some(op_index) = config.ops.iter().position(|o| o.uuid == profile.id) {
                 config.ops.remove(op_index);
-                deopped.push(profile);
+                removed.push(profile);
             }
         }
 
-        if deopped.is_empty() {
+        if removed.is_empty() {
             return Err(ERROR_DEOP_FAILED.create_without_context());
         }
         config.save();
-        // The new level fires events, and a listener may ask for the operators.
         drop(config);
 
-        for profile in &deopped {
-            if let Some(player) = server.get_player_by_uuid(profile.id)
-                && let Some(server_arc) = player.world().server.upgrade()
-            {
-                let command_dispatcher = server_arc.command_dispatcher.load();
-                player.set_permission_lvl(&server_arc, PermissionLvl::Zero, &command_dispatcher);
+        for profile in &removed {
+            // The new command tree depends on ops.json, so the lock has to be free here.
+            if let Some(player) = server.get_player_by_uuid(profile.id) {
+                let command_dispatcher = server.command_dispatcher.load();
+                player.set_permission_lvl(server, PermissionLvl::Zero, &command_dispatcher);
             }
 
             let msg = TextComponent::translate_cross(
@@ -61,7 +59,7 @@ impl CommandExecutor for DeopExecutor {
 
         crate::command::commands::whitelist::kick_non_whitelisted_players(server);
 
-        Ok(deopped.len() as i32)
+        Ok(removed.len() as i32)
     }
 }
 

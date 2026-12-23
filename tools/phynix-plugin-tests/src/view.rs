@@ -19,7 +19,7 @@ use pumpkin_protocol::{
         play::{
             CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
             CCommands, CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin,
-            CMultiBlockUpdate, COpenScreen, CPlayerAbilities, CPlayerChatMessage,
+            CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities, CPlayerChatMessage,
             CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn, CSetContainerContent,
             CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
             CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage, CTabList,
@@ -293,6 +293,7 @@ impl View {
                 let text = self.read_chat_type(read, content)?;
                 events(json!({"event": "chat", "text": text, "from": null}));
             }
+            id if id == CPlayShowDialog::to_id(*version) => events(json!({"event": "dialog"})),
             id if id == CActionBar::to_id(*version) => {
                 let text = read.get_component(version)?.get_text();
                 events(json!({"event": "action_bar", "text": text}));

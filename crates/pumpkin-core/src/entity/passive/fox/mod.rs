@@ -54,6 +54,7 @@ use crate::entity::{
     player::Player,
 };
 use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use goals::{
     DefendTrustedTargetGoal, FaceplantGoal, FoxBreedGoal, FoxEatBerriesGoal, FoxFloatGoal, FoxGoal,
     FoxSearchForItemsGoal, FoxStrollThroughVillageGoal, PerchAndSearchGoal, PounceGoal,
@@ -498,6 +499,7 @@ impl FoxEntity {
         thrown_item.set_pickup_delay(SPIT_ITEM_PICKUP_DELAY);
         thrown_item.set_thrower(entity.entity_uuid);
         self.play_entity_sound(Sound::EntityFoxSpit, 1.0, 1.0);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         world.spawn_entity(thrown_item);
     }
 
@@ -513,6 +515,7 @@ impl FoxEntity {
         }
         let dropped_item = ItemEntity::new(item, stack);
         dropped_item.set_pickup_delay(0);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         world.spawn_entity(Arc::new(dropped_item));
     }
 }
@@ -673,6 +676,7 @@ impl Mob for FoxEntity {
             .mob_entity
             .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
         if !stack.is_empty() {
+            let _exempt = ExemptionScope::enter(Exemption::Items);
             self.get_entity().spawn_at_location(stack);
         }
     }
@@ -799,6 +803,7 @@ impl Mob for FoxEntity {
                     living.consume_food_and_effects(self, &mouth);
                     let remaining =
                         LivingEntity::apply_use_remainder(&mouth, mouth.clone(), false, |extra| {
+                            let _exempt = ExemptionScope::enter(Exemption::Items);
                             world.drop_stack(&entity.block_pos.load(), extra);
                         });
                     self.mob_entity

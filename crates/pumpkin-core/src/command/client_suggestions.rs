@@ -10,6 +10,8 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::plugin_runtime::PluginTree;
+use crate::command::CommandSource;
+use crate::command::context::command_source::Origin;
 use crate::command::node::{
     attached::{AttachedNode, NodeId},
     dispatcher::CommandDispatcher,
@@ -95,7 +97,8 @@ fn send_java_tree(
     dispatcher: &CommandDispatcher,
     mut plugins: PluginTree,
 ) {
-    let source = &super::CommandSender::Player(player.clone()).into_source(server);
+    let source = &player.get_command_source(server).with_origin(Origin::Typed);
+    let nobody = source.clone().with_origin(Origin::Nobody);
     let tree = &dispatcher.tree;
 
     plugins
@@ -162,11 +165,13 @@ fn send_java_tree(
             .and_then(|redirect| tree.resolve(redirect))
             .map(&mut index);
         let is_executable = node.command().is_some();
+        // The game asks before a click in a book, a sign or the chat runs one of these.
+        let restricted = !node.requirements().evaluate(&nobody);
         let literal = |name| ProtoNodeType::Literal {
             name: wire_literal_name(name),
             is_executable,
             redirect_target,
-            restricted: false,
+            restricted,
         };
         let node_type = match node {
             AttachedNode::Root(_) => ProtoNodeType::Root,
@@ -182,7 +187,7 @@ fn send_java_tree(
                     node.meta.argument_type.override_suggestion_providers()
                 },
                 redirect_target,
-                restricted: false,
+                restricted,
             },
         };
         nodes.push(ProtoNode {
@@ -228,6 +233,7 @@ fn send_java_tree(
 struct BuilderContext<'a> {
     enum_values: &'a mut Vec<String>,
     enums: &'a mut Vec<EnumData>,
+    source: &'a CommandSource,
 }
 
 /// Bedrock clients get a command of a plugin without its arguments.
@@ -237,6 +243,7 @@ fn send_bedrock_tree(
     dispatcher: &CommandDispatcher,
     plugins: &PluginTree,
 ) {
+    let source = &player.get_command_source(server).with_origin(Origin::Typed);
     let mut enum_values: Vec<String> = Vec::new();
     let mut enums: Vec<EnumData> = Vec::new();
     let mut commands: Vec<CommandData> = Vec::new();
@@ -254,7 +261,6 @@ fn send_bedrock_tree(
         })
         .unwrap_or_default();
 
-    let source = &super::CommandSender::Player(player.clone()).into_source(server);
     let mut usable_commands = Vec::with_capacity(root_child_ids.len());
     for child_id in root_child_ids {
         let idx = child_id.0.get() - 1;
@@ -278,8 +284,8 @@ fn send_bedrock_tree(
             _ => continue,
         };
 
-        if !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name)
-            || !node.requirements().evaluate(source)
+        if !dispatcher.tree.can_use(child_id, source)
+            || !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name)
             || dispatcher.is_taken_over(name)
                 && !plugins.roots.iter().any(|(usable, _)| usable == name)
         {
@@ -304,6 +310,7 @@ fn send_bedrock_tree(
         let mut ctx = BuilderContext {
             enum_values: &mut enum_values,
             enums: &mut enums,
+            source,
         };
 
         let overloads =
@@ -371,6 +378,9 @@ fn collect_overloads_from_attached(
     for &child_id in child_ids {
         let idx = child_id.0.get() - 1;
         let Some(node) = tree.get(idx) else { continue };
+        if !node.requirements().evaluate(ctx.source) {
+            continue;
+        }
 
         match node {
             AttachedNode::Literal(lit) => {
@@ -532,7 +542,7 @@ mod tests {
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, PermissionLvl};
     use uuid::Uuid;
 
     use super::send_commands;
@@ -712,7 +722,7 @@ mod tests {
 
         let mut cursor = &packet.payload[..];
         let node_count = cursor.get_var_int()?.0;
-        // The root and `allowed_cmd`.
+        // The root and `allowed_cmd`. Nobody gets the name of a command they can't use.
         assert_eq!(node_count, 2);
         let root_flags = cursor.get_u8()?;
         assert_eq!(root_flags, 0);
@@ -720,6 +730,35 @@ mod tests {
         assert_eq!(root_children_len, 1);
         let only_child_idx = cursor.get_var_int()?.0;
         assert_eq!(only_child_idx, 1);
+
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_game_asks_before_a_click_runs_what_only_operators_can()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const RESTRICTED: u8 = 0x20;
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        player.permission_lvl.store(PermissionLvl::Four);
+
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("op_only_cmd", "op")
+                .requires("minecraft:command.op")
+                .executes(NoopExecutor),
+        );
+        send_commands(&player, &server, &dispatcher);
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet =
+            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        // Two nodes; the root with one child, node 1; then the flags of the command.
+        assert_eq!(packet.payload[..4], [2, 0, 1, 1]);
+        assert_eq!(packet.payload[4] & RESTRICTED, RESTRICTED);
 
         if let Some(client) = player.client.java() {
             client.close();

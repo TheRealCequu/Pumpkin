@@ -277,7 +277,7 @@ impl ServerTickRateManager {
             .add_child(TextComponent::text("]"))
             .italic();
 
-        World::broadcast_server_message(&final_report, server.player_list().iter());
+        World::broadcast_server_message(&final_report, &server.player_list().iter());
 
         // Reset state after sending the report
         self.scheduled_current_sprint_ticks

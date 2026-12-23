@@ -223,9 +223,15 @@ impl BedrockClient {
             return false;
         }
 
-        if server.get_player_by_uuid(profile.id).is_some()
+        // The data of a player who is leaving must be saved before it is loaded again.
+        if server
+            .session(profile.id)
+            .is_some_and(|previous| previous.client.closed())
+        {
+            server.wait_for_session_end(profile.id).await;
+        }
+        if server.session(profile.id).is_some()
             || server.get_player_by_name(&profile.name).is_some()
-            || self.is_sub_client_saving(profile.id)
         {
             self.kick(
                 DisconnectReason::LoggedInOtherLocation,

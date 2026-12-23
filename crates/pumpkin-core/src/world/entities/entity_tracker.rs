@@ -2201,7 +2201,7 @@ impl EntityTracker {
                     entity_id: entity.entity_id,
                     pos: entity.pos.load(),
                     watched: player.watched_section.load(),
-                    view_distance: i32::from(limits.view_distance(player).get()),
+                    view_distance: std::num::NonZeroI32::from(limits.view_distance(player)).get(),
                 }
             })
             .collect();

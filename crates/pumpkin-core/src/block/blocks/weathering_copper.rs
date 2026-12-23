@@ -555,8 +555,8 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 }
                 {
                     let _exempt = ExemptionScope::enter(Exemption::All);
-                    args.world.spawn_entity(golem);
-                }
+                    args.world.spawn_entity(golem)
+                };
 
                 if args.player.gamemode.load() != GameMode::Creative {
                     let _ = args.item_stack.damage_item(1);

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt;
+use std::io::Write;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,13 +91,11 @@ pub mod suggestion {
 
 /// Whether console command output is broadcast to online operators.
 ///
-/// Set from [`CommandsConfig::broadcast_console_to_ops`] during server startup.
+/// Follows [`CommandsConfig::broadcast_console_to_ops`].
 /// Defaults to `true` for vanilla compatibility.
 static BROADCAST_CONSOLE_TO_OPS: AtomicBool = AtomicBool::new(true);
 
-/// Initializes the console broadcast setting from server configuration.
-///
-/// Called once during server startup. Subsequent calls are ignored.
+/// Takes the setting over from the server configuration.
 pub fn set_broadcast_console_to_ops(value: bool) {
     BROADCAST_CONSOLE_TO_OPS.store(value, std::sync::atomic::Ordering::Relaxed);
 }
@@ -164,8 +163,11 @@ impl CommandSender {
 
     fn send_painted(&self, text: TextComponent, paint: fn(TextComponent) -> TextComponent) {
         match self {
-            #[allow(clippy::print_stdout)]
-            Self::Console => println!("{}", paint(text.in_english()).to_pretty_console()),
+            Self::Console => {
+                let text = paint(text.in_english()).to_pretty_console();
+                // Unlike println, a panel that no longer reads must not end the server.
+                let _ = writeln!(std::io::stdout(), "{text}");
+            }
             Self::Player(player) => player.send_text(&paint(player.server_text(text)), false),
             Self::CommandBlock(block_entity, world, open) => {
                 if !open.load(Ordering::Acquire) {
@@ -237,8 +239,6 @@ impl CommandSender {
     /// Check if the sender has a specific permission
     pub fn has_permission(&self, server: &Server, node: &str) -> bool {
         match self {
-            // It may run the command for any player, and /phynix is only for operators.
-            Self::Plugin(..) if node == commands::phynix::PERMISSION => false,
             Self::Console | Self::Plugin(PermissionLvl::Four, _) => true,
             Self::Player(p) => p.has_permission(server, node),
             Self::CommandBlock(..) | Self::Dummy | Self::Plugin(..) => {

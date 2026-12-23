@@ -31,13 +31,19 @@ impl CommandExecutor for OpCommandExecutor {
 
         let mut config = server.data.operator_config.write().unwrap();
         let mut opped = Vec::new();
-        let new_level = server.basic_config.op_permission_level;
+        // Nobody makes somebody more powerful than they are.
+        let new_level = server
+            .basic_config
+            .op_permission_level
+            .min(context.source.output.permission_lvl());
 
         for profile in profiles {
             let maybe_existing_entry = config.ops.iter_mut().find(|o| o.uuid == profile.id);
 
             if let Some(op) = maybe_existing_entry {
-                if op.level == new_level {
+                if op.level >= new_level && new_level < server.basic_config.op_permission_level
+                    || op.level == new_level
+                {
                     continue;
                 }
 

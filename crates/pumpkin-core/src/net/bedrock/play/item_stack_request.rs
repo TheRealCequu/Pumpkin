@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::entity::player::held_calls::HeldCalls;
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::{
@@ -78,11 +79,12 @@ impl BedrockClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
+            let mut held = HeldCalls::start(player);
             let mut screen_handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-            let can_use = screen_handler.can_use(player.as_ref());
+            let mut can_use = screen_handler.can_use(player.as_ref());
             let mut responses = Vec::with_capacity(packet.requests.len());
 
             for mut request in packet.requests {
@@ -92,12 +94,15 @@ impl BedrockClient {
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
                 if !can_use
+                    || player.living_entity.is_dead_or_dying()
                     || request
                         .actions
                         .iter()
                         .any(|action| touches_unroutable_slot(&*screen_handler, action))
                 {
-                    tracing::debug!("Item stack request targets a slot outside the open screen");
+                    tracing::debug!(
+                        "Item stack request of a dead player or for a slot outside the open screen"
+                    );
                     result = 1;
                     request.actions.clear();
                 }
@@ -430,7 +435,11 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                player.drop_item(old_source_stack.copy_with_count(count));
+                                InventoryPlayer::drop_item(
+                                    player.as_ref(),
+                                    old_source_stack.copy_with_count(count),
+                                    false,
+                                );
 
                                 record_update(
                                     &mut updates,
@@ -651,9 +660,24 @@ impl BedrockClient {
                                 } else {
                                     recipe_id.0.saturating_sub(1) as i32
                                 };
-                                if (0..3).contains(&button_id)
-                                    && screen_handler.on_button_click(player.as_ref(), button_id)
-                                {
+                                drop(screen_handler);
+                                drop(held);
+                                let enchanted =
+                                    player.enchant_item(&current_screen_handler, button_id);
+                                held = HeldCalls::start(player);
+                                // A listener may have closed the table.
+                                let is_still_open = {
+                                    let current = player
+                                        .current_screen_handler
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    Arc::ptr_eq(&current, &current_screen_handler)
+                                };
+                                screen_handler = current_screen_handler
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                can_use = is_still_open && screen_handler.can_use(player.as_ref());
+                                if enchanted && can_use {
                                     let enchanted_item =
                                         screen_handler.get_behaviour().slots[0].get_cloned_stack();
                                     let lapis_item =

@@ -126,6 +126,7 @@ mod view_tests {
         text::TextComponent,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use tokio::sync::Notify;
     use uuid::Uuid;
 
     use crate::{
@@ -350,6 +351,19 @@ mod view_tests {
 
     const PORTAL: BlockPos = BlockPos::new(0, 63, 0);
 
+    /// An empty chunk at the world spawn of the overworld.
+    fn load_spawn_chunk(server: &Server) -> Arc<World> {
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // Keep the spawn search inside the preloaded test chunk.
+        overworld.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
+        let spawn = overworld.get_spawn_location().0.chunk_position();
+        overworld
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
+        overworld
+    }
+
     /// The player steps into the End's exit portal on two ticks.
     fn enter_exit_portal(server: &Server, player: &Arc<Player>) {
         enter_portal_in_the_end(server, player, &Block::END_PORTAL);
@@ -361,14 +375,7 @@ mod view_tests {
             .loaded_chunks
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
-        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        // Keep the spawn search inside the preloaded test chunk.
-        overworld.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
-        let spawn = overworld.get_spawn_location().0.chunk_position();
-        overworld
-            .level
-            .loaded_chunks
-            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
+        let overworld = load_spawn_chunk(server);
         for _ in 0..2 {
             player.get_entity().try_use_portal(
                 player.as_ref(),
@@ -625,6 +632,68 @@ mod view_tests {
         assert_eq!(left.load(Ordering::Relaxed), 1);
         assert!(end.players_in_credits.load().is_empty());
         assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
+        Ok(())
+    }
+
+    /// Holds a change of world until the test lets it go on.
+    #[derive(Default)]
+    struct HoldWorldChange {
+        started: Notify,
+        release: Notify,
+    }
+
+    impl EventRwHandler<PlayerChangeWorldEvent> for HoldWorldChange {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut PlayerChangeWorldEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                self.started.notify_one();
+                self.release.notified().await;
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_who_quits_during_a_respawn_leaves_after_it() -> TestResult<()> {
+        const LIMIT: Duration = Duration::from_secs(10);
+        const SHORT: Duration = Duration::from_millis(300);
+
+        for dimension in [Dimension::THE_NETHER, Dimension::THE_END] {
+            let (_directory, server, world, player, _peer) = java_player_in(&dimension).await?;
+            let hold = Arc::new(HoldWorldChange::default());
+            server
+                .plugin_manager
+                .register_blocking::<PlayerChangeWorldEvent, _>(
+                    hold.clone(),
+                    EventPriority::Normal,
+                    None,
+                );
+            if dimension == Dimension::THE_END {
+                enter_exit_portal(&server, &player);
+                assert!(in_list(&world.players_in_credits.load(), &player));
+            } else {
+                load_spawn_chunk(&server);
+                player.living_entity.health.store(0.0);
+            }
+            perform_respawn(&player)?;
+            tokio::time::timeout(LIMIT, hold.started.notified()).await?;
+
+            let java = player.client.java().ok_or("a Java client")?;
+            java.close();
+            assert!(
+                tokio::time::timeout(SHORT, java.await_tasks())
+                    .await
+                    .is_err()
+            );
+            hold.release.notify_one();
+            tokio::time::timeout(LIMIT, java.await_tasks()).await?;
+            assert!(!Arc::ptr_eq(&player.world(), &world));
+
+            player.remove().await;
+            assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
+        }
         Ok(())
     }
 
