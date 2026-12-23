@@ -6,6 +6,7 @@ use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::chunk::ChunkData;
 
+use super::access::{Need, may};
 use super::page::{Page, close, fail, value};
 use super::{WINDOW, action, part};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder, argument};
@@ -147,6 +148,10 @@ pub fn go(source: &CommandSource, world: &Arc<World>, block: Vector2<i32>, back:
             f64::from(y),
             f64::from(block.y) + 0.5,
         );
+        // It can take a while until the chunk is there.
+        if !may(&source, back, Need::Change) {
+            return;
+        }
         let name = source.server().name_of_world(&world);
         if player.teleport_world(world, position, None, None).await {
             close(&source);
