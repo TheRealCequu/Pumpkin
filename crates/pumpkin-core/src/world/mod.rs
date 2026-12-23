@@ -1661,7 +1661,7 @@ impl World {
     }
 
     /// The players in the world, with those in the credits and those about to enter.
-    pub(crate) fn visitors(&self) -> usize {
+    pub fn visitors(&self) -> usize {
         self.players.load().len()
             + self.players_in_credits.load().len()
             + self.entering.load(Ordering::SeqCst)

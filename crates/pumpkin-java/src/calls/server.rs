@@ -360,13 +360,12 @@ pub fn can_unload_world(id: common::Uuid) -> CallResult<server::CanUnloadWorldRe
         .load()
         .first()
         .is_some_and(|first| Arc::ptr_eq(first, &world));
-    let players = world.players.load().len() + world.players_in_credits.load().len();
     // A region of the world waits for this call, so it can't be gone before the answer.
     let context = ThreadContext::capture();
     let is_ticking = matches!(context.origin(), ThreadOrigin::Region { world: ticking, .. } if ticking == world.uuid);
     context.restore();
     Ok(server::CanUnloadWorldResponse {
-        can_unload: !is_primary && players == 0 && !is_ticking,
+        can_unload: !is_primary && world.visitors() == 0 && !is_ticking,
     })
 }
 
