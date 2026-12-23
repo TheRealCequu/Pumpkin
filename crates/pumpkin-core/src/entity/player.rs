@@ -1779,16 +1779,23 @@ impl Player {
             .as_any()
             .is::<PlayerScreenHandler>()
         {
-            self.on_handled_screen_closed();
+            // A menu that panicked before may do it again, and the player must leave the world.
+            let name = &self.gameprofile.name;
+            let _ = containment::contain(format_args!("{name} leaving a menu"), || {
+                self.on_handled_screen_closed();
+            });
         }
 
         let vehicle = self.living_entity.entity.get_vehicle();
         if let Some(vehicle) = vehicle {
             self.root_vehicle_uuid
                 .store(Some(vehicle.get_entity().entity_uuid));
-            vehicle
-                .get_entity()
-                .remove_passenger_on_disconnect(self.entity_id());
+            let name = &self.gameprofile.name;
+            let _ = containment::contain(format_args!("{name} leaving a vehicle"), || {
+                vehicle
+                    .get_entity()
+                    .remove_passenger_on_disconnect(self.entity_id());
+            });
         }
 
         self.stats
@@ -3591,6 +3598,11 @@ impl Player {
         }
         self.inbound_packets.push(packet);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_packets(&self) -> usize {
+        self.inbound_packets.len()
     }
 
     const fn inbound_size(packet: &RawPacket) -> usize {
