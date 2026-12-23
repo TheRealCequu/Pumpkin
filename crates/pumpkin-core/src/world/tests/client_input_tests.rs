@@ -1,7 +1,11 @@
 //! What one client sends must neither stop the tick nor panic in it.
 
 use std::{
-    sync::{Arc, atomic::Ordering, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -36,12 +40,15 @@ use crate::{
         player::{ClientMove, ClientMoveOutcome, MovesThisTick, Player},
         r#type::from_type,
     },
+    plugin::player::player_move::PlayerMoveEvent,
     server::Server,
     world::{
         World,
         explosion::{ExplosionInteraction, SimpleExplosionDamageCalculator},
     },
 };
+
+use super::listener_lock_tests::listen;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -192,6 +199,42 @@ async fn a_player_launched_by_many_explosions_is_not_sent_back() -> TestResult {
         player.apply_client_move(&fixture.server, up),
         ClientMoveOutcome::Applied
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sleeping_player_does_not_move() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let pos = player.get_entity().pos.load();
+    player.sleep(BlockPos::floored_v(pos));
+    let bed = player.get_entity().pos.load();
+    *player.awaiting_teleport.lock().unwrap() = None;
+    let step = move_to(bed.add_raw(0.9, 0.0, 0.0));
+    assert_eq!(
+        player.apply_client_move(server, step),
+        ClientMoveOutcome::Ignored
+    );
+    assert_eq!(player.get_entity().pos.load(), bed);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_move_does_not_undo_where_a_listener_put_the_player() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let start = player.get_entity().pos.load();
+    let elsewhere = start.add_raw(0.0, 50.0, 0.0);
+    let redirected = AtomicBool::new(false);
+    listen(server, move |event: &mut PlayerMoveEvent| {
+        if !redirected.swap(true, Ordering::Relaxed) {
+            event.to = elsewhere;
+        }
+    });
+    player.apply_client_move(server, move_to(start.add_raw(0.1, 0.0, 0.0)));
+    assert_eq!(player.get_entity().pos.load(), elsewhere);
+    player.apply_client_move(server, move_to(start.add_raw(0.2, 0.0, 0.0)));
+    assert_eq!(player.get_entity().pos.load(), elsewhere);
     Ok(())
 }
 
