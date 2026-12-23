@@ -10,6 +10,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::
 use rand::RngExt;
 
 use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::entities::BlockEntity, entity::EntityBase, entity::mob::spawn::finalize_spawn,
     world::World,
@@ -171,7 +172,7 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
         world
             .get_entity_by_uuid(entity.get_entity().entity_uuid)
             .is_some()
-    }) || !world.spawn_entity(root.clone())
+    }) || !world.spawn_entity_for(root.clone(), CreatureSpawnReason::Spawner)
     {
         return false;
     }
@@ -183,7 +184,7 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
         let parent = vehicle.get_entity();
         if world.get_entity_by_id(parent.entity_id).is_some() {
             let id = passenger.get_entity().entity_id;
-            if !world.spawn_entity(passenger.clone()) {
+            if !world.spawn_entity_for(passenger.clone(), CreatureSpawnReason::Spawner) {
                 parent.remove_passenger_sync(id);
             }
         }
@@ -269,6 +270,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         let mut event = crate::plugin::api::events::entity::spawner_spawn::SpawnerSpawnEvent::new(
             entity.get_entity().entity_id,
             position,
+            Some(Arc::clone(&entity)),
         );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);

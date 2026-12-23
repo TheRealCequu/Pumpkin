@@ -1,7 +1,7 @@
 //! Entities. Everything that is saved with one goes through its NBT, so a kind of entity needs
 //! no calls of its own.
 
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{Arc, Mutex, atomic::Ordering::Relaxed};
 
 use pumpkin_core::{
     entity::{
@@ -9,14 +9,25 @@ use pumpkin_core::{
         attributes::{
             AttributeInstance, Modifier, ModifierOperation, send_attribute_updates_for_living,
         },
+        lightning::LightningBoltEntity,
         living::LivingEntity,
         mob::Mob,
+        r#type::from_type,
     },
-    plugin::player::player_teleport::TeleportCause,
+    plugin::{
+        entity::{
+            creature_spawn::CreatureSpawnReason, entity_potion_effect::EffectCause,
+            entity_regain_health::HealReason,
+        },
+        player::player_teleport::TeleportCause,
+    },
     world::World,
 };
 use pumpkin_data::{
-    attributes::Attributes, damage::DamageType, effect::StatusEffect, entity::EntityPose,
+    attributes::Attributes,
+    damage::DamageType,
+    effect::StatusEffect,
+    entity::{EntityPose, EntityType},
     potion::Effect,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -25,10 +36,13 @@ use pumpkin_util::{
     text::TextComponent,
 };
 
+use tracing::debug;
+use uuid::Uuid;
+
 use super::{id, nbt};
 use crate::{
     host::{
-        access::{Access, Claim, claim_block, claim_entity, claim_world},
+        access::{Access, Claim, claim_block, claim_entity, claim_world, find_spawning},
         ffi::CallResult,
         lock, players,
     },
@@ -94,11 +108,46 @@ const POSES: [EntityPose; 18] = [
     EntityPose::Inhaling,
 ];
 
+/// The entities that Java adds right now. Paper has fired their events already.
+static JAVA_SPAWNS: Mutex<Vec<Uuid>> = Mutex::new(Vec::new());
+
+pub fn spawns_for_java(entity: Uuid) -> bool {
+    lock(&JAVA_SPAWNS).contains(&entity)
+}
+
+pub fn spawn_entity(request: entity::SpawnEntityRequest) -> CallResult<entity::SpawnedEntity> {
+    let data = request.data.ok_or("the entity has no data")?;
+    let uuid = id(data.uuid.as_ref())?;
+    let position = finite(request.position)?;
+    let world = claim_block(
+        id(request.world.as_ref())?,
+        &BlockPos::floored_v(position),
+        Access::Write,
+    )?;
+    let name = &request.r#type;
+    let entity_type = EntityType::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+        .ok_or_else(|| format!("there is no entity {name}"))?;
+    let reason = CreatureSpawnReason::from_name(&request.reason.to_ascii_lowercase())
+        .unwrap_or(CreatureSpawnReason::Default);
+    let entity = from_type(entity_type, position, &world, uuid);
+    change(&entity, data, true)?;
+    if let Some(bolt) = entity.cast_any().downcast_ref::<LightningBoltEntity>() {
+        bolt.set_visual_only(request.visual_only);
+    }
+
+    lock(&JAVA_SPAWNS).push(uuid);
+    let spawned = world.spawn_entity_as_is(Arc::clone(&entity), reason);
+    lock(&JAVA_SPAWNS).retain(|other| *other != uuid);
+    Ok(entity::SpawnedEntity {
+        entity: spawned.then(|| state(entity.as_ref())),
+    })
+}
+
 fn write(entity: Option<&common::Uuid>) -> CallResult<Claim<dyn EntityBase>> {
     claim_entity(id(entity)?, Access::Write)
 }
 
-fn living<'a>(entity: &'a Arc<dyn EntityBase>) -> CallResult<&'a LivingEntity> {
+fn living(entity: &Arc<dyn EntityBase>) -> CallResult<&LivingEntity> {
     entity.get_living_entity().ok_or_else(|| {
         let kind = entity.get_entity().entity_type.resource_name;
         format!("an entity of the type {kind} does not live").into()
@@ -197,6 +246,11 @@ pub fn find_entities(query: entity::EntityQuery) -> CallResult<EntityStates> {
     let find: Search = match query.what {
         Some(What::Uuid(uuid)) => {
             let uuid = id(Some(&uuid))?;
+            if let Some(entity) = find_spawning(uuid) {
+                return Ok(EntityStates {
+                    entities: vec![state(entity.as_ref())],
+                });
+            }
             Box::new(move |world| world.get_entity_by_uuid(uuid).into_iter().collect())
         }
         Some(What::Id(id)) => {
@@ -255,6 +309,7 @@ pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::Enti
         if !worlds
             .iter()
             .any(|world| world.get_entity_by_uuid(parsed).is_some())
+            && find_spawning(parsed).is_none()
         {
             gone.push(uuid);
         }
@@ -352,9 +407,17 @@ fn change_attributes(living: &LivingEntity, changed: Vec<entity::Attribute>) -> 
 
 pub fn change_entity(request: entity::ChangeEntityRequest) -> CallResult<()> {
     let target = write(request.uuid.as_ref())?;
+    change(&target, request, false)
+}
+
+fn change(
+    target: &Arc<dyn EntityBase>,
+    request: entity::ChangeEntityRequest,
+    new: bool,
+) -> CallResult<()> {
     let changed = nbt::from_java(&request.nbt)?;
     if !changed.is_empty() || !request.removed_nbt.is_empty() {
-        change_nbt(&target, changed, request.removed_nbt)?;
+        change_nbt(target, changed, request.removed_nbt, new)?;
     }
     let base = target.get_entity();
     if let Some(yaw) = request.yaw {
@@ -376,31 +439,31 @@ pub fn change_entity(request: entity::ChangeEntityRequest) -> CallResult<()> {
         base.set_invisible(invisible);
     }
     if !request.attributes.is_empty() {
-        change_attributes(living(&target)?, request.attributes)?;
+        change_attributes(living(target)?, request.attributes)?;
     }
     if let Some(absorption) = request.absorption {
-        living(&target)?.set_absorption(absorption);
+        living(target)?.set_absorption(absorption);
     }
     if let Some(health) = request.health {
-        living(&target)?.set_health(health);
+        living(target)?.set_health(health);
         if let Some(player) = target.get_player() {
             player.send_health();
         }
     }
     if let Some(damage) = request.last_damage {
-        living(&target)?.last_damage_taken.store(damage);
+        living(target)?.last_damage_taken.store(damage);
     }
     if let Some(ticks) = request.no_damage_ticks {
-        living(&target)?.hurt_cooldown.store(ticks, Relaxed);
+        living(target)?.hurt_cooldown.store(ticks, Relaxed);
     }
     if let Some(ticks) = request.no_action_ticks {
-        living(&target)?.no_action_time.store(ticks, Relaxed);
+        living(target)?.no_action_time.store(ticks, Relaxed);
     }
     if let Some(arrows) = request.arrows {
-        living(&target)?.set_arrow_count(arrows);
+        living(target)?.set_arrow_count(arrows);
     }
     if let Some(stingers) = request.stingers {
-        living(&target)?.set_stinger_count(stingers);
+        living(target)?.set_stinger_count(stingers);
     }
     if let Some(velocity) = request.velocity {
         base.set_velocity(finite(Some(velocity))?);
@@ -423,6 +486,7 @@ fn change_nbt(
     entity: &Arc<dyn EntityBase>,
     changed: NbtCompound,
     removed: Vec<String>,
+    new: bool,
 ) -> CallResult<()> {
     let base = entity.get_entity();
     let mut special = NbtCompound::new();
@@ -484,7 +548,12 @@ fn change_nbt(
         .collect();
     if !lost.is_empty() {
         let kind = base.entity_type.resource_name;
-        return Err(format!("Phynix does not keep {} of a {kind}", lost.join(", ")).into());
+        let message = format!("Phynix does not keep {} of a {kind}", lost.join(", "));
+        if !new {
+            return Err(message.into());
+        }
+        // Here it is everything, not what a plugin has changed.
+        debug!("{message}");
     }
     Ok(())
 }
@@ -616,7 +685,7 @@ pub fn teleport_entity(request: entity::TeleportEntityRequest) -> CallResult<Suc
 
 pub fn heal_entity(request: entity::HealEntityRequest) -> CallResult<()> {
     let entity = write(request.uuid.as_ref())?;
-    living(&entity)?.heal(request.amount);
+    living(&entity)?.heal(request.amount, HealReason::Unknown);
     Ok(())
 }
 
@@ -664,6 +733,17 @@ fn effect_type(name: &str) -> CallResult<&'static StatusEffect> {
         .ok_or_else(|| format!("there is no effect {name}").into())
 }
 
+pub fn potion_effect(effect: &Effect) -> entity::PotionEffect {
+    entity::PotionEffect {
+        r#type: effect.effect_type.minecraft_name.to_owned(),
+        duration: effect.duration,
+        amplifier: effect.amplifier.into(),
+        ambient: effect.ambient,
+        particles: effect.show_particles,
+        icon: effect.show_icon,
+    }
+}
+
 pub fn add_potion_effect(request: entity::AddPotionEffectRequest) -> CallResult<Success> {
     let entity = write(request.uuid.as_ref())?;
     let effect = request.effect.ok_or("the effect is missing")?;
@@ -677,7 +757,7 @@ pub fn add_potion_effect(request: entity::AddPotionEffectRequest) -> CallResult<
         blend: false,
     };
     Ok(Success {
-        success: living(&entity)?.add_effect(effect),
+        success: living(&entity)?.add_effect(effect, EffectCause::Plugin),
     })
 }
 
@@ -686,8 +766,8 @@ pub fn remove_potion_effect(request: entity::RemovePotionEffectRequest) -> CallR
     let living = living(&entity)?;
     Ok(Success {
         success: match &request.r#type {
-            Some(name) => living.remove_effect(effect_type(name)?),
-            None => living.remove_all_effects(),
+            Some(name) => living.remove_effect(effect_type(name)?, EffectCause::Plugin),
+            None => living.remove_all_effects(EffectCause::Plugin),
         },
     })
 }

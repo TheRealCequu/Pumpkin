@@ -9,6 +9,7 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl, get_seed, xoroshiro128::
 use super::EnchantmentEntityEffectExt;
 use crate::entity::Entity;
 use crate::entity::player::Player;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 /// Enchantment entity effect that applies a status effect.
@@ -88,13 +89,13 @@ impl ApplyMobEffect {
 
         let target_player = world.get_player_by_id(entity.entity_id);
         if let Some(target_player) = target_player {
-            target_player.add_effect(effect);
+            target_player.add_effect(effect, EffectCause::Unknown);
         } else if let Some(living) = world
             .get_entity_by_id(entity.entity_id)
             .as_deref()
             .and_then(crate::entity::EntityBase::get_living_entity)
         {
-            living.add_effect(effect);
+            living.add_effect(effect, EffectCause::Unknown);
         }
     }
 }

@@ -12,6 +12,9 @@ import patchbukkit.events.Event;
  */
 record Fired(org.bukkit.event.Event event, Consumer<Event.Builder> answer) {
 
+    /** Bukkit has no event for this one. */
+    static final Fired NOT_FOR_PLUGINS = new Fired(null);
+
     /** An event that plugins can cancel at most. */
     Fired(org.bukkit.event.Event event) {
         this(event, answer -> {});

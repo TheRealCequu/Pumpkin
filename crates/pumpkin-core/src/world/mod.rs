@@ -215,6 +215,9 @@ pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, wea
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
 use crate::plugin::api::events::block::block_fade::BlockFadeEvent;
+use crate::plugin::api::events::entity::{
+    creature_spawn::CreatureSpawnReason, entity_spawn::EntitySpawnEvent,
+};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::world::{
     lightning_strike::LightningCause, time_skip::TimeSkipReason, weather_change::WeatherCause,
@@ -5179,7 +5182,7 @@ impl World {
                 skeleton_horse.set_trap(true);
                 crate::entity::ageable::AgeableMob::set_age(skeleton_horse, 0);
             }
-            self.spawn_entity(horse);
+            self.spawn_entity_for(horse, CreatureSpawnReason::Lightning);
         }
         self.strike_lightning_by(
             pos.to_f64().add_raw(0.5, 0.0, 0.5),
@@ -8182,60 +8185,96 @@ impl World {
             if self
                 .get_entity_by_id(own_vehicle.get_entity().entity_id)
                 .is_none()
+                && !Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount)
             {
-                own_vehicle.init_data_tracker();
-                self.add_entity_silent(own_vehicle.clone());
+                return;
             }
             own_vehicle
                 .get_entity()
                 .add_passenger(own_vehicle.clone(), vehicle.clone());
             for rider in riders {
-                rider.init_data_tracker();
-                self.add_entity_silent(rider.clone());
-                own_vehicle
-                    .get_entity()
-                    .add_passenger(own_vehicle.clone(), rider);
+                if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
+                    own_vehicle
+                        .get_entity()
+                        .add_passenger(own_vehicle.clone(), rider);
+                }
             }
         }
         for rider in mob.get_mob_entity().take_pending_riders() {
-            rider.init_data_tracker();
-            self.add_entity_silent(rider.clone());
-            vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
+                vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            }
         }
+    }
+
+    fn add_part_of_group(entity: &Arc<dyn EntityBase>, reason: CreatureSpawnReason) -> bool {
+        let world = entity.get_entity().world.load_full();
+        entity.init_data_tracker();
+        world.approves_spawn(entity, reason) && world.add_entity_silent(entity.clone())
     }
 
     /// Returns `false` when the entity limits leave no room or a plugin cancels the
     /// [`EntitySpawnEvent`].
-    ///
-    /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
-        self.spawn_entity_with(entity, || true)
+        self.spawn_entity_for(entity, CreatureSpawnReason::Default)
+    }
+
+    /// Like [`Self::spawn_entity`], telling plugins why.
+    pub fn spawn_entity_for(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        reason: CreatureSpawnReason,
+    ) -> bool {
+        self.spawn_entity_with(entity, reason, || true)
+    }
+
+    /// Like [`Self::spawn_entity_for`], but a mob gets no equipment beyond what it has.
+    pub fn spawn_entity_as_is(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        reason: CreatureSpawnReason,
+    ) -> bool {
+        self.admits_spawn(entity.as_ref())
+            && self.approves_spawn(&entity, reason)
+            && self.add_entity_silent(entity)
     }
 
     /// Runs the final placement check after plugin approval and before tracking the entity.
     pub(crate) fn spawn_entity_with(
         self: &Arc<Self>,
         entity: Arc<dyn EntityBase>,
+        reason: CreatureSpawnReason,
         before_spawn: impl FnOnce() -> bool,
     ) -> bool {
         if !self.admits_spawn(entity.as_ref()) {
             return false;
         }
-        let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
-            entity.get_entity().entity_id,
-            entity.get_entity().entity_type.id.to_string(),
-            entity.get_entity().pos.load(),
-            self.clone(),
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
-            return false;
-        }
-
+        // Before the event, because it gives a mob the equipment that plugins change.
         entity.init_data_tracker();
-        self.add_entity_with(entity, before_spawn)
+        self.approves_spawn(&entity, reason) && self.add_entity_with(entity, before_spawn)
+    }
+
+    /// Fires [`EntitySpawnEvent`] and returns whether no plugin cancelled it.
+    pub(crate) fn approves_spawn(
+        self: &Arc<Self>,
+        entity: &Arc<dyn EntityBase>,
+        reason: CreatureSpawnReason,
+    ) -> bool {
+        let Some(server) = self.server.upgrade() else {
+            return true;
+        };
+        let base = entity.get_entity();
+        let event = EntitySpawnEvent::new(
+            base.entity_id,
+            base.entity_type.id.to_string(),
+            base.pos.load(),
+            self.clone(),
+        )
+        .with_entity(entity.clone(), reason);
+        !server
+            .plugin_manager
+            .fire_blocking(&server, event)
+            .cancelled
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -8244,7 +8283,7 @@ impl World {
     pub fn spawn_creature(
         self: &Arc<Self>,
         entity: Arc<dyn EntityBase>,
-        reason: crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason,
+        reason: CreatureSpawnReason,
         player: Option<Arc<Player>>,
     ) -> bool {
         let base = entity.get_entity();
@@ -8262,7 +8301,7 @@ impl World {
         if event.cancelled {
             return false;
         }
-        self.spawn_entity(entity)
+        self.spawn_entity_for(entity, reason)
     }
 
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {

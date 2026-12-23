@@ -237,7 +237,7 @@ impl JavaEvent for PlayerLeaveEvent {
         }
     }
 
-    fn done(&self) {
+    fn finish(&self) {
         players::leave(&self.player);
         lock(&HEARD_AT).remove(&self.player.gameprofile.id);
     }

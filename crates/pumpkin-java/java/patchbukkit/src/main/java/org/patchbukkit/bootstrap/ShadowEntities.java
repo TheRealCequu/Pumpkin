@@ -36,6 +36,7 @@ import net.minecraft.world.entity.EntityFluidInteraction;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
@@ -50,6 +51,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.bridge.NativeCall;
@@ -58,12 +60,15 @@ import org.patchbukkit.network.ShadowPlayers;
 import org.slf4j.Logger;
 import patchbukkit.entity.Attribute;
 import patchbukkit.entity.ChangeEntityRequest;
+import patchbukkit.entity.ChangePassengerRequest;
 import patchbukkit.entity.EntityCalls;
 import patchbukkit.entity.EntityData;
 import patchbukkit.entity.EntityIds;
 import patchbukkit.entity.EntityQuery;
 import patchbukkit.entity.EntityState;
 import patchbukkit.entity.LivingState;
+import patchbukkit.entity.SpawnEntityRequest;
+import patchbukkit.entity.SpawnedEntity;
 
 /**
  * Paper's objects for the entities of the server. They do not tick and hold nothing of their own:
@@ -197,6 +202,8 @@ public final class ShadowEntities {
     private static Shadow put(UUID uuid, Entity entity) {
         Shadow shadow = new Shadow(entity);
         SHADOWS.put(uuid, shadow);
+        // That of a player belongs to ShadowPlayers.
+        if (!(entity instanceof ServerPlayer)) loading(() -> PersistentData.install(entity.getBukkitEntity()));
         return shadow;
     }
 
@@ -214,9 +221,7 @@ public final class ShadowEntities {
             return created;
         });
         Mirrors.attach(entity);
-        CraftEntity bukkit = entity.getBukkitEntity();
-        PersistentData.install(bukkit);
-        bukkit.taskScheduler.registerTo(HeadlessPaperServer.get().entitySchedulerTickList);
+        entity.registerScheduler();
         return put(uuid, entity);
     }
 
@@ -236,6 +241,62 @@ public final class ShadowEntities {
 
     static boolean isShadow(Entity entity) {
         return existing(entity) != null;
+    }
+
+    // ---- Spawning ----
+
+    /** Instead of giving the entity to Paper's lists. Its events have been called. */
+    public static boolean spawn(Entity entity) {
+        UUID uuid = entity.getUUID();
+        Shadow known = SHADOWS.get(uuid);
+        if (known != null && known.entity.getRemovalReason() == null) return false;
+        if (known != null) retire(known.entity);
+        Entity vehicle = entity.getVehicle();
+        List<Entity> passengers = entity.getPassengers();
+        Snapshot snapshot = snapshot(entity);
+        CompoundTag nbt = snapshot.nbt();
+        if (entity instanceof LivingEntity living && !living.getActiveEffects().isEmpty()) {
+            nbt.store("active_effects", net.minecraft.world.effect.MobEffectInstance.CODEC.listOf(),
+                List.copyOf(living.getActiveEffects()));
+        }
+        SpawnedEntity spawned = EntityCalls.spawnEntity(SpawnEntityRequest.newBuilder()
+            .setType(EntityType.getKey(entity.getType()).toString())
+            .setWorld(BridgeUtils.convertUuid(entity.level().getWorld().getUID()))
+            .setPosition(vector(entity.position()))
+            .setReason(entity.spawnReason == null ? "DEFAULT" : entity.spawnReason.name())
+            .setData(snapshot.state().toBuilder().setNbt(bytes(nbt)).addAllAttributes(snapshot.attributes().values()))
+            .setVisualOnly(entity instanceof LightningBolt bolt && bolt.isEffect)
+            .build());
+        if (!spawned.hasEntity()) {
+            entity.discard(null);
+            return false;
+        }
+        Shadow shadow = put(uuid, entity);
+        // The server has the items now.
+        Mirrors.attach(entity);
+        entity.registerScheduler();
+        apply(shadow, spawned.getEntity());
+        if (vehicle != null && isShadow(vehicle)) ride(vehicle, entity);
+        for (Entity passenger : passengers) {
+            ((ServerLevel) entity.level()).addFreshEntity(passenger, entity.spawnReason);
+        }
+        return true;
+    }
+
+    private static void ride(Entity vehicle, Entity passenger) {
+        EntityCalls.changePassenger(ChangePassengerRequest.newBuilder()
+            .setVehicle(BridgeUtils.convertUuid(vehicle.getUUID()))
+            .setPassenger(BridgeUtils.convertUuid(passenger.getUUID()))
+            .setAdd(true)
+            .build());
+    }
+
+    /** Saved with the entity, like on Paper. */
+    public static void setSpawnReason(Entity entity, SpawnReason reason) {
+        entity.spawnReason = reason;
+        CompoundTag tag = new CompoundTag();
+        tag.putString("Paper.SpawnReason", reason.name());
+        EntityCalls.changeEntity(request(entity).setNbt(bytes(tag)).build());
     }
 
     // ---- Reading ----

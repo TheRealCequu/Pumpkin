@@ -3,6 +3,7 @@ package org.patchbukkit.bootstrap;
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup;
 import com.google.common.base.Preconditions;
 import io.papermc.paper.FeatureHooks;
+import io.papermc.paper.entity.TeleportFlag;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
@@ -26,6 +28,7 @@ import net.bytebuddy.implementation.bytecode.assign.Assigner;
 import net.bytebuddy.matcher.ElementMatcher;
 import net.bytebuddy.matcher.ElementMatchers;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.AbortableIterationConsumer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
@@ -99,7 +102,7 @@ public final class EntityBridge {
 
     /** They only change something the server does not have. */
     private static final Set<String> UNSUPPORTED = Set.of(
-        "broadcastHurtAnimation", "broadcastSlotBreak", "completeUsingActiveItem", "launchProjectile",
+        "broadcastHurtAnimation", "broadcastSlotBreak", "completeUsingActiveItem",
         "lockFreezeTicks", "playEffect", "playHurtAnimation", "playPickupItemAnimation", "registerAttribute",
         "setActiveItemRemainingTime", "setArrowCooldown", "setBeeStingerCooldown", "setCollidable",
         "setDespawnInPeacefulOverride", "setHurtDirection", "setItemInUseTicks", "setJumping",
@@ -108,7 +111,7 @@ public final class EntityBridge {
     );
 
     private static final Pattern READS = Pattern.compile(
-        "(get|is|has|can|should|ray|considers|collides|would|name|team|sound|create|copy)([A-Z0-9].*)?");
+        "(get|is|has|can|should|ray|considers|collides|would|name|team|sound|create|copy|launch)([A-Z0-9].*)?");
 
     private static final Map<Object, CraftLivingEntity> ATTRIBUTE_OWNERS = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -181,6 +184,8 @@ public final class EntityBridge {
         BridgePatcher.register(CraftEntity.class, "EntityBridge", builder -> builder
             .visit(Advice.to(SetVelocityAdvice.class).on(ElementMatchers.named("setVelocity")))
             .visit(Advice.to(TeleportAdvice.class).on(ElementMatchers.named("teleport0")))
+            .visit(Advice.to(TeleportAsyncAdvice.class).on(ElementMatchers.named("teleportAsync")
+                .and(ElementMatchers.takesArgument(2, TeleportFlag[].class))))
             .visit(Advice.to(RemoveAdvice.class).on(ElementMatchers.named("remove")))
             .visit(Advice.to(SetPassengerAdvice.class).on(ElementMatchers.named("setPassenger")))
             .visit(Advice.to(AddPassengerAdvice.class).on(ElementMatchers.named("addPassenger")))
@@ -210,6 +215,8 @@ public final class EntityBridge {
     private static void patchLookup() {
         BridgePatcher.register(EntityLookup.class, "EntityBridge", builder -> builder
             .method(ElementMatchers.named("getEntityStatus")).intercept(MethodDelegation.to(Status.class))
+            .visit(Advice.to(AddAdvice.class).on(
+                ElementMatchers.named("addNewEntity").and(ElementMatchers.takesArguments(2))))
             .visit(Advice.to(GetByIdAdvice.class).on(
                 ElementMatchers.named("get").and(ElementMatchers.takesArguments(int.class))))
             .visit(Advice.to(GetByUuidAdvice.class).on(
@@ -320,6 +327,24 @@ public final class EntityBridge {
     public static boolean teleport(CraftEntity entity, Location location, TeleportCause cause) {
         return ShadowEntities.direct(entity.getHandleRaw(), () -> EntityCalls.teleportEntity(TeleportEntityRequest.newBuilder()
             .setUuid(id(entity)).setLocation(BridgeUtils.convertLocation(location)).setCause(cause.name()).build()).getSuccess());
+    }
+
+    public static CompletableFuture<Boolean> teleportLater(
+        CraftEntity entity, Location location, TeleportCause cause, TeleportFlag[] flags
+    ) {
+        Preconditions.checkArgument(location != null, "location cannot be null");
+        Preconditions.checkArgument(location.getWorld() != null, "Target world cannot be null");
+        location.checkFinite();
+        Location target = location.clone();
+        CompletableFuture<Boolean> teleported = new CompletableFuture<>();
+        HeadlessPaperServer.get().processQueue.add(() -> {
+            try {
+                teleported.complete(entity.teleport(target, cause, flags));
+            } catch (RuntimeException e) {
+                teleported.completeExceptionally(e);
+            }
+        });
+        return teleported;
     }
 
     public static boolean ride(CraftEntity vehicle, org.bukkit.entity.Entity passenger, boolean add) {
@@ -568,6 +593,25 @@ public final class EntityBridge {
         }
     }
 
+    /** The server loads the chunk in the teleport itself, but the plugin may not expect that before it returns. */
+    public static final class TeleportAsyncAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter() {
+            return true;
+        }
+
+        @Advice.OnMethodExit
+        public static void exit(
+            @Advice.This CraftEntity entity,
+            @Advice.Argument(0) Location location,
+            @Advice.Argument(1) TeleportCause cause,
+            @Advice.Argument(2) TeleportFlag[] flags,
+            @Advice.Return(readOnly = false) CompletableFuture<Boolean> teleported
+        ) {
+            teleported = EntityBridge.teleportLater(entity, location, cause, flags);
+        }
+    }
+
     public static final class HealAdvice {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
         public static boolean enter(@Advice.This CraftLivingEntity entity, @Advice.Argument(0) double amount) {
@@ -687,6 +731,23 @@ public final class EntityBridge {
             @Advice.This EntityLookup lookup, @Advice.Argument(0) int id, @Advice.Return(readOnly = false) Entity found
         ) {
             if (found == null) found = EntityBridge.findOne(lookup, EntityQuery.newBuilder().setId(id));
+        }
+    }
+
+    /** Players come from the server, all others are added by plugins. */
+    public static final class AddAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.Argument(0) Entity entity) {
+            return !(entity instanceof ServerPlayer);
+        }
+
+        @Advice.OnMethodExit
+        public static void exit(
+            @Advice.Enter boolean ours,
+            @Advice.Argument(0) Entity entity,
+            @Advice.Return(readOnly = false) boolean added
+        ) {
+            if (ours) added = ShadowEntities.spawn(entity);
         }
     }
 

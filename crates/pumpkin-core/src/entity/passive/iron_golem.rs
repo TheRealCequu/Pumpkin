@@ -39,6 +39,7 @@ use crate::entity::{
     },
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::natural_spawner::is_valid_empty_spawn_block;
 
@@ -217,7 +218,7 @@ impl Mob for IronGolemEntity {
             && entity_type != &EntityType::CREEPER
             && self.get_random().random_range(0..PUSH_TARGET_CHANCE) == 0
         {
-            self.set_mob_target(Some(entity.clone()), TargetReason::Unknown);
+            self.set_mob_target(Some(entity.clone()), TargetReason::Collision);
         }
     }
 
@@ -335,7 +336,7 @@ impl Mob for IronGolemEntity {
         }
         let living = &self.mob_entity.living_entity;
         let health_before = living.health.load();
-        living.heal(IRON_INGOT_HEAL_AMOUNT);
+        living.heal(IRON_INGOT_HEAL_AMOUNT, HealReason::Unknown);
         if living.health.load() == health_before {
             return false;
         }

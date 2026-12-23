@@ -4,6 +4,7 @@ use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
@@ -1012,7 +1013,11 @@ impl ArrowEntity {
         let source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
             let duration = self.duration.load(Ordering::Relaxed);
-            living.add_effect_with_source(Self::spectral_glowing_effect(duration), Some(source));
+            living.add_effect_with_source(
+                Self::spectral_glowing_effect(duration),
+                Some(source),
+                EffectCause::Arrow,
+            );
             return;
         }
         let item_stack = self

@@ -41,6 +41,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use pumpkin_util::Difficulty;
 
@@ -343,7 +344,7 @@ impl Mob for PigEntity {
                 convert_to(
                     self,
                     &EntityType::ZOMBIFIED_PIGLIN,
-                    ConversionParams::single(false, true),
+                    ConversionParams::single(false, true, CreatureSpawnReason::Lightning),
                     |zp| {
                         let difficulty =
                             RegionalDifficulty::at(&world, self.get_entity().pos.load());

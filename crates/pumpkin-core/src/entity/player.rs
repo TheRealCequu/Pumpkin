@@ -1,3 +1,5 @@
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::plugin::api::events::entity::{
     entity_death::PlayerDeathEvent, food_level_change::FoodLevelChangeEvent,
 };
@@ -4165,7 +4167,7 @@ impl Player {
             let tick_count = self.tick_counter.load(Ordering::Relaxed);
             if tick_count % 20 == 0 {
                 if self.can_food_heal() {
-                    self.heal(1.0);
+                    self.heal(1.0, HealReason::Regen);
                 }
 
                 let saturation = self.hunger_manager.saturation.load();
@@ -6955,13 +6957,13 @@ impl Player {
             .add_exhaustion(exhaustion_event.exhaustion);
     }
 
-    pub fn heal(&self, additional_health: f32) {
-        self.living_entity.heal(additional_health);
+    pub fn heal(&self, additional_health: f32, reason: HealReason) {
+        self.living_entity.heal(additional_health, reason);
         self.send_health();
     }
 
-    pub fn heal_naturally(&self, additional_health: f32) {
-        self.living_entity.heal_naturally(additional_health);
+    pub fn heal_naturally(&self, additional_health: f32, reason: HealReason) {
+        self.living_entity.heal_naturally(additional_health, reason);
         self.send_health();
     }
 
@@ -7185,7 +7187,8 @@ impl Player {
             if let Some(pos) = village_pos {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                     let bad_omen_amplifier = bad_omen.amplifier;
-                    p.living_entity.remove_effect(&StatusEffect::BAD_OMEN);
+                    p.living_entity
+                        .remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Unknown);
                     p.set_raid_omen_position(pos);
                     let effect = Effect {
                         effect_type: &StatusEffect::RAID_OMEN,
@@ -7196,7 +7199,7 @@ impl Player {
                         show_icon: true,
                         blend: true,
                     };
-                    p.add_effect(effect);
+                    p.add_effect(effect, EffectCause::Unknown);
                 }
                 world.play_sound(Sound::BlockBellResonate, SoundCategory::Neutral, &pos_f64);
             }
@@ -8307,13 +8310,18 @@ impl Player {
         self.set_experience(new_level, progress, points);
     }
 
-    pub fn add_effect(&self, effect: Effect) -> bool {
-        self.living_entity.add_effect(effect)
+    pub fn add_effect(&self, effect: Effect, cause: EffectCause) -> bool {
+        self.living_entity.add_effect(effect, cause)
     }
 
-    pub fn add_effect_with_source(&self, effect: Effect, source: &dyn EntityBase) -> bool {
+    pub fn add_effect_with_source(
+        &self,
+        effect: Effect,
+        source: &dyn EntityBase,
+        cause: EffectCause,
+    ) -> bool {
         self.living_entity
-            .add_effect_with_source(effect, Some(source))
+            .add_effect_with_source(effect, Some(source), cause)
     }
 
     pub fn has_effect(&self, effect_type: &'static StatusEffect) -> bool {
@@ -8374,49 +8382,12 @@ impl Player {
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
-    pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
-        let effect_id = VarInt(i32::from(effect_type.id));
-        self.try_send_client_packet(
-            &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
-                self.entity_id().into(),
-                effect_id,
-            ),
-        );
-
-        self.living_entity.remove_effect(effect_type)
-
-        // TODO broadcast metadata
+    pub fn remove_effect(&self, effect_type: &'static StatusEffect, cause: EffectCause) -> bool {
+        self.living_entity.remove_effect(effect_type, cause)
     }
 
-    pub fn remove_all_effects(&self) -> bool {
-        let mut succeeded = false;
-        let mut effect_list = vec![];
-        let effects: Vec<_> = self
-            .living_entity
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .copied()
-            .collect();
-        for effect in effects {
-            effect_list.push(effect);
-            let effect_id = VarInt(i32::from(effect.id));
-            self.try_send_client_packet(
-                &pumpkin_protocol::java::client::play::CRemoveMobEffect::new(
-                    self.entity_id().into(),
-                    effect_id,
-                ),
-            );
-            succeeded = true;
-        }
-
-        // Need to remove effects afterward here because there would be a deadlock if this is done in the for loop.
-        for effect in effect_list {
-            self.living_entity.remove_effect(effect);
-        }
-
-        succeeded
+    pub fn remove_all_effects(&self, cause: EffectCause) -> bool {
+        self.living_entity.remove_all_effects(cause)
     }
 
     /// Add experience levels to the player.

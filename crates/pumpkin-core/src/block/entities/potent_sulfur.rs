@@ -17,6 +17,7 @@ use pumpkin_util::{
 };
 use pumpkin_world::world::BlockFlags;
 
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{
     block::blocks::potent_sulfur::PotentSulfurBlock, entity::living::LivingEntity, world::World,
 };
@@ -168,15 +169,18 @@ impl PotentSulfurBlockEntity {
                     max_dist_sq,
                 )
             {
-                player.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: NOXIOUS_GAS_EFFECT_DURATION,
-                    amplifier: 0,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                player.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::NAUSEA,
+                        duration: NOXIOUS_GAS_EFFECT_DURATION,
+                        amplifier: 0,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Unknown,
+                );
             }
         }
 
@@ -185,15 +189,18 @@ impl PotentSulfurBlockEntity {
                 && !entity.is_spectator()
                 && Self::is_affected_by_noxious_gas(world, living, source_center, max_dist_sq)
             {
-                living.add_effect(Effect {
-                    effect_type: &StatusEffect::NAUSEA,
-                    duration: NOXIOUS_GAS_EFFECT_DURATION,
-                    amplifier: 0,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                living.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::NAUSEA,
+                        duration: NOXIOUS_GAS_EFFECT_DURATION,
+                        amplifier: 0,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Unknown,
+                );
             }
         }
     }

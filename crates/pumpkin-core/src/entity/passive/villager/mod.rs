@@ -37,6 +37,8 @@ use crate::entity::{
     experience_orb::ExperienceOrbEntity,
     mob::{Mob, MobEntity},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use rand::RngExt;
 
@@ -1364,15 +1366,18 @@ impl VillagerEntity {
             .swap(false, Ordering::Relaxed)
         {
             self.increase_merchant_career();
-            self.mob_entity.living_entity.add_effect(Effect {
-                effect_type: &StatusEffect::REGENERATION,
-                duration: 200,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            self.mob_entity.living_entity.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::REGENERATION,
+                    duration: 200,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::VillagerTrade,
+            );
         }
 
         let last_traded_player = self
@@ -1878,7 +1883,7 @@ impl Mob for VillagerEntity {
                 convert_to(
                     self,
                     &pumpkin_data::entity::EntityType::WITCH,
-                    ConversionParams::single(false, false),
+                    ConversionParams::single(false, false, CreatureSpawnReason::Lightning),
                     |witch| {
                         witch.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
                         witch

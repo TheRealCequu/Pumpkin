@@ -139,6 +139,7 @@ impl AreaEffectCloudEntity {
         wait_time_in: i32,
         radius_on_use_in: f32,
         duration_on_use_in: i32,
+        owner: Option<&Entity>,
     ) -> Arc<dyn EntityBase> {
         Arc::new(Self {
             item_stack: Mutex::new(item_stack),
@@ -151,6 +152,7 @@ impl AreaEffectCloudEntity {
             duration_on_use: Mutex::new(duration_on_use_in),
             wait_time: Mutex::new(wait_time_in),
             potion_duration_scale: AtomicCell::new(Self::LINGERING_DURATION_SCALE),
+            owner: EntityReference::new(owner),
             ..Self::base(entity)
         })
     }
