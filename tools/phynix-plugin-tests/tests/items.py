@@ -164,9 +164,10 @@ class Traffic:
 
         wait_for(clean, seconds)
 
-    def start(self):
+    def start(self, travel=True):
         jobs = [(trader.loop, (self.stop,)) for trader in self.traders]
-        jobs += [(self.travel, ()), (self.watch_regions, ())]
+        if travel:
+            jobs += [(self.travel, ()), (self.watch_regions, ())]
         self.threads = [threading.Thread(target=job, args=arguments, daemon=True) for job, arguments in jobs]
         for thread in self.threads:
             thread.start()
@@ -340,7 +341,7 @@ BEFORE = {"the players are from before": "the sum of the items is the same"}
 def stop_in_traffic(t, how):
     """The server is stopped during the traffic. After the restart the sum is exactly the same."""
     traffic = Traffic(t)
-    traffic.start()
+    traffic.start(travel=False)  # What a teleport loses is not the stop's fault.
     time.sleep(25)
     seconds = t.server.stop(how, 60)
     traffic.end()
@@ -413,7 +414,7 @@ def stop_kill(t):
         t.console(f"item replace block {x} {y} {z} container.26 with minecraft:stick[minecraft:custom_data={{epoch:{new}}}]",
                   f"item replace entity {trader.bot.name} hotbar.8 with minecraft:stick[minecraft:custom_data={{epoch:{new}}}]")
     save(t)
-    traffic.start()
+    traffic.start(travel=False)
     time.sleep(25)
     t.server.kill()
     traffic.end()

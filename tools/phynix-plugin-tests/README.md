@@ -21,8 +21,8 @@ JAVA_HOME=... probe/build.sh PAPER/libraries probe.jar
 `PAPER` is a folder in which Paper has unpacked its `cache`, `libraries` and `versions`. `PLUGINS` holds the plugin jars.
 `--list` shows the tests. Names and patterns choose some of them: `./run.py ... 'freeze_*' soak`.
 
-Two tests need neither Java nor plugins, `--binary` and `--bots` are enough for them: `items_teleport_click` and
-`terminal_lines`.
+Some tests need neither Java nor plugins, `--binary` and `--bots` are enough for them: `items_teleport_click`,
+`terminal_lines` and `terminal_busy`.
 
 A baseline of Paper needs an `eula.txt` whose owner has agreed to Minecraft's EULA. The tool never writes one.
 

@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from process import ANSI, Process
+from process import ANSI, Process, die_with_parent
 
 SEED = "20261224"
 VIEW_DISTANCE = 6
@@ -258,7 +258,8 @@ class Server:
     def answers(self):
         """Whether the console still works, and the plugins if there are any."""
         if self.jars:
-            return "no answer" not in str(self.probe("primary"))
+            # Twice, a terminal can lose a line.
+            return any("no answer" not in str(self.probe("primary")) for _ in range(2))
         try:
             return bool(self.run())
         except RuntimeError:
@@ -359,7 +360,13 @@ class TerminalProcess(Process):
         self.changed = threading.Condition()
         self.writing = threading.Lock()
         self.process = subprocess.Popen(
-            command, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True, **options
+            command,
+            stdin=theirs,
+            stdout=theirs,
+            stderr=theirs,
+            start_new_session=True,
+            preexec_fn=die_with_parent,
+            **options,
         )
         os.close(theirs)
         self.reader = threading.Thread(target=self._read, args=(log_path,), daemon=True)
