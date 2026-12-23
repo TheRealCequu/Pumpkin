@@ -9,7 +9,7 @@ use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use rand::RngExt;
 
 use crate::entity::Entity;
-use crate::world::World;
+use crate::world::{World, initial_spawn::SPAWN_HEIGHT};
 
 type EndPortalFrameProperties = pumpkin_data::block_properties::EndPortalFrameLikeProperties;
 
@@ -133,11 +133,9 @@ impl EndPortal {
             && world.no_entity_collision(None, bounds)
     }
 
-    fn level_respawn_pos(world: &World, x: i32, z: i32) -> Option<BlockPos> {
-        // ChunkGenerator.getSpawnHeight for ceiling dimensions.
-        const DEFAULT_SPAWN_HEIGHT: i32 = 64;
+    pub(crate) fn level_respawn_pos(world: &World, x: i32, z: i32) -> Option<BlockPos> {
         let top = if world.dimension.has_ceiling {
-            DEFAULT_SPAWN_HEIGHT
+            SPAWN_HEIGHT
         } else {
             world.get_heightmap_height(ChunkHeightmapType::MotionBlocking, x, z)
         };

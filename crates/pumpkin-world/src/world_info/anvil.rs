@@ -190,6 +190,7 @@ fn update_world_border_from_nbt(level_data: &mut LevelData, data: &NbtCompound) 
 }
 
 fn update_spawn_from_nbt(level_data: &mut LevelData, data: &NbtCompound) {
+    level_data.spawn_is_open = data.get_bool("initialized") == Some(false);
     if let Some(spawn_comp) = data.get_compound("spawn") {
         if let Some(dimension) = spawn_comp.get_string("dimension") {
             level_data.spawn_dimension = dimension.to_string();
@@ -348,6 +349,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
 }
 
 fn put_spawn(info: &LevelData, data: &mut NbtCompound) {
+    data.put_bool("initialized", !info.spawn_is_open);
     // 26.2 spawn
     let mut spawn_comp = data.get_compound("spawn").cloned().unwrap_or_default();
     spawn_comp.put_string("dimension", info.spawn_dimension.clone());
@@ -1218,6 +1220,7 @@ mod test {
             level_name: "New World".to_string(),
             spawn_dimension: "minecraft:overworld".to_string(),
             spawn_x: 160,
+            spawn_is_open: false,
             spawn_y: 70,
             spawn_z: 160,
             spawn_yaw: 0.0,

@@ -70,6 +70,9 @@ pub struct LevelData {
     pub spawn_dimension: String,
     #[serde(default)]
     pub spawn_x: i32,
+    /// A new world that has no spawn point yet.
+    #[serde(skip)]
+    pub spawn_is_open: bool,
     #[serde(default = "default_spawn_y")]
     pub spawn_y: i32,
     #[serde(default)]
@@ -592,6 +595,7 @@ impl LevelData {
             level_name: DEFAULT_LEVEL_NAME.to_string(),
             spawn_dimension: DEFAULT_SPAWN_DIMENSION.to_string(),
             spawn_x: 0,
+            spawn_is_open: false,
             spawn_y: DEFAULT_SPAWN_Y,
             spawn_z: 0,
             spawn_yaw: 0.0,
@@ -627,6 +631,7 @@ impl LevelData {
         let spawn_pos = generator.find_spawn_position();
         data.spawn_x = spawn_pos.0.x;
         data.spawn_z = spawn_pos.0.z;
+        data.spawn_is_open = true;
         data
     }
 

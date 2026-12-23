@@ -43,6 +43,7 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+mod initial_spawn;
 pub mod load;
 pub mod loot;
 pub mod map;

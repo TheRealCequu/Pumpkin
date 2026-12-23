@@ -659,13 +659,37 @@ impl Server {
         server.worlds.store(Arc::new(worlds_vec));
 
         info!("All worlds loaded successfully.");
-
-        let source = crate::command::CommandSender::Console.into_source(&server);
-        let _ = server
-            .datapack_manager
-            .execute_function(&server, &source, "#minecraft:load");
-
         Ok(server)
+    }
+
+    /// The last steps of a start, which need all worlds. The functions of the data packs come
+    /// after the spawn point, as they may move it.
+    pub async fn finish_loading(self: &Arc<Self>) {
+        self.choose_initial_spawn().await;
+        let source = crate::command::CommandSender::Console.into_source(self);
+        let _ = self
+            .datapack_manager
+            .execute_function(self, &source, "#minecraft:load");
+    }
+
+    /// Gives a new main world its spawn point.
+    async fn choose_initial_spawn(&self) {
+        if !self.level_info.load().spawn_is_open {
+            return;
+        }
+        let world = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        let spawn = world.find_initial_spawn().await;
+        self.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.spawn_is_open = false;
+            info.spawn_x = spawn.0.x;
+            info.spawn_y = spawn.0.y;
+            info.spawn_z = spawn.0.z;
+            info
+        });
+        if let Err(error) = self.save_world_spawn(&world) {
+            error!("Failed to save the spawn point: {error}");
+        }
     }
 
     /// Spawns a task associated with this server. All tasks spawned with this method are awaited
