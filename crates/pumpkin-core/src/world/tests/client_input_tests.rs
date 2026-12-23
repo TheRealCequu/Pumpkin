@@ -19,11 +19,20 @@ use pumpkin_data::{
     game_rules::GameRuleValue,
     item::Item,
     item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_protocol::{
+    ClientPacket, RawPacket,
+    codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
+    java::server::play::{SSetCreativeSlot, SUseItemOn},
+    packet::MultiVersionJavaPacket,
+};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+};
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
 
@@ -68,11 +77,11 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
 }
 
 pub(super) struct Fixture {
-    _folder: tempfile::TempDir,
+    pub(super) _folder: tempfile::TempDir,
     pub(super) server: Arc<Server>,
     pub(super) world: Arc<World>,
     pub(super) player: Arc<Player>,
-    _peer: tokio::io::DuplexStream,
+    pub(super) _peer: tokio::io::DuplexStream,
 }
 
 pub(super) async fn fixture() -> TestResult<Fixture> {
@@ -176,6 +185,61 @@ async fn many_moves_in_one_tick_cover_no_more_than_vanilla_allows() -> TestResul
     // So does one that the server teleported far away in between.
     entity.set_pos(start);
     assert_eq!(move_by(0.3), ClientMoveOutcome::Applied);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vehicle_and_a_bed_do_not_start_a_new_count_of_the_way() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let entity = player.get_entity();
+    let move_by = |blocks: f64| {
+        *player.awaiting_teleport.lock().unwrap() = None;
+        let target = entity.pos.load().add_raw(blocks, 0.0, 0.0);
+        player.apply_client_move(server, move_to(target))
+    };
+
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
+    let boat = from_type(
+        &EntityType::OAK_BOAT,
+        entity.pos.load(),
+        &fixture.world,
+        Uuid::new_v4(),
+    );
+    assert!(fixture.world.add_entity_silent(boat.clone()));
+    boat.interact(player, &mut ItemStack::EMPTY.clone());
+    assert!(entity.has_vehicle());
+    assert!(entity.stop_riding());
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+
+    player.tick(server);
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
+    player.sleep(BlockPos::floored_v(entity.pos.load()));
+    player.stop_sleep_in_bed(true, false);
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creative_slot_of_a_survival_player_is_ignored() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let stone = ItemStack::new(1, &Item::STONE);
+    let mut payload = Vec::new();
+    SSetCreativeSlot::new(36, ItemStackSerializer::from(stone))
+        .write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+    let packet = RawPacket {
+        id: SSetCreativeSlot::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    };
+    let client = player.client.java().ok_or("no Java client")?;
+    for (gamemode, count) in [(GameMode::Survival, 0), (GameMode::Creative, 1)] {
+        player.gamemode.store(gamemode);
+        client
+            .handle_play_packet(player, &fixture.server, &packet)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(player.inventory().get_stack(0).item_count, count);
+    }
     Ok(())
 }
 

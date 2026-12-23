@@ -2878,10 +2878,12 @@ impl Player {
         // TODO: Stop riding
 
         self.get_entity().set_pose(EntityPose::Sleeping);
+        let lay_down_from = self.position();
         // Vanilla `setPosToBed`; `to_f64` already centers X and Z.
         self.living_entity
             .entity
             .set_pos(bed_head_pos.to_f64().add_raw(0.0, 0.6875, 0.0));
+        self.keep_move_start(lay_down_from);
         self.get_entity().set_synced_data(
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             Some(bed_head_pos),
@@ -3081,7 +3083,9 @@ impl Player {
             &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
         );
 
+        let woke_at = self.position();
         self.stop_sleeping(!moved_by_handler);
+        self.keep_move_start(woke_at);
 
         self.set_stat(
             statistics::StatisticCategory::Custom,

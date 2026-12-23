@@ -7210,9 +7210,11 @@ impl Entity {
             }
         }
 
+        let mounted_from = passenger_entity.pos.load();
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
         if let Some(player) = passenger.get_player() {
+            player.keep_move_start(mounted_from);
             let seat_pos = passenger_entity.pos.load();
             let id = player.start_teleport(seat_pos);
             player.send_teleport_packet(&CPlayerPosition::new(
@@ -7492,10 +7494,12 @@ impl Entity {
             // Clean up any remaining reference to the dismounted passenger.
             let (dismount_pos, _) =
                 passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
+            let seat_pos = passenger_entity.pos.load();
             passenger_entity.set_pos(dismount_pos);
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
+                player.keep_move_start(seat_pos);
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position, unless a
