@@ -297,7 +297,7 @@ impl EnchantmentHelper {
                     .get_player_by_id(target.entity_id)
                     .map(|p| p as Arc<dyn EntityBase>)
                     .or_else(|| world.get_entity_by_id(target.entity_id));
-                if !world.owns(&world.current_region(), target.chunk_pos.load()) {
+                if !world.is_ours(target.chunk_pos.load()) {
                     // The shooter of an arrow can be far away.
                     let damage = RemoteEffect::Damage {
                         amount: damage,

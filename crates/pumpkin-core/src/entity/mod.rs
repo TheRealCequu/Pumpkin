@@ -716,14 +716,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
         self.set_on_fire_for(8.0);
-        let cause = lightning.get_cause();
+        // Nobody is to blame for the damage, not even who threw a trident with Channeling.
         self.damage_with_context(
             caller,
             5.0,
             DamageType::LIGHTNING_BOLT,
             None,
             Some(lightning),
-            cause.as_deref().map(|p| p as &dyn EntityBase),
+            None,
         );
     }
 
@@ -4374,7 +4374,7 @@ impl Entity {
             && !entity_arc.is_spectator()
             && !on_platform
         {
-            if dest_world.regions.regionizer().is_some() {
+            if dest_world.regions.is_threaded() {
                 // The chunks must not unload before the region there gets to the platform.
                 dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
                 dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
@@ -6002,6 +6002,12 @@ impl Entity {
         self.removal_reason.load().is_some()
     }
 
+    /// Whether the record of the vehicle holds this passenger. If only one of them leaves the
+    /// world, or both for different reasons, each is on its own.
+    pub(crate) fn is_saved_with(&self, vehicle: &Self) -> bool {
+        self.removal_reason.load() == vehicle.removal_reason.load()
+    }
+
     pub fn is_alive(&self) -> bool {
         !self.is_removed()
     }
@@ -7227,7 +7233,7 @@ impl Entity {
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
-                passenger.get_player().is_none() && !passenger.get_entity().is_removed()
+                passenger.get_player().is_none() && passenger.get_entity().is_saved_with(self)
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();

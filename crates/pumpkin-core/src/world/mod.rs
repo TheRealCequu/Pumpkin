@@ -454,6 +454,9 @@ pub struct World {
     /// Serializes `save_dimension_data` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
     dimension_data_save_lock: tokio::sync::Mutex<()>,
+    /// The entities that a save wrote into chunks that are not live, although the world has them.
+    /// Whatever reads such a chunk next has to leave these records out.
+    dormant_records: std::sync::Mutex<FxHashMap<Vector2<i32>, Vec<Uuid>>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub(crate) regions: region::WorldRegions,
@@ -679,6 +682,7 @@ impl World {
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
             dimension_data_save_lock: tokio::sync::Mutex::new(()),
+            dormant_records: std::sync::Mutex::default(),
             dragon_fight,
             regions,
             unloading: AtomicBool::new(false),
@@ -1377,6 +1381,23 @@ impl World {
         dx <= radius && dz <= radius
     }
 
+    /// Vanilla `ServerLevel.isPvpAllowed`, and the setting of the server.
+    #[must_use]
+    pub fn is_pvp_allowed(&self) -> bool {
+        self.level_info.load().game_rules.pvp
+            && self
+                .server
+                .upgrade()
+                .is_none_or(|server| server.advanced_config.pvp.enabled)
+    }
+
+    /// Whether players see the arms of others swing.
+    pub(crate) fn shows_swings(&self) -> bool {
+        self.server
+            .upgrade()
+            .is_none_or(|server| server.advanced_config.pvp.swing)
+    }
+
     /// Whether the world is about to go. Nobody may enter it any more.
     pub fn is_unloading(&self) -> bool {
         self.unloading.load(Ordering::SeqCst)
@@ -1699,29 +1720,63 @@ impl World {
         for pos in snapshot_chunks {
             groups.entry(pos).or_default().0 = true;
         }
-        for entity in entities {
+        // One place per vehicle, looked up before the first claim, so that a teleport in between
+        // doesn't part it from its riders.
+        let mut root_chunks = FxHashMap::default();
+        let placed: Vec<_> = entities
+            .iter()
+            .filter(|entity| !entity.get_entity().is_removed())
+            .map(|entity| {
+                let root = saving_root(entity.clone());
+                let root = root.get_entity();
+                let pos = *root_chunks
+                    .entry(root.entity_id)
+                    .or_insert_with(|| root.chunk_pos.load());
+                (entity, pos)
+            })
+            .collect();
+        // Claim all of them before the first record is written, because it holds passengers too.
+        let mut saved = Vec::with_capacity(placed.len());
+        for (entity, pos) in placed {
             let base_entity = entity.get_entity();
-            if base_entity.is_removed() {
-                continue;
-            }
-            let record = (!is_saved_as_passenger(entity.as_ref())).then(|| {
-                let mut nbt = NbtCompound::new();
-                entity.write_nbt(&mut nbt);
-                nbt
-            });
-            let pos = saved_chunk_pos(entity.as_ref());
             if unloading && !groups.contains_key(&pos) {
                 // Teleported away a moment ago. The records of a live chunk don't last.
                 self.entities.insert(entity.clone());
+                if base_entity.is_removed() {
+                    self.entities.remove(base_entity.entity_id);
+                }
                 continue;
             }
-            if let Some(record) = record {
-                groups.entry(pos).or_default().1.push(record);
+            // A teleport to another world claims the entity the same way. Only one of them wins.
+            if unloading
+                && base_entity
+                    .removal_reason
+                    .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
+                    .is_err()
+            {
+                continue;
+            }
+            saved.push((entity, pos));
+        }
+        let expected = unloading.then_some(RemovalReason::UnloadedToChunk);
+        for (entity, pos) in saved {
+            // It can leave the world while a save writes the ones before it.
+            if entity.get_entity().removal_reason.load() == expected
+                && saving_vehicle(entity.as_ref()).is_none()
+            {
+                let mut nbt = NbtCompound::new();
+                entity.write_nbt(&mut nbt);
+                groups.entry(pos).or_default().1.push(nbt);
+            }
+        }
+        if !unloading {
+            for pos in self.dormant_records().keys() {
+                groups.entry(*pos).or_default();
             }
         }
 
         for (pos, (was_live, records)) in groups {
-            let chunk = if records.is_empty() {
+            let chunk = if records.is_empty() && !self.dormant_records().contains_key(&pos) {
                 let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                     continue;
                 };
@@ -1734,10 +1789,16 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let live = chunk.live.load(Relaxed);
-            if !live && records.is_empty() {
+            let outdated = self.dormant_records().remove(&pos).unwrap_or_default();
+            if !live && records.is_empty() && outdated.is_empty() {
                 continue;
             }
             let was_empty = data.is_empty();
+            data.retain(|record| !is_record_of(record, &outdated));
+            if !live && !unloading && !records.is_empty() {
+                let uuids = records.iter().filter_map(|record| record.get_uuid("UUID"));
+                self.dormant_records().insert(pos, uuids.collect());
+            }
             // Activation during the snapshot can publish entities absent from this list.
             merge_entity_records(&mut data, live && was_live, records);
             if !(was_empty && data.is_empty()) {
@@ -1749,6 +1810,12 @@ impl World {
                 self.level.queue_entity_tick_update(pos);
             }
         }
+    }
+
+    fn dormant_records(&self) -> std::sync::MutexGuard<'_, FxHashMap<Vector2<i32>, Vec<Uuid>>> {
+        self.dormant_records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -2291,6 +2358,18 @@ impl World {
                 ClientPlatform::Bedrock(be) => Some(be),
                 ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
             }),
+        );
+    }
+
+    /// Sends a packet to the players on Bedrock without one of them.
+    pub(crate) fn broadcast_bedrock_except<P: BClientPacket>(&self, except: &Player, packet: &P) {
+        let players = self.players.load();
+        let others = players
+            .iter()
+            .filter(|player| player.gameprofile.id != except.gameprofile.id);
+        Self::broadcast_bedrock_grouped(
+            packet,
+            others.filter_map(|player| player.client.bedrock()),
         );
     }
 
@@ -6725,8 +6804,15 @@ impl World {
             return None;
         }
 
+        let outdated = self
+            .dormant_records()
+            .remove(&Vector2::new(chunk.x, chunk.z))
+            .unwrap_or_default();
         let mut entities = Vec::new();
         for entity_nbt in entity_nbts.iter() {
+            if is_record_of(entity_nbt, &outdated) {
+                continue;
+            }
             let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
                 continue;
             };
@@ -7885,11 +7971,7 @@ impl World {
                 // It left the chunks before they were saved.
                 continue;
             }
-            if base
-                .removal_reason
-                .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
-                .is_ok()
-            {
+            if base.removal_reason.load() == Some(RemovalReason::UnloadedToChunk) {
                 base.removed.store(true, Ordering::Release);
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
@@ -7921,8 +8003,9 @@ impl World {
 
     /// Takes the entities that are saved in these chunks out of the world.
     fn take_entities_saved_in(&self, chunks: &FxHashSet<Vector2<i32>>) -> Vec<Arc<dyn EntityBase>> {
-        let saved_there =
-            |entity: &Arc<dyn EntityBase>| chunks.contains(&saved_chunk_pos(entity.as_ref()));
+        let saved_there = |entity: &Arc<dyn EntityBase>| {
+            chunks.contains(&saving_root(entity.clone()).get_entity().chunk_pos.load())
+        };
         let sections: Vec<_> = chunks
             .iter()
             .map(|pos| pumpkin_region::section_of(pos.x, pos.y))
@@ -11504,21 +11587,23 @@ pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
 }
 
 fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
+    entity.get_entity().get_vehicle().filter(|vehicle| {
+        vehicle.get_player().is_none() && entity.get_entity().is_saved_with(vehicle.get_entity())
+    })
+}
+
+/// The entity whose record holds this one.
+fn saving_root(mut entity: Arc<dyn EntityBase>) -> Arc<dyn EntityBase> {
+    while let Some(vehicle) = saving_vehicle(entity.as_ref()) {
+        entity = vehicle;
+    }
     entity
-        .get_entity()
-        .get_vehicle()
-        .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
 }
 
-fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {
-    saving_vehicle(entity).is_some()
-}
-
-fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
-    saving_vehicle(entity).map_or_else(
-        || entity.get_entity().chunk_pos.load(),
-        |vehicle| saved_chunk_pos(vehicle.as_ref()),
-    )
+fn is_record_of(record: &NbtCompound, entities: &[Uuid]) -> bool {
+    record
+        .get_uuid("UUID")
+        .is_some_and(|uuid| entities.contains(&uuid))
 }
 
 /// A live chunk's records were already spawned, so `fresh` replaces them. Otherwise the

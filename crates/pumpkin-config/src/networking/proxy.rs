@@ -43,7 +43,8 @@ pub struct HAProxyConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct BungeeCordConfig {
-    /// Accepts players through `BungeeCord`. Set the secret too, or anybody can join under any name.
+    /// Accepts players through `BungeeCord`. Without the secret, only
+    /// the proxy may reach the port of this server, or anybody can join under any name.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// Shared secret for authenticating connections from the `BungeeCord`

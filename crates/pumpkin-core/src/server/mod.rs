@@ -316,6 +316,7 @@ impl Server {
             &advanced_config.commands,
         ));
 
+        crate::net::set_hidden_in_log(basic_config.scrub_ips);
         crate::command::set_broadcast_console_to_ops(
             advanced_config.commands.broadcast_console_to_ops,
         );
