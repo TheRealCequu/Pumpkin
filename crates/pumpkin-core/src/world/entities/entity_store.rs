@@ -22,7 +22,9 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use crossbeam::{queue::SegQueue, utils::CachePadded};
 use dashmap::{DashMap, DashSet};
 use pumpkin_data::entity::EntityType;
-use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2, vector3::Vector3};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
+};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -38,6 +40,11 @@ type Part = (Arc<Entry>, Weak<dyn EntityBase>);
 const SHARD_SHIFT: u32 = 5;
 /// Shards tile the world in squares of 32x32 sections, so sections of one square never share one.
 const SHARD_COUNT: usize = 1 << (2 * SHARD_SHIFT);
+
+/// How far away a block change can still matter to a mob: 1.5 times the length of its route. The
+/// longest follow range without commands is the 98 blocks of a zombie with both spawn bonuses.
+/// Mobs that tick in another region are always further away.
+const ROUTE_CHANGE_RANGE: f64 = 160.0;
 
 const fn shard_of((x, z): Section) -> usize {
     const MASK: i32 = (1 << SHARD_SHIFT) - 1;
@@ -624,14 +631,15 @@ impl EntityStore {
         }
     }
 
-    /// The mobs whose route a block change in `chunk` can affect, and maybe others.
-    ///
-    /// A change matters within 1.5 times the length of the route. One section around the chunk
-    /// covers routes of up to 85 blocks, and no vanilla mob looks further than 64.
-    pub(in crate::world) fn navigating_near(&self, chunk: Vector2<i32>) -> EntityList {
-        let (x, z) = section_of(chunk);
-        let sections = [-1, 0, 1].map(|dx| [-1, 0, 1].map(|dz| (x + dx, z + dz)));
-        self.listed(sections.as_flattened(), |index| &index.navigating)
+    /// The mobs whose route a change of the block at `position` can affect, and maybe others.
+    pub(in crate::world) fn navigating_near(&self, position: &BlockPos) -> EntityList {
+        let center = position.to_centered_f64();
+        let area = BoundingBox::new(center, center).expand_all(ROUTE_CHANGE_RANGE);
+        let sections: Vec<Section> = CellRange::of(&area)
+            .into_iter()
+            .flat_map(|range| range.sections().iter())
+            .collect();
+        self.listed(&sections, |index| &index.navigating)
     }
 
     fn write_shards(
@@ -1002,10 +1010,11 @@ mod tests {
         });
         let [near, far] = [0, 1].map(|index| cows[index].get_entity());
         store.store(Arc::new(vec![cows[0].clone(), cows[1].clone()]));
-        let visited = || list_ids(store.navigating_near(Vector2::new(0, 0)));
+        let visited = || list_ids(store.navigating_near(&BlockPos::new(0, 64, 0)));
         assert_eq!(visited(), [near.entity_id]);
 
-        far.set_pos(Vector3::new(-100.0, 64.0, 100.0));
+        // Still near enough for the longest routes.
+        far.set_pos(Vector3::new(-150.0, 64.0, 100.0));
         assert_eq!(visited(), [near.entity_id, far.entity_id]);
         store.set_navigating(near.entity_id, false);
         assert_eq!(visited(), [far.entity_id]);

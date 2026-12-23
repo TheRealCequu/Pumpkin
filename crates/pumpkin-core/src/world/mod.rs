@@ -3462,7 +3462,7 @@ impl World {
             .navigation_change_sequence
             .fetch_add(1, Ordering::AcqRel)
             + 1;
-        for entity in self.entities.navigating_near(position.chunk_position()) {
+        for entity in self.entities.navigating_near(position) {
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity()
                     .on_navigation_block_changed(*position, self.uuid, sequence);
