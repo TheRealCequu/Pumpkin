@@ -82,6 +82,8 @@ public final class Starter extends Thread {
         ProcessBuilder builder = new ProcessBuilder(command).inheritIO();
         // The server stops when this process is killed, instead of holding the port and the world.
         builder.environment().put("PHYNIX_STARTER", "1");
+        // For Java plugins. The server looks for another one if this is too old.
+        builder.environment().putIfAbsent("PHYNIX_JAVA_HOME", System.getProperty("java.home"));
         warnAboutMemory();
         try {
             synchronized (Starter.class) {

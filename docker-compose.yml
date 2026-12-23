@@ -18,7 +18,8 @@ services:
       # Use the following mount if you want to make your config immutable.
       # - ./phynix.toml:/phynix/phynix.toml:ro
     tmpfs:
-      - /tmp
+      # Java plugins unpack libraries there, for example for SQLite, and load them.
+      - /tmp:exec
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
