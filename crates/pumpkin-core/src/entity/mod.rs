@@ -716,14 +716,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
         self.set_on_fire_for(8.0);
-        let cause = lightning.get_cause();
+        // Nobody is to blame for the damage, not even who threw a trident with Channeling.
         self.damage_with_context(
             caller,
             5.0,
             DamageType::LIGHTNING_BOLT,
             None,
             Some(lightning),
-            cause.as_deref().map(|p| p as &dyn EntityBase),
+            None,
         );
     }
 

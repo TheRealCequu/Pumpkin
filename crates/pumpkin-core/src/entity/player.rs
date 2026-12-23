@@ -2244,7 +2244,6 @@ impl Player {
                 }
             }
         }
-        if config.swing {}
     }
 
     /// Returns the durability cost for using the held item as a weapon in combat.
@@ -6756,6 +6755,23 @@ impl Player {
         if invulnerable {
             return false;
         }
+        let attacker = cause.or(source);
+        // Vanilla also asks the owner of an arrow that nobody else answers for.
+        let shooter = attacker
+            .filter(|attacker| {
+                crate::entity::projectile::abstract_arrow::is_abstract_arrow(
+                    attacker.get_entity().entity_type,
+                )
+            })
+            .and_then(EntityBase::get_owner_entity);
+        if [attacker, shooter.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(EntityBase::get_player)
+            .any(|attacker| !self.can_harm_player(attacker))
+        {
+            return false;
+        }
         if !self.get_entity().is_invulnerable_to(&damage_type, cause)
             && !self.living_entity.is_dead_or_dying()
         {
@@ -9081,6 +9097,13 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
+    /// Vanilla `ServerPlayer.canHarmPlayer`.
+    #[must_use]
+    pub fn can_harm_player(&self, target: &Self) -> bool {
+        self.world().is_pvp_allowed()
+            && (self as &dyn EntityBase).do_teams_allow_damage(target as &dyn EntityBase)
+    }
+
     /// Swing the hand of the player
     pub fn swing_hand(&self, hand: Hand, all: bool) {
         let world = self.world();
@@ -9099,7 +9122,11 @@ impl Player {
             hand: u8::from(hand == Hand::Left),
         };
 
-        if all {
+        if !world.shows_swings() {
+            if all {
+                self.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            }
+        } else if all {
             world.broadcast_editioned(&je_packet, &be_packet);
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);

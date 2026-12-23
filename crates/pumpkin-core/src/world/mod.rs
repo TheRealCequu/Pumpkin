@@ -1319,6 +1319,23 @@ impl World {
         dx <= radius && dz <= radius
     }
 
+    /// Vanilla `ServerLevel.isPvpAllowed`, and the setting of the server.
+    #[must_use]
+    pub fn is_pvp_allowed(&self) -> bool {
+        self.level_info.load().game_rules.pvp
+            && self
+                .server
+                .upgrade()
+                .is_none_or(|server| server.advanced_config.pvp.enabled)
+    }
+
+    /// Whether players see the arms of others swing.
+    pub(crate) fn shows_swings(&self) -> bool {
+        self.server
+            .upgrade()
+            .is_none_or(|server| server.advanced_config.pvp.swing)
+    }
+
     /// Whether the world is about to go. Nobody may enter it any more.
     pub fn is_unloading(&self) -> bool {
         self.unloading.load(Ordering::Acquire)
@@ -2124,6 +2141,18 @@ impl World {
                 ClientPlatform::Bedrock(be) => Some(be),
                 ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
             }),
+        );
+    }
+
+    /// Sends a packet to the players on Bedrock without one of them.
+    pub(crate) fn broadcast_bedrock_except<P: BClientPacket>(&self, except: &Player, packet: &P) {
+        let players = self.players.load();
+        let others = players
+            .iter()
+            .filter(|player| player.gameprofile.id != except.gameprofile.id);
+        Self::broadcast_bedrock_grouped(
+            packet,
+            others.filter_map(|player| player.client.bedrock()),
         );
     }
 

@@ -233,16 +233,19 @@ mod tests {
     use crate::entity::ai::test_support::{
         java_sound_recipient, read_java_packets_through_marker, server,
     };
+    use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
     use pumpkin_config::settings::{Actor, Change, To};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_data::{damage::DamageType, entity::EntityType};
     use pumpkin_protocol::{
         MultiVersionJavaPacket,
         java::{
-            client::play::{CKeepAlive, CSetChunkCacheRadius, CSetSimulationDistance},
+            client::play::{CKeepAlive, CSetChunkCacheRadius, CSetSimulationDistance, CSwingArm},
             packet_decoder::TCPNetworkDecoder,
+            server::play::SAttack,
         },
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, Hand};
     use std::sync::atomic::Ordering;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -353,6 +356,79 @@ mod tests {
             assert_eq!(sent.len(), 1, "packet {id}");
             assert_eq!(sent[0].payload.as_ref(), [distance]);
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn without_pvp_players_only_hurt_mobs() -> TestResult {
+        const MARKER: i64 = 1;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (attacker, _peer) = java_sound_recipient(&server, &world, "attacker")?;
+        let (victim, peer) = java_sound_recipient(&server, &world, "victim")?;
+        for player in [&attacker, &victim] {
+            player.set_client_loaded(true);
+        }
+        let new_entity = |kind| Entity::new(world.clone(), attacker.position(), kind);
+        let cow = CowEntity::new(new_entity(&EntityType::COW));
+        world.spawn_entity_non_save(cow.clone());
+        let health = |entity: &dyn EntityBase| {
+            entity
+                .get_living_entity()
+                .map(|living| living.health.load())
+        };
+        let attack = |target: &dyn EntityBase| -> TestResult {
+            let packet = SAttack {
+                entity_id: target.get_entity().entity_id.into(),
+            };
+            let client = attacker.client.java().ok_or("no Java client")?;
+            client.handle_attack(&attacker, &packet, &server);
+            Ok(())
+        };
+
+        server.change_settings(
+            &console(),
+            &[set("pvp.enabled", "false"), set("pvp.swing", "false")],
+        )?;
+        let (cow_before, before) = (health(cow.as_ref()), health(victim.as_ref()));
+        attack(cow.as_ref())?;
+        attack(victim.as_ref())?;
+        let arrow = new_entity(&EntityType::ARROW);
+        let shot = || {
+            let (arrow, shooter) = (
+                Some(&arrow as &dyn EntityBase),
+                Some(attacker.as_ref() as _),
+            );
+            victim.damage_with_context(
+                victim.as_ref(),
+                2.0,
+                DamageType::ARROW,
+                None,
+                arrow,
+                shooter,
+            )
+        };
+        assert!(!shot());
+        attacker.swing_hand(Hand::Right, false);
+        assert!(health(cow.as_ref()) < cow_before);
+        assert_eq!(health(victim.as_ref()), before);
+
+        let client = victim.client.java().ok_or("no Java client")?;
+        client.try_send_packet(&CKeepAlive::new(MARKER));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets =
+            read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, MARKER).await?;
+        let swing = CSwingArm::to_id(CURRENT_MC_VERSION);
+        assert!(packets.iter().all(|packet| packet.id != swing));
+
+        server.change_settings(&console(), &[set("pvp.enabled", "true")])?;
+        assert!(shot());
+        assert!(health(victim.as_ref()) < before);
         Ok(())
     }
 }
