@@ -30,6 +30,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct Probe {
     position: BlockPos,
     delay: Duration,
+    /// Every tick waits for this.
+    gate: tokio::sync::Mutex<()>,
     ticks: AtomicU64,
     region: AtomicU64,
     running: AtomicBool,
@@ -37,15 +39,20 @@ struct Probe {
 }
 
 impl Probe {
-    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
-        let probe = Arc::new(Self {
-            position: BlockPos::new(chunk_x * 16, 64, 0),
+    fn new(position: BlockPos, delay: Duration) -> Self {
+        Self {
+            position,
             delay,
+            gate: tokio::sync::Mutex::default(),
             ticks: AtomicU64::new(0),
             region: AtomicU64::new(ROOT_REGION),
             running: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
-        });
+        }
+    }
+
+    fn add(world: &Arc<World>, chunk_x: i32, delay: Duration) -> Arc<Self> {
+        let probe = Arc::new(Self::new(BlockPos::new(chunk_x * 16, 64, 0), delay));
         let chunk = Vector2::new(chunk_x, 0);
         world
             .level
@@ -67,14 +74,7 @@ impl BlockEntity for Probe {
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
 
     fn from_nbt(_nbt: &NbtCompound, position: BlockPos) -> Self {
-        Self {
-            position,
-            delay: Duration::ZERO,
-            ticks: AtomicU64::new(0),
-            region: AtomicU64::new(0),
-            running: AtomicBool::new(false),
-            overlapped: AtomicBool::new(false),
-        }
+        Self::new(position, Duration::ZERO)
     }
 
     fn is_ticking(&self) -> bool {
@@ -85,6 +85,7 @@ impl BlockEntity for Probe {
         if self.running.swap(true, Ordering::SeqCst) {
             self.overlapped.store(true, Ordering::SeqCst);
         }
+        drop(self.gate.blocking_lock());
         sleep(self.delay);
         self.region
             .store(world.current_region().id, Ordering::SeqCst);
@@ -187,6 +188,33 @@ async fn regions_follow_their_chunks() -> TestResult {
     for probe in &probes {
         assert!(!probe.overlapped.load(Ordering::SeqCst));
     }
+    Ok(())
+}
+
+/// Stands for a plugin call that holds what the events of a region tick wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let create = || server.try_create_world_with_seed("arena".into(), Dimension::OVERWORLD, None);
+    let arena = create()?;
+    let probe = Probe::add(&arena, 0, Duration::ZERO);
+    let gate = probe.gate.lock().await;
+    arena.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick that waits", || probe.running.load(Ordering::SeqCst))?;
+
+    tokio::time::timeout(Duration::from_secs(5), server.unload_world("arena")).await??;
+    assert!(server.get_world_by_name("arena").is_none());
+    assert!(create().is_err(), "the old world still has its files open");
+
+    drop(gate);
+    wait_until("the end of the world", || {
+        let worlds = server.worlds.load();
+        !worlds.iter().any(|world| Arc::ptr_eq(world, &arena))
+    })?;
+    assert!(!Arc::ptr_eq(&create()?, &arena));
+    server.stop_regions();
     Ok(())
 }
 

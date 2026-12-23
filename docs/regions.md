@@ -51,6 +51,8 @@ regions and see a world that keeps ticking. The functions that the server tick r
 `#minecraft:tick` and those of `/schedule`, are an exception: no region ticks meanwhile. A datapack
 with a tick function therefore ties the regions together again, and a slow one holds up the others.
 
+Never wait for a region in a plugin call. The region may be waiting for that plugin.
+
 ## Tools
 
 | Command | Shows |

@@ -89,6 +89,10 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+/// How long [`Server::unload_world`] waits for the region ticks of the world. One of them can wait
+/// for the plugin call that unloads it.
+const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
 /// Spawn options for a simulated player.
 #[derive(Clone, Copy, Debug)]
 pub struct SimulatedPlayerOptions {
@@ -670,6 +674,9 @@ impl Server {
             let path = world_storage_path(&self.basic_config.get_world_path(), &name)
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if let Some(world) = self.find_world(&path, &dimension) {
+                if world.is_unloading() {
+                    return Err(format!("world '{}' is still unloading", name.display()));
+                }
                 return Ok(world);
             }
             let info = if let Some(info) = self.level_info_for_root(&path)? {
@@ -941,20 +948,16 @@ impl Server {
     #[must_use]
     pub fn get_world_by_name(&self, name: &str) -> Option<Arc<World>> {
         let worlds = self.worlds.load();
-        if let Some(world) = worlds
-            .iter()
-            .find(|world| world.dimension.minecraft_name == name)
-        {
+        let loaded = || worlds.iter().filter(|world| !world.is_unloading());
+        if let Some(world) = loaded().find(|world| world.dimension.minecraft_name == name) {
             return Some(Arc::clone(world));
         }
         if let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
-            && let Some(world) = worlds
-                .iter()
-                .find(|world| world.level.level_folder.root_folder == path)
+            && let Some(world) = loaded().find(|world| world.level.level_folder.root_folder == path)
         {
             return Some(Arc::clone(world));
         }
-        let mut matching = worlds.iter().filter(|world| world.get_world_name() == name);
+        let mut matching = loaded().filter(|world| world.get_world_name() == name);
         let first = matching.next()?;
         matching
             .all(|world| {
@@ -963,7 +966,12 @@ impl Server {
             .then(|| Arc::clone(first))
     }
 
-    pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+    /// Saves a world and takes it off the server.
+    ///
+    /// Returns before that is done if a region of the world does not end its tick, as that tick
+    /// can wait for the plugin call this runs in. The world cannot be found or entered any more
+    /// then, and creating it again fails until it is gone.
+    pub async fn unload_world(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let world_to_unload = self
             .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
@@ -989,26 +997,44 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        world_to_unload.stop_regions().await;
-        world_to_unload.close_storage().await;
-        world_to_unload.unload().await;
-        // Unload handlers can reopen regions after shutdown flushed them.
-        world_to_unload.level.flush_all_regions().await;
-        if !Arc::ptr_eq(&world_to_unload.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(&world_to_unload)
+        if tokio::time::timeout(UNLOAD_GRACE, world_to_unload.stop_regions())
+            .await
+            .is_ok()
         {
-            error!("Failed to save level.dat for {name}: {err}");
+            self.finish_unload(&world_to_unload).await;
+            return Ok(());
+        }
+        world_to_unload.unloading.store(true, Ordering::Release);
+        let server = self.clone();
+        self.spawn_task(async move {
+            world_to_unload.stop_regions().await;
+            server.finish_unload(&world_to_unload).await;
+        });
+        Ok(())
+    }
+
+    /// Saves and closes a world whose regions have stopped.
+    async fn finish_unload(&self, world: &Arc<World>) {
+        world.close_storage().await;
+        world.unload().await;
+        // Unload handlers can reopen regions after shutdown flushed them.
+        world.level.flush_all_regions().await;
+        if !Arc::ptr_eq(&world.level_info, &self.level_info)
+            && let Err(err) = self.save_world_spawn(world)
+        {
+            error!(
+                "Failed to save level.dat for {}: {err}",
+                world.get_world_name()
+            );
         }
         // Break the Level-to-World reference after the last unload callback.
-        world_to_unload.level.world_portal.store(Arc::new(None));
+        world.level.world_portal.store(Arc::new(None));
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
-            new_list.retain(|w| !Arc::ptr_eq(w, &world_to_unload));
+            new_list.retain(|w| !Arc::ptr_eq(w, world));
             new_list
         });
-
-        Ok(())
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
