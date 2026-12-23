@@ -154,6 +154,11 @@ pub trait InventoryPlayer: Send + Sync {
     /// Checks if the player is in creative mode.
     fn is_creative(&self) -> bool;
 
+    /// Whether the player is neither dead nor dying.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Checks if the player is in spectator mode.
     fn is_spectator(&self) -> bool {
         false
@@ -274,6 +279,13 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
+    if !player.is_alive() {
+        // The respawn clears the inventory.
+        if !stack.is_empty() {
+            player.drop_item(stack, false);
+        }
+        return;
+    }
     player.get_inventory().offer_or_drop_stack(stack, player);
 }
 
@@ -315,6 +327,11 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Checks if the player can still use this container.
     fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        !self.get_behaviour().is_closed && self.still_valid(player)
+    }
+
+    /// Whether what the menu belongs to is still there and within reach.
+    fn still_valid(&self, player: &dyn InventoryPlayer) -> bool {
         self.get_behaviour()
             .validity_checks
             .iter()
@@ -1527,6 +1544,8 @@ pub struct ScreenHandlerBehaviour {
     pub container_slots: usize,
     /// The menu closes as soon as one of these fails.
     pub validity_checks: Vec<ValidityCheck>,
+    /// The menu has given back its items, so whatever still goes into it would be lost.
+    pub is_closed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1565,14 +1584,17 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
             validity_checks: Vec::new(),
+            is_closed: false,
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    #[must_use]
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
     }
 

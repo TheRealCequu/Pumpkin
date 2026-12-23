@@ -24,45 +24,46 @@ struct PardonExecutor;
 
 impl CommandExecutor for PardonExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut lock = server
-            .data
-            .banned_player_list
-            .write()
-            .ignore_poison()
-            .unwrap();
-        let mut successes = 0;
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut lock = server
+                .data
+                .banned_player_list
+                .write()
+                .ignore_poison()
+                .unwrap();
+            let mut successes = 0;
 
-        for target in &targets {
-            let idx = lock
-                .banned_players
-                .iter()
-                .position(|entry| entry.uuid == target.id);
+            for target in targets {
+                let idx = lock
+                    .banned_players
+                    .iter()
+                    .position(|entry| entry.uuid == target.id);
 
-            if let Some(idx) = idx {
-                lock.banned_players.remove(idx);
-                context.source.send_feedback(
-                    TextComponent::translate_cross(
-                        translation::java::COMMANDS_PARDON_SUCCESS,
-                        translation::bedrock::COMMANDS_UNBAN_SUCCESS,
-                        [TextComponent::text(target.name.clone())],
-                    ),
-                    true,
-                );
-                successes += 1;
+                if let Some(idx) = idx {
+                    lock.banned_players.remove(idx);
+                    source.send_feedback(
+                        TextComponent::translate_cross(
+                            translation::java::COMMANDS_PARDON_SUCCESS,
+                            translation::bedrock::COMMANDS_UNBAN_SUCCESS,
+                            [TextComponent::text(target.name.clone())],
+                        ),
+                        true,
+                    );
+                    successes += 1;
+                }
             }
-        }
 
-        if successes > 0 {
-            lock.save();
-            Ok(successes)
-        } else {
-            let err_target = targets
-                .first()
-                .map_or_else(String::new, |first_target| first_target.name.clone());
-            Err(ERROR_PARDON_FAILED.create_without_context(TextComponent::text(err_target)))
-        }
+            if successes > 0 {
+                lock.save();
+                Ok(successes)
+            } else {
+                let err_target = targets
+                    .first()
+                    .map_or_else(String::new, |first_target| first_target.name.clone());
+                Err(ERROR_PARDON_FAILED.create_without_context(TextComponent::text(err_target)))
+            }
+        })
     }
 }
 

@@ -8,9 +8,10 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
+use crate::command::node::{CommandExecutorResult, dispatcher::CommandDispatcher};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
-use crate::net::authentication::lookup_profile_by_name_blocking;
+use crate::net::authentication::lookup_profile_by_name;
 use crate::net::{GameProfile, offline_uuid};
 use crate::server::Server;
 use arc_swap::ArcSwap;
@@ -36,7 +37,8 @@ impl GameProfileResult {
         UNKNOWN_PLAYER_ERROR_TYPE.create_without_context()
     }
 
-    /// Resolves this result with the help of a [`CommandSource`].
+    /// Resolves this result with the help of a [`CommandSource`]. Returns the name if only a web
+    /// service can know it.
     ///
     /// # Warning
     ///
@@ -48,8 +50,11 @@ impl GameProfileResult {
     /// - `server.data.whitelist_config`
     ///
     /// Instead, call this method *before* using `write()`/`read()` on a lock.
-    pub fn resolve(&self, source: &CommandSource) -> Result<Vec<GameProfile>, CommandSyntaxError> {
-        match self {
+    fn resolve(
+        &self,
+        source: &CommandSource,
+    ) -> Result<Result<Vec<GameProfile>, String>, CommandSyntaxError> {
+        let profiles = match self {
             Self::Selector(selector) => {
                 let players = selector.find_players(source)?;
                 if players.is_empty() {
@@ -58,12 +63,12 @@ impl GameProfileResult {
                             .create_without_context(),
                     );
                 }
-                Ok(players.iter().map(|p| p.gameprofile.clone()).collect())
+                players.iter().map(|p| p.gameprofile.clone()).collect()
             }
             Self::Name(name) => {
                 let server = source.server();
                 if let Some(player) = server.get_player_by_name(name) {
-                    return Ok(vec![player.gameprofile.clone()]);
+                    return Ok(Ok(vec![player.gameprofile.clone()]));
                 }
 
                 let cached_entry = server
@@ -73,46 +78,27 @@ impl GameProfileResult {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get_by_name(name);
                 if let Some(entry) = cached_entry {
-                    return Ok(vec![Self::profile_from_uuid_name(entry.uuid, entry.name)]);
+                    return Ok(Ok(vec![Self::profile_from_uuid_name(
+                        entry.uuid, entry.name,
+                    )]));
                 }
 
                 if let Some(profile) = Self::resolve_known_profile_by_name(server, name) {
-                    return Ok(vec![profile]);
+                    return Ok(Ok(vec![profile]));
                 }
 
                 if server.advanced_config.networking.java.online_mode {
-                    match lookup_profile_by_name_blocking(
-                        name,
-                        &server.advanced_config.networking.java.authentication,
-                        Some(&server.runtime),
-                    ) {
-                        Ok(Some((uuid, resolved_name))) => {
-                            server
-                                .data
-                                .user_cache
-                                .write()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .upsert(uuid, resolved_name.clone());
-                            Ok(vec![Self::profile_from_uuid_name(uuid, resolved_name)])
-                        }
-                        _ => Err(Self::unknown_player_syntax_error()),
-                    }
-                } else {
-                    let profile = Self::profile_from_uuid_name(offline_uuid(name), name.clone());
-                    server
-                        .data
-                        .user_cache
-                        .write()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .upsert(profile.id, profile.name.clone());
-                    Ok(vec![profile])
+                    return Ok(Err(name.clone()));
                 }
+                let profile = Self::profile_from_uuid_name(offline_uuid(name), name.clone());
+                Self::remember(server, &profile);
+                vec![profile]
             }
             Self::Uuid(uuid) => {
                 let server = source.server();
 
                 if let Some(player) = server.get_player_by_uuid(*uuid) {
-                    return Ok(vec![player.gameprofile.clone()]);
+                    return Ok(Ok(vec![player.gameprofile.clone()]));
                 }
 
                 let cached_entry = server
@@ -122,16 +108,28 @@ impl GameProfileResult {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get_by_uuid(*uuid);
                 if let Some(entry) = cached_entry {
-                    return Ok(vec![Self::profile_from_uuid_name(entry.uuid, entry.name)]);
+                    return Ok(Ok(vec![Self::profile_from_uuid_name(
+                        entry.uuid, entry.name,
+                    )]));
                 }
 
                 if let Some(profile) = Self::resolve_known_profile_by_uuid(server, *uuid) {
-                    return Ok(vec![profile]);
+                    return Ok(Ok(vec![profile]));
                 }
 
-                Err(Self::unknown_player_syntax_error())
+                return Err(Self::unknown_player_syntax_error());
             }
-        }
+        };
+        Ok(Ok(profiles))
+    }
+
+    fn remember(server: &Server, profile: &GameProfile) {
+        server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upsert(profile.id, profile.name.clone());
     }
 
     fn resolve_known_profile_by_name(server: &Server, name: &str) -> Option<GameProfile> {
@@ -221,7 +219,7 @@ impl GameProfileResult {
 
 /// An argument type to parse one or more [`GameProfile`]s.
 ///
-/// Use [`GameProfileArgumentType::get`] to automatically get a `Vec` of
+/// Use [`GameProfileArgumentType::with_profiles`] to run something with the
 /// [`GameProfile`]s for an argument by providing a [`CommandContext`] and the
 /// argument's name.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -279,7 +277,11 @@ impl GameProfileArgumentType {
         }
     }
 
-    /// Tries to get any number of [`GameProfile`]s from a parsed argument of the provided [`CommandContext`].
+    /// Calls `run` with the [`GameProfile`]s of a parsed argument.
+    ///
+    /// A name that only a web service knows is looked up in a task, so that no tick waits for it.
+    /// The command then returns 0 and `run` follows when the answer is there. The next such
+    /// commands wait for it.
     ///
     /// # Warning
     ///
@@ -290,13 +292,118 @@ impl GameProfileArgumentType {
     /// - `server.data.banned_player_list`
     /// - `server.data.whitelist_config`
     ///
-    /// Instead, call this function *before* using `write()`/`read()` on a lock.
-    pub fn get(
+    /// Instead, use `write()`/`read()` inside of `run`.
+    pub fn with_profiles(
         context: &CommandContext<'_>,
         name: &str,
-    ) -> Result<Vec<GameProfile>, CommandSyntaxError> {
-        context
+        run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
+    ) -> CommandExecutorResult {
+        let source = context.source.clone();
+        let resolved = context
             .get_argument::<GameProfileResult>(name)?
-            .resolve(context.source.as_ref())
+            .resolve(&source)?;
+        let server = source.server().clone();
+        // A `deop` must not overtake the `op` before it, so one that has to wait holds up the next.
+        let mut last = server
+            .last_profile_command
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let before = last.take().filter(|before| !before.is_finished());
+        let resolved = match resolved {
+            Ok(profiles) if before.is_none() => {
+                drop(last);
+                return run(&source, &profiles);
+            }
+            resolved => resolved,
+        };
+        let input = context.input.clone();
+        let server_c = server.clone();
+        *last = Some(server.spawn_task(async move {
+            let auth_config = &server_c.advanced_config.networking.java.authentication;
+            let profiles = match resolved {
+                Ok(profiles) => Ok(profiles),
+                Err(name) => match lookup_profile_by_name(&name, auth_config).await {
+                    Ok(Some((uuid, name))) => {
+                        let profile = GameProfileResult::profile_from_uuid_name(uuid, name);
+                        GameProfileResult::remember(&server_c, &profile);
+                        Ok(vec![profile])
+                    }
+                    _ => Err(GameProfileResult::unknown_player_syntax_error()),
+                },
+            };
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            if let Err(error) = profiles.and_then(|profiles| run(&source, &profiles)) {
+                CommandDispatcher::send_error_to_source(source.as_ref(), error, &input);
+            }
+        }));
+        drop(last);
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+
+    use crate::{command::CommandSender, entity::ai::test_support};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commands_do_not_wait_for_a_lookup_but_keep_their_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let service = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/{{username}}", service.local_addr()?);
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.networking.java.online_mode = true;
+            config.networking.java.authentication.profile_by_name_url = Some(url);
+        })
+        .await?;
+        let banned = || {
+            let list = server.data.banned_player_list.read();
+            let list = list.unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.banned_players
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect::<Vec<_>>()
+        };
+
+        server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upsert(uuid::Uuid::from_u128(1), "Steve".into());
+
+        // The service only answers after the commands returned.
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, "ban notch");
+        // Known without the service, but it has to wait for its turn.
+        dispatcher.handle_command(&source, "ban steve");
+        assert!(banned().is_empty());
+
+        let (mut request, _) = service.accept()?;
+        let _ = request.read(&mut [0; 1024])?;
+        let body = r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch"}"#;
+        let length = body.len();
+        write!(
+            request,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+        )?;
+        let bans = async {
+            while banned().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), bans).await?;
+        assert_eq!(banned(), ["Notch", "Steve"]);
+        server.shutdown().await;
+        Ok(())
     }
 }

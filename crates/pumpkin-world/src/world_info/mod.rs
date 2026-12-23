@@ -11,6 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod data_files;
 pub mod directory_lock;
+pub mod uid;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;

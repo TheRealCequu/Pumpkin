@@ -903,6 +903,53 @@ impl ChunkData {
         }
     }
 
+    /// The same land at another place: blocks, biomes, light and block entities, without
+    /// scheduled ticks and structures.
+    #[must_use]
+    pub fn copy_to(&self, x: i32, z: i32) -> Self {
+        fn copy<T: Clone>(value: &std::sync::Mutex<T>) -> std::sync::Mutex<T> {
+            let value = value
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::sync::Mutex::new(value.clone())
+        }
+        let sections = &self.section;
+        let (dx, dz) = ((x - self.x) * 16, (z - self.z) * 16);
+        let block_entities = copy(&self.pending_block_entities)
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .into_values()
+            .filter_map(|mut nbt| {
+                let (x, z) = (nbt.get_int("x")? + dx, nbt.get_int("z")? + dz);
+                let position = BlockPos::new(x, nbt.get_int("y")?, z);
+                nbt.put_int("x", x);
+                nbt.put_int("z", z);
+                Some((position, nbt))
+            })
+            .collect();
+        Self {
+            section: ChunkSections::from_palettes(
+                sections
+                    .block_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+                sections
+                    .biome_sections
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+                sections.min_y,
+            ),
+            heightmap: copy(&self.heightmap),
+            pending_block_entities: std::sync::Mutex::new(block_entities),
+            light_engine: copy(&self.light_engine),
+            light_populated: AtomicBool::new(self.light_populated.load(Ordering::Relaxed)),
+            status: self.status,
+            ..Self::empty(x, z)
+        }
+    }
+
     #[must_use]
     pub fn empty_sync(x: i32, z: i32) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self::empty(x, z))

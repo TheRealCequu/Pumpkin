@@ -221,6 +221,7 @@ fn old_world() -> TempDir {
     write(folder.path(), "lobby/stats/a.json", "stats");
     write(folder.path(), "lobby_nether/level.dat", level(4671));
     write(folder.path(), "lobby_nether/DIM-1/region/x", "nether");
+    write(folder.path(), "lobby_nether/uid.dat", "id of the nether");
     write(folder.path(), "other/level.dat", level(4671));
     folder
 }
@@ -239,6 +240,10 @@ fn copies_the_world_and_leaves_the_old_one() {
         (
             "phynix/lobby/dimensions/minecraft/the_nether/region/x",
             "nether",
+        ),
+        (
+            "phynix/lobby/dimensions/minecraft/the_nether/uid.dat",
+            "id of the nether",
         ),
     ] {
         assert_eq!(read(folder.path(), file), content);

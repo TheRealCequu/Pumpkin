@@ -2,7 +2,7 @@
 
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dashmap::DashMap;
@@ -223,6 +223,11 @@ impl RegionThreads {
         self.scheduler.stop();
     }
 
+    /// Starts no new ticks, without waiting for the running ones.
+    pub fn halt(&self) {
+        self.scheduler.halt();
+    }
+
     /// Wakes the regions that wait for the next tick of a sprint.
     pub fn wake_all(&self) {
         for region in &self.regions {
@@ -251,6 +256,19 @@ impl RegionThreads {
         self.regions
             .iter()
             .filter_map(|entry| entry.value().0.report(&entry.value().1, window))
+            .collect()
+    }
+
+    /// Every region with the ticks it ran since `since`.
+    #[must_use]
+    pub fn ticks_since(&self, since: Instant) -> Vec<(RegionReport, Vec<(Instant, Duration)>)> {
+        self.regions
+            .iter()
+            .filter_map(|entry| {
+                let (ticker, handle) = entry.value();
+                let report = ticker.report(handle, since.elapsed())?;
+                Some((report, handle.ticks_since(since)))
+            })
             .collect()
     }
 
@@ -403,6 +421,9 @@ impl Tickable for RegionTicker {
             return TickOutcome::Parked;
         };
         let Some(region) = &self.region else {
+            if world.regions.initializing.load(Ordering::Acquire) {
+                return TickOutcome::Blocked;
+            }
             return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {

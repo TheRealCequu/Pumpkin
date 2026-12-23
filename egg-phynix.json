@@ -10,8 +10,8 @@
     "description": "Phynix is a Minecraft server built entirely in Rust, offering a fast, efficient, and customizable experience. It prioritizes performance and player enjoyment while adhering to the core mechanics of the game.",
     "features": null,
     "docker_images": {
-        "Debian": "ghcr.io\/pelican-eggs\/yolks:debian",
-        "Java 25 (Java plugins)": "ghcr.io\/pelican-eggs\/yolks:java_25"
+        "Java 25": "ghcr.io\/pelican-eggs\/yolks:java_25",
+        "Debian (no Java plugins)": "ghcr.io\/pelican-eggs\/yolks:debian"
     },
     "file_denylist": [],
     "startup": ".\/phynix --port {{SERVER_PORT}}",

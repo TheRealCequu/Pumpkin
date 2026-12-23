@@ -207,6 +207,11 @@ thread_local! {
     static LOOT_EVENT_DISPATCH: RefCell<Vec<(usize, BlockPos)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Exchanges the chests this thread handles with `chests`.
+pub fn swap_loot_events(chests: &mut Vec<(usize, BlockPos)>) {
+    LOOT_EVENT_DISPATCH.with_borrow_mut(|current| std::mem::swap(current, chests));
+}
+
 /// Keeps a chest in [`LOOT_EVENT_DISPATCH`] while its event fires, also if a handler panics.
 struct LootEventDispatch;
 

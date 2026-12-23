@@ -3946,10 +3946,14 @@ impl Player {
         {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
-            let is_invalid = current_screen_handler
-                .try_lock()
-                .ignore_poison()
-                .is_ok_and(|screen_handler| !screen_handler.can_use(self));
+            let is_invalid =
+                current_screen_handler
+                    .try_lock()
+                    .ignore_poison()
+                    .is_ok_and(|screen_handler| {
+                        !screen_handler.get_behaviour().is_closed
+                            && !screen_handler.still_valid(self)
+                    });
 
             if is_invalid {
                 if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
@@ -6655,6 +6659,69 @@ impl Player {
         }) < d * d
     }
 
+    /// Puts on what is in the hand, if using it does that, and takes off what was there.
+    pub(crate) fn equip_from_hand(self: &Arc<Self>, hand: Hand, held: &mut ItemStack) {
+        let inventory = self.inventory();
+        let equipment_slot = held
+            .get_data_component::<EquippableImpl>()
+            .filter(|equippable| {
+                equippable.swappable
+                    && (equippable.slot.slot_type()
+                        == pumpkin_data::data_component_impl::EquipmentType::HumanoidArmor
+                        || matches!(equippable.slot, EquipmentSlot::OffHand(_)))
+                    && equippable.allowed_entities.as_ref().is_none_or(|allowed| {
+                        allowed.contains(&pumpkin_data::entity::EntityType::PLAYER)
+                    })
+            })
+            .map(|equippable| equippable.slot.clone());
+        if let Some(slot) = equipment_slot {
+            // The equipment lock has to be released before touching the hand again:
+            // the off hand lives in the same map, so holding it here would deadlock.
+            let current_equipped = inventory
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&slot);
+            let gamemode = self.gamemode.load();
+            if (current_equipped.has_prevent_armor_change() && gamemode != GameMode::Creative)
+                || current_equipped.are_items_and_components_equal(held)
+            {
+                return;
+            }
+
+            let equipped = if held.item_count <= 1 {
+                let swapped_to_eq = if gamemode == GameMode::Creative {
+                    held.clone()
+                } else {
+                    held.copy_with_count(1)
+                };
+                if gamemode != GameMode::Creative || !current_equipped.is_empty() {
+                    *held = current_equipped;
+                }
+                swapped_to_eq
+            } else {
+                let swapped_to_eq = held.copy_with_count(1);
+                held.decrement_unless_creative(gamemode, 1);
+                if !current_equipped.is_empty() {
+                    inventory.offer(current_equipped, false, self.as_ref());
+                }
+                swapped_to_eq
+            };
+
+            self.enqueue_equipment_change(&slot, &equipped);
+            inventory
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(&slot, equipped);
+            inventory.set_stack_in_hand(hand, held.clone());
+            self.player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send_content_updates();
+        }
+    }
+
     #[must_use]
     pub fn may_build(&self) -> bool {
         self.abilities
@@ -8485,8 +8552,14 @@ impl Player {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if handler.get_behaviour().is_closed {
+                // Another thread or a listener of its closing is at it.
+                return;
+            }
             let wt = handler.window_type();
             handler.on_closed(self);
+            // The player's own menu is never gone.
+            handler.get_behaviour_mut().is_closed = !handler.as_any().is::<PlayerScreenHandler>();
             let payment = handler
                 .as_any()
                 .downcast_ref::<BeaconScreenHandler>()
@@ -8511,20 +8584,32 @@ impl Player {
         let player_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> =
             self.player_screen_handler.clone();
 
-        if !Arc::ptr_eq(&player_screen_handler, &current_screen_handler) {
-            player_screen_handler
+        {
+            let mut current = self
+                .current_screen_handler
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .copy_shared_slots(current_screen_handler);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_own = Arc::ptr_eq(&current, &player_screen_handler);
+            // A listener can have opened another menu, or this one again.
+            if Arc::ptr_eq(&current, &current_screen_handler)
+                && (is_own
+                    || current
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_behaviour()
+                        .is_closed)
+            {
+                if !is_own {
+                    player_screen_handler
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .copy_shared_slots(current_screen_handler);
+                    *current = player_screen_handler;
+                }
+                self.open_container_pos.store(None);
+                self.bedrock_mount_screen.store(None);
+            }
         }
-
-        *self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            self.player_screen_handler.clone();
-        self.open_container_pos.store(None);
-        self.bedrock_mount_screen.store(None);
 
         // Spawn callbacks can close the player's current menu.
         if let Some(payment) = payment {
@@ -8540,6 +8625,8 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Plugins can open the same menu more than once.
+        screen_handler.get_behaviour_mut().is_closed = false;
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }
@@ -9189,6 +9276,12 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        // Another thread can be closing it.
+        if !screen_handler.can_use(self.as_ref()) {
+            screen_handler.sync_state();
+            return;
+        }
+
         let not_in_sync = packet.revision.0
             != (screen_handler
                 .get_behaviour()
@@ -9322,7 +9415,7 @@ impl Player {
             && lock()
                 .as_any_mut()
                 .downcast_mut::<EnchantingTableScreenHandler>()
-                .is_some_and(|table| table.enchant(self, button, offer))
+                .is_some_and(|table| table.can_use(self) && table.enchant(self, button, offer))
     }
 
     /// Fires a held back [`PrepareItemEnchantEvent`] and shows its offers if the table has not
@@ -10864,6 +10957,10 @@ impl InventoryPlayer for Player {
 
     fn is_creative(&self) -> bool {
         self.gamemode.load() == GameMode::Creative
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.living_entity.is_dead_or_dying()
     }
 
     fn is_spectator(&self) -> bool {

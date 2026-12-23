@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Comes before the one of Paper, which would take logs/latest.log away from the server. LogBridge adds the appender. -->
+<Configuration status="WARN" shutdownHook="disable">
+    <Loggers>
+        <Root level="info">
+            <filters>
+                <MarkerFilter marker="NETWORK_PACKETS" onMatch="DENY" onMismatch="NEUTRAL"/>
+            </filters>
+        </Root>
+    </Loggers>
+</Configuration>
