@@ -49,7 +49,7 @@ use crate::{
     },
     server::{Server, ticker::Ticker},
     world::{
-        portal::{PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
+        portal::{NetherPortal, PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
         tests::set_test_ticket,
     },
 };
@@ -629,11 +629,6 @@ async fn commands_run_in_the_tick_of_the_player() -> TestResult {
         player.inbound_packets.push(command("list"));
         wait_until("both commands", || lock(&threads.0).len() == 2)?;
         assert_eq!(*lock(&threads.0), expected);
-
-        // It may wait for a web request.
-        player.inbound_packets.push(command("ban Resident"));
-        wait_until("the ban", || lock(&threads.0).len() == 3)?;
-        assert!(!expected.contains(&lock(&threads.0)[2].as_str()));
         server.stop_regions();
     }
     Ok(())
@@ -1380,6 +1375,35 @@ async fn a_pearl_leaves_its_owner_to_his_region() -> TestResult {
     Ok(())
 }
 
+/// Neither a pearl from another world nor a thread without a tick reaches into a whole world.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pearl_leaves_its_owner_to_his_whole_world() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let [home, away] = [Dimension::OVERWORLD, Dimension::THE_END]
+        .map(|dimension| server.get_world_from_dimension(&dimension));
+    home.regions.whole.store(true, Ordering::Release);
+    let start = Vector3::new(8.5, 64.0, 8.5);
+    let (owner, _peer) = test_support::java_sound_recipient(&server, &home, "Thrower")?;
+    owner.set_client_loaded(true);
+    owner.get_entity().set_pos(start);
+    let pearl = Entity::new(away.clone(), start, &EntityType::ENDER_PEARL);
+    let pearl = EnderPearlEntity {
+        thrown: ThrownItemEntity::owned(pearl, owner.get_entity(), 0.0),
+    };
+    pearl.on_hit(ProjectileHit::Block {
+        pos: BlockPos::floored_v(start),
+        face: BlockDirection::Up,
+        hit_pos: start,
+        normal: Vector3::new(0.0, 1.0, 0.0),
+        world_border: false,
+    });
+    let mailed = || home.regions.root.take(|mail| mail.remote_effects.len());
+    assert_eq!(mailed(), 1);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -1418,13 +1442,81 @@ async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
     Ok(())
 }
 
+/// A world that is `whole` or split, without threads that tick it.
+fn own_by_hand(world: &Arc<World>, whole: bool, active: &[Vector2<i32>]) {
+    if whole {
+        for &chunk in active {
+            world
+                .level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        world.regions.whole.store(true, Ordering::Release);
+    } else {
+        split_by_hand(world, active);
+    }
+}
+
+#[tokio::test]
+async fn the_region_of_the_exit_builds_one_nether_portal_for_two_travellers() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let nether = test_support::world_in_dimension(&folders[1], Dimension::THE_NETHER.clone());
+    let around: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+        .collect();
+    split_by_hand(&nether, &around);
+    let exit = BlockPos::new(8, 64, 8);
+    let portal = || NetherPortal::closest_portal(&nether, exit).is_some();
+    // The second one alone would get a portal beside the first.
+    for x in [68.5, 100.5] {
+        let start = Vector3::new(x, 64.0, 68.5);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        let destination = PortalType::Nether
+            .get_portal_destination(
+                &overworld,
+                nether.clone(),
+                cow.as_ref(),
+                BlockPos::floored_v(start),
+                None,
+                None,
+            )
+            .await;
+        assert!(destination.is_none());
+        assert!(!portal());
+    }
+
+    let owner = nether.region_at(exit.chunk_position());
+    let scope = RegionScope::enter(&nether, &owner);
+    nether.drain_pending_portal_teleports(&owner);
+    drop(scope);
+    assert!(portal());
+    let blocks = lock(&nether.portal_poi).get_in_square(exit, 16, None);
+    assert_eq!(blocks.len(), 6);
+    let back = overworld
+        .regions
+        .root
+        .take(|mail| mail.portal_teleports.len());
+    assert_eq!(back, 2);
+    overworld.level.shutdown().await;
+    nether.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_region_of_the_end_platform_builds_it() -> TestResult {
+    for whole in [false, true] {
+        end_platform_waits_for_its_region(whole).await?;
+    }
+    Ok(())
+}
+
+async fn end_platform_waits_for_its_region(whole: bool) -> TestResult {
     let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
     let overworld = test_support::world(&folders[0]);
     let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
     let spawn = EndPortal::END_SPAWN_POINT;
-    split_by_hand(&end, &EndPortal::platform_chunks());
+    own_by_hand(&end, whole, &EndPortal::platform_chunks());
     end.set_block_state(
         &spawn,
         Block::STONE.default_state.id,

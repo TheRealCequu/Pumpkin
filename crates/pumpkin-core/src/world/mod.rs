@@ -326,11 +326,11 @@ pub(crate) struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
-/// A traveller waiting for the End platform.
-pub(crate) struct PendingEndArrival {
-    source_world: Arc<World>,
-    entity_id: i32,
-    transition: portal::TeleportTransition,
+/// A traveller waiting for the place where it arrives.
+pub(crate) struct PendingArrival {
+    pub source_world: Arc<World>,
+    pub entity_id: i32,
+    pub site: portal::ArrivalSite,
 }
 
 /// Pumpkin's own world data, empty when missing or unreadable.
@@ -1528,62 +1528,84 @@ impl World {
         }
     }
 
-    /// Leaves the platform to the region of the End that owns it. The traveller comes back as
-    /// [`portal::PortalDestination::OnPlatform`].
-    pub(crate) fn queue_end_arrival(
-        &self,
-        source_world: Arc<Self>,
-        entity_id: i32,
-        transition: portal::TeleportTransition,
-    ) {
-        let mut pending = Some(PendingEndArrival {
-            source_world,
-            entity_id,
-            transition,
-        });
-        self.post(
-            portal::end::EndPortal::END_SPAWN_POINT.chunk_position(),
-            |mail| mail.end_arrivals.extend(pending.take()),
-        );
+    /// Leaves it to the region that owns the place to build what is missing there. The traveller
+    /// then comes back to its own region.
+    pub(crate) fn prepare_arrival(&self, arrival: PendingArrival) {
+        // The chunks must not unload before the region gets to it.
+        self.place_portal_ticket(arrival.site.anchor());
+        self.queue_arrival(arrival);
     }
 
-    fn prepare_end_arrivals(self: &Arc<Self>, region: &RegionState) {
-        let spawn_chunk = portal::end::EndPortal::END_SPAWN_POINT.chunk_position();
-        for arrival in region.take(|mail| std::mem::take(&mut mail.end_arrivals)) {
-            let PendingEndArrival {
-                source_world,
-                entity_id,
-                transition,
-            } = arrival;
-            let loaded = portal::end::EndPortal::platform_chunks()
+    fn queue_arrival(&self, arrival: PendingArrival) {
+        let chunk = arrival.site.anchor().chunk_position();
+        let mut pending = Some(arrival);
+        self.post(chunk, |mail| mail.arrivals.extend(pending.take()));
+    }
+
+    fn build_arrival_sites(self: &Arc<Self>, region: &RegionState) {
+        for arrival in region.take(|mail| std::mem::take(&mut mail.arrivals)) {
+            let chunk = arrival.site.anchor().chunk_position();
+            let loaded = arrival
+                .site
+                .chunks()
                 .iter()
                 .all(|chunk| self.level.is_chunk_loaded(chunk));
-            // An unloaded chunk would swallow the platform. The ticket brings it back.
-            let waits = !loaded && self.has_portal_ticket(spawn_chunk);
-            if waits || !self.owns(region, spawn_chunk) {
-                self.queue_end_arrival(source_world, entity_id, transition);
+            // An unloaded chunk would swallow the blocks. The ticket brings it back.
+            let waits = !loaded && self.has_portal_ticket(chunk);
+            if waits || !self.owns(region, chunk) {
+                self.queue_arrival(arrival);
                 continue;
             }
-            let ready = loaded
-                && source_world
-                    .get_entity_by_id(entity_id)
-                    .is_some_and(|entity| {
-                        entity
-                            .get_entity()
-                            .prepare_end_platform(self, transition.position)
-                    });
-            if ready {
-                source_world.queue_portal_teleport(
-                    entity_id,
-                    TeleportCause::EndPortal,
-                    portal::PortalDestination::OnPlatform(transition),
-                );
-            }
+            let PendingArrival {
+                source_world,
+                entity_id,
+                site,
+            } = arrival;
+            let Some(entity) = source_world.get_entity_by_id(entity_id).filter(|_| loaded) else {
+                continue;
+            };
+            let (cause, destination) = match site {
+                portal::ArrivalSite::EndPlatform(transition) => {
+                    if !entity
+                        .get_entity()
+                        .prepare_end_platform(self, transition.position)
+                    {
+                        continue;
+                    }
+                    (
+                        TeleportCause::EndPortal,
+                        portal::PortalDestination::OnPlatform(transition),
+                    )
+                }
+                portal::ArrivalSite::NetherPortal(entry, portal) => {
+                    // Somebody may have built one since the search, or something else in its place.
+                    let exit = portal::NetherPortal::closest_portal(self, entry.target)
+                        .or_else(|| portal.has_room(self).then(|| portal.build(self)));
+                    let Some(exit) = exit else {
+                        let portal = portal::NetherPortal::find_safe_location(
+                            self,
+                            entry.target,
+                            entry.axis,
+                        );
+                        self.prepare_arrival(PendingArrival {
+                            source_world,
+                            entity_id,
+                            site: portal::ArrivalSite::NetherPortal(entry, portal),
+                        });
+                        continue;
+                    };
+                    (
+                        TeleportCause::NetherPortal,
+                        portal::PortalDestination::Ready(entry.transition(self.clone(), &exit)),
+                    )
+                }
+            };
+            source_world.queue_portal_teleport(entity_id, cause, destination);
         }
     }
 
     fn drain_pending_portal_teleports(self: &Arc<Self>, region: &RegionState) {
-        self.prepare_end_arrivals(region);
+        self.build_arrival_sites(region);
         let (teleports, mounts) = region.take(|mail| {
             (
                 std::mem::take(&mut mail.portal_teleports),

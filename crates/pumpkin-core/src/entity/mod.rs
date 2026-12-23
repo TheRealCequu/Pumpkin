@@ -13,8 +13,11 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
     world::{
-        Explosion, World,
-        portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo, end::EndPortal},
+        Explosion, PendingArrival, World,
+        portal::{
+            ArrivalSite, NetherPortal, PortalProcessor, PortalType, SourcePortalInfo,
+            end::EndPortal,
+        },
     },
 };
 use arc_swap::ArcSwap;
@@ -4373,10 +4376,12 @@ impl Entity {
             && !entity_arc.is_spectator()
             && !on_platform
         {
-            if dest_world.regions.regionizer().is_some() {
-                // The chunks must not unload before the region there gets to the platform.
-                dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
-                dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);
+            if dest_world.regions.is_threaded() || source_world.regions.is_threaded() {
+                dest_world.prepare_arrival(PendingArrival {
+                    source_world: source_world.clone(),
+                    entity_id: entity.entity_id,
+                    site: ArrivalSite::EndPlatform(transition),
+                });
                 return;
             }
             if !entity.prepare_end_platform(&dest_world, transition.position) {
