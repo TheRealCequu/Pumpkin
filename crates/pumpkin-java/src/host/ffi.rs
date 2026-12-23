@@ -86,7 +86,7 @@ pub unsafe fn serve<I: Message + Default, O: Message>(
         };
         let length = answer.len().cast_signed();
         // SAFETY: the caller promises it.
-        unsafe { answer_length.write({ length }) };
+        unsafe { answer_length.write(if result.is_ok() { length } else { -1 - length }) };
         answer.as_ptr()
     })
 }

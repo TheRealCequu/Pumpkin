@@ -20,7 +20,7 @@ pub fn check(server_folder: &Path) -> anyhow::Result<()> {
 fn is_accepted(text: &str) -> bool {
     text.lines()
         .filter_map(|line| line.split_once('='))
-        .any(|(key, value)| key.trim().ends_with("eula") && value.trim().eq_ignore_ascii_case("true"))
+        .any(|(key, value)| key.trim() == "eula" && value.trim().eq_ignore_ascii_case("true"))
 }
 
 #[cfg(test)]

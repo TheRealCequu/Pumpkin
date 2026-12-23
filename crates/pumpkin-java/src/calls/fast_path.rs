@@ -83,7 +83,7 @@ fn block_flags(flags: c_int) -> BlockFlags {
     [
         (1, BlockFlags::NOTIFY_NEIGHBORS),
         (2, BlockFlags::NOTIFY_LISTENERS),
-        (8, BlockFlags::UPDATE_KNOWN_SHAPE),
+        (16, BlockFlags::UPDATE_KNOWN_SHAPE),
         (32, BlockFlags::SKIP_DROPS),
         (64, BlockFlags::MOVED),
         (128, BlockFlags::SKIP_REDSTONE_WIRE_STATE_REPLACEMENT),

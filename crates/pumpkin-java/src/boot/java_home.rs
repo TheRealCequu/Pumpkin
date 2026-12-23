@@ -86,7 +86,7 @@ fn parse(settings: &str) -> Option<JavaHome> {
         settings
             .lines()
             .filter_map(|line| line.split_once('='))
-            .find(|(key, _)| *key == name)
+            .find(|(key, _)| key.trim() == name)
             .map(|(_, value)| value.trim())
     };
     Some(JavaHome {

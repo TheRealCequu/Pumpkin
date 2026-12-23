@@ -14,7 +14,7 @@ use crate::{host::ffi::CallResult, proto::patchbukkit::itemstack};
 
 /// The item with everything that is stored on it, the way a player file has it.
 pub fn to_java(stack: &ItemStack) -> itemstack::ItemStack {
-    let Some(item) = ItemStack::new(stack.item_count, stack.item).to_nbt() else {
+    let Some(item) = stack.to_nbt() else {
         return itemstack::ItemStack::default();
     };
     itemstack::ItemStack {

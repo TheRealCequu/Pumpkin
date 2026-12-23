@@ -100,6 +100,9 @@ impl ThreadContext {
         chests::swap_loot_events(&mut self.loot_events);
         self.function_chain.swap();
         piston::swap_noclip(&mut self.noclip);
+        let order = take_entity_order();
+        set_entity_order(self.entity_order);
+        self.entity_order = order;
         loot::swap_active_predicates(&mut self.predicates);
     }
 }

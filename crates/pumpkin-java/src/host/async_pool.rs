@@ -67,7 +67,8 @@ impl<J> Lanes<J> {
     fn push(&mut self, key: Option<Uuid>, job: J) -> bool {
         if let Some(key) = key {
             if let Some(behind) = self.behind.get_mut(&key) {
-                let _ = behind;
+                behind.push_back(job);
+                return false;
             }
             self.behind.insert(key, VecDeque::new());
         }

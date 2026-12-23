@@ -183,6 +183,9 @@ impl Shared {
     {
         let shared = Arc::clone(self);
         async move {
+            if is_current() {
+                return logged(what, work);
+            }
             shared.submit(what, on_tick, work)?.await
         }
     }
@@ -218,7 +221,7 @@ impl Shared {
             context.restore();
             return Err(JobError::Closed);
         }
-        let job = if on_tick && loose && queue.ticking && queue.closed {
+        let job = if on_tick && loose && queue.ticking {
             context.restore();
             let job = job(None);
             queue
@@ -439,7 +442,7 @@ impl<T, F> Drop for Waiting<T, F> {
         if matches!(*state, State::Running { .. }) {
             return;
         }
-        let state = State::<T, F>::Gone;
+        let state = mem::replace(&mut *state, State::Gone);
         if let State::Queued {
             context: Some(context),
             ..
