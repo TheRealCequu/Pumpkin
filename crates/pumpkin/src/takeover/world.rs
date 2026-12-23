@@ -16,6 +16,7 @@ use pumpkin_nbt::{
     tag::NbtTag,
 };
 use pumpkin_util::{math::vector2::Vector2, world_seed::Seed};
+use pumpkin_world::world_info::uid::UID_FILE;
 use pumpkin_world::{
     chunk::{
         ChunkReadingError,
@@ -42,7 +43,6 @@ const END: &str = "DIM1";
 const CHUNKS_PER_REGION: usize = 32 * 32;
 /// The locations of the chunks and when they were saved.
 const ANVIL_HEADER_BYTES: u64 = 8 * CHUNKS_PER_REGION as u64;
-/// `WorldBorder.MAX_SIZE`
 /// The first version that Phynix can read.
 const FIRST_VERSION: &str = "1.21.11";
 /// Room for the files that are not copied as they are.
@@ -144,6 +144,14 @@ pub fn find(
             .transpose()?;
         files.retain(|file: &OldFile| !file.to.starts_with(dimension));
         list_files(&old, Path::new(dimension), &mut files)?;
+        let uid = separate.join(UID_FILE);
+        if uid.is_file() {
+            files.push(OldFile {
+                from: uid,
+                to: Path::new("dimensions/minecraft").join(name).join(UID_FILE),
+                size: 0,
+            });
+        }
         worlds.push(shown(folder, &separate));
         Ok::<_, String>(level)
     };

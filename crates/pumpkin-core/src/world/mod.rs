@@ -25,6 +25,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use pumpkin_world::tick::OrderedTick;
 use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids, take_saved_data};
+use pumpkin_world::world_info::uid;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
@@ -655,9 +656,23 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let is_overworld = dimension == Dimension::OVERWORLD;
+        let mut uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
+        let is_taken = server
+            .upgrade()
+            .is_some_and(|server| server.worlds.load().iter().any(|world| world.uuid == uuid));
+        if is_taken {
+            warn!(
+                "{} is a copy of another world, so it gets an id of its own",
+                dimension_folder.display()
+            );
+            uuid = Uuid::new_v4();
+            uid::write_world_uid(dimension_folder, uuid);
+        }
+
         let regions = region::WorldRegions::new(level_time.world_age);
         Self {
-            uuid: Uuid::new_v4(),
+            uuid,
             level,
             level_info,
             metadata_save: Arc::default(),
