@@ -1,12 +1,12 @@
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, OnceLock, Weak},
     time::Duration,
 };
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, mpsc};
-use tracing::{debug, trace, warn};
+use tokio::sync::mpsc;
+use tracing::{debug, trace};
 use webrtc::{
     data_channel::DataChannel,
     peer_connection::{
@@ -20,15 +20,33 @@ use webrtc::{
 use super::{
     ice_router::{proxy_answer, proxy_offer},
     identity::{add_server_identity, authenticate_client_offer},
-    session::NetherNetSession,
+    session::{NetherNetSession, SEND_BUFFER_LIMIT},
     state::NetherNetState,
 };
+
+/// ICE checks each candidate against each local one, so their number has to be small.
+pub(super) const MAX_CANDIDATES: usize = 32;
+/// An offer describes the data channels in one section. Each section costs work and memory.
+const MAX_MEDIA_SECTIONS: usize = 4;
+
+fn check_offer_size(offer: &str) -> Result<(), String> {
+    let count = |prefix: &str| {
+        offer
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    if count("a=candidate:") > MAX_CANDIDATES || count("m=") > MAX_MEDIA_SECTIONS {
+        return Err("The SDP offer is too large".to_string());
+    }
+    Ok(())
+}
 
 pub(super) async fn negotiate(
     state: &NetherNetState,
     address: SocketAddr,
     offer: &str,
-    candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
+    candidates: Option<mpsc::Receiver<RTCIceCandidateInit>>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     Box::pin(negotiate_inner(state, address, offer, candidates, None)).await
 }
@@ -50,11 +68,20 @@ async fn negotiate_inner(
     state: &NetherNetState,
     address: SocketAddr,
     offer: &str,
-    candidates: Option<mpsc::UnboundedReceiver<RTCIceCandidateInit>>,
+    candidates: Option<mpsc::Receiver<RTCIceCandidateInit>>,
     advertised_ip: Option<IpAddr>,
 ) -> Result<(String, Arc<NetherNetSession>), String> {
     let signaling = if candidates.is_some() { "LAN" } else { "HTTP" };
     let direct_ip = candidates.is_none();
+    let limit = if direct_ip {
+        &state.sessions
+    } else {
+        &state.lan_sessions
+    };
+    let slot = limit
+        .acquire(address.ip())
+        .ok_or_else(|| "Too many open connections".to_string())?;
+    check_offer_size(offer)?;
     let advertised_ip = state.external_ip.or(advertised_ip);
     let (offer, client_public_key) = {
         let offer = offer.to_string();
@@ -91,7 +118,7 @@ async fn negotiate_inner(
 
     let gathering_notify = Arc::new(tokio::sync::Notify::new());
     let handler = Arc::new(NetherNetEventHandler {
-        session: Mutex::new(None),
+        session: OnceLock::new(),
         address,
         gathering_notify: gathering_notify.clone(),
     });
@@ -117,9 +144,9 @@ async fn negotiate_inner(
         address,
         state.incoming.clone(),
     ));
-    *handler.session.lock().await = Some(session.clone());
+    session.supervise(slot);
+    let _ = handler.session.set(Arc::downgrade(&session));
 
-    let mut candidate_task = None;
     let result: Result<String, String> = async {
         let offer = RTCSessionDescription::offer(offer).map_err(|error| error.to_string())?;
         peer.set_remote_description(offer)
@@ -127,13 +154,20 @@ async fn negotiate_inner(
             .map_err(|error| error.to_string())?;
         if let Some(mut candidates) = candidates {
             let peer = peer.clone();
-            candidate_task = Some(tokio::spawn(async move {
-                while let Some(candidate) = candidates.recv().await {
+            let session = session.clone();
+            tokio::spawn(async move {
+                for _ in 0..MAX_CANDIDATES {
+                    let Some(candidate) = (tokio::select! {
+                        () = session.closed() => None,
+                        candidate = candidates.recv() => candidate,
+                    }) else {
+                        break;
+                    };
                     if let Err(error) = peer.add_ice_candidate(candidate).await {
                         debug!("Failed to add NetherNet LAN ICE candidate: {error}");
                     }
                 }
-            }));
+            });
         }
         let answer = peer
             .create_answer(None)
@@ -184,10 +218,6 @@ async fn negotiate_inner(
     match result {
         Ok(answer) => Ok((answer, session)),
         Err(error) => {
-            if let Some(task) = candidate_task {
-                task.abort();
-            }
-            *handler.session.lock().await = None;
             session.close().await;
             Err(error)
         }
@@ -222,6 +252,7 @@ async fn build_peer(
                 .with_setting_engine(setting_engine)
                 .with_handler(handler)
                 .with_udp_addrs(vec![ice_bind_addr])
+                .with_data_channel_send_buffer_limit(SEND_BUFFER_LIMIT)
                 .build(),
         )
         .await
@@ -243,19 +274,26 @@ fn rtc_configuration(stun_servers: &[String]) -> RTCConfiguration {
 }
 
 struct NetherNetEventHandler {
-    session: Mutex<Option<Arc<NetherNetSession>>>,
+    /// Weak, because the session holds the peer and the peer holds this handler.
+    session: OnceLock<Weak<NetherNetSession>>,
     address: SocketAddr,
     gathering_notify: Arc<tokio::sync::Notify>,
+}
+
+impl NetherNetEventHandler {
+    fn session(&self) -> Option<Arc<NetherNetSession>> {
+        self.session.get()?.upgrade()
+    }
 }
 
 #[async_trait]
 impl PeerConnectionEventHandler for NetherNetEventHandler {
     async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
-        if let Some(session) = self.session.lock().await.as_ref()
+        if let Some(session) = self.session()
             && let Err(error) = session.attach_channel(channel).await
         {
-            warn!("Rejected NetherNet data channel: {error}");
-            session.close().await;
+            debug!("Rejected NetherNet data channel: {error}");
+            session.mark_closed();
         }
     }
 
@@ -266,7 +304,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
             RTCPeerConnectionState::Failed
                 | RTCPeerConnectionState::Disconnected
                 | RTCPeerConnectionState::Closed
-        ) && let Some(session) = self.session.lock().await.as_ref()
+        ) && let Some(session) = self.session()
         {
             session.mark_closed();
         }

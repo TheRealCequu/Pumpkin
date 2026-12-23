@@ -3,9 +3,13 @@ mod endpoint;
 mod ice_router;
 pub mod ice_socket;
 mod identity;
+mod limits;
 mod peer;
 mod session;
+mod signaling_stream;
 mod state;
+#[cfg(test)]
+mod tests;
 
 pub use endpoint::NetherNetListener;
 pub use ice_socket::IceSocket;
@@ -14,7 +18,7 @@ pub(crate) use session::MAX_FRAME_SIZE;
 pub use session::NetherNetSession;
 
 #[cfg(test)]
-pub(crate) use scoreboard_tests::test_client;
+pub(crate) use scoreboard_tests::{client_of, test_client, test_server};
 
 #[cfg(test)]
 pub(crate) async fn test_packets(client: &super::BedrockClient) -> Vec<bytes::Bytes> {
@@ -97,6 +101,26 @@ mod scoreboard_tests {
         }
     }
 
+    /// A server that saves its only world in `folder`.
+    pub async fn test_server(
+        folder: &std::path::Path,
+        advanced: AdvancedConfiguration,
+    ) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+        Ok(Server::new(
+            BasicConfiguration {
+                default_level_name: folder.to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?)
+    }
+
     pub async fn test_client(
         server: &Arc<Server>,
     ) -> Result<Arc<BedrockClient>, Box<dyn std::error::Error>> {
@@ -115,33 +139,24 @@ mod scoreboard_tests {
             address,
             incoming,
         ));
-        Ok(Arc::new(BedrockClient::new(
+        Ok(client_of(session, server))
+    }
+
+    pub fn client_of(session: Arc<NetherNetSession>, server: &Arc<Server>) -> Arc<BedrockClient> {
+        Arc::new(BedrockClient::new(
             1,
             session,
-            address,
-            Arc::default(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             PacketRateLimiter::new(false, 0.0, 0.0),
             Arc::downgrade(server),
-        )))
+        ))
     }
 
     #[tokio::test]
     async fn scoreboard_callback_kick_waits_for_its_disconnect_to_be_written()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let server = Server::new(
-            BasicConfiguration {
-                default_level_name: folder.path().to_string_lossy().into_owned(),
-                allow_nether: false,
-                allow_end: false,
-                ..Default::default()
-            },
-            AdvancedConfiguration::default(),
-            TelemetryConfig::default(),
-            VanillaData::default(),
-            Vec::new(),
-        )
-        .await?;
+        let server = test_server(folder.path(), AdvancedConfiguration::default()).await?;
         for reentrant in [false, true] {
             let client = test_client(&server).await?;
             let mut queue = client
