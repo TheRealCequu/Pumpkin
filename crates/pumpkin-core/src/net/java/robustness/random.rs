@@ -682,6 +682,20 @@ fn report(tried: &str) {
     eprintln!("{tried}");
 }
 
+/// What went wrong, with the first input that caused it.
+#[derive(Debug, Default)]
+struct Found(BTreeMap<String, String>);
+
+impl Found {
+    fn add(&mut self, problem: String, input: String) {
+        if !self.0.contains_key(&problem) {
+            // A long run can still get stuck.
+            report(&format!("{problem}\n  {input}"));
+            self.0.insert(problem, input);
+        }
+    }
+}
+
 /// Sends packets that no client would send, and ticks the world they leave behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[expect(clippy::too_many_lines)]
@@ -692,7 +706,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let packets = play_packets();
     let (duration, mut input) = random_input();
-    let mut found = BTreeMap::new();
+    let mut found = Found::default();
     // The first one loads much that stays.
     tokio::task::block_in_place(|| server.tick());
     let start = Instant::now();
@@ -716,6 +730,9 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             }
         }
         round += 1;
+        if round % 1000 == 0 {
+            report(&format!("{round} ticks"));
+        }
         let mut sent = Vec::new();
         for step in 0..PACKETS_PER_TICK {
             let new = player.is_none();
@@ -751,13 +768,13 @@ async fn random_play_packets_do_no_harm() -> TestResult {
                 current.process_inbound_packets(|_| true);
             });
             if before.elapsed() > TOO_LONG {
-                found.insert(
+                found.add(
                     format!("slow {described}"),
                     format!("{:?}", before.elapsed()),
                 );
             }
             for panic in take_panics() {
-                found.entry(panic).or_insert_with(|| described.clone());
+                found.add(panic, described.clone());
             }
             handled += 1;
             *kinds.entry(id).or_default() += 1;
@@ -774,15 +791,13 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             tokio::task::block_in_place(|| server.tick());
         }));
         if before.elapsed() > TOO_LONG {
-            found.insert(
+            found.add(
                 format!("slow tick {round}"),
                 format!("{:?} after {sent:?}", before.elapsed()),
             );
         }
         for panic in take_panics() {
-            found
-                .entry(panic)
-                .or_insert_with(|| format!("tick {round} after {sent:?}"));
+            found.add(panic, format!("tick {round} after {sent:?}"));
         }
         if ticked.is_err()
             && let Some(player) = player.take()
@@ -793,7 +808,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     report(&format!(
         "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
     ));
-    assert!(found.is_empty(), "{found:#?}");
+    assert!(found.0.is_empty(), "{found:#?}");
     // Or this proved nothing.
     for (id, _) in packets {
         let (sent, ended) = (kinds.get(&id), kicks.get(&id).copied().unwrap_or(0));
@@ -858,7 +873,7 @@ async fn random_commands_do_no_harm() -> TestResult {
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (duration, mut input) = random_input();
     furnish(&world, &mut input);
-    let mut found = BTreeMap::new();
+    let mut found = Found::default();
     let start = Instant::now();
     let (mut executed, mut worked, mut parsed) = (0, 0, 0);
     while start.elapsed() < duration {
@@ -893,10 +908,10 @@ async fn random_commands_do_no_harm() -> TestResult {
                     });
                 }));
                 if before.elapsed() > TOO_LONG {
-                    found.insert(format!("slow {text}"), format!("{:?}", before.elapsed()));
+                    found.add(format!("slow {text}"), format!("{:?}", before.elapsed()));
                 }
                 for panic in take_panics() {
-                    found.entry(panic).or_insert_with(|| text.to_owned());
+                    found.add(panic, text.to_owned());
                 }
             };
             run(&text, true);
@@ -916,15 +931,13 @@ async fn random_commands_do_no_harm() -> TestResult {
                 tokio::task::block_in_place(|| server.tick());
             }));
             if before.elapsed() > TOO_LONG {
-                found.insert(
+                found.add(
                     format!("slow tick after {done:?}"),
                     format!("{:?}", before.elapsed()),
                 );
             }
             for panic in take_panics() {
-                found
-                    .entry(panic)
-                    .or_insert_with(|| format!("a tick after {done:?}"));
+                found.add(panic, format!("a tick after {done:?}"));
             }
         }
         crate::end_session(&server, &player).await;
@@ -932,7 +945,7 @@ async fn random_commands_do_no_harm() -> TestResult {
     report(&format!(
         "{parsed} inputs, {executed} executed, {worked} succeeded"
     ));
-    assert!(found.is_empty(), "{found:#?}");
+    assert!(found.0.is_empty(), "{found:#?}");
     assert!(worked > 0);
     server.stop();
     Ok(())
@@ -985,7 +998,7 @@ async fn random_connections_do_no_harm() -> TestResult {
     let (duration, mut input) = random_input();
     let start = Instant::now();
     let (mut round, mut packets, mut joined) = (0, 0, 0);
-    let mut found = BTreeMap::new();
+    let mut found = Found::default();
     while round < 40 || start.elapsed() < duration {
         round += 1;
         let mut sent = Vec::new();
@@ -1043,18 +1056,16 @@ async fn random_connections_do_no_harm() -> TestResult {
         drop((read, write));
         let ended = tokio::time::timeout(Duration::from_secs(20), connection).await;
         if !matches!(ended, Ok(Ok(()))) {
-            found.insert(format!("{ended:?}"), format!("state {state}, {sent:?}"));
+            found.add(format!("{ended:?}"), format!("state {state}, {sent:?}"));
         }
         for panic in take_panics() {
-            found
-                .entry(panic)
-                .or_insert_with(|| format!("state {state}, {sent:?}"));
+            found.add(panic, format!("state {state}, {sent:?}"));
         }
     }
     report(&format!(
         "{round} connections, {packets} packets, {joined} joined"
     ));
-    assert!(found.is_empty(), "{found:#?}");
+    assert!(found.0.is_empty(), "{found:#?}");
     for server in servers {
         assert_eq!(server.get_all_players().len(), 0);
         server.stop();
