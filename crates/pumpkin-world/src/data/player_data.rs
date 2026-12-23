@@ -1,7 +1,9 @@
+use crate::chunk::io::write_file_atomically;
 use pumpkin_nbt::compound::NbtCompound;
 use std::fs::{File, create_dir_all};
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use tracing::{debug, error};
 use uuid::Uuid;
 
@@ -14,6 +16,8 @@ pub struct PlayerDataStorage {
     data_path: PathBuf,
     /// Whether player data saving is enabled
     save_enabled: bool,
+    /// One write at a time: a player can leave during an autosave.
+    write: Mutex<()>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +44,7 @@ impl PlayerDataStorage {
         Self {
             data_path: path,
             save_enabled: enabled,
+            write: Mutex::new(()),
         }
     }
 
@@ -122,6 +127,17 @@ impl PlayerDataStorage {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn save_player_data(&self, uuid: &Uuid, data: NbtCompound) -> Result<(), PlayerDataError> {
+        self.save_player_data_if(uuid, data, || true)
+    }
+
+    /// Like [`Self::save_player_data`], unless `is_current` finds that newer data was written or
+    /// is about to be.
+    pub fn save_player_data_if(
+        &self,
+        uuid: &Uuid,
+        data: NbtCompound,
+        is_current: impl FnOnce() -> bool,
+    ) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
         if !self.is_save_enabled() {
             return Ok(());
@@ -137,21 +153,21 @@ impl PlayerDataStorage {
             return Err(PlayerDataError::Io(e));
         }
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file) {
-                    error!("Failed to write compressed player data for {uuid}: {e}");
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    debug!("Saved player data for {uuid} to disk");
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                error!("Failed to create player data file for {uuid}: {e}");
-                Err(PlayerDataError::Io(e))
-            }
+        let mut bytes = Vec::new();
+        if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, &mut bytes) {
+            error!("Failed to compress player data for {uuid}: {e}");
+            return Err(PlayerDataError::Nbt(e.to_string()));
         }
+        let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_current() {
+            return Ok(());
+        }
+        // A crash in the middle of the write must not destroy the previous save.
+        if let Err(e) = write_file_atomically(&path, &bytes, true) {
+            error!("Failed to write player data file for {uuid}: {e}");
+            return Err(PlayerDataError::Io(e));
+        }
+        debug!("Saved player data for {uuid} to disk");
+        Ok(())
     }
 }

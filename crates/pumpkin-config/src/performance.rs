@@ -332,7 +332,7 @@ pub struct RedstoneActivationLimitConfig {
     #[toml(default = Self::default().default_threshold)]
     pub default_threshold: u32,
     /// Thresholds for single blocks.
-    #[toml(default = Self::default().overrides, with = crate::toml_adapters::serde_value)]
+    #[toml(default = Self::default().overrides)]
     pub overrides: BTreeMap<String, u32>,
 }
 

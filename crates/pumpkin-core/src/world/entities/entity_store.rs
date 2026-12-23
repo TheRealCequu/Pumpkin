@@ -1219,6 +1219,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_move_that_races_the_insertion_reaches_the_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let store = &world.entities;
+        let entity = interaction(&world, Vector3::default());
+        let id = entity.get_entity().entity_id;
+        let placed = std::cell::Cell::new(false);
+        // The entity becomes known between the lookup and the write.
+        let write = || {
+            store.insert(entity.clone());
+        };
+        store.update(id, write, |_, _| placed.set(true));
+        assert!(placed.get());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn moves_during_insertion_and_removal_are_not_lost()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;

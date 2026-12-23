@@ -304,6 +304,32 @@ async fn travel_to_nether(player: &Arc<Player>, nether: &Arc<World>) {
 }
 
 #[tokio::test]
+async fn a_slow_world_change_does_not_undo_a_later_teleport() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let player = Client::join(&server, overworld, 1)?.player;
+    let position = Vector3::new(0.5, 100.0, 0.5);
+    let chunk = BlockPos::floored_v(position).chunk_position();
+    nether
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+
+    let waits_for_its_chunk = player.teleport_world(nether.clone(), position, None, None);
+    player.request_teleport(position, 0.0, 0.0);
+    assert!(!waits_for_its_chunk.await);
+    assert!(Arc::ptr_eq(&player.world(), overworld));
+
+    travel_to_nether(&player, nether).await;
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn packets_after_a_change_of_world_fit_what_the_client_holds() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;

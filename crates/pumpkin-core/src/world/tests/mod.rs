@@ -3300,33 +3300,92 @@ async fn chest_items_survive_chunk_unload_after_clean_save()
 }
 
 #[tokio::test]
-async fn dragon_fight_periodic_autosave() -> Result<(), Box<dyn std::error::Error>> {
+async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error::Error>> {
     use super::dragon_fight::SAVE_FILE;
-    use crate::entity::ai::test_support::world_in_dimension;
-    use pumpkin_data::dimension::Dimension;
-    use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_saved_data};
+    use crate::entity::{Entity, ai::test_support, passive::cow::CowEntity};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::world_info::data_files::read_saved_data;
 
     let folder = tempfile::tempdir()?;
-    let world = world_in_dimension(&folder, Dimension::THE_END);
-    world
-        .dragon_fight
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let position = Vector3::new(8.5, 64.0, 8.5);
+    let entity = Entity::new(world.clone(), position, &EntityType::COW);
+    let (chunk, uuid) = (entity.chunk_pos.load(), entity.entity_uuid);
+    set_test_ticket(&world, chunk, true);
+    world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+    world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    world.spawn_entity_non_save(CowEntity::new(entity));
+    let end = server.get_world_from_dimension(&Dimension::THE_END);
+    end.dragon_fight
         .as_ref()
         .ok_or("missing fight")?
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .previously_killed = true;
-    world
-        .level_time
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .world_age = world.level.autosave_ticks as i64 - 1;
-    world.tick_environment();
 
-    let end = &world.level.level_folder.dim_folder;
-    let path = minecraft_data_dir(end).join(SAVE_FILE);
-    wait_until(std::time::Duration::from_secs(5), || path.exists()).await?;
-    let saved = read_saved_data(end, SAVE_FILE)?.ok_or("missing fight save")?;
-    assert_eq!(saved.get_bool("previously_killed"), Some(true));
+    let interval = server.advanced_config.world.autosave_ticks;
+    server.tick_count.store(
+        i32::try_from(interval)?,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    server.tick();
+    let end_folder = &end.level.level_folder.dim_folder;
+    wait_until(std::time::Duration::from_secs(10), || {
+        read_saved_data(end_folder, SAVE_FILE)
+            .is_ok_and(|fight| fight.is_some_and(|f| f.get_bool("previously_killed") == Some(true)))
+    })
+    .await?;
+
+    // The first server never shuts down. This one only finds what the autosave wrote.
+    let restarted = test_support::server(&folder).await?;
+    let world = restarted.get_world_from_dimension(&Dimension::OVERWORLD);
+    let records = world.level.get_entity_chunk(chunk).await;
+    let mobs = world.activate_entity_chunk(&records).unwrap_or_default();
+    assert!(mobs.iter().any(|mob| mob.get_entity().entity_uuid == uuid));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_mob_that_leaves_an_unloading_chunk_stays_in_the_world()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        Entity, EntityBase, ai::test_support::world as test_world, passive::cow::CowEntity,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let world = test_world(&folder);
+    let cow = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(8.5, 64.0, 8.5),
+        &EntityType::COW,
+    ));
+    let base = cow.get_entity();
+    let (old, new) = (base.chunk_pos.load(), Vector2::new(20, 0));
+    for chunk in [old, new] {
+        world.activate_entity_chunk(&world.level.get_entity_chunk(chunk).await);
+    }
+    world.spawn_entity_non_save(cow.clone());
+
+    // The unload of the old chunk took the cow just before a command teleports it.
+    world.entities.remove(base.entity_id);
+    base.set_pos(Vector3::new(328.5, 64.0, 8.5));
+    let taken: [Arc<dyn EntityBase>; 1] = [cow.clone()];
+    world.save_entities_by_chunk(&taken, [old], true).await;
+
+    assert!(world.entities.by_id(base.entity_id).is_some());
+    let records = world.level.get_entity_chunk(new).await;
+    assert!(
+        records
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    );
+    world.level.shutdown().await;
     Ok(())
 }
 

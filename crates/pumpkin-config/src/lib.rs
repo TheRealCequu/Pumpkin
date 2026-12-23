@@ -663,6 +663,15 @@ mod tests {
     }
 
     #[test]
+    fn the_file_of_the_first_start_loads_again() {
+        let source = toml::to_string_pretty(&PumpkinConfig::default()).unwrap();
+        let (_, changed, diagnostics) =
+            parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(!changed);
+    }
+
+    #[test]
     fn recovered_online_mode_enables_encryption_without_rewriting_config() {
         for settings in [
             "online_mode = \"false\"\nencryption = false\n",

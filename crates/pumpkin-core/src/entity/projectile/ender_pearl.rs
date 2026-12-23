@@ -183,18 +183,15 @@ impl EntityBase for EnderPearlEntity {
 fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos: Vector3<f64>) {
     // A player moves to another world in a task, so the effects wait for it.
     if let Some(player) = player_changing_world(owner.as_ref(), world) {
-        let destination = world.clone();
+        let teleport = player.teleport_world_with_cause(
+            world.clone(),
+            teleport_pos,
+            None,
+            None,
+            TeleportCause::EnderPearl,
+        );
         player.clone().spawn_task(async move {
-            if player
-                .teleport_world_with_cause(
-                    destination,
-                    teleport_pos,
-                    None,
-                    None,
-                    TeleportCause::EnderPearl,
-                )
-                .await
-            {
+            if teleport.await {
                 after_owner_teleport(player.as_ref());
             }
         });

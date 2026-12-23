@@ -139,8 +139,6 @@ pub struct Level {
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
     pub save_enabled: AtomicBool,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
-    pub autosave_ticks: u64,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
@@ -557,7 +555,6 @@ impl Level {
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
-            autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
@@ -1531,6 +1528,17 @@ impl Level {
         {
             error!("Failed writing Chunk to disk {error}");
         }
+    }
+
+    /// Writes the entity records that changed since the last save.
+    pub async fn save_entity_chunks(&self) {
+        let changed = self
+            .loaded_entity_chunks
+            .iter()
+            .filter(|chunk| chunk.is_dirty())
+            .map(|chunk| (*chunk.key(), chunk.value().clone()))
+            .collect();
+        self.write_entity_chunks(changed).await;
     }
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {

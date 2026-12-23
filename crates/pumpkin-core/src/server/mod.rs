@@ -207,6 +207,8 @@ pub struct Server {
     /// Set once [`Self::start_regions`] ran.
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
+    /// An autosave is still writing.
+    autosaving: AtomicBool,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
     pub compute_pool: Arc<rayon::ThreadPool>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
@@ -437,6 +439,7 @@ impl Server {
             simulation_pool,
             region_threads: std::sync::OnceLock::new(),
             status_bars: status::StatusBars::default(),
+            autosaving: AtomicBool::new(false),
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
@@ -1110,9 +1113,15 @@ impl Server {
             }
         }
 
-        if let Err(err) = self.player_data_storage.save_all_players(self) {
-            error!("Failed to save player data: {err}");
-            result = result.and(Err(format!("Failed to save player data: {err}")));
+        match self.player_data_storage.save_in_background(self).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                result = result.and(Err(format!("Failed to save player data: {err}")));
+            }
+            Err(err) => {
+                error!("Failed to join player save task: {err}");
+                result = result.and(Err(format!("Failed to join player save task: {err}")));
+            }
         }
 
         if let Err(err) = self
@@ -2015,10 +2024,31 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
-            if self.tick_count.load(Ordering::Relaxed) % 20 == 0 {
+            let tick = self.tick_count.load(Ordering::Relaxed);
+            if tick % 20 == 0 {
                 self.status_bars.update(self);
             }
+            let autosave = self.advanced_config.world.autosave_ticks;
+            if tick > 0 && (tick as u64).checked_rem(autosave) == Some(0) {
+                self.autosave();
+            }
             Self::resume_flushes(&suspended);
+        });
+    }
+
+    /// Vanilla `MinecraftServer.autoSave`: saves everything at once, so a crash finds players and
+    /// worlds in about the same state.
+    fn autosave(self: &Arc<Self>) {
+        let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
+        if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let server = self.clone();
+        self.spawn_task(async move {
+            if let Err(error) = server.save_all().await {
+                error!("Failed to autosave: {error}");
+            }
+            server.autosaving.store(false, Ordering::Release);
         });
     }
 
