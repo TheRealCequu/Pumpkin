@@ -28,10 +28,13 @@ use std::sync::atomic::Ordering::{AcqRel, Relaxed};
 use std::sync::{
     Arc, Mutex,
     atomic::{
-        AtomicBool, AtomicI32,
+        AtomicBool, AtomicI32, AtomicU32,
         Ordering::{self},
     },
 };
+
+use crossbeam::atomic::AtomicCell;
+use pumpkin_config::performance::LazyItemConfig;
 
 use super::{Entity, EntityBase, Teleported, living::LivingEntity, player::Player};
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
@@ -41,7 +44,7 @@ pub struct ItemEntity {
     entity: Entity,
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
-    thrower: crossbeam::atomic::AtomicCell<Option<uuid::Uuid>>,
+    thrower: AtomicCell<Option<uuid::Uuid>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -49,6 +52,9 @@ pub struct ItemEntity {
     pickup_delay: AtomicI32,
     health: AtomicF32,
     merge_reserved: AtomicBool,
+    /// Ticks the item has been lying at `rest_position`.
+    resting_ticks: AtomicU32,
+    rest_position: AtomicCell<Vector3<f64>>,
 }
 
 struct ItemMergeReservation<'a> {
@@ -102,6 +108,19 @@ const MERGE_MAX_COUNT: u8 = 64;
 /// Horizontal search distance of `mergeWithNeighbours`.
 const MERGE_DISTANCE: f64 = 0.5;
 
+/// Movement below which an item counts as lying still.
+const REST_TOLERANCE: f64 = 1.0e-3;
+
+/// True once every `interval` ticks of `clock`, at a different time for each `item`.
+fn is_turn(clock: &Entity, item: &Entity, interval: u32) -> bool {
+    clock
+        .tick_count
+        .load(Relaxed)
+        .wrapping_add(item.entity_id)
+        .cast_unsigned()
+        .is_multiple_of(interval.max(1))
+}
+
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
@@ -119,10 +138,12 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_ticks: AtomicU32::new(0),
+            rest_position: AtomicCell::new(Vector3::default()),
         }
     }
 
@@ -141,10 +162,12 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_ticks: AtomicU32::new(0),
+            rest_position: AtomicCell::new(Vector3::default()),
         }
     }
 
@@ -155,10 +178,12 @@ impl ItemEntity {
             entity,
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
-            thrower: crossbeam::atomic::AtomicCell::new(None),
+            thrower: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
+            resting_ticks: AtomicU32::new(0),
+            rest_position: AtomicCell::new(Vector3::default()),
         }
     }
 
@@ -563,13 +588,42 @@ impl ItemEntity {
         entity.velocity.store(velo);
     }
 
-    fn process_age_and_merge(&self) -> bool {
+    /// Whether the item has been lying still for long enough to do most of its work less often.
+    fn update_rest(&self, lazy: &LazyItemConfig) -> bool {
+        let entity = &self.entity;
+        let position = entity.pos.load();
+        let moved = position.squared_distance_to_vec(&self.rest_position.load())
+            > REST_TOLERANCE * REST_TOLERANCE;
+        if moved {
+            self.rest_position.store(position);
+        }
+        let velocity = entity.velocity.load();
+        if !lazy.enabled
+            || moved
+            || !entity.on_ground.load(Relaxed)
+            || entity.touching_water.load(Relaxed)
+            || entity.touching_lava.load(Relaxed)
+            // Something pushed it. Its own weight only pulls it down.
+            || velocity.y > 0.0
+            || velocity.horizontal_length_squared() > REST_TOLERANCE * REST_TOLERANCE
+        {
+            self.resting_ticks.store(0, Relaxed);
+            return false;
+        }
+        self.resting_ticks.fetch_add(1, Relaxed) >= lazy.rest_threshold
+    }
+
+    fn process_age_and_merge(&self, resting_merge_rate: Option<i32>) -> bool {
         let entity = &self.entity;
 
         // merge rate on `tickCount`: 2 while the item changes block cell, else 40.
         let moved =
             BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
-        let rate = if moved { 2 } else { 40 };
+        let rate = if moved {
+            2
+        } else {
+            resting_merge_rate.unwrap_or(40)
+        };
         if entity.tick_count.load(Ordering::Relaxed) % rate == 0 {
             self.merge_with_neighbours();
             if entity.removed.load(Ordering::SeqCst) {
@@ -690,6 +744,14 @@ impl EntityBase for ItemEntity {
 
         self.decrement_pickup_delay();
 
+        let lazy = &server.advanced_config.performance.items.lazy_ticking;
+        let resting = self.update_rest(lazy);
+        let merge_rate = resting.then_some(lazy.merge_check_ticks.max(1) as i32);
+        if resting && !is_turn(entity, entity, lazy.physics_ticks) {
+            self.process_age_and_merge(merge_rate);
+            return;
+        }
+
         let original_velo = entity.velocity.load();
         entity
             .velocity
@@ -699,11 +761,12 @@ impl EntityBase for ItemEntity {
 
         let move_velo = entity.velocity.load(); // In case push_out_of_blocks modifies it
 
-        if self.should_tick_move(move_velo) {
+        // A resting item has to find out whether the block below it is still there.
+        if resting || self.should_tick_move(move_velo) {
             self.move_and_apply_friction(caller, move_velo);
         }
 
-        if self.process_age_and_merge() {
+        if self.process_age_and_merge(merge_rate) {
             self.mark_needs_sync(caller, original_velo);
         }
     }
@@ -820,6 +883,16 @@ impl EntityBase for ItemEntity {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {
             return;
+        }
+
+        if let Some(server) = self.entity.world.load().server.upgrade() {
+            let lazy = &server.advanced_config.performance.items.lazy_ticking;
+            if lazy.enabled
+                && self.resting_ticks.load(Relaxed) > lazy.rest_threshold
+                && !is_turn(player.get_entity(), &self.entity, lazy.pickup_check_ticks)
+            {
+                return;
+            }
         }
 
         // No event while the pickup cannot happen, this runs every tick of contact.
