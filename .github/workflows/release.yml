@@ -27,12 +27,13 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # A newer Ubuntu would raise the glibc that the server needs.
+          - os: ubuntu-24.04
             arch: X64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             arch: X64-v3
             rustflags: -C target-cpu=x86-64-v3
-          - os: ubuntu-26.04-arm
+          - os: ubuntu-24.04-arm
             arch: ARM64
           - os: windows-latest
             arch: X64
@@ -58,6 +59,15 @@ jobs:
       - name: Build Release
         shell: bash
         run: cargo build --verbose --release
+
+      # The images of hosting panels are often based on Ubuntu 22.04.
+      - name: Check that glibc 2.35 is enough
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          NEWEST=$(objdump -T target/release/phynix | grep -o 'GLIBC_2\.[0-9]*' | sort -Vu | tail -n 1)
+          echo "Needs $NEWEST"
+          [ "$(printf '%s\n' "$NEWEST" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35 ]
 
       - name: Prepare artifacts
         shell: bash
@@ -140,6 +150,9 @@ jobs:
           pattern: "phynix-*"
           path: dist/
           merge-multiple: true
+
+      - name: Pack the server.jar for hosting panels
+        run: tools/starter/build.sh dist/phynix-X64-Linux dist/phynix-server.jar
 
       - name: Generate Checksums
         shell: bash
