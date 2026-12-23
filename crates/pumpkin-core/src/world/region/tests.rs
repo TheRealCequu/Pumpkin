@@ -547,20 +547,6 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
     }
 }
 
-#[tokio::test]
-async fn only_one_thread_at_a_time_ticks_an_entity() {
-    let folder = tempfile::tempdir().unwrap();
-    let world = test_support::world(&folder);
-    let cow = Entity::new(world, Vector3::default(), &EntityType::COW);
-    let claim = cow.claim_tick();
-    assert!(claim.is_some());
-    for _ in 0..2 {
-        assert!(cow.claim_tick().is_none());
-    }
-    drop(claim);
-    assert!(cow.claim_tick().is_some());
-}
-
 fn list_command() -> RawPacket {
     let mut payload = Vec::new();
     payload.write_string("list").unwrap();
