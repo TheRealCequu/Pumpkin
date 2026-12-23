@@ -24,6 +24,7 @@ pumpkin-world.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-protocol = { workspace = true, features = ["default"] }
 pumpkin-macros.workspace = true
+pumpkin-region.workspace = true
 pumpkin-gametest = { path = "../pumpkin-gametest" }
 
 dashmap.workspace = true

@@ -1638,6 +1638,15 @@ impl RemovalReason {
 // IMPORTANT: have that 1 and not 0 because fetch_add returns previous value and 0 would be invalid
 static CURRENT_ID: AtomicI32 = AtomicI32::new(1);
 
+/// Ends when it is dropped, see [`Entity::claim_tick`].
+pub(crate) struct TickClaim<'a>(&'a AtomicBool);
+
+impl Drop for TickClaim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Position, motion and packed rotation for spawn packets.
 struct SpawnState {
     pos: Vector3<f64>,
@@ -1972,6 +1981,8 @@ pub struct Entity {
     pub age: AtomicI32,
     /// Vanilla `tickCount`: ticks since the entity was created.
     pub tick_count: AtomicI32,
+    /// Held by the thread that ticks the entity right now. See [`Self::claim_tick`].
+    ticking: AtomicBool,
 
     pub current_biome: ArcSwap<&'static Biome>,
     pub last_biome_update_pos: AtomicCell<BlockPos>,
@@ -2343,6 +2354,7 @@ impl Entity {
             last_crystal_sound_play_tick: AtomicI32::new(0),
             age: AtomicI32::new(0),
             tick_count: AtomicI32::new(0),
+            ticking: AtomicBool::new(false),
             current_biome: ArcSwap::new(Arc::new(current_biome)),
             last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
@@ -5801,8 +5813,7 @@ impl Entity {
 
         // Tear down `source_world` registration in the same order as `World::discard_entity`.
         source_world
-            .spawn_state
-            .load()
+            .spawn_state_of(self)
             .remove_entity(source_world, old_arc.as_ref());
         source_world
             .entity_tracker
@@ -5898,6 +5909,13 @@ impl Entity {
             }
         }
         added.then_some(new_entity)
+    }
+
+    /// Claims the entity for a tick on this thread. `None` while another thread ticks it: an
+    /// entity that just teleported into another region skips a tick instead of ticking twice at
+    /// once.
+    pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
+        (!self.ticking.swap(true, Ordering::Acquire)).then_some(TickClaim(&self.ticking))
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {

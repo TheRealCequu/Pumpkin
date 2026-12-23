@@ -1282,6 +1282,8 @@ mod tests {
             world.tick(&server);
             let (entity_count, ticks_until_probe) = {
                 let schedule = world
+                    .regions
+                    .root
                     .island_schedule
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);

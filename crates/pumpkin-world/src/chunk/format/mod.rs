@@ -2229,6 +2229,7 @@ impl Default for LightContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tick::TickClock;
     use pumpkin_data::Block;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_nbt::tag::NbtTag;
@@ -2663,7 +2664,7 @@ mod tests {
         for (order, x) in [(0, 1), (1, 32)] {
             chunk
                 .block_ticks
-                .schedule_tick(&observer_tick(x, 64), 0, order);
+                .schedule_tick(&observer_tick(x, 64), TickClock::default(), order);
         }
         let pump = chunk.internal_to_pump_bytes().expect("chunk saves");
         let anvil = chunk.internal_to_bytes();
@@ -2690,7 +2691,9 @@ mod tests {
                 for z in 0..16 {
                     let mut tick = observer_tick(x, y);
                     tick.position = BlockPos::new(x, y, z);
-                    chunk.block_ticks.schedule_tick(&tick, 0, order);
+                    chunk
+                        .block_ticks
+                        .schedule_tick(&tick, TickClock::default(), order);
                     order += 1;
                 }
             }
@@ -2713,12 +2716,14 @@ mod tests {
                     position: BlockPos::new(x, 64, 1),
                     value: &Block::OBSERVER,
                 },
-                0,
+                TickClock::default(),
                 i64::from(x),
             );
         }
         // Eight ticks later the first one is overdue.
-        chunk.block_ticks.advance_clock(10);
+        chunk
+            .block_ticks
+            .advance_clock(TickClock { id: 0, now: 10 });
 
         let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
         let reloaded =

@@ -243,7 +243,7 @@ impl AllayEntity {
             });
         }
         let mut rng = self.get_random();
-        if world.get_world_age() % 7 == 0 && rng.random::<f64>() < 0.9 {
+        if world.world_age_passed(7) && rng.random::<f64>() < 0.9 {
             world.play_sound_raw(
                 Sound::EntityAllayItemThrown as u16,
                 SoundCategory::Neutral,

@@ -141,7 +141,7 @@ impl PotentSulfurBlockEntity {
     }
 
     fn tick_wet(world: &Arc<World>, pos: BlockPos) {
-        if world.get_world_age() % 10 != 0 {
+        if !world.world_age_passed(10) {
             return;
         }
         let Some(source_block) = Self::find_noxious_gas_source_block(world, pos) else {
@@ -223,7 +223,7 @@ impl PotentSulfurBlockEntity {
     }
 
     fn tick_dormant_or_erupting(&self, world: &Arc<World>, mut props: PotentSulfurLikeProperties) {
-        if world.get_world_age() % 20 != 0 {
+        if !world.world_age_passed(20) {
             return;
         }
         let mut countdown = self.waiting_countdown.load(Ordering::Relaxed);

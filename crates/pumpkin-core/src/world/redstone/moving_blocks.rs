@@ -162,8 +162,14 @@ impl MovingBlocks {
         found
     }
 
-    /// Ticks `moving` one after another in creation order, ties by position.
-    pub fn tick(&self, world: &Arc<World>, mut moving: Vec<&Arc<dyn BlockEntity>>) {
+    /// Ticks `moving` one after another in creation order, ties by position. Only looks for
+    /// dropped ones in the chunks that pass `owned`.
+    pub fn tick(
+        &self,
+        world: &Arc<World>,
+        mut moving: Vec<&Arc<dyn BlockEntity>>,
+        owned: impl Fn(Vector2<i32>) -> bool,
+    ) {
         if self.len.load(Ordering::Relaxed) == 0 && moving.is_empty() {
             return;
         }
@@ -174,6 +180,7 @@ impl MovingBlocks {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
+            .filter(|(pos, _)| owned(pos.chunk_position()))
             .map(|(pos, created)| (*pos, *created))
             .collect();
         dead.retain(|(pos, _)| world.get_live_block_entity(pos).is_none());

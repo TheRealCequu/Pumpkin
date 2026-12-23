@@ -30,7 +30,12 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_chunk(&mut self, pos: Vector2<i32>, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_chunk(
+        &mut self,
+        pos: Vector2<i32>,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        inactive: &mut Vec<Vector2<i32>>,
+    ) {
         let Some(count) = self.watcher_counts.get_mut(&pos) else {
             return;
         };
@@ -38,6 +43,7 @@ impl ActiveChunkTracker {
         if *count == 0 {
             self.watcher_counts.remove(&pos);
             active_chunks.remove(&pos);
+            inactive.push(pos);
         }
     }
 
@@ -59,12 +65,21 @@ impl ActiveChunkTracker {
         }
     }
 
-    fn remove_area(&mut self, area: ActivePlayerArea, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    fn remove_area(
+        &mut self,
+        area: ActivePlayerArea,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        inactive: &mut Vec<Vector2<i32>>,
+    ) {
         let offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
             area.simulation_distance.max(0) as u8,
         );
         for &(dx, dz) in offsets {
-            self.remove_chunk(area.center.add_raw(dx as i32, dz as i32), active_chunks);
+            self.remove_chunk(
+                area.center.add_raw(dx as i32, dz as i32),
+                active_chunks,
+                inactive,
+            );
         }
     }
 
@@ -74,6 +89,7 @@ impl ActiveChunkTracker {
         area: ActivePlayerArea,
         active_chunks: &mut FxHashSet<Vector2<i32>>,
         newly_active: &mut Vec<Vector2<i32>>,
+        inactive: &mut Vec<Vector2<i32>>,
     ) {
         let previous = self.players.insert(id, area);
         match previous {
@@ -87,7 +103,7 @@ impl ActiveChunkTracker {
                     if (pos.x - area.center.x).abs() > area.simulation_distance
                         || (pos.y - area.center.y).abs() > area.simulation_distance
                     {
-                        self.remove_chunk(pos, active_chunks);
+                        self.remove_chunk(pos, active_chunks, inactive);
                     }
                 }
                 let curr_offsets = pumpkin_data::chunk_view_lut::get_chebyshev_square(
@@ -106,9 +122,14 @@ impl ActiveChunkTracker {
         }
     }
 
-    pub fn remove_player(&mut self, id: Uuid, active_chunks: &mut FxHashSet<Vector2<i32>>) {
+    pub fn remove_player(
+        &mut self,
+        id: Uuid,
+        active_chunks: &mut FxHashSet<Vector2<i32>>,
+        inactive: &mut Vec<Vector2<i32>>,
+    ) {
         if let Some(area) = self.players.remove(&id) {
-            self.remove_area(area, active_chunks);
+            self.remove_area(area, active_chunks, inactive);
         }
     }
 
@@ -117,6 +138,7 @@ impl ActiveChunkTracker {
         forced_chunks: &FxHashSet<Vector2<i32>>,
         active_chunks: &mut FxHashSet<Vector2<i32>>,
         newly_active: &mut Vec<Vector2<i32>>,
+        inactive: &mut Vec<Vector2<i32>>,
     ) {
         let removed: Vec<_> = self
             .forced_chunks
@@ -128,7 +150,7 @@ impl ActiveChunkTracker {
             .copied()
             .collect();
         for pos in removed {
-            self.remove_chunk(pos, active_chunks);
+            self.remove_chunk(pos, active_chunks, inactive);
         }
         for pos in added {
             self.add_chunk(pos, active_chunks, newly_active);
@@ -155,13 +177,27 @@ mod tests {
         let mut active = FxHashSet::default();
         let mut newly_active = Vec::new();
 
-        tracker.update_player(id, area(0, 0, 1), &mut active, &mut newly_active);
+        tracker.update_player(
+            id,
+            area(0, 0, 1),
+            &mut active,
+            &mut newly_active,
+            &mut Vec::new(),
+        );
         assert_eq!(active.len(), 9);
         newly_active.clear();
 
-        tracker.update_player(id, area(1, 0, 1), &mut active, &mut newly_active);
+        let mut inactive = Vec::new();
+        tracker.update_player(
+            id,
+            area(1, 0, 1),
+            &mut active,
+            &mut newly_active,
+            &mut inactive,
+        );
 
         assert_eq!(active.len(), 9);
+        assert_eq!(inactive.len(), 3);
         assert_eq!(newly_active.len(), 3);
         assert!(!active.contains(&Vector2::new(-1, 0)));
         assert!(active.contains(&Vector2::new(2, 0)));
@@ -174,8 +210,14 @@ mod tests {
         let mut active = FxHashSet::default();
         let mut newly_active = Vec::new();
 
-        tracker.update_player(id, area(0, 0, 1), &mut active, &mut newly_active);
-        tracker.remove_player(id, &mut active);
+        tracker.update_player(
+            id,
+            area(0, 0, 1),
+            &mut active,
+            &mut newly_active,
+            &mut Vec::new(),
+        );
+        tracker.remove_player(id, &mut active, &mut Vec::new());
 
         assert!(active.is_empty());
         assert!(tracker.watcher_counts.is_empty());
@@ -189,14 +231,26 @@ mod tests {
         let mut active = FxHashSet::default();
         let mut newly_active = Vec::new();
 
-        tracker.update_player(first, area(0, 0, 1), &mut active, &mut newly_active);
-        tracker.update_player(second, area(0, 0, 1), &mut active, &mut newly_active);
-        tracker.remove_player(first, &mut active);
+        tracker.update_player(
+            first,
+            area(0, 0, 1),
+            &mut active,
+            &mut newly_active,
+            &mut Vec::new(),
+        );
+        tracker.update_player(
+            second,
+            area(0, 0, 1),
+            &mut active,
+            &mut newly_active,
+            &mut Vec::new(),
+        );
+        tracker.remove_player(first, &mut active, &mut Vec::new());
 
         assert_eq!(active.len(), 9);
         assert!(tracker.watcher_counts.values().all(|count| *count == 1));
 
-        tracker.remove_player(second, &mut active);
+        tracker.remove_player(second, &mut active, &mut Vec::new());
         assert!(active.is_empty());
     }
 }

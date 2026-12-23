@@ -1,13 +1,51 @@
 use std::{cmp::Reverse, collections::BinaryHeap, str::FromStr};
 
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_region::Section;
 use pumpkin_util::{
-    math::position::BlockPos,
+    math::{position::BlockPos, vector2::Vector2},
     resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation},
 };
 
+use rustc_hash::FxHashSet;
+
 pub mod order;
 pub mod scheduler;
+
+/// Counts the ticks of one region. Id 0 is the clock of the level itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TickClock {
+    pub id: u64,
+    pub now: i64,
+}
+
+/// The part of a level one tick covers.
+#[derive(Clone, Copy)]
+pub struct TickArea<'a> {
+    /// Already advanced to the running tick.
+    pub clock: TickClock,
+    pub active_chunks: &'a FxHashSet<Vector2<i32>>,
+    /// The region sections to tick, or `None` for all chunks of the level.
+    pub sections: Option<&'a FxHashSet<Section>>,
+}
+
+impl<'a> TickArea<'a> {
+    /// All chunks of the level.
+    #[must_use]
+    pub const fn level(clock: TickClock, active_chunks: &'a FxHashSet<Vector2<i32>>) -> Self {
+        Self {
+            clock,
+            active_chunks,
+            sections: None,
+        }
+    }
+
+    #[must_use]
+    pub fn contains(&self, pos: Vector2<i32>) -> bool {
+        self.sections
+            .is_none_or(|sections| sections.contains(&pumpkin_region::section_of(pos.x, pos.y)))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 #[repr(i32)]
@@ -225,11 +263,14 @@ mod tests {
                             delay: 0,
                             priority: tick.priority,
                         },
-                        tick.trigger_tick,
+                        TickClock {
+                            id: 0,
+                            now: tick.trigger_tick,
+                        },
                         tick.sub_tick_order,
                     );
                 }
-                if let Some(key) = queue.due_head(5) {
+                if let Some(key) = queue.due_head(TickClock { id: 0, now: 5 }) {
                     merge.push(index, key);
                 }
                 queue

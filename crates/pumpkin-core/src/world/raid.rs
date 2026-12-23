@@ -995,9 +995,15 @@ impl Raids {
         Some((id, triggered))
     }
 
-    pub fn tick(&mut self, world: &Arc<World>) {
-        self.tick_counter += 1;
+    /// Moves the raids `which` picks out, to tick them without holding the lock.
+    pub(crate) fn take(&mut self, which: impl Fn(&Raid) -> bool) -> Self {
+        Self {
+            raid_map: self.raid_map.extract_if(|_, raid| which(raid)).collect(),
+            ..Self::default()
+        }
+    }
 
+    pub fn tick(&mut self, world: &Arc<World>) {
         let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {

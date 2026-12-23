@@ -556,13 +556,16 @@ impl ChunkSender {
     pub fn encode_batch_shared(
         batch: &PreparedBatch,
         cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
+        cacheable: impl Fn(Vector2<i32>) -> bool + Sync,
     ) -> Vec<EncodedChunk> {
         batch
             .chunks
             .par_iter()
             .filter_map(|candidate| {
                 let pos = candidate.position;
-                if let Some(cached) = cache.get(&pos)
+                let cacheable = cacheable(pos);
+                if cacheable
+                    && let Some(cached) = cache.get(&pos)
                     && cached.is_fresh_for(candidate)
                 {
                     return Some(cached.value().clone());
@@ -584,7 +587,9 @@ impl ChunkSender {
                     payload: Bytes::from(chunk_buf),
                     chunk_ref: Arc::downgrade(chunk),
                 };
-                cache.insert(pos, encoded.clone());
+                if cacheable {
+                    cache.insert(pos, encoded.clone());
+                }
                 Some(encoded)
             })
             .collect()

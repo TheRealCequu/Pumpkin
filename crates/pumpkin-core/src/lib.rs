@@ -389,6 +389,9 @@ impl PumpkinServer {
             }
         }
 
+        server
+            .start_regions()
+            .map_err(ServerSetupError::TickerSpawn)?;
         Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;

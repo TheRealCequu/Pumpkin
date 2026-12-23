@@ -3472,7 +3472,9 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
+    /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
+    /// caller. The rest waits for the player's new region.
+    pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
         const MAX_PACKETS_PER_TICK: usize = 64;
 
         // Both callers run this after the world's block-update flush. Acknowledge the previous
@@ -3500,7 +3502,9 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        while owned(self.get_entity().chunk_pos.load())
+            && let Some(mut packet) = self.inbound_packets.pop()
+        {
             if self.client.closed() {
                 break;
             }
@@ -3813,16 +3817,31 @@ impl Player {
                         }
                         _ => Vec::new(),
                     };
-                    let encoded = crate::net::ChunkSender::encode_batch_shared(
-                        &batch,
-                        &world.encoded_chunk_cache,
-                    );
+                    let region = world.current_region();
+                    let foreign = world.foreign_flushes(&region, &batch.chunks);
+                    // Another region can change its chunks between two uses of the cache.
+                    let encoded = server.simulation_pool.install(|| {
+                        crate::net::ChunkSender::encode_batch_shared(
+                            &batch,
+                            &region.encoded_chunks,
+                            |pos| foreign.iter().all(|chunk| chunk.pos != pos),
+                        )
+                    });
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
+                            let commit =
+                                sender.commit_batch(&batch, &encoded, &self.client, current_epoch);
+                            for chunk in foreign {
+                                // Its region sent block changes while the chunk was on its way,
+                                // and the client may have dropped them.
+                                if chunk.flushed() {
+                                    sender.enqueue_chunk(chunk.pos);
+                                }
+                            }
+                            commit
                         },
                     );
                     self.pair_entities_in_chunks(&world, &commit.sent);

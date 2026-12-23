@@ -14,7 +14,8 @@ mod regionizer;
 mod scheduler;
 
 pub use regionizer::{
-    Region, RegionData, RegionHooks, Regionizer, RegionizerConfig, Section, SectionMap,
+    Region, RegionData, RegionHooks, Regionizer, RegionizerConfig, SECTION_SHIFT, Section,
+    SectionMap, section_of,
 };
 pub use scheduler::{
     Pause, RegionScheduler, RunningTick, TickHandle, TickOutcome, TickStats, Tickable,

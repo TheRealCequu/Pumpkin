@@ -28,6 +28,15 @@ use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 /// Section coordinates (x, z).
 pub type Section = (i32, i32);
 
+/// Sections are `2^SECTION_SHIFT` chunks wide unless configured otherwise.
+pub const SECTION_SHIFT: u32 = 3;
+
+/// The section of a chunk for the default section size.
+#[must_use]
+pub const fn section_of(chunk_x: i32, chunk_z: i32) -> Section {
+    (chunk_x >> SECTION_SHIFT, chunk_z >> SECTION_SHIFT)
+}
+
 /// Maps a section to the index of the region that takes it over in a split.
 pub type SectionMap = FxHashMap<Section, usize>;
 
@@ -44,7 +53,7 @@ pub struct RegionizerConfig {
 impl Default for RegionizerConfig {
     fn default() -> Self {
         Self {
-            section_shift: 3,
+            section_shift: SECTION_SHIFT,
             padding: 1,
             split_interval: 40,
         }
