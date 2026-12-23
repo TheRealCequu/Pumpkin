@@ -617,3 +617,32 @@ fn every_change_of_a_team_reaches_its_members() {
     board().remove_team(&NoTarget, "red");
     assert_eq!(team_of_alex(), None);
 }
+
+#[tokio::test]
+async fn a_player_is_hurt_outside_of_the_border() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    world
+        .worldborder
+        .lock()
+        .map_err(|_| "border")?
+        .set_diameter(&world, 20.0, None);
+    // The border is at 10, and 5 more blocks are without damage.
+    for (id, x, lost) in [
+        (1, 9.0, 0.0),
+        (2, 14.0, 0.0),
+        (3, 16.0, 1.0),
+        (4, 25.0, 2.0),
+    ] {
+        let client = Client::join(&server, &world, id)?;
+        client.player.set_client_loaded(true);
+        let living = &client.player.living_entity;
+        living.entity.set_pos(Vector3::new(x, 100.0, 0.0));
+        let before = living.health.load();
+        living.hurt_outside_border(&*client.player);
+        assert_eq!(before - living.health.load(), lost, "at {x}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}

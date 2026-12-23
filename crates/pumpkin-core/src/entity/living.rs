@@ -3531,6 +3531,27 @@ impl LivingEntity {
         }
     }
 
+    /// The part of vanilla `LivingEntity.baseTick` for players outside of the world border.
+    pub(crate) fn hurt_outside_border(&self, caller: &dyn EntityBase) {
+        let position = self.entity.pos.load();
+        let damage = {
+            let world = self.entity.world.load();
+            let border = world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if border.is_within_bounds_aabb(&self.entity.bounding_box.load()) {
+                return;
+            }
+            let distance = border.get_distance_to_border(position.x, position.z) + border.buffer;
+            if distance >= 0.0 || border.damage_per_block <= 0.0 {
+                return;
+            }
+            (-distance * border.damage_per_block).floor().max(1.0)
+        };
+        caller.damage(caller, damage as f32, DamageType::OUTSIDE_BORDER);
+    }
+
     fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
@@ -5372,6 +5393,8 @@ impl EntityBase for LivingEntity {
                     .is_some_and(super::player::Player::is_sleeping)
             {
                 caller.damage(caller, 1.0, DamageType::IN_WALL);
+            } else if caller.get_player().is_some() {
+                self.hurt_outside_border(caller);
             }
 
             // Players push from `World::tick` once all players ticked
