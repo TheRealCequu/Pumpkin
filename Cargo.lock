@@ -3081,6 +3081,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-bot-client"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "bytes",
+ "pumpkin-data",
+ "pumpkin-protocol",
+ "pumpkin-util",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "pumpkin-codecs"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
@@ -3263,7 +3275,7 @@ dependencies = [
 name = "pumpkin-headless-client-bot"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
- "bytes",
+ "pumpkin-bot-client",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",

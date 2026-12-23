@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use pumpkin_bot_client::HeadlessBot;
 use pumpkin_core::{
     entity::{Entity, EntityBase, interaction::InteractionEntity},
     plugin::{
@@ -17,7 +18,7 @@ use pumpkin_protocol::{
     java::server::play::{ActionType, SAttack},
 };
 
-use crate::bot::{HeadlessBot, MAX_POLL_TICKS};
+use super::MAX_POLL_TICKS;
 
 #[derive(Default)]
 struct Recorder(Mutex<Vec<(i32, ActionType)>>);

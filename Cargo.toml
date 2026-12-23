@@ -27,6 +27,7 @@ members = [
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
     "crates/pumpkin-world",
+    "tools/pumpkin-bot-client",
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
     "tools/pumpkin-headless-client-bot",
@@ -242,6 +243,7 @@ proc-macro2 = { version = "1.0", default-features = false, features = [
     "proc-macro",
 ] }
 pumpkin-auth = { path = "crates/pumpkin-auth", default-features = false }
+pumpkin-bot-client = { path = "tools/pumpkin-bot-client", default-features = false }
 pumpkin-codecs = { path = "crates/pumpkin-codecs", default-features = false }
 pumpkin-command = { path = "crates/pumpkin-command", default-features = false }
 pumpkin-config = { path = "crates/pumpkin-config", default-features = false }

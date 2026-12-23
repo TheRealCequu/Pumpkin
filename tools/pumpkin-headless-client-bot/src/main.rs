@@ -1,4 +1,3 @@
-mod bot;
 mod bot_tests;
 mod harness;
 

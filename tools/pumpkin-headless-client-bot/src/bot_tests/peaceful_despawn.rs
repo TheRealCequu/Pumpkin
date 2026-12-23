@@ -1,5 +1,6 @@
 use std::sync::{Arc, atomic::Ordering::Relaxed};
 
+use pumpkin_bot_client::HeadlessBot;
 use pumpkin_core::{
     entity::{EntityBase, RemovalReason, r#type::from_type, vehicle::minecart::AbstractMinecart},
     server::Server,
@@ -12,8 +13,6 @@ use pumpkin_data::{
 };
 use pumpkin_util::{Difficulty, math::position::BlockPos};
 use uuid::Uuid;
-
-use crate::bot::HeadlessBot;
 
 pub fn run_peaceful_despawn_test(
     server: &Arc<Server>,

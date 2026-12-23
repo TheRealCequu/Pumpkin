@@ -1,15 +1,16 @@
+//! A headless Java client: login, configuration and joining the world of an offline-mode server.
+
 use std::{net::SocketAddr, time::Duration};
 
 use bytes::Bytes;
-use pumpkin_core::net::java::{JavaReadHalf, JavaWriteHalf};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, RawPacket, ServerPacket,
+    ClientPacket, ConnectionState, PositionFlag, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
         client::{
             config::{CFinishConfig, CKnownPacks},
-            login::CLoginSuccess,
+            login::{CLoginSuccess, CSetCompression},
             play::{CLogin, CPlayerPosition},
         },
         packet_decoder::TCPNetworkDecoder,
@@ -26,19 +27,23 @@ use pumpkin_protocol::{
 };
 use pumpkin_util::math::vector3::Vector3;
 use tokio::{
-    io::{AsyncWrite, BufReader, BufWriter},
+    io::{AsyncRead, AsyncWrite, BufReader, BufWriter},
     net::TcpStream,
     time::timeout,
 };
 use uuid::Uuid;
 
 pub const PACKET_TIMEOUT: Duration = Duration::from_secs(60);
-pub const MAX_POLL_TICKS: usize = 500;
+/// Any level the server can inflate works; bots rarely send packets above the threshold.
+const COMPRESSION_LEVEL: u32 = 1;
+
+pub type ReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
+pub type WriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub struct HeadlessBot {
     pub name: String,
-    pub reader: TCPNetworkDecoder<BufReader<JavaReadHalf>>,
-    pub writer: TCPNetworkEncoder<BufWriter<JavaWriteHalf>>,
+    pub reader: TCPNetworkDecoder<BufReader<ReadHalf>>,
+    pub writer: TCPNetworkEncoder<BufWriter<WriteHalf>>,
     pub position: Vector3<f64>,
     pub yaw: f32,
     pub pitch: f32,
@@ -63,20 +68,32 @@ impl HeadlessBot {
         }
     }
 
-    pub async fn connect_and_join(addr: SocketAddr, name: &str) -> Result<Self, String> {
+    pub async fn connect_and_join(
+        addr: SocketAddr,
+        name: &str,
+        view_distance: i8,
+    ) -> Result<Self, String> {
         let stream = TcpStream::connect(addr)
             .await
             .map_err(|err| format!("Bot '{name}' failed to connect to {addr}: {err}"))?;
         let _ = stream.set_nodelay(true);
         let (read_half, write_half) = stream.into_split();
-        Self::join(Box::new(read_half), Box::new(write_half), addr.port(), name).await
+        Self::join(
+            Box::new(read_half),
+            Box::new(write_half),
+            addr.port(),
+            name,
+            view_distance,
+        )
+        .await
     }
 
     pub async fn join(
-        read_half: JavaReadHalf,
-        write_half: JavaWriteHalf,
+        read_half: ReadHalf,
+        write_half: WriteHalf,
         port: u16,
         name: &str,
+        view_distance: i8,
     ) -> Result<Self, String> {
         let mut bot = Self {
             name: name.to_string(),
@@ -102,20 +119,31 @@ impl HeadlessBot {
         })
         .await?;
 
+        let set_compression_id = CSetCompression::to_id(CURRENT_MC_VERSION);
         let login_success_id = CLoginSuccess::to_id(CURRENT_MC_VERSION);
+        let mut compression_threshold = None;
         loop {
             let pkt = bot.next_packet().await?;
-            if pkt.id == login_success_id {
+            if pkt.id == set_compression_id {
+                let packet = CSetCompression::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
+                    .map_err(|err| format!("Failed to read CSetCompression: {err}"))?;
+                compression_threshold = usize::try_from(packet.threshold.0).ok();
+            } else if pkt.id == login_success_id {
                 break;
             }
         }
 
         bot.send_packet(&SLoginAcknowledged).await?;
+        // Since 26.4 the threshold only applies once the login is acknowledged.
+        if let Some(threshold) = compression_threshold {
+            bot.reader.set_compression(threshold);
+            bot.writer.set_compression((threshold, COMPRESSION_LEVEL));
+        }
 
         // 2. Configuration state
         bot.send_packet(&SClientInformationConfig {
             locale: "en_us",
-            view_distance: 4,
+            view_distance,
             chat_mode: VarInt(0),
             chat_colors: true,
             skin_parts: 0x7F,
@@ -151,19 +179,13 @@ impl HeadlessBot {
             if pkt.id == play_login_id {
                 saw_play_login = true;
             } else if pkt.id == player_pos_id {
-                let mut slice = &pkt.payload[..];
-                let pos_pkt = CPlayerPosition::read(&mut slice, &CURRENT_MC_VERSION)
-                    .map_err(|err| format!("Failed to read CPlayerPosition: {err}"))?;
-                bot.position = pos_pkt.position;
-                bot.yaw = pos_pkt.yaw;
-                bot.pitch = pos_pkt.pitch;
-
-                bot.send_packet(&SConfirmTeleport {
-                    teleport_id: pos_pkt.teleport_id,
-                    position: pos_pkt.position,
-                    yaw: pos_pkt.yaw,
-                    pitch: pos_pkt.pitch,
-                })
+                accept_teleport(
+                    &mut bot.writer,
+                    &pkt.payload,
+                    &mut bot.position,
+                    &mut bot.yaw,
+                    &mut bot.pitch,
+                )
                 .await?;
                 bot.send_packet(&SPlayerLoaded).await?;
                 saw_initial_pos = true;
@@ -181,6 +203,45 @@ impl HeadlessBot {
         })
         .await
     }
+}
+
+/// Applies a [`CPlayerPosition`] to the bot's pose and confirms it.
+pub async fn accept_teleport<W: AsyncWrite + Unpin>(
+    writer: &mut TCPNetworkEncoder<BufWriter<W>>,
+    payload: &[u8],
+    position: &mut Vector3<f64>,
+    yaw: &mut f32,
+    pitch: &mut f32,
+) -> Result<(), String> {
+    let packet = CPlayerPosition::read(&mut &payload[..], &CURRENT_MC_VERSION)
+        .map_err(|err| format!("Failed to read CPlayerPosition: {err}"))?;
+    let previous = (*position, *yaw, *pitch);
+    *position = packet.position;
+    *yaw = packet.yaw;
+    *pitch = packet.pitch;
+    for flag in &packet.relatives {
+        match flag {
+            PositionFlag::X => position.x += previous.0.x,
+            PositionFlag::Y => position.y += previous.0.y,
+            PositionFlag::Z => position.z += previous.0.z,
+            PositionFlag::YRot => *yaw += previous.1,
+            PositionFlag::XRot => *pitch += previous.2,
+            PositionFlag::DeltaX
+            | PositionFlag::DeltaY
+            | PositionFlag::DeltaZ
+            | PositionFlag::RotateDelta => {}
+        }
+    }
+    send_framed_packet(
+        writer,
+        &SConfirmTeleport {
+            teleport_id: packet.teleport_id,
+            position: *position,
+            yaw: *yaw,
+            pitch: *pitch,
+        },
+    )
+    .await
 }
 
 pub async fn send_framed_packet<P: ClientPacket + MultiVersionJavaPacket, W: AsyncWrite + Unpin>(

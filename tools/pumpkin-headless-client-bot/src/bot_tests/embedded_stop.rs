@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pumpkin_bot_client::HeadlessBot;
 use pumpkin_config::TelemetryConfig;
 use pumpkin_core::{
     PumpkinServer, STOP_INTERRUPT,
@@ -13,7 +14,8 @@ use pumpkin_core::{
 };
 use tokio::time::timeout;
 
-use crate::{bot::HeadlessBot, harness};
+use super::BOT_VIEW_DISTANCE;
+use crate::harness;
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -61,6 +63,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
             Box::new(client_write),
             0,
             "EmbeddedBot",
+            BOT_VIEW_DISTANCE,
         )
         .await;
         let player_id = server

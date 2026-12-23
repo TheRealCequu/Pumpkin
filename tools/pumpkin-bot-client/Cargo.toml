@@ -1,0 +1,17 @@
+[package]
+name = "pumpkin-bot-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+pumpkin-data.workspace = true
+pumpkin-protocol.workspace = true
+pumpkin-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

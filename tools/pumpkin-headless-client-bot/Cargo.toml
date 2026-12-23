@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-bytes.workspace = true
+pumpkin-bot-client.workspace = true
 pumpkin-config.workspace = true
 pumpkin-core.workspace = true
 pumpkin-data.workspace = true

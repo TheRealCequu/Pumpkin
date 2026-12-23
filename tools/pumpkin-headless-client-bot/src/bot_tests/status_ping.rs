@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, time::Instant};
 
+use pumpkin_bot_client::{PACKET_TIMEOUT, send_framed_packet};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     ConnectionState, ServerPacket,
@@ -20,8 +21,6 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
-
-use crate::bot::{PACKET_TIMEOUT, send_framed_packet};
 
 pub async fn run_bot_status_ping_test(
     addr: SocketAddr,

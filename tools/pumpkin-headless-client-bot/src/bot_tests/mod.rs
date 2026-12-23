@@ -9,6 +9,9 @@ use std::{net::SocketAddr, sync::Arc};
 
 use pumpkin_core::{entity::EntityBase, server::Server};
 
+const MAX_POLL_TICKS: usize = 500;
+const BOT_VIEW_DISTANCE: i8 = 4;
+
 pub async fn run_bot_tests(
     server: &Arc<Server>,
     addr: SocketAddr,

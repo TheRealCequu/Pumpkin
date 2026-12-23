@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
+use pumpkin_bot_client::HeadlessBot;
 use pumpkin_core::{command::CommandSender, server::Server};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     codec::var_long::VarLong, java::client::play::CSetBorderLerpSize,
     packet::MultiVersionJavaPacket,
 };
-
-use crate::bot::HeadlessBot;
 
 pub async fn run_world_border_test(
     server: &Arc<Server>,

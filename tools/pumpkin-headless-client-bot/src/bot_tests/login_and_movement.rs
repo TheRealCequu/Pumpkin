@@ -4,11 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pumpkin_bot_client::HeadlessBot;
 use pumpkin_core::server::Server;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::bot::{HeadlessBot, MAX_POLL_TICKS};
+use super::{BOT_VIEW_DISTANCE, MAX_POLL_TICKS};
 
 pub async fn run_login_and_movement_tests(
     server: &Arc<Server>,
@@ -17,8 +18,8 @@ pub async fn run_login_and_movement_tests(
 ) -> Result<(HeadlessBot, HeadlessBot), String> {
     let join_start = Instant::now();
     let (bot1_res, bot2_res) = tokio::join!(
-        HeadlessBot::connect_and_join(addr, "TestBot1"),
-        HeadlessBot::connect_and_join(addr, "TestBot2"),
+        HeadlessBot::connect_and_join(addr, "TestBot1", BOT_VIEW_DISTANCE),
+        HeadlessBot::connect_and_join(addr, "TestBot2", BOT_VIEW_DISTANCE),
     );
     let mut bot1 = bot1_res?;
     let bot2 = bot2_res?;
