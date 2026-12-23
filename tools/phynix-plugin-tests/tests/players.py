@@ -100,7 +100,8 @@ def refused_and_kicked(t):
     before = counts(t, "PlayerJoinEvent", "PlayerQuitEvent", "PlayerKickEvent")
     name = t.server.when("PlayerJoinEvent", "kick self out with you")
     kicked = stranger(t, "Kicked")
-    t.like("kicked in the join event", "out with you", try_to_join(kicked))
+    # A bot that is still joining may write to the closed connection before it reads why.
+    t.like("kicked in the join event", "out with you|Broken pipe", try_to_join(kicked))
     t.server.probe(f"stop {name}")
     time.sleep(1)
     after = counts(t, "PlayerJoinEvent", "PlayerQuitEvent", "PlayerKickEvent")
