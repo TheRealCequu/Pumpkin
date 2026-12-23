@@ -403,7 +403,7 @@ impl DispenserBlock {
                 Self::consume_with_remainder(ctx, dispenser, &mut item, event.item);
             }
         }
-        dispenser.update_stack(slot, &mut |current| {
+        let used = dispenser.update_stack(slot, &mut |current| {
             if current.item_count == before.item_count
                 && current.are_items_and_components_equal(&before)
             {
@@ -415,6 +415,9 @@ impl DispenserBlock {
             }
             true
         });
+        if used {
+            dispenser.mark_dirty();
+        }
     }
 
     fn behaviors_of(item: &ItemStack) -> &'static [DispenseBehaviorKind] {
