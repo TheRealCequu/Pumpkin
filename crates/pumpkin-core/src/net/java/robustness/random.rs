@@ -24,7 +24,7 @@ use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use uuid::Uuid;
 
-use super::{TestResult, take_panics, watch_panics};
+use super::{Client, TestResult, take_panics, watch_panics};
 use crate::{
     command::node::{
         attached::NodeId,
@@ -65,6 +65,32 @@ fn play_packets() -> Vec<(i32, &'static str)> {
         STestInstanceBlockAction "P6svvvvB2t", SUpdateSign "PSSSSv", SUseItem "1vff",
         SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SUseItemOn "1P5fffBBv", SCloseContainer "I",
     ]
+}
+
+/// What a client can send before it is in a world, and where: 0 anywhere, 1 for the status, 2 for
+/// the login, 3 for the configuration.
+fn early_packets(state: i32) -> Vec<(i32, &'static str)> {
+    use pumpkin_protocol::java::server::{config, login, status};
+    macro_rules! packets {
+        ($($packet:path, $fields:literal;)*) => {
+            vec![$((<$packet>::to_id(CURRENT_MC_VERSION), $fields),)*]
+        };
+    }
+    match state {
+        1 => packets![status::SStatusRequest, ""; status::SStatusPingRequest, "l";],
+        2 => packets![
+            login::SLoginStart, "SU"; login::SEncryptionResponse, "CC"; login::SOptionsApplied, "";
+            login::SLoginPluginResponse, "vBR"; login::SLoginCookieResponse, "Sc";
+            login::SLoginAcknowledged, "";
+        ],
+        _ => packets![
+            config::SClientInformationConfig, "Sb2Bb1BB2"; config::SPluginMessage, "SR";
+            config::SAcknowledgeFinishConfig, ""; config::SKnownPacks, "1SSS";
+            config::SKeepAlive, "l"; config::SConfigResourcePack, "U7";
+            config::SConfigCookieResponse, "Sc"; config::SConfigPong, "i";
+            config::SCustomClickAction, "ST"; config::SAcceptCodeOfConduct, "";
+        ],
+    }
 }
 
 /// Random input, mostly close enough to the real thing to get past the decoder.
@@ -888,5 +914,121 @@ async fn random_commands_do_no_harm() -> TestResult {
     assert!(found.is_empty(), "{found:#?}");
     assert!(worked > 0);
     server.stop();
+    Ok(())
+}
+
+/// Bytes that are no frame, or one that lies about its length or its compression.
+fn broken_frame(input: &mut Input) -> Vec<u8> {
+    let mut content = Vec::new();
+    input.field('R', &mut content);
+    let mut frame = Vec::new();
+    match input.random.random_range(0..3) {
+        0 => {
+            let length = input.pick(&[-1, 0, 1, 2_097_151, 2_097_152, 268_435_455, i32::MAX]);
+            Input::var_int(&mut frame, length);
+        }
+        1 => {
+            let mut inner = Vec::new();
+            let length = input.pick(&[-1, 0, 1, 255, 256, 300, 2_097_152, 8_388_608, i32::MAX]);
+            Input::var_int(&mut inner, length);
+            // The start of every zlib stream.
+            inner.extend_from_slice(&[0x78, 0x9c]);
+            inner.append(&mut content);
+            Input::var_int(&mut frame, inner.len() as i32);
+            frame.append(&mut inner);
+        }
+        _ => {}
+    }
+    frame.append(&mut content);
+    frame
+}
+
+/// Connects again and again, and breaks off somewhere on the way into the world.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn random_connections_do_no_harm() -> TestResult {
+    watch_panics();
+    let folders = (tempfile::tempdir()?, tempfile::tempdir()?);
+    let server = |encryption| {
+        move |config: &mut pumpkin_config::AdvancedConfiguration| {
+            config.networking.java.encryption = encryption;
+        }
+    };
+    let servers = [
+        test_support::server_with(&folders.0, server(false)).await?,
+        test_support::server_with(&folders.1, server(true)).await?,
+    ];
+    let (duration, mut input) = random_input();
+    let start = Instant::now();
+    let (mut round, mut packets, mut joined) = (0, 0, 0);
+    let mut found = BTreeMap::new();
+    while start.elapsed() < duration {
+        round += 1;
+        let mut sent = Vec::new();
+        let state = input.random.random_range(0..5);
+        let encrypted = usize::from(state < 3 && input.chance(30));
+        let server = &servers[encrypted];
+        let mut client = match state {
+            0 => Client::connect(server)?,
+            1 | 2 => Client::start(server, state).await?,
+            3 => Client::login(server, "Random").await?,
+            _ => {
+                joined += 1;
+                Client::join(server, "Random").await?.0
+            }
+        };
+        let choices = match state {
+            0 => vec![(0, "vSh3"), (0, "vSh3"), (0, "RRR")],
+            4 => play_packets(),
+            _ => early_packets(state),
+        };
+        for _ in 0..input.random.random_range(1..30) {
+            let broken = input.chance(4);
+            let result = if broken {
+                let mut frame = broken_frame(&mut input);
+                sent.push(format!("broken {frame:02x?}"));
+                client
+                    .write
+                    .write_frame(&mut frame)
+                    .await
+                    .map_err(Into::into)
+            } else {
+                let packet = input.packet(&choices);
+                sent.push(describe(&packet));
+                client.send_raw(packet.id, &packet.payload).await
+            };
+            packets += 1;
+            // The server may have ended the connection.
+            if result.is_err() {
+                break;
+            }
+        }
+        if input.chance(50) {
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+        let Client {
+            read,
+            write,
+            connection,
+        } = client;
+        drop((read, write));
+        let ended = tokio::time::timeout(Duration::from_secs(20), connection).await;
+        if !matches!(ended, Ok(Ok(()))) {
+            found.insert(format!("{ended:?}"), format!("state {state}, {sent:?}"));
+        }
+        for panic in take_panics() {
+            found
+                .entry(panic)
+                .or_insert_with(|| format!("state {state}, {sent:?}"));
+        }
+    }
+    report(&format!(
+        "{round} connections, {packets} packets, {joined} joined"
+    ));
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(joined > 0);
+    for server in servers {
+        assert_eq!(server.get_all_players().len(), 0);
+        server.stop();
+    }
     Ok(())
 }

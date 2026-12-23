@@ -156,14 +156,20 @@ impl Client {
         }
     }
 
-    async fn join(server: &Arc<Server>, name: &str) -> TestResult<(Self, Arc<Player>)> {
+    async fn start(server: &Arc<Server>, next_state: i32) -> TestResult<Self> {
         let mut client = Self::connect(server)?;
         let mut handshake = Vec::new();
         handshake.write_var_int(&VarInt(CURRENT_MC_VERSION.protocol_version()))?;
         handshake.write_string("localhost")?;
         handshake.write_u16_be(25565)?;
-        handshake.write_var_int(&VarInt(2))?;
+        handshake.write_var_int(&VarInt(next_state))?;
         client.send_raw(0, &handshake).await?;
+        Ok(client)
+    }
+
+    /// Logs in and stops at the start of the configuration.
+    async fn login(server: &Arc<Server>, name: &str) -> TestResult<Self> {
+        let mut client = Self::start(server, 2).await?;
         client
             .send(&SLoginStart {
                 name: name.into(),
@@ -188,6 +194,11 @@ impl Client {
             client.read.set_compression(threshold);
             client.write.set_compression((threshold, 1));
         }
+        Ok(client)
+    }
+
+    async fn join(server: &Arc<Server>, name: &str) -> TestResult<(Self, Arc<Player>)> {
+        let mut client = Self::login(server, name).await?;
         client
             .wait_for(CKnownPacks::to_id(CURRENT_MC_VERSION))
             .await?;
