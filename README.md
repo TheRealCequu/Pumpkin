@@ -66,10 +66,21 @@ started from.
 
 ## Limits
 
-- Java plugins (Bukkit, Paper, Folia) don't run. Phynix has Pumpkin's plugin API for WebAssembly
-  and native plugins.
+- Java plugins (Bukkit, Paper, Folia) don't run yet, see below. Phynix has Pumpkin's plugin API for
+  WebAssembly and native plugins.
 - Like Pumpkin, it is work in progress. Parts of the vanilla gameplay are missing or differ, so keep
   backups of your worlds.
+
+## In progress
+
+None of this is in the repository yet:
+
+- **Java plugins:** a bridge based on [PatchBukkit](https://github.com/Pumpkin-MC/PatchBukkit) for
+  plugins made for Bukkit, Spigot, Paper and Folia. Vault, LuckPerms and EssentialsX start on it, and
+  their commands work in a first test. Several regions at once are not tested.
+- **Whole worlds:** single worlds, for example the spawn, that are not split into regions and tick
+  on a thread of their own.
+- **`server.jar`:** a file to upload to a hosting panel, without installing Rust.
 
 ## Credits and license
 
