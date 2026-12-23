@@ -1,5 +1,7 @@
 //! Broken input over the whole path of a connection, from the handshake to the last save.
 
+mod random;
+
 use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -55,10 +57,24 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Panics that would have stopped the server.
 static FATAL: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// All others, too, for [`random`].
+static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// The part of the server's panic hook that decides whether the server stops.
 #[expect(clippy::print_stderr, reason = "the hook replaces the one that prints")]
 fn watch_panics() {
     std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        // A test that panics on purpose does so on its own thread, which has its name.
+        let of_a_test = std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("::") && !name.contains("::random_"));
+        if !of_a_test && !text.contains("broken ") {
+            PANICS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(text);
+        }
         if !containment::on_panic(info) {
             eprintln!("{info}");
             FATAL
@@ -67,6 +83,10 @@ fn watch_panics() {
                 .push(info.to_string());
         }
     }));
+}
+
+fn take_panics() -> Vec<String> {
+    std::mem::take(&mut *PANICS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn fatal_panics(marker: &str) -> Vec<String> {
