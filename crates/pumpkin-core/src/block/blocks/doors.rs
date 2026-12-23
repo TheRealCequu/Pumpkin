@@ -49,8 +49,6 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
     let other_pos = block_pos.offset(other_half.to_offset());
 
     let (other_block, other_state_id) = world.get_block_and_state_id(&other_pos);
-    let mut other_door_props = DoorProperties::from_state_id(other_state_id);
-    other_door_props.open = door_props.open;
 
     world.play_block_sound_expect(
         player,
@@ -71,11 +69,15 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
         door_props.to_state_id(block),
         BlockFlags::NOTIFY_LISTENERS,
     );
-    world.set_block_state(
-        &other_pos,
-        other_door_props.to_state_id(other_block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    if other_block == block {
+        let mut other_door_props = DoorProperties::from_state_id(other_state_id);
+        other_door_props.open = door_props.open;
+        world.set_block_state(
+            &other_pos,
+            other_door_props.to_state_id(other_block),
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+    }
 }
 
 fn can_open_door(block: &Block) -> bool {
@@ -252,6 +254,9 @@ impl BlockBehaviour for DoorBlock {
 
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         has_support(args.block_accessor, args.position)
+            && args
+                .world
+                .is_none_or(|world| args.position.0.y < world.get_top_y())
             && args
                 .block_accessor
                 .get_block_state(&args.position.up())

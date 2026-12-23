@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 
@@ -102,20 +103,6 @@ fn every_setting_explains_itself_and_reads_what_it_shows() {
         "[commands.overrides.tp]\n[plugins.overrides.\"a.b\".environment]\nKEY = \"x\"\n[world.chunk]\ntype = \"anvil\"\n",
     );
     let all = running.settings().all();
-    let count = |effect: fn(Effect) -> bool| {
-        all.iter()
-            .filter(|view| effect(view.setting.effect))
-            .count()
-    };
-    println!(
-        "{} settings: {} now, {} next, {} restart, {} new world, {} console only",
-        all.len(),
-        count(|effect| effect == Effect::Now),
-        count(|effect| matches!(effect, Effect::Next(_))),
-        count(|effect| effect == Effect::Restart),
-        count(|effect| effect == Effect::NewWorld),
-        all.iter().filter(|view| view.setting.console_only).count(),
-    );
     assert!(all.len() > 200);
     for view in &all {
         let path = &view.setting.path;
@@ -268,6 +255,12 @@ fn nonsense_is_refused_and_changes_nothing() {
     ] {
         assert_eq!(running.set(path, to(value)).unwrap_err(), answer);
     }
+    assert_eq!(
+        running
+            .set("networking.java.motd", to(&"x".repeat(2001)))
+            .unwrap_err(),
+        "networking.java.motd can have at most 2000 characters."
+    );
     // One wrong value takes the good ones with it.
     let changes = [
         Change::new("hardcore", to("true")),
@@ -406,11 +399,11 @@ fn power_over_the_machine_needs_the_console_and_secrets_stay_secret() {
     let settings = running.settings();
     let secret = "networking.proxy.velocity.secret";
     let mut seen = format!("{:?} {:?}", settings.all(), settings.suggest(secret));
-    seen += &format!("{:?}", settings.search("velocity"));
+    write!(seen, "{:?}", settings.search("velocity")).unwrap();
     let changed = change(&console(), secret, "xyzzyplugh").unwrap();
     assert!(changed[0].is_change());
-    seen += &format!("{changed:?}");
-    seen += &format!("{:?}", change(&console(), secret, "xyzzy\u{7}plugh"));
+    write!(seen, "{changed:?}").unwrap();
+    write!(seen, "{:?}", change(&console(), secret, "xyzzy\u{7}plugh")).unwrap();
     assert!(
         running
             .source()

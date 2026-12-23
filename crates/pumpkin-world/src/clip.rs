@@ -423,6 +423,10 @@ pub fn clip(accessor: &(impl BlockAccessor + ?Sized), context: &ClipContext) -> 
     })
 }
 
+/// Blocks one ray visits at most. Nothing in the game looks or flies this far in a tick, and
+/// what lies behind counts as not hit.
+const MAX_TRAVERSED_BLOCKS: u32 = 1 << 16;
+
 pub fn traverse_blocks<T>(
     from: Vector3<f64>,
     to: Vector3<f64>,
@@ -489,7 +493,10 @@ pub fn traverse_blocks<T>(
             },
     );
 
-    while next.x <= 1.0 || next.y <= 1.0 || next.z <= 1.0 {
+    for _ in 0..MAX_TRAVERSED_BLOCKS {
+        if next.x > 1.0 && next.y > 1.0 && next.z > 1.0 {
+            break;
+        }
         if next.x < next.y {
             if next.x < next.z {
                 block.0.x += step.x;
@@ -559,6 +566,22 @@ mod tests {
         ) -> (&'static Block, &'static BlockState) {
             let state_id = self.get_block_state_id(position);
             BlockState::from_id_with_block(state_id)
+        }
+    }
+
+    #[test]
+    fn a_ray_beyond_any_world_ends() {
+        for far in [3.0e7, 1.0e30, 1.0e300] {
+            let mut steps = 0u32;
+            let hit = traverse_blocks(
+                Vector3::new(0.5, 64.0, 0.5),
+                Vector3::new(far, far, -far),
+                |_| {
+                    steps += 1;
+                    (steps > 1_000_000).then_some(())
+                },
+            );
+            assert!(hit.is_none(), "{far}");
         }
     }
 

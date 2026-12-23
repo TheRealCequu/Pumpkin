@@ -102,7 +102,6 @@ impl CrashReport {
 
     /// Prints information about the crash to the console,
     /// but not the full report.
-    #[allow(clippy::print_stderr)]
     pub fn print_to_console(&self) {
         let red = |text: &str| {
             TextComponent::text(text.to_owned())
@@ -153,7 +152,11 @@ impl CrashReport {
                 );
 
                 if self.captured_backtrace.status() == BacktraceStatus::Captured {
-                    eprintln!("{}\n{}", red("Backtrace:"), self.captured_backtrace);
+                    crate::console_output::print(format!(
+                        "{}\n{}\n",
+                        red("Backtrace:"),
+                        self.captured_backtrace
+                    ));
                 }
             }
             _ => {

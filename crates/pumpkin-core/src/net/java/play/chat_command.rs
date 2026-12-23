@@ -8,6 +8,7 @@ impl JavaClient {
         player: &Arc<Player>,
         server: &Arc<Server>,
         command: &SChatCommand<'_>,
+        sent_by: Origin,
     ) {
         player.update_last_action_time();
         if player.check_chat_spam(server, crate::entity::player::SpamType::Command) {
@@ -29,7 +30,7 @@ impl JavaClient {
             'after: {
                 let shown_command = event.command;
                 let (command, origin) = if shown_command == shown {
-                    (command_str, Origin::Typed)
+                    (command_str, sent_by)
                 } else {
                     // A plugin has made something else of it.
                     (shown_command.as_str(), Origin::Program)

@@ -9,12 +9,13 @@ impl JavaClient {
         server: &Arc<Server>,
         player: &Arc<Player>,
         chat_message: SChatMessage<'_>,
+        sent_by: crate::command::context::command_source::Origin,
     ) {
         player.update_last_action_time();
 
         if let Some(command) = chat_message.message.strip_prefix('/') {
             let command_packet = SChatCommand { command };
-            self.handle_chat_command(player, server, &command_packet)
+            self.handle_chat_command(player, server, &command_packet, sent_by)
                 .await;
             return;
         }

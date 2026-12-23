@@ -174,7 +174,7 @@ pub struct BedrockConfig {
     /// Only a hint for the game of Bedrock players. How far the world really runs is up to
     /// `networking.java.simulation_distance`.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
-    #[setting(range = 2..=crate::MAX_VIEW_DISTANCE)]
+    #[setting(range = 2..=crate::MAX_SIMULATION_DISTANCE)]
     pub simulation_distance: NonZero<u8>,
     /// Bedrock Edition packet compression settings.
     #[toml(default = Self::default().compression)]

@@ -33,6 +33,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryC
 use pumpkin_data::{dimension::Dimension, translation};
 use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
+use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -303,7 +304,7 @@ pub struct Server {
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
     /// An autosave is still writing.
-    autosaving: AtomicBool,
+    pub(crate) autosaving: AtomicBool,
     /// Dedicated Rayon thread pool for background CPU computation (RSA, Bedrock crypto, compression).
     pub compute_pool: Arc<rayon::ThreadPool>,
     pub management_hub: Arc<crate::net::management::hub::ManagementHub>,
@@ -438,6 +439,7 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        let idle_timeout = basic_config.player_idle_timeout;
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -546,7 +548,7 @@ impl Server {
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
             server_guid: rand::random(),
-            player_idle_timeout: AtomicI32::new(0),
+            player_idle_timeout: AtomicI32::new(idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
             world_info_writer: Arc::new(AnvilLevelInfo),
             level_info,
@@ -1215,8 +1217,7 @@ impl Server {
         }
 
         let check_empty = || {
-            let player_count = world_to_unload.players.load().len()
-                + world_to_unload.players_in_credits.load().len();
+            let player_count = world_to_unload.visitors();
             if player_count == 0 {
                 return Ok(());
             }
@@ -1232,7 +1233,7 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
-        if world_to_unload.unloading.swap(true, Ordering::AcqRel) {
+        if world_to_unload.unloading.swap(true, Ordering::SeqCst) {
             // Another call for the same world ends it.
             return Ok(());
         }
@@ -1275,15 +1276,24 @@ impl Server {
         else {
             return;
         };
-        let gone = async {
-            while self
-                .find_world(&path, dimension)
-                .is_some_and(|world| world.is_unloading())
-            {
+        if let Some(world) = self.find_world(&path, dimension) {
+            self.wait_until_gone(&world).await;
+        }
+    }
+
+    /// Like [`Self::wait_for_unload`]. Returns whether the world is gone.
+    pub(crate) async fn wait_until_gone(&self, world: &Arc<World>) -> bool {
+        let loaded = || {
+            let worlds = self.worlds.load();
+            worlds.iter().any(|other| Arc::ptr_eq(other, world))
+        };
+        let unloading = async {
+            while loaded() && world.is_unloading() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        let _ = tokio::time::timeout(UNLOAD_WAIT, gone).await;
+        let _ = tokio::time::timeout(UNLOAD_WAIT, unloading).await;
+        !loaded()
     }
 
     /// Saves and closes a world that does not tick any more.
@@ -1971,17 +1981,25 @@ impl Server {
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
             if let Err(err) = world.shutdown().await {
-                error!("Failed to save dimension during shutdown: {err}");
+                write_failed(format_args!(
+                    "Failed to save dimension during shutdown: {err}"
+                ));
             }
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => error!("Failed to save maps during shutdown: {err}"),
-            Err(err) => error!("Failed to join map save task during shutdown: {err}"),
+            Ok(Err(err)) => {
+                write_failed(format_args!("Failed to save maps during shutdown: {err}"));
+            }
+            Err(err) => {
+                write_failed(format_args!(
+                    "Failed to join map save task during shutdown: {err}"
+                ));
+            }
         }
         if let Err(err) = self.save_all_world_info() {
-            error!("Failed to save level.dat: {err}");
+            write_failed(format_args!("Failed to save level.dat: {err}"));
         }
         self.world_locks().clear();
         info!("Completed worlds");
@@ -2681,11 +2699,11 @@ fn is_new_world(folder: &Path) -> bool {
     })
 }
 
-/// Resolves a portable world name below `root`. The primary world also accepts its own name.
-/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 /// What only counts in the world a player left in.
 const PLACE_OF_PLAYER: [&str; 4] = ["Pos", "Motion", "fall_distance", "RootVehicle"];
 
+/// Resolves a portable world name below `root`. The primary world also accepts its own name.
+/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
     let folder = world_folder(name);
     if folder.as_os_str().is_empty() {

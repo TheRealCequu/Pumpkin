@@ -853,6 +853,10 @@ impl<'a> Explosion<'a> {
         {
             player
                 .try_send_client_packet(&CAddEntityMotion::new(entity.entity_id.into(), knockback));
+            // The server keeps track of it too, or the launch would count as moving too quickly.
+            if entity_base.get_player().is_some() {
+                entity.velocity.store(entity.velocity.load() + knockback);
+            }
         } else {
             entity.add_velocity(knockback);
         }
@@ -1017,6 +1021,7 @@ impl<'a> Explosion<'a> {
     }
 
     /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.

@@ -24,12 +24,20 @@ LegalCopyright = "Copyright © 2026 Aleksander Medvedev"
 pumpkin-core.workspace = true
 pumpkin-wasm-host.workspace = true
 pumpkin-config.workspace = true
+pumpkin-datafix.workspace = true
+pumpkin-nbt.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-gametest.workspace = true
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 
 rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
+toml.workspace = true
+uuid.workspace = true
+yaml-rust2.workspace = true
 clap.workspace = true
 zip.workspace = true
 rustls.workspace = true

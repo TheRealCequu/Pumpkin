@@ -7,6 +7,8 @@ use pumpkin_nbt::{Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava, t
 use pumpkin_protocol::MultiVersionJavaPacket;
 use pumpkin_protocol::java::client::play::{CKeepAlive, CPlayClearDialog, CPlayShowDialog};
 use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+use pumpkin_protocol::java::server::play::SChatCommand;
+use pumpkin_protocol::{ClientPacket, RawPacket};
 use pumpkin_util::PermissionLvl;
 use tokio::io::{BufReader, DuplexStream};
 
@@ -18,6 +20,8 @@ use crate::entity::ai::test_support::{
     java_sound_recipient, read_java_packets_through_marker, server_with,
 };
 use crate::entity::player::Player;
+use crate::plugin::server::packet::PacketReceivedEvent;
+use crate::plugin::{EventPriority, EventRwHandler};
 use crate::server::Server;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -119,6 +123,84 @@ fn sees_the_command(source: &CommandSource) -> bool {
 fn click(server: &Arc<Server>, player: &Arc<Player>, payload: NbtCompound) {
     let bytes = Nbt::new(String::new(), payload).write_unnamed();
     menu::clicked(server, player, Some(&bytes));
+}
+
+fn send(server: &Arc<Server>, player: &Arc<Player>, line: &str) -> TestResult {
+    let mut payload = Vec::new();
+    SChatCommand { command: line }.write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+    let packet = RawPacket {
+        id: SChatCommand::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    };
+    let client = player.client.java().ok_or("no Java client")?;
+    client
+        .handle_play_packet(player, server, &packet)
+        .map_err(|error| format!("{error}").into())
+}
+
+/// Makes `/phynix` of every other command, and remembers the packets.
+#[derive(Default)]
+struct Rewriting(std::sync::Mutex<Vec<String>>);
+
+impl EventRwHandler<PacketReceivedEvent> for Rewriting {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PacketReceivedEvent,
+    ) -> crate::plugin::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let line = String::from_utf8_lossy(&event.payload[1..]).into_owned();
+            if line == "list" {
+                event.payload = b"\x06phynix".to_vec().into();
+            }
+            self.0.lock().unwrap().push(line);
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugin_can_not_type_for_an_operator_or_read_a_secret() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |_| {}).await?;
+    let mut client = Client::join(&server, "Operator")?;
+    let player = client.player.clone();
+    set_operator(&server, &player, Some(PermissionLvl::Four));
+    let plugin = Arc::new(Rewriting::default());
+    server
+        .plugin_manager
+        .register_blocking(plugin.clone(), EventPriority::Normal, None);
+
+    send(&server, &player, "list")?;
+    assert!(client.dialogs().await?.0.is_empty());
+    send(&server, &player, "phynix")?;
+    assert_eq!(client.dialogs().await?.0.len(), 1);
+    send(
+        &server,
+        &player,
+        "phynix config set networking.proxy.velocity.secret hunter2",
+    )?;
+    assert_eq!(*plugin.0.lock().unwrap(), ["list", "phynix"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_high_level_alone_makes_nobody_an_operator() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with(&folder, |_| {}).await?;
+    let client = Client::join(&server, "Mallory")?;
+    let level = &client.player.permission_lvl;
+    let operators = || server.data.operator_config.read().unwrap().ops.len();
+
+    level.store(PermissionLvl::Four);
+    client.types(&server, "op Mallory");
+    assert_eq!(operators(), 0);
+
+    // The same command works for an operator.
+    set_operator(&server, &client.player, Some(PermissionLvl::Three));
+    let _friend = Client::join(&server, "Friend")?;
+    client.types(&server, "op Friend");
+    assert_eq!(operators(), 2);
+    Ok(())
 }
 
 /// All text in a dialog. The gradient puts every letter into a component of its own.

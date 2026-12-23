@@ -30,7 +30,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -180,7 +180,10 @@ use pumpkin_util::{
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
-    chunk::{io::Dirtiable, palette::bedrock_water_state},
+    chunk::{
+        io::{Dirtiable, write_failed},
+        palette::bedrock_water_state,
+    },
 };
 use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
 use pumpkin_world::{
@@ -327,6 +330,15 @@ pub(crate) struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
+/// Somebody on the way into a world, see [`World::let_in`].
+pub(crate) struct Entering(Arc<World>);
+
+impl Drop for Entering {
+    fn drop(&mut self) {
+        self.0.entering.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A traveller waiting for the End platform.
 pub(crate) struct PendingEndArrival {
     source_world: Arc<World>,
@@ -454,6 +466,8 @@ pub struct World {
     pub(crate) regions: region::WorldRegions,
     /// `Server::unload_world` is ending this world.
     pub(crate) unloading: AtomicBool,
+    /// How many are about to enter the world, see [`World::let_in`].
+    entering: AtomicUsize,
     /// Held during a tick of the root region.
     root_tick: std::sync::Mutex<()>,
     /// The world does not tick any more.
@@ -522,6 +536,8 @@ pub(crate) enum BlockEntityLookup {
 }
 
 impl World {
+    /// The first block coordinate that is too far out, on the X and Z axis.
+    const MAX_HORIZONTAL: i32 = 30_000_000;
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
         | PlayerInfoFlags::UPDATE_LISTED.bits()
         | PlayerInfoFlags::UPDATE_GAME_MODE.bits()
@@ -676,6 +692,7 @@ impl World {
             dragon_fight,
             regions,
             unloading: AtomicBool::new(false),
+            entering: AtomicUsize::new(0),
             root_tick: std::sync::Mutex::new(()),
             ended: AtomicBool::new(false),
             entity_limiter: entities::entity_limits::EntityLimiter::default(),
@@ -1401,7 +1418,23 @@ impl World {
 
     /// Whether the world is about to go. Nobody may enter it any more.
     pub fn is_unloading(&self) -> bool {
-        self.unloading.load(Ordering::Acquire)
+        self.unloading.load(Ordering::SeqCst)
+    }
+
+    /// Keeps the world from being unloaded until the result is dropped, so that whoever is on the
+    /// way into it arrives. `None` if it is being unloaded already.
+    pub(crate) fn let_in(self: &Arc<Self>) -> Option<Entering> {
+        // `Server::unload` sets the flag before it reads the number, so one of both notices.
+        self.entering.fetch_add(1, Ordering::SeqCst);
+        let entering = Entering(self.clone());
+        (!self.is_unloading()).then_some(entering)
+    }
+
+    /// The players in the world, with those in the credits and those about to enter.
+    pub(crate) fn visitors(&self) -> usize {
+        self.players.load().len()
+            + self.players_in_credits.load().len()
+            + self.entering.load(Ordering::SeqCst)
     }
 
     pub async fn shutdown(&self) -> Result<(), String> {
@@ -1435,8 +1468,8 @@ impl World {
         let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
         match tokio::task::spawn_blocking(save).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => error!("Failed to save POI: {e}"),
-            Err(e) => error!("Failed to save POI: {e}"),
+            Ok(Err(e)) => write_failed(format_args!("Failed to save POI: {e}")),
+            Err(e) => write_failed(format_args!("Failed to save POI: {e}")),
         }
     }
 
@@ -4387,10 +4420,9 @@ impl World {
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
-        let pos_iter = BlockPos::iterate(min, max);
         let ignored = entity.ignored_block_collisions();
 
-        for pos in pos_iter {
+        for pos in self.loaded_blocks_between(min, max) {
             if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                 continue;
             }
@@ -4459,6 +4491,55 @@ impl World {
         }
 
         (collisions, positions)
+    }
+
+    /// The blocks of a box without those above, below or beside the world, and for a wide box
+    /// without unloaded chunks: an entity can move so fast that nearly all of it is.
+    fn loaded_blocks_between(
+        &self,
+        min: BlockPos,
+        max: BlockPos,
+    ) -> impl Iterator<Item = BlockPos> {
+        const NARROW: i32 = 32;
+        let (min, max) = (min.0, max.0);
+        let min_y = min.y.max(self.get_bottom_y());
+        let max_y = max.y.min(self.get_top_y());
+        let min_x = min.x.max(-Self::MAX_HORIZONTAL);
+        let max_x = max.x.min(Self::MAX_HORIZONTAL - 1);
+        let min_z = min.z.max(-Self::MAX_HORIZONTAL);
+        let max_z = max.z.min(Self::MAX_HORIZONTAL - 1);
+        let is_wide = max_x - min_x >= NARROW || max_z - min_z >= NARROW;
+        let narrow = (!is_wide)
+            .then(|| BlockPos::iterate_block_pos(min_x, min_y, min_z, max_x, max_y, max_z));
+        let wide = is_wide.then(|| {
+            BlockPos::iterate_block_pos(
+                pumpkin_util::math::get_section_cord(min_x),
+                0,
+                pumpkin_util::math::get_section_cord(min_z),
+                pumpkin_util::math::get_section_cord(max_x),
+                0,
+                pumpkin_util::math::get_section_cord(max_z),
+            )
+            .filter(|chunk| {
+                self.level
+                    .is_chunk_loaded(&Vector2::new(chunk.0.x, chunk.0.z))
+            })
+            .flat_map(move |chunk| {
+                let (x, z) = (chunk.0.x << 4, chunk.0.z << 4);
+                BlockPos::iterate_block_pos(
+                    min_x.max(x),
+                    min_y,
+                    min_z.max(z),
+                    max_x.min(x + 15),
+                    max_y,
+                    max_z.min(z + 15),
+                )
+            })
+        });
+        narrow
+            .into_iter()
+            .flatten()
+            .chain(wide.into_iter().flatten())
     }
 
     fn liquid_collision_shape_for_entity(
@@ -6377,9 +6458,10 @@ impl World {
 
                     // Skip the transfer if redirected back to the current world.
                     if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
+                        let Some(_entering) = destination.can_enter_chunk(player, position).await
+                        else {
                             return;
-                        }
+                        };
                         debug!(
                             "Cross-dimension respawn: {} -> {}",
                             self.dimension.minecraft_name, destination.dimension.minecraft_name
@@ -6424,7 +6506,12 @@ impl World {
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
 
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
+        if target_world.uuid == self.uuid
+            && target_world
+                .can_enter_chunk(player, position)
+                .await
+                .is_none()
+        {
             return;
         }
 
@@ -7277,8 +7364,14 @@ impl World {
         }
     }
 
+    /// `None` if the player can't enter. Keep the result until they are in the world.
     // A kick can be cancelled, so check the destination before detaching from the old world.
-    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+    pub(crate) async fn can_enter_chunk(
+        self: &Arc<Self>,
+        player: &Player,
+        position: Vector3<f64>,
+    ) -> Option<Entering> {
+        let entering = self.let_in()?;
         let chunk = BlockPos::floored_v(position).chunk_position();
         let loaded = !matches!(player.client.as_ref(), ClientPlatform::Java(_))
             || tokio::select! {
@@ -7287,7 +7380,7 @@ impl World {
                 // The player leaves only after this, and a chunk can take long.
                 () = player.client.await_close_interrupt() => false,
             };
-        loaded && !self.is_unloading()
+        loaded.then_some(entering)
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
@@ -8518,6 +8611,7 @@ impl World {
         Some(broken_block_state)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9450,8 +9544,8 @@ impl World {
     #[must_use]
     pub fn is_valid_horizontally(dest: BlockPos) -> bool {
         // Note: 30_000_000 is not valid, but -30_000_000 is.
-        (-30_000_000..30_000_000).contains(&dest.0.x)
-            && (-30_000_000..30_000_000).contains(&dest.0.z)
+        let valid = -Self::MAX_HORIZONTAL..Self::MAX_HORIZONTAL;
+        valid.contains(&dest.0.x) && valid.contains(&dest.0.z)
     }
     #[must_use]
     pub fn is_valid_vertically(y: i32) -> bool {
@@ -10934,8 +11028,8 @@ impl World {
         .await
         {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
+            Ok(Err(error)) => write_failed(format_args!("Failed to save forced chunks: {error}")),
+            Err(error) => write_failed(format_args!("Failed to save forced chunks: {error}")),
         }
     }
 

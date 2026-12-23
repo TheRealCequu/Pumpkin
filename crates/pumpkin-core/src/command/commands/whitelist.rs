@@ -156,12 +156,19 @@ struct ReloadExecutor;
 impl CommandExecutor for ReloadExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
+        let whitelist = match WhitelistConfig::load() {
+            Ok(whitelist) => whitelist,
+            Err(error) => {
+                context.source.send_error(TextComponent::text(error));
+                return Ok(0);
+            }
+        };
         *server
             .data
             .whitelist_config
             .write()
             .ignore_poison()
-            .unwrap() = WhitelistConfig::load();
+            .unwrap() = whitelist;
         context.source.send_feedback(
             pumpkin_macros::translate_cross!(
                 translation::java::COMMANDS_WHITELIST_RELOADED,

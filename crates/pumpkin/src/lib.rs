@@ -1,8 +1,12 @@
+#![cfg_attr(test, allow(clippy::unwrap_used))]
+
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use clap::Parser;
+
+pub mod takeover;
 
 /// Selects the server startup path.
 #[derive(Debug, Eq, PartialEq)]
@@ -59,6 +63,9 @@ pub struct DedicatedServerOptions {
     pub init_settings: bool,
     #[arg(long = "force-upgrade", alias = "forceUpgrade")]
     pub force_upgrade: bool,
+    /// Take over the files of the server that ran here before, although there are settings already.
+    #[arg(long = "take-over")]
+    pub take_over: bool,
     /// The port for Java Edition, instead of the one in the configuration.
     #[arg(short, long)]
     pub port: Option<u16>,
@@ -90,7 +97,8 @@ fn parse_dedicated_args(
                     known.extend(args.next_if(|value| !value.starts_with('-')));
                 }
             }
-            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade" => {
+            "--init-settings" | "--initSettings" | "--force-upgrade" | "--forceUpgrade"
+            | "--take-over" => {
                 known.push(arg);
             }
             _ => warn_unknown(&arg),
