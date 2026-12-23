@@ -5091,6 +5091,10 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let hit = caller.get_player().map(super::player::Player::begin_hit);
+        if matches!(hit, Some(None)) {
+            return false;
+        }
         if caller.is_invulnerable_to(&damage_type, source, cause)
             || self.health.load() <= 0.0
             || self.dead.load(Relaxed)
