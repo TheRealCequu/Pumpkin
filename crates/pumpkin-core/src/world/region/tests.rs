@@ -246,8 +246,16 @@ async fn unloading_a_world_does_not_wait_for_a_tick_that_waits_for_the_caller() 
     let arena = create()?;
 
     // Nobody waits for the end of this one.
-    let unload = server.unload_world("arena");
-    assert!(tokio::time::timeout(Duration::ZERO, unload).await.is_err());
+    let begun = async {
+        while !arena.is_unloading() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = begun => {}
+        ended = server.unload_world("arena") => ended?,
+    }
     server.wait_for_unload("arena", &nether).await;
     assert!(!Arc::ptr_eq(&create()?, &arena));
     server.stop_regions();
