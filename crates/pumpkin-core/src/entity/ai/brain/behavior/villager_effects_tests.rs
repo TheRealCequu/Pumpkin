@@ -45,7 +45,7 @@ use crate::{
         BoxFuture, EventRwHandler, Payload,
         api::events::{
             EventPriority,
-            block::{block_break::BlockBreakEvent, block_fertilize::BlockFertilizeEvent},
+            block::{block_break::BlockBreakEvent, block_grow::BlockGrowEvent},
             entity::entity_spawn::EntitySpawnEvent,
             world::generic_game::GenericGameEvent,
         },
@@ -704,32 +704,29 @@ async fn villager_bone_meal_is_used_up_or_given_back() -> TestResult {
     server.plugin_manager.register_blocking(
         Arc::new(Listener({
             let (villager, taken) = (villager.clone(), taken.clone());
-            move |event: &mut BlockFertilizeEvent| {
-                let mut taken = lock(&taken);
-                event.cancelled = !taken.is_empty();
-                taken.append(&mut lock(&villager.inventory));
+            move |_event: &mut BlockGrowEvent| {
+                lock(&taken).append(&mut lock(&villager.inventory));
             }
         })),
         EventPriority::Normal,
         None,
     );
 
-    for grows in [true, false] {
+    for (age, left) in [(0, 0), (7, 3)] {
         world.set_block_state(
             &crop.down(),
             Block::FARMLAND.default_state.id,
             BlockFlags::empty(),
         );
-        world.set_block_state(&crop, Block::WHEAT.default_state.id, BlockFlags::empty());
+        let mut wheat = WheatLikeProperties::default(&Block::WHEAT);
+        wheat.age = age;
+        world.set_block_state(&crop, wheat.to_state_id(&Block::WHEAT), BlockFlags::empty());
         lock(&villager.inventory).push(ItemStack::new(3, &Item::BONE_MEAL));
-        assert_eq!(use_bonemeal(&world, crop, &villager), grows);
-        assert_eq!(
-            villager.inventory_count(&Item::BONE_MEAL),
-            i32::from(!grows)
-        );
+        assert_eq!(use_bonemeal(&world, crop, &villager), left == 0);
+        assert_eq!(villager.inventory_count(&Item::BONE_MEAL), left);
     }
     let count: u8 = lock(&taken).iter().map(|stack| stack.item_count).sum();
-    assert_eq!(count, 4);
+    assert_eq!(count, 2);
     server.shutdown().await;
     Ok(())
 }
