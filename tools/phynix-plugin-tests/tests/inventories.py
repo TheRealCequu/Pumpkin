@@ -13,12 +13,6 @@ def seen(slots):
     return {str(slot): f"{item['count']} {item['id'].removeprefix('minecraft:')}" for slot, item in enumerate(slots) if item}
 
 
-def known(bot):
-    """TEMP until PlayerJoinEvent is connected: Java gets to know the player."""
-    bot.command("probe known now plugins")
-    return bot
-
-
 def until(t, step, expected, look):
     """The client hears of a change with the next tick."""
     for _ in range(20):
@@ -31,7 +25,7 @@ def until(t, step, expected, look):
 @test(broken={"the plugin does nothing": "the client sees what the plugin put in"})
 def inventory_player(t):
     """The inventory of a player, written by a plugin and by the player."""
-    bot = known(t.bot("Pocket", op=True))
+    bot = t.bot("Pocket", op=True)
     name = f"player:{bot.name}"
     probe = t.server.probe
     pockets = lambda: seen(bot.state()["inventory"])
@@ -46,7 +40,10 @@ def inventory_player(t):
     probe(f"slot-amount {name} 0 7 {TICKS}")
     until(t, "an item that is changed ticks later", "7 stone", lambda: (bot.sync(), pockets())[1].get(str(HELD)))
 
-    t.console(f"give {bot.name} minecraft:bread 9")
+    t.console(f"item replace entity {bot.name} hotbar.1 with minecraft:bread 9")
+    until(t, "the client sees what the server put in",
+          {str(HELMET): "1 diamond_helmet", "20": "3 dirt", str(HELD): "7 stone", str(HELD + 1): "9 bread",
+           str(OFF_HAND): "1 shield"}, lambda: (bot.sync(), pockets())[1])
     t.equal("the plugin sees what the server put in", "9 bread", probe(f"slots {name}").get("1"))
     bot.click(HELD + 1)
     bot.click(HELD + 2)
@@ -71,7 +68,7 @@ def inventory_player(t):
 @test(broken={"the plugin does nothing": "the client sees it in the chest"})
 def inventory_containers(t):
     """Chests, a hopper and an ender chest, and an item that goes from one to the other."""
-    bot = known(t.bot("Boxes", op=True))
+    bot = t.bot("Boxes", op=True)
     probe = t.server.probe
     x, y, z = t.at(2, 1)
     t.console(f"setblock {x} {y} {z} minecraft:chest[type=right]", f"setblock {x - 1} {y} {z} minecraft:chest[type=left]",
