@@ -494,7 +494,8 @@ async fn entities_unload_only_after_the_tick_that_has_them() -> TestResult {
     let id = entity.get_entity().entity_id;
 
     let gate = probe.gate.lock().await;
-    *world.active_chunks.write().map_err(|_| "poisoned")? = Arc::new([pos].into_iter().collect());
+    *world.active_chunks.write().map_err(|_| "poisoned")? =
+        Arc::new(std::iter::once(pos).collect());
     world.regions.update_active(&[pos], &[]);
     wait_until("a tick", || probe.running.load(Ordering::SeqCst))?;
     // The last player leaves, as in `update_tickets`.
@@ -802,6 +803,7 @@ async fn everyone_belongs_to_the_region_of_their_chunk() -> TestResult {
     let scope = RegionScope::enter(&world, &owners[0]);
     check("inside of a region");
     drop(scope);
+    drop(peers);
     server.shutdown().await;
     Ok(())
 }

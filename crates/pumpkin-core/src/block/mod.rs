@@ -535,7 +535,6 @@ pub struct BlockEvent {
 
 /// Vanilla `Container.stillValidBlockEntity`: the player is in reach of the block, and it still
 /// has the block entity from when the menu opened.
-#[must_use]
 pub fn still_valid_check(
     world: &Arc<World>,
     pos: BlockPos,

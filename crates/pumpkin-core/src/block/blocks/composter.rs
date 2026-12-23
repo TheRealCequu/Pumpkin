@@ -183,8 +183,8 @@ impl ComposterBlock {
 
         {
             let _exempt = ExemptionScope::enter(Exemption::Items);
-            world.spawn_entity(Arc::new(item_entity));
-        }
+            world.spawn_entity(Arc::new(item_entity))
+        };
         let empty_state_id =
             Self::set_level_with_source(source, world, location, state_id, block, 0);
         world.play_sound_fine(

@@ -8379,6 +8379,7 @@ impl Player {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn open_handled_screen(
         &self,
         screen_handler_factory: &dyn ScreenHandlerFactory,

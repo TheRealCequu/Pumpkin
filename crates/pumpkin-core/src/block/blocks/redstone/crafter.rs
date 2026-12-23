@@ -289,8 +289,8 @@ impl CrafterBlock {
             ));
             {
                 let _exempt = ExemptionScope::enter(Exemption::Items);
-                world.spawn_entity(item_entity);
-            }
+                world.spawn_entity(item_entity)
+            };
 
             world.sync_world_event(WorldEvent::SoundCrafterCraft, *pos, 0);
             world.sync_world_event(

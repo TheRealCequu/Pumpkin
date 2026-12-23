@@ -1935,6 +1935,10 @@ impl World {
     }
 
     /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "every caller makes the value for this call"
+    )]
     pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         if let GameRuleValue::Int(val) = value
             && rule
@@ -2183,7 +2187,7 @@ impl World {
     /// Sends a message of the server in its colors.
     pub(crate) fn broadcast_server_message<'a>(
         message: &TextComponent,
-        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
+        players: &(impl Iterator<Item = &'a Arc<Player>> + Clone),
     ) {
         for (english, text) in [
             (false, message.clone().flame()),
@@ -2206,7 +2210,7 @@ impl World {
         players: impl Iterator<Item = &'a Arc<Player>> + Clone,
     ) {
         if message == original {
-            Self::broadcast_server_message(message, players);
+            Self::broadcast_server_message(message, &players);
         } else {
             for player in players {
                 player.send_text(message, false);

@@ -62,7 +62,7 @@ const GLOBAL: usize = Category::Items as usize + 1;
 /// Entities of every [`Category`] and in total.
 type Counts = [u32; GLOBAL + 1];
 
-fn count(counts: &mut Counts, category: Option<Category>) {
+const fn count(counts: &mut Counts, category: Option<Category>) {
     counts[GLOBAL] += 1;
     if let Some(category) = category {
         counts[category as usize] += 1;
