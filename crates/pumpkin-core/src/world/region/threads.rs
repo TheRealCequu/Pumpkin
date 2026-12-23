@@ -8,7 +8,7 @@ use std::{
 use dashmap::DashMap;
 use pumpkin_config::region_threading::RegionThreadingConfig;
 use pumpkin_region::{
-    Pause, RegionHooks, RegionScheduler, Regionizer, RegionizerConfig, RunningTick, TickHandle,
+    Gate, RegionHooks, RegionScheduler, Regionizer, RegionizerConfig, RunningTick, TickHandle,
     TickOutcome, TickStats, Tickable,
 };
 use pumpkin_util::math::vector2::Vector2;
@@ -61,7 +61,7 @@ pub(super) fn is_called(world: &World, name: &str) -> bool {
 }
 
 impl RegionThreads {
-    pub fn new(config: &RegionThreadingConfig) -> std::io::Result<Self> {
+    pub fn new(config: &RegionThreadingConfig, gate: Arc<Gate>) -> std::io::Result<Self> {
         let threads = match config.threads {
             _ if !config.enabled => 0,
             0 => {
@@ -72,7 +72,7 @@ impl RegionThreads {
             threads => threads,
         };
         Ok(Self {
-            scheduler: RegionScheduler::new(threads, STACK_SIZE)?,
+            scheduler: RegionScheduler::new(threads, STACK_SIZE, gate)?,
             splits_worlds: config.enabled,
             whole_worlds: config
                 .whole_worlds
@@ -113,7 +113,7 @@ impl RegionThreads {
     }
 
     /// The region with this scheduler id, for the log.
-    pub(super) fn describe(&self, scheduler_id: u64) -> String {
+    pub(crate) fn describe(&self, scheduler_id: u64) -> String {
         let found = self.regions.iter().find_map(|entry| {
             let (ticker, handle) = entry.value();
             (handle.id() == scheduler_id).then(|| ticker.clone())
@@ -206,12 +206,6 @@ impl RegionThreads {
     /// Waits for the running ticks and starts no new ones.
     pub fn stop(&self) {
         self.scheduler.stop();
-    }
-
-    /// Waits for the running ticks and holds back new ones until the guard is dropped.
-    #[must_use]
-    pub fn pause(&self) -> Option<Pause<'_>> {
-        self.scheduler.pause()
     }
 
     /// The ticks running right now, to find stuck ones.

@@ -4,6 +4,7 @@ use crate::{
     },
     server::Server,
 };
+use pumpkin_region::gate::SERVER_TICK;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -74,12 +75,18 @@ impl Ticker {
 
         let park_thread = std::thread::current();
         let stop = server.stop_token.clone();
+        let gate = server.gate.clone();
         server.runtime.spawn(async move {
             stop.cancelled().await;
             park_thread.unpark();
+            gate.wake();
         });
 
         'ticker: loop {
+            let stops = || server.stop_token.is_cancelled();
+            let Some(tick) = server.gate.begin_tick(SERVER_TICK, stops) else {
+                break 'ticker;
+            };
             // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
             let manager = &server.tick_rate_manager;
@@ -144,6 +151,7 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            drop(tick);
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;

@@ -663,7 +663,7 @@ mod tests {
     use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     use super::*;
-    use crate::{RegionScheduler, TickHandle, TickOutcome, Tickable};
+    use crate::{Gate, RegionScheduler, TickHandle, TickOutcome, Tickable};
 
     /// Items at chunk positions, so lost or misplaced data shows up.
     #[derive(Default)]
@@ -866,6 +866,7 @@ mod tests {
 
     struct Ticking {
         regionizer: std::sync::OnceLock<Regionizer<Items>>,
+        gate: Arc<Gate>,
         scheduler: RegionScheduler,
         handles: Mutex<FxHashMap<u64, TickHandle>>,
         /// Which region ticks near a section right now.
@@ -940,9 +941,11 @@ mod tests {
     }
 
     /// Regions tick on real threads while their tickets move. No section may tick twice at
-    /// once, and no region may be forgotten after a merge or split.
+    /// once, no region may be forgotten after a merge or split, and none may tick while another
+    /// thread has stopped them.
     #[test]
     fn concurrent_ticks_never_share_a_section() {
+        let gate = Arc::new(Gate::default());
         let world = Arc::new_cyclic(|world| Ticking {
             regionizer: std::sync::OnceLock::from(Regionizer::new(
                 RegionizerConfig {
@@ -953,7 +956,8 @@ mod tests {
                 Arc::new(Schedule(world.clone())),
                 |_| Items::default(),
             )),
-            scheduler: RegionScheduler::new(4, 256 * 1024).unwrap(),
+            scheduler: RegionScheduler::new(4, 256 * 1024, gate.clone()).unwrap(),
+            gate,
             handles: Mutex::default(),
             busy: DashMap::new(),
             ticks: AtomicUsize::new(0),
@@ -961,6 +965,14 @@ mod tests {
         });
         let regionizer = world.regionizer.get().unwrap();
         std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    let _stopped = world.gate.stop_others().unwrap();
+                    assert!(world.busy.is_empty());
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                    assert!(world.busy.is_empty(), "a new region ticks");
+                }
+            });
             for thread in 0..3 {
                 scope.spawn(move || {
                     let mut random = StdRng::seed_from_u64(thread);

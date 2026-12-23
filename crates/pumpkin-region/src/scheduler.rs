@@ -18,11 +18,13 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+use crate::{Gate, Pause, Tick};
 
 /// How many ticks a handle may be behind before the missed ones are skipped.
 const MAX_CATCH_UP_TICKS: u32 = 20;
@@ -171,6 +173,8 @@ impl TickHandle {
 pub struct RunningTick {
     pub id: u64,
     pub running_for: Duration,
+    /// Whether it waits in [`Gate::parked`].
+    pub is_waiting: bool,
 }
 
 struct Due {
@@ -207,18 +211,18 @@ struct Queue {
     /// The worker that sleeps until the first deadline.
     leader: Option<usize>,
     running: Vec<Arc<HandleInner>>,
-    pauses: usize,
-    stopped: bool,
 }
 
 struct Shared {
+    /// Locked before the gate, never after it.
     queue: Mutex<Queue>,
+    /// Set with the queue locked.
+    stopped: AtomicBool,
+    gate: Arc<Gate>,
     /// Wakes workers.
     work: Condvar,
     /// Wakes the threads that tick only one handle.
     lone_work: Condvar,
-    /// Signalled when the last running tick ends.
-    idle: Condvar,
 }
 
 impl Shared {
@@ -226,6 +230,25 @@ impl Shared {
         self.queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// Begins a tick of the handle with this id, or of nothing when the scheduler stops. While the
+    /// gate is closed the queue is unlocked, so everything in it may have changed afterwards.
+    fn begin_tick<'a>(
+        &'a self,
+        queue: MutexGuard<'a, Queue>,
+        id: u64,
+    ) -> (MutexGuard<'a, Queue>, Option<Tick<'a>>) {
+        if let Some(tick) = self.gate.try_begin_tick(id) {
+            return (queue, Some(tick));
+        }
+        drop(queue);
+        let tick = self.gate.begin_tick(id, || self.is_stopped());
+        (self.lock(), tick)
     }
 
     fn push(&self, queue: &mut Queue, handle: Arc<HandleInner>, at: Instant) {
@@ -250,13 +273,9 @@ impl Shared {
     fn run_worker(&self, worker: usize) {
         IS_WORKER.set(true);
         let mut queue = self.lock();
-        while !queue.stopped {
-            let first = if queue.pauses > 0 {
-                None
-            } else {
-                queue.due.peek().map(|Reverse(due)| due.at)
-            };
-            let Some(at) = first else {
+        while !self.is_stopped() {
+            let first = queue.due.peek();
+            let Some((at, id)) = first.map(|Reverse(due)| (due.at, due.handle.id)) else {
                 queue = self.wait(queue);
                 continue;
             };
@@ -277,10 +296,22 @@ impl Shared {
                 }
                 continue;
             }
-            let Some(Reverse(due)) = queue.due.pop() else {
-                continue;
-            };
-            queue = self.run(queue, due.handle, now);
+            let tick;
+            (queue, tick) = self.begin_tick(queue, id);
+            let now = Instant::now();
+            let is_due = queue
+                .due
+                .peek()
+                .is_some_and(|Reverse(first)| first.at <= now);
+            if let Some(tick) = tick
+                && is_due
+                && let Some(Reverse(due)) = queue.due.pop()
+            {
+                if due.handle.id != id {
+                    tick.set_owner(due.handle.id);
+                }
+                queue = self.run(queue, &due.handle, now, tick);
+            }
         }
     }
 
@@ -288,7 +319,7 @@ impl Shared {
     fn run_alone(&self, handle: &Arc<HandleInner>) {
         IS_WORKER.set(true);
         let mut queue = self.lock();
-        while !queue.stopped {
+        while !self.is_stopped() {
             let (status, at) = {
                 let state = handle.lock();
                 (state.status, state.next)
@@ -296,7 +327,7 @@ impl Shared {
             if status == Status::Dead {
                 return;
             }
-            if status != Status::Queued || queue.pauses > 0 {
+            if status != Status::Queued {
                 queue = self
                     .lone_work
                     .wait(queue)
@@ -304,14 +335,19 @@ impl Shared {
                 continue;
             }
             let now = Instant::now();
-            queue = if at > now {
-                self.lone_work
+            if at > now {
+                queue = self
+                    .lone_work
                     .wait_timeout(queue, at - now)
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .0
-            } else {
-                self.run(queue, handle.clone(), now)
-            };
+                    .0;
+                continue;
+            }
+            let tick;
+            (queue, tick) = self.begin_tick(queue, handle.id);
+            if let Some(tick) = tick {
+                queue = self.run(queue, handle, Instant::now(), tick);
+            }
         }
     }
 
@@ -319,10 +355,11 @@ impl Shared {
     fn run<'a>(
         &'a self,
         mut queue: MutexGuard<'a, Queue>,
-        handle: Arc<HandleInner>,
+        handle: &Arc<HandleInner>,
         now: Instant,
+        tick: Tick<'a>,
     ) -> MutexGuard<'a, Queue> {
-        if !Self::start(&handle, now) {
+        if !Self::start(handle, now) {
             return queue;
         }
         queue.running.push(handle.clone());
@@ -345,15 +382,14 @@ impl Shared {
         let period = handle.task.period();
 
         queue = self.lock();
-        queue.running.retain(|other| !Arc::ptr_eq(other, &handle));
-        if queue.running.is_empty() {
-            self.idle.notify_all();
-        }
-        if let Some(at) = Self::finish(&handle, outcome, now, duration, period)
+        queue.running.retain(|other| !Arc::ptr_eq(other, handle));
+        if let Some(at) = Self::finish(handle, outcome, now, duration, period)
             && !handle.alone
         {
-            self.push(&mut queue, handle, at);
+            self.push(&mut queue, handle.clone(), at);
         }
+        // Whoever waits for this must find the handle at rest.
+        drop(tick);
         queue
     }
 
@@ -420,17 +456,6 @@ impl Shared {
     }
 }
 
-/// Stops new ticks from starting until dropped.
-pub struct Pause<'a>(&'a RegionScheduler);
-
-impl Drop for Pause<'_> {
-    fn drop(&mut self) {
-        self.0.shared.lock().pauses -= 1;
-        self.0.shared.work.notify_all();
-        self.0.shared.lone_work.notify_all();
-    }
-}
-
 pub struct RegionScheduler {
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -441,12 +466,14 @@ pub struct RegionScheduler {
 
 impl RegionScheduler {
     /// Starts `thread_count` workers. Without any, only [`Self::schedule_alone`] ticks something.
-    pub fn new(thread_count: usize, stack_size: usize) -> std::io::Result<Self> {
+    /// Every tick passes through the gate.
+    pub fn new(thread_count: usize, stack_size: usize, gate: Arc<Gate>) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            gate,
             work: Condvar::new(),
             lone_work: Condvar::new(),
-            idle: Condvar::new(),
         });
         let mut handles = Vec::with_capacity(thread_count);
         for worker in 0..thread_count {
@@ -559,24 +586,10 @@ impl RegionScheduler {
         }
     }
 
-    /// Waits for the running ticks and holds back new ones. `None` on a worker thread, which
-    /// would wait for itself.
+    /// See [`Gate::pause`].
     #[must_use]
-    pub fn pause(&self) -> Option<Pause<'_>> {
-        if IS_WORKER.get() {
-            return None;
-        }
-        let mut queue = self.shared.lock();
-        queue.pauses += 1;
-        while !queue.running.is_empty() {
-            queue = self
-                .shared
-                .idle
-                .wait(queue)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        drop(queue);
-        Some(Pause(self))
+    pub fn pause(&self) -> Option<Pause> {
+        self.shared.gate.pause()
     }
 
     #[must_use]
@@ -591,6 +604,7 @@ impl RegionScheduler {
                 Some(RunningTick {
                     id: handle.id,
                     running_for: now.saturating_duration_since(since),
+                    is_waiting: self.shared.gate.is_waiting(handle.id),
                 })
             })
             .collect()
@@ -598,7 +612,11 @@ impl RegionScheduler {
 
     /// Finishes the running ticks and ends the workers.
     pub fn stop(&self) {
-        self.shared.lock().stopped = true;
+        {
+            let _queue = self.shared.lock();
+            self.shared.stopped.store(true, Ordering::Release);
+        }
+        self.shared.gate.wake();
         self.shared.work.notify_all();
         self.shared.lone_work.notify_all();
         if IS_WORKER.get() {
@@ -666,7 +684,7 @@ mod tests {
     }
 
     fn scheduler(threads: usize) -> RegionScheduler {
-        RegionScheduler::new(threads, 256 * 1024).unwrap()
+        RegionScheduler::new(threads, 256 * 1024, Arc::default()).unwrap()
     }
 
     fn wait_until(what: &str, condition: impl Fn() -> bool) {

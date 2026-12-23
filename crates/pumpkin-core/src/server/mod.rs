@@ -28,7 +28,7 @@ use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::dimension::Dimension;
-use pumpkin_region::Pause;
+use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
@@ -208,6 +208,8 @@ pub struct Server {
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
+    /// Every tick passes through it, see [`Self::stop_others`].
+    pub gate: Arc<Gate>,
     /// Set once [`Self::start_regions`] ran.
     region_threads: std::sync::OnceLock<Arc<RegionThreads>>,
     pub status_bars: status::StatusBars,
@@ -438,6 +440,7 @@ impl Server {
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
+            gate: Arc::default(),
             region_threads: std::sync::OnceLock::new(),
             status_bars: status::StatusBars::default(),
             autosaving: AtomicBool::new(false),
@@ -891,7 +894,7 @@ impl Server {
         if !needs_threads || self.region_threads.get().is_some() {
             return Ok(());
         }
-        let threads = Arc::new(RegionThreads::new(config)?);
+        let threads = Arc::new(RegionThreads::new(config, self.gate.clone())?);
         if threads.splits_worlds() {
             info!("Ticking regions on {} threads", threads.thread_count());
         }
@@ -919,8 +922,26 @@ impl Server {
     ///
     /// Only for the server tick. A plugin call must not wait here: a running region tick can
     /// wait for that call.
-    pub(crate) fn pause_regions(&self) -> Option<Pause<'_>> {
-        self.region_threads.get()?.pause()
+    pub(crate) fn pause_regions(&self) -> Option<Pause> {
+        self.gate.pause()
+    }
+
+    /// Stops every tick except the one that waits for this thread, until the guard is dropped.
+    /// A thread that ticks wait for calls it before it changes something of another region.
+    ///
+    /// Works only with [`Self::tick_in_order`], and never wait for the end of the server with the
+    /// guard. The error names the ticks that did not stop in time. Nothing may be changed then.
+    pub fn stop_others(&self) -> Result<Stopped, String> {
+        self.gate.stop_others().map_err(|err| match err {
+            StopError::Taken => err.to_string(),
+            StopError::StillRunning(ticks) => {
+                let names = ticks.into_iter().map(|id| match self.region_threads() {
+                    Some(threads) if id != gate::SERVER_TICK => threads.describe(id),
+                    _ => "the server tick".to_owned(),
+                });
+                format!("still running: {}", names.collect::<Vec<_>>().join("; "))
+            }
+        })
     }
 
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
@@ -2056,7 +2077,9 @@ impl Server {
         if self.splits_worlds() {
             self.run_tick();
         } else {
-            self.simulation_pool.install(|| self.run_tick());
+            let tick = gate::current_tick();
+            self.simulation_pool
+                .install(|| tick.run(|| self.run_tick()));
         }
     }
 
