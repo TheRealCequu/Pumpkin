@@ -10,6 +10,7 @@ use jni::{Env, JavaVM, errors::Error, jni_sig, jni_str, objects::JString};
 pub mod access;
 pub mod async_pool;
 pub mod ffi;
+pub mod players;
 pub mod server_thread;
 pub mod watchdog;
 

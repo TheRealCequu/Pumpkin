@@ -45,6 +45,16 @@ pub fn get_worlds(_: common::EmptyRequest) -> CallResult<world::GetWorldsRespons
     })
 }
 
+/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one.
+fn bukkit_name(level: &str, dimension: &str) -> String {
+    match dimension {
+        "minecraft:overworld" => level.to_owned(),
+        "minecraft:the_nether" => format!("{level}_nether"),
+        "minecraft:the_end" => format!("{level}_the_end"),
+        other => format!("{level}_{}", other.replace(':', "_")),
+    }
+}
+
 pub fn get_world_info(
     request: world::GetWorldInfoRequest,
 ) -> CallResult<world::GetWorldInfoResponse> {
@@ -57,7 +67,7 @@ pub fn get_world_info(
         max_height: world.min_y + dimension.height,
         height: dimension.height,
         seed: world.level.seed.0.cast_signed(),
-        name: world.get_world_name().to_owned(),
+        name: bukkit_name(world.get_world_name(), dimension.minecraft_name),
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,

@@ -12,7 +12,7 @@ use pumpkin_core::{
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use uuid::Uuid;
 
-use super::ffi::CallResult;
+use super::{ffi::CallResult, players};
 
 /// What a call does with the thing it asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,6 +72,7 @@ pub fn claim_entity(id: Uuid, _access: Access) -> CallResult<Claim<dyn EntityBas
     worlds
         .iter()
         .find_map(|world| world.get_entity_by_uuid(id))
+        .or_else(|| players::find(id).map(|player| player as Arc<dyn EntityBase>))
         .map(Claim)
         .ok_or_else(|| format!("there is no entity {id}").into())
 }
@@ -79,6 +80,7 @@ pub fn claim_entity(id: Uuid, _access: Access) -> CallResult<Claim<dyn EntityBas
 pub fn claim_player(id: Uuid, _access: Access) -> CallResult<Claim<Player>> {
     crate::server()?
         .get_player_by_uuid(id)
+        .or_else(|| players::find(id))
         .map(Claim)
         .ok_or_else(|| format!("player {id} is not online").into())
 }

@@ -7,7 +7,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -15,15 +14,12 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
-import org.patchbukkit.network.VirtualChannelManager;
-import patchbukkit.player.PlayerCalls;
-import patchbukkit.player.PlayerProfile;
+import org.patchbukkit.network.ShadowPlayers;
 
 /** What the messages of the server stand for in Bukkit. Nothing here makes up a value. */
 public final class Convert {
@@ -37,14 +33,7 @@ public final class Convert {
     }
 
     public static Player player(patchbukkit.common.UUID id) {
-        UUID uuid = BridgeUtils.convertUuid(id);
-        Player online = Bukkit.getPlayer(uuid);
-        if (online != null) return online;
-        PlayerProfile profile = PlayerCalls.getPlayerProfile(id);
-        ServerPlayer player = VirtualChannelManager.getInstance()
-            .getOrCreateServerPlayer(uuid, profile.getName(), profile.getEntityId());
-        if (player == null) throw new IllegalStateException("Java has no player " + profile.getName());
-        return player.getBukkitEntity();
+        return ShadowPlayers.get(BridgeUtils.convertUuid(id));
     }
 
     public static Component text(String json) {

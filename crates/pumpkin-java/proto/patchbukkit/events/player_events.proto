@@ -153,6 +153,9 @@ message PlayerChatEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string message = 2;
   repeated patchbukkit.common.UUID recipients_uuids = 3;
+  // Whether Java has sent the message to its events. Then only the deliveries count.
+  bool handled = 4;
+  repeated ChatDelivery deliveries = 5;
 }
 
 message PlayerCommandPreprocessEvent {
@@ -197,8 +200,7 @@ message PlayerExpCooldownChangeEvent {
 
 message PlayerGamemodeChangeEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string previous_gamemode = 2;
-  string new_gamemode = 3;
+  int32 new_gamemode = 2;
 }
 
 message PlayerHarvestBlockEvent {
@@ -276,6 +278,17 @@ message PlayerItemMendEvent {
   int32 exp_consumed = 4;
 }
 
+// A chat message as one player gets it.
+message ChatDelivery {
+  patchbukkit.common.UUID recipient = 1;
+  // Not set if the player gets the message itself.
+  optional string message = 2;
+  // The key of the chat type without its namespace.
+  string chat_type = 3;
+  string sender_name = 4;
+  optional string target_name = 5;
+}
+
 message PlayerJoinEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string join_message = 2;
@@ -286,6 +299,8 @@ message PlayerJoinEvent {
 message PlayerKickEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string reason = 2;
+  string leave_message = 3;
+  bool timeout = 4;
 }
 
 message PlayerLeashEntityEvent {
@@ -298,6 +313,7 @@ message PlayerLeaveEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string leave_message = 2;
   bool clear_leave_message = 3;
+  bool kicked = 4;
 }
 
 message PlayerLevelChangeEvent {
@@ -418,6 +434,9 @@ message PlayerRespawnEvent {
   float yaw = 7;
   float pitch = 8;
   bool alive = 9;
+  bool bed = 10;
+  bool anchor = 11;
+  bool missing_block = 12;
 }
 
 message PlayerRiptideEvent {
@@ -484,6 +503,8 @@ message PlayerTeleportEvent {
   float to_pitch = 11;
   patchbukkit.common.UUID from_world_uuid = 12;
   patchbukkit.common.UUID to_world_uuid = 13;
+  // A name of Bukkit's TeleportCause.
+  string cause = 14;
 }
 
 message PlayerToggleFlightEvent {

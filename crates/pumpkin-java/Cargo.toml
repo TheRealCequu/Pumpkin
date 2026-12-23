@@ -10,6 +10,7 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+pumpkin-config.workspace = true
 pumpkin-core.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
 pumpkin-nbt.workspace = true
@@ -17,6 +18,7 @@ pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 
 anyhow.workspace = true
+bytes.workspace = true
 jni.workspace = true
 prost.workspace = true
 reqwest.workspace = true

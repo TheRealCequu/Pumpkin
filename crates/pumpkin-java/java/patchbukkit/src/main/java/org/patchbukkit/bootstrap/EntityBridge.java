@@ -58,6 +58,7 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.NativeFastPathFfi;
+import org.patchbukkit.network.ShadowPlayers;
 import patchbukkit.entity.EntityCalls;
 import patchbukkit.bridge.LocationCalls;
 import patchbukkit.world.WorldCalls;
@@ -1645,7 +1646,7 @@ public final class EntityBridge {
         @Advice.OnMethodEnter
         public static void onEnter(@Advice.This CraftLivingEntity living) {
             if (living instanceof CraftPlayer cp) {
-                PlayerBridge.syncPoseFromPumpkin(cp);
+                ShadowPlayers.refresh(cp.getHandle());
             } else {
                 EntityBridge.syncEntityMetadataFromPumpkin(living);
             }

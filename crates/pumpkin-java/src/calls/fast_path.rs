@@ -5,13 +5,15 @@
 
 use std::ffi::c_int;
 
+use bytes::Bytes;
+use pumpkin_core::net::ClientPlatform;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
 
 use crate::host::{
-    access::{Access, claim_block},
+    access::{Access, claim_block, claim_entity, claim_player},
     ffi::{CallError, CallResult, guarded},
 };
 
@@ -118,12 +120,58 @@ extern "C" fn set_packet_interception(_enabled: c_int) -> c_int {
 }
 
 /// `state` has room for x, y, z, the velocity, yaw and pitch.
-extern "C" fn sync_entity_state(_high: i64, _low: i64, _state: *mut f64) -> c_int {
-    answer("NativeFastPathFfi.syncNmsEntityState", not_connected)
+///
+/// # Safety
+///
+/// Java passes memory of this size.
+unsafe extern "C" fn sync_entity_state(high: i64, low: i64, state: *mut f64) -> c_int {
+    answer("NativeFastPathFfi.syncNmsEntityState", || {
+        let claimed = claim_entity(uuid(high, low), Access::Read)?;
+        let entity = claimed.get_entity();
+        let position = entity.pos.load();
+        let velocity = entity.velocity.load();
+        let values = [
+            position.x,
+            position.y,
+            position.z,
+            velocity.x,
+            velocity.y,
+            velocity.z,
+            entity.yaw.load().into(),
+            entity.pitch.load().into(),
+        ];
+        // SAFETY: the caller has room for these values.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), state, values.len()) };
+        Ok(1)
+    })
 }
 
-extern "C" fn send_raw_packet(_high: i64, _low: i64, _packet: *const u8, _length: c_int) -> c_int {
-    answer("NativeFastPathFfi.sendRawPacket", not_connected)
+/// Queues a packet with its id and without its length. Returns 0 if the player is gone.
+///
+/// # Safety
+///
+/// `packet` must point to `length` bytes.
+unsafe extern "C" fn send_raw_packet(
+    high: i64,
+    low: i64,
+    packet: *const u8,
+    length: c_int,
+) -> c_int {
+    answer("NativeFastPathFfi.sendRawPacket", || {
+        let length = usize::try_from(length).map_err(|_| "a packet has no length")?;
+        // SAFETY: the caller keeps the packet until this returns.
+        let packet = unsafe { std::slice::from_raw_parts(packet, length) };
+        let Ok(player) = claim_player(uuid(high, low), Access::Read) else {
+            return Ok(0);
+        };
+        Ok(match player.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_enqueue_packet_data(Bytes::copy_from_slice(packet))
+            }
+            ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => false,
+        }
+        .into())
+    })
 }
 
 extern "C" fn load_chunk(_high: i64, _low: i64, _x: c_int, _z: c_int, _generate: c_int) -> c_int {
