@@ -7,6 +7,7 @@ use crate::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
         decoration::leash_knot::LeashKnotEntity,
         item::ItemEntity,
+        seq_cell::SeqCell,
     },
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
@@ -108,6 +109,7 @@ pub mod passive;
 pub mod player;
 pub mod projectile;
 pub mod projectile_deflection;
+pub mod seq_cell;
 pub mod shearable;
 pub mod spawn_util;
 pub mod synched_entity_data;
@@ -649,41 +651,20 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
+    fn get_team(&self) -> Option<Arc<crate::world::scoreboard::Team>> {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
+        let entity = self.get_entity();
+        entity
+            .world
+            .load()
             .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+            .entity_team(entity.entity_uuid)
     }
 
-    /// The team name alone, which is all the ally checks need. Worth having because
-    /// they run once per candidate of every target search, and a `Team` is expensive
-    /// to clone.
     fn get_team_name(&self) -> Option<String> {
-        if let Some(player) = self.get_player() {
-            return player.get_team_name();
-        }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+        self.get_team().map(|team| team.name.clone())
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
@@ -1883,15 +1864,15 @@ pub struct Entity {
     /// Uses `ArcSwap` to allow atomic updates when changing dimensions.
     pub world: ArcSwap<World>,
     /// The entity's current position in the world
-    pub pos: AtomicCell<Vector3<f64>>,
+    pub pos: SeqCell<Vector3<f64>>,
     /// The last known position of the entity.
-    pub last_pos: AtomicCell<Vector3<f64>>,
+    pub last_pos: SeqCell<Vector3<f64>>,
     /// The last movement vector
-    pub movement: AtomicCell<Vector3<f64>>,
+    pub movement: SeqCell<Vector3<f64>>,
     /// The entity's position rounded to the nearest block coordinates
-    pub block_pos: AtomicCell<BlockPos>,
+    pub block_pos: SeqCell<BlockPos>,
     /// The block supporting the entity
-    pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
+    pub supporting_block_pos: SeqCell<Option<BlockPos>>,
     /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
     on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
@@ -1991,7 +1972,7 @@ pub struct Entity {
     ticking: AtomicBool,
 
     pub current_biome: ArcSwap<&'static Biome>,
-    pub last_biome_update_pos: AtomicCell<BlockPos>,
+    pub last_biome_update_pos: SeqCell<BlockPos>,
 
     pub portal_cooldown: AtomicU32,
 
@@ -2021,7 +2002,7 @@ pub struct Entity {
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Multiplies movement for one tick before being reset
-    pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    pub movement_multiplier: SeqCell<Vector3<f64>>,
     /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
     piston_deltas: AtomicCell<PistonDeltas>,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
@@ -2032,7 +2013,7 @@ pub struct Entity {
     pub sync_velocity: AtomicBool,
     /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
     /// pending at full size until `SetActorMotion` can layer them on the last client delta.
-    pub push_impulse: AtomicCell<Vector3<f64>>,
+    pub push_impulse: SeqCell<Vector3<f64>>,
     /// Set when an Entity is to be removed but could still be referenced
     pub removed: AtomicBool,
     /// The last sent yaw value (encoded as u8) for change detection
@@ -2040,11 +2021,11 @@ pub struct Entity {
     /// The last sent pitch value (encoded as u8) for change detection
     pub last_sent_pitch: AtomicU8,
     /// Delta base of the move packets. Vanilla `ServerEntity.positionCodec`.
-    pub last_sent_pos: AtomicCell<Vector3<f64>>,
+    pub last_sent_pos: SeqCell<Vector3<f64>>,
     /// Cache for the last sent head yaw byte
     pub last_sent_head_yaw: AtomicU8,
     /// Velocity last put on the wire. Vanilla `ServerEntity.lastSentMovement`.
-    pub last_sent_velocity: AtomicCell<Vector3<f64>>,
+    pub last_sent_velocity: SeqCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
 }
@@ -2093,7 +2074,7 @@ pub(crate) trait EntityBehavior: Send + Sync {
 
 /// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
 pub struct EntityVelocity {
-    value: AtomicCell<Vector3<f64>>,
+    value: SeqCell<Vector3<f64>>,
     movable: bool,
 }
 
@@ -2128,7 +2109,7 @@ impl SpatialIndex {
 
 /// Entity bounds that keep the world's spatial queries current when written.
 pub struct EntityBoundingBox {
-    value: AtomicCell<BoundingBox>,
+    value: SeqCell<BoundingBox>,
     index: std::sync::RwLock<SpatialIndex>,
     entity_id: i32,
 }
@@ -2136,7 +2117,7 @@ pub struct EntityBoundingBox {
 impl EntityBoundingBox {
     fn new(world: &World, entity_id: i32, entity_type: &EntityType, bounds: BoundingBox) -> Self {
         Self {
-            value: AtomicCell::new(bounds),
+            value: SeqCell::new(bounds),
             index: std::sync::RwLock::new(SpatialIndex::of(world, entity_type)),
             entity_id,
         }
@@ -2175,7 +2156,7 @@ impl EntityBoundingBox {
 }
 
 /// An entity's chunk, which keeps the world's sections current when written.
-pub struct EntityChunkPos(AtomicCell<Vector2<i32>>);
+pub struct EntityChunkPos(SeqCell<Vector2<i32>>);
 
 impl EntityChunkPos {
     /// Returns the current chunk.
@@ -2326,13 +2307,13 @@ impl Entity {
             lava_height: AtomicCell::new(0.0),
             horizontal_collision: AtomicBool::new(false),
             vertical_collision: AtomicBool::new(false),
-            pos: AtomicCell::new(position),
-            last_pos: AtomicCell::new(position),
-            movement: AtomicCell::new(Vector3::default()),
-            block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
-            supporting_block_pos: AtomicCell::new(None),
+            pos: SeqCell::new(position),
+            last_pos: SeqCell::new(position),
+            movement: SeqCell::new(Vector3::default()),
+            block_pos: SeqCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
+            supporting_block_pos: SeqCell::new(None),
             on_ground_no_blocks: AtomicBool::new(false),
-            chunk_pos: EntityChunkPos(AtomicCell::new(Vector2::new(
+            chunk_pos: EntityChunkPos(SeqCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
             ))),
@@ -2350,7 +2331,7 @@ impl Entity {
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
             velocity: EntityVelocity {
-                value: AtomicCell::new(Vector3::default()),
+                value: SeqCell::new(Vector3::default()),
                 movable: true,
             },
             pose: AtomicCell::new(EntityPose::Standing),
@@ -2392,7 +2373,7 @@ impl Entity {
             tick_count: AtomicI32::new(0),
             ticking: AtomicBool::new(false),
             current_biome: ArcSwap::new(Arc::new(current_biome)),
-            last_biome_update_pos: AtomicCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
+            last_biome_update_pos: SeqCell::new(BlockPos::new(floor_x, floor_y, floor_z)),
             portal_cooldown: AtomicU32::new(0),
             portal_manager: std::sync::Mutex::new(None),
             custom_name: ArcSwap::new(Arc::new(None)),
@@ -2405,18 +2386,18 @@ impl Entity {
             no_physics: AtomicBool::new(false),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
-            movement_multiplier: AtomicCell::new(Vector3::default()),
+            movement_multiplier: SeqCell::new(Vector3::default()),
             piston_deltas: AtomicCell::new(PistonDeltas::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
-            push_impulse: AtomicCell::new(Vector3::default()),
+            push_impulse: SeqCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
             last_sent_yaw: AtomicU8::new(0),
             last_sent_pitch: AtomicU8::new(0),
             last_sent_head_yaw: AtomicU8::new(0),
-            last_sent_pos: AtomicCell::new(position),
-            last_sent_velocity: AtomicCell::new(Vector3::default()),
+            last_sent_pos: SeqCell::new(position),
+            last_sent_velocity: SeqCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
         }
     }

@@ -18,7 +18,7 @@ use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
-use crate::world::scoreboard::Scoreboard;
+use crate::world::scoreboard::SharedScoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -163,7 +163,7 @@ pub struct Server {
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
-    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    pub scoreboard: Arc<SharedScoreboard>,
     /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
