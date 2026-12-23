@@ -414,8 +414,9 @@ const MAX_INBOUND_BYTES: usize = 2 * pumpkin_protocol::MAX_PACKET_DATA_SIZE + (1
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
-/// How long the save of a leaving player waits for the tick that still has them.
-const LAST_TICK_WAIT: Duration = Duration::from_secs(10);
+/// How long the save of a leaving player waits for the tick that still has them. Shorter than
+/// `SESSION_END_TIMEOUT`, so that the player can rejoin.
+const LAST_TICK_WAIT: Duration = Duration::from_secs(5);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
