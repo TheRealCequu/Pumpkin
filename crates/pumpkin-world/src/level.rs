@@ -63,7 +63,11 @@ pub trait ChunkSaveHook: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    Loaded {
+        pos: Vector2<i32>,
+        /// It has just been generated.
+        new: bool,
+    },
     Unloaded(Vector2<i32>),
 }
 
@@ -1221,7 +1225,7 @@ impl Level {
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
         if self.loaded_chunks.insert(pos, chunk).is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .push(LoadedChunkChange::Loaded { pos, new: false });
         }
     }
 
@@ -1254,7 +1258,7 @@ impl Level {
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| {
             let change = self.loaded_chunk_changes.pop()?;
-            if let LoadedChunkChange::Loaded(pos) = change
+            if let LoadedChunkChange::Loaded { pos, .. } = change
                 && self
                     .read_chunk_sync(&pos, |chunk| {
                         chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
@@ -1841,7 +1845,7 @@ impl Level {
         &self,
         block: &Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         // SAFETY: Existing callers pass blocks from the static registry.
@@ -1854,7 +1858,7 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
@@ -1871,14 +1875,14 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
         persist: bool,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: block,
@@ -1904,13 +1908,13 @@ impl Level {
         &self,
         fluid: &'static Fluid,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: fluid,
@@ -2036,7 +2040,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
         set_entities_live(&level, pos, true);
 
@@ -2168,7 +2172,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
     }
 

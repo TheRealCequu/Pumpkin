@@ -295,8 +295,18 @@ impl ToFromWasmEvent for BlockPlaceEvent {
             block_placed_against: from_wasm_block_name(&data.block_placed_against),
             block_position: from_wasm_block_position(data.block_pos),
             can_build: data.can_build,
+            replaced: pumpkin_data::BlockStateId::AIR,
+            clicked_position: from_wasm_block_position(data.block_pos),
+            hand: pumpkin_util::Hand::Right,
+            second_half: None,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.can_build = data.can_build;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -322,8 +332,15 @@ impl ToFromWasmEvent for BlockDamageEvent {
             block: &pumpkin_data::Block::AIR,
             block_pos: from_wasm_block_position(data.block_pos),
             insta_break: data.insta_break,
+            face: pumpkin_data::BlockDirection::Up,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.insta_break = data.insta_break;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -399,6 +416,7 @@ impl ToFromWasmEvent for BlockFormEvent {
             world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             block: &pumpkin_data::Block::SNOW,
+            new_state_id: pumpkin_data::Block::SNOW.default_state.id,
             cancelled: data.cancelled,
         }
     }
@@ -451,12 +469,12 @@ impl ToFromWasmEvent for BlockDispenseEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            block_pos: from_wasm_block_position(data.block_pos),
-            item_name: data.item_name,
-            cancelled: data.cancelled,
-        }
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct BlockDispenseEvent from WASM");
     }
 }
 
@@ -491,8 +509,21 @@ impl ToFromWasmEvent for BlockExplodeEvent {
                 .into_iter()
                 .map(from_wasm_block_position)
                 .collect(),
+            interaction: pumpkin_core::world::BlockInteraction::Destroy,
+            exploded: None,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.yield_rate = data.yield_rate;
+        self.affected_blocks = data
+            .affected_blocks
+            .into_iter()
+            .map(from_wasm_block_position)
+            .collect();
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -642,8 +673,15 @@ impl ToFromWasmEvent for SignChangeEvent {
             block_pos: from_wasm_block_position(data.block_pos),
             lines: data.lines,
             is_front_text: data.is_front_text,
+            formatted: Vec::new(),
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.lines = data.lines;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -964,6 +1002,7 @@ impl ToFromWasmEvent for BlockExpEvent {
             block_pos: from_wasm_block_position(data.block_pos),
             world: consume_world(state, &data.target_world),
             exp: data.exp,
+            from_break: false,
         }
     }
 }

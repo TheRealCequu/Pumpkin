@@ -1248,14 +1248,9 @@ mod tests {
                     0 => {
                         world.level.loaded_chunks.remove(&target.chunk_position());
                     }
-                    1 => {
-                        world.set_block_state(
-                            &target,
-                            Block::STONE.default_state.id,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
+                    1 => event.cancelled = true,
                     2 => {
+                        event.cancelled = true;
                         world.set_block_state(
                             &target,
                             Block::DIRT.default_state.id,
@@ -1334,6 +1329,7 @@ mod tests {
                     &server,
                     &place_context,
                     &ItemStack::new(1, &Item::STONE),
+                    pumpkin_util::Hand::Right,
                 )
                 .map_err(|_| "placement rejected before write")?;
             let saved = world
@@ -1352,7 +1348,7 @@ mod tests {
             observations,
             [
                 (false, Block::AIR.id, 0, None),
-                (false, Block::STONE.id, 0, None),
+                (false, Block::AIR.id, 0, None),
                 (false, Block::DIRT.id, 0, None),
                 (
                     true,

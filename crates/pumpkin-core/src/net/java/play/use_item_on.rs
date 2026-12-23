@@ -206,7 +206,7 @@ impl JavaClient {
                     cursor_pos,
                 };
                 should_try_decrement =
-                    Self::run_is_block_place(player, block, server, &place_context, &item)?;
+                    Self::run_is_block_place(player, block, server, &place_context, &item, hand)?;
             }
         }
 
@@ -303,12 +303,17 @@ impl JavaClient {
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
+        hand: Hand,
     ) -> Result<bool, BlockPlacingError> {
         let placement_world = player.world();
-        match server
-            .block_registry
-            .place_block(player, block, server, place_context, held_stack)
-        {
+        match server.block_registry.place_block(
+            player,
+            block,
+            server,
+            place_context,
+            held_stack,
+            hand,
+        ) {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,

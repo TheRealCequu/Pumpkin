@@ -326,6 +326,7 @@ impl BedrockClient {
                                         &server,
                                         &place_context,
                                         &stack,
+                                        pumpkin_util::Hand::Right,
                                     ) && player.gamemode.load() != GameMode::Creative
                                     {
                                         stack.decrement(1);

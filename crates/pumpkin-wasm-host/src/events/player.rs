@@ -1197,8 +1197,19 @@ impl ToFromWasmEvent
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,
+            clicked: pumpkin_core::plugin::api::events::player::player_bucket::BucketClick {
+                position: from_wasm_block_position(data.block_pos),
+                face: pumpkin_data::BlockDirection::Up,
+                hand: pumpkin_util::Hand::Right,
+            },
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.bucket = data.bucket;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -1230,8 +1241,19 @@ impl ToFromWasmEvent
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,
+            clicked: pumpkin_core::plugin::api::events::player::player_bucket::BucketClick {
+                position: from_wasm_block_position(data.block_pos),
+                face: pumpkin_data::BlockDirection::Up,
+                hand: pumpkin_util::Hand::Right,
+            },
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.bucket = data.bucket;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -1902,6 +1924,8 @@ impl ToFromWasmEvent for PlayerOpenSignEvent {
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             is_front: data.is_front,
+            cause:
+                pumpkin_core::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
             cancelled: data.cancelled,
         }
     }

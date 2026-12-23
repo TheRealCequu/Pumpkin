@@ -375,6 +375,7 @@ use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
+use crate::plugin::api::events::player::player_open_sign::SignOpenCause;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
 use crate::plugin::player::item_held::PlayerItemHeldEvent;
@@ -3290,6 +3291,7 @@ impl Player {
             return;
         }
 
+        let mut formatted = Vec::new();
         let messages = if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id) {
             let event = crate::plugin::api::events::block::sign_change::SignChangeEvent::new(
                 world.clone(),
@@ -3306,6 +3308,7 @@ impl Player {
             if event.cancelled || event.lines.len() != 4 {
                 return;
             }
+            formatted = event.formatted;
             std::array::from_fn(|i| Box::from(event.lines[i].as_str()))
         } else {
             lines.map(Box::<str>::from)
@@ -3324,15 +3327,23 @@ impl Player {
         if sign_entity.is_waxed() || *editor != Some(self.gameprofile.id) {
             return;
         }
-        sign_entity
-            .get_text(is_front_text)
-            .update_messages(&messages, self.is_text_filtering_enabled());
+        let text = sign_entity.get_text(is_front_text);
+        text.update_messages(&messages, self.is_text_filtering_enabled());
+        for (line, message) in formatted.iter().enumerate() {
+            if let Some(message) = message {
+                text.set_message(
+                    line,
+                    crate::block::entities::sign::component_to_json(message),
+                    None,
+                );
+            }
+        }
         *editor = None;
         drop(editor);
         world.update_block_entity(&block_entity);
     }
 
-    pub fn open_sign_editor(&self, location: BlockPos, is_front_text: bool) {
+    pub fn open_sign_editor(&self, location: BlockPos, is_front_text: bool, cause: SignOpenCause) {
         let world = self.world();
         if let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
             && let Some(server) = world.server.upgrade()
@@ -3342,6 +3353,7 @@ impl Player {
                     player: player_arc,
                     block_pos: location,
                     is_front: is_front_text,
+                    cause,
                     cancelled: false,
                 };
             event = server.plugin_manager.fire_blocking(&server, event);

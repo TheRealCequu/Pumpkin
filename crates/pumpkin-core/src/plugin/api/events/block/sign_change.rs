@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 
 use crate::{entity::player::Player, world::World};
 
@@ -14,6 +14,9 @@ pub struct SignChangeEvent {
     pub block_pos: BlockPos,
     pub lines: Vec<String>,
     pub is_front_text: bool,
+
+    /// Lines that a listener writes with colours. They replace those in `lines`.
+    pub formatted: Vec<Option<TextComponent>>,
 }
 
 impl SignChangeEvent {
@@ -31,6 +34,7 @@ impl SignChangeEvent {
             block_pos,
             lines,
             is_front_text,
+            formatted: Vec::new(),
             cancelled: false,
         }
     }

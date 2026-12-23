@@ -1,6 +1,6 @@
-use pumpkin_data::Block;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{Hand, math::position::BlockPos};
 use std::sync::Arc;
 
 use crate::entity::player::Player;
@@ -8,6 +8,9 @@ use crate::entity::player::Player;
 use super::BlockEvent;
 
 /// An event that occurs when a block is placed.
+///
+/// The block already stands in the world. It is taken back when the event is cancelled, and stays
+/// as it is when a listener changes it. The neighbours learn of it after the event.
 ///
 /// This event contains information about the player placing the block, the block being placed,
 /// the block being placed against, and whether the player can build.
@@ -26,8 +29,20 @@ pub struct BlockPlaceEvent {
     /// The position where the block is being placed.
     pub block_position: BlockPos,
 
-    /// A boolean indicating whether the player can build.
+    /// A boolean indicating whether the player can build. The block is taken back without it.
     pub can_build: bool,
+
+    /// The state that was there before.
+    pub replaced: BlockStateId,
+
+    /// The position of the block that the player has clicked.
+    pub clicked_position: BlockPos,
+
+    /// The hand that holds the block.
+    pub hand: Hand,
+
+    /// Where the second half of the block stands, and the state that was there before.
+    pub second_half: Option<(BlockPos, BlockStateId)>,
 }
 
 impl BlockPlaceEvent {
@@ -38,6 +53,10 @@ impl BlockPlaceEvent {
         block_placed_against: &'static Block,
         block_position: BlockPos,
         can_build: bool,
+        replaced: BlockStateId,
+        clicked_position: BlockPos,
+        hand: Hand,
+        second_half: Option<(BlockPos, BlockStateId)>,
     ) -> Self {
         Self {
             player,
@@ -45,6 +64,10 @@ impl BlockPlaceEvent {
             block_placed_against,
             block_position,
             can_build,
+            replaced,
+            clicked_position,
+            hand,
+            second_half,
             cancelled: false,
         }
     }

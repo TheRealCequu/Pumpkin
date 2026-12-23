@@ -7,6 +7,9 @@ use crate::world::World;
 /// An event that occurs when a block gives experience (e.g. mining ore).
 #[derive(Event, Clone)]
 pub struct BlockExpEvent {
+    /// Whether a `BlockBreakEvent` has already had this experience.
+    pub from_break: bool,
+
     pub block_pos: BlockPos,
     pub world: Arc<World>,
     pub exp: i32,
@@ -19,6 +22,7 @@ impl BlockExpEvent {
             block_pos,
             world,
             exp,
+            from_break: false,
         }
     }
 }

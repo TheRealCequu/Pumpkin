@@ -33,6 +33,7 @@ impl JavaClient {
                     let world = entity.world.load_full();
                     let block = world.get_block(&position);
 
+                    let mut insta_break = false;
                     if let Some(server_arc) = world.server.upgrade() {
                         let mut interact_event = PlayerInteractEvent::new(
                             player,
@@ -54,19 +55,23 @@ impl JavaClient {
                         // skip the damage event if the interact event moved the player
                         if Arc::ptr_eq(&player.world(), &world) {
                             // the interact event may change the block
-                            let block = world.get_block(&position);
+                            let (block, state) = world.get_block_and_state(&position);
                             let mut event =
                                 crate::plugin::api::events::block::block_damage::BlockDamageEvent::new(
                                     player.clone(),
                                     block,
                                     position,
-                                    false,
+                                    !state.is_air()
+                                        && block::calc_block_breaking(player, state, block) >= 1.0,
+                                    BlockDirection::try_from(i32::from(player_action.face))
+                                        .unwrap_or(BlockDirection::Down),
                                 );
                             event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
                             if event.cancelled {
                                 self.update_sequence(player_action.sequence.0);
                                 return;
                             }
+                            insta_break = event.insta_break;
                         }
                     }
                     // interact and damage events may move the player or change it
@@ -107,7 +112,7 @@ impl JavaClient {
                         }
                         let speed = block::calc_block_breaking(player, state, block);
                         // Instant break
-                        if speed >= 1.0 {
+                        if speed >= 1.0 || insta_break {
                             player.break_block(&world, &position);
                             player.sync_block_state(&world, position);
                         } else {
