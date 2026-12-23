@@ -4273,7 +4273,7 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .chunk_position();
         let world = self.world();
-        if !world.owns(&world.current_region(), chunk) {
+        if !world.is_ours(chunk) {
             self.reset_mining();
         }
     }
