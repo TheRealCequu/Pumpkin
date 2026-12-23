@@ -1,11 +1,9 @@
 //! Items between the server and Java. Every event and every call with an item goes through here.
 //! `Convert.item` is the other half.
 
-use std::io::Cursor;
-
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava};
 
+use super::nbt;
 use crate::{host::ffi::CallResult, proto::patchbukkit::itemstack};
 
 /// The item with everything that is stored on it, the way a player file has it.
@@ -19,7 +17,7 @@ pub fn to_java(stack: &ItemStack) -> itemstack::ItemStack {
     itemstack::ItemStack {
         r#type: stack.item.registry_key.to_owned(),
         amount: u32::from(stack.item_count),
-        item_nbt: Nbt::new(String::new(), item).write().to_vec(),
+        item_nbt: nbt::to_java(item),
     }
 }
 
@@ -29,11 +27,7 @@ pub fn from_java(item: &itemstack::ItemStack) -> CallResult<ItemStack> {
     if item.item_nbt.is_empty() {
         return Ok(ItemStack::EMPTY.clone());
     }
-    let nbt = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(
-        item.item_nbt.as_slice(),
-    )))
-    .map_err(|error| format!("{} can't be read: {error}", item.r#type))?;
-    let mut stack = ItemStack::read_item_stack(&nbt.root_tag)
+    let mut stack = ItemStack::read_item_stack(&nbt::from_java(&item.item_nbt)?)
         .ok_or_else(|| format!("{} has data that can't be read", item.r#type))?;
     stack.item_count = u8::try_from(item.amount)
         .map_err(|_| format!("a stack of {} {} is too big", item.amount, item.r#type))?;

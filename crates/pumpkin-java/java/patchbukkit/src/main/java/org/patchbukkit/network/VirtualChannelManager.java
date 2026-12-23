@@ -56,6 +56,11 @@ public final class VirtualChannelManager {
         }
     }
 
+    /** Whether this object stands for a player who is on the server. */
+    public boolean isKnown(net.minecraft.server.level.ServerPlayer player) {
+        return serverPlayers.get(player.getUUID()) == player;
+    }
+
     public net.minecraft.server.level.ServerPlayer getOrCreateServerPlayer(UUID uuid, String name) {
         return getOrCreateServerPlayer(uuid, name, -1);
     }
@@ -262,13 +267,17 @@ public final class VirtualChannelManager {
         return new java.net.InetSocketAddress("127.0.0.1", 54321);
     }
 
+    /** The players Paper's own lists have. {@code Level.getEntity} asks the server, so it does not tell. */
+    private static final java.util.Set<net.minecraft.server.level.ServerPlayer> IN_LEVEL =
+        ConcurrentHashMap.newKeySet();
+
     public static void addPlayerToLevel(
         net.minecraft.server.level.ServerLevel level,
         net.minecraft.server.level.ServerPlayer sp
     ) {
         if (level == null || sp == null) return;
         try {
-            if (level.getEntity(sp.getUUID()) == null) {
+            if (IN_LEVEL.add(sp)) {
                 level.moonrise$getEntityLookup().addNewEntity(sp);
             }
         } catch (Throwable ignored) {}
@@ -302,7 +311,7 @@ public final class VirtualChannelManager {
     ) {
         if (level == null || sp == null) return;
         try {
-            if (level.getEntity(sp.getId()) == sp) {
+            if (IN_LEVEL.remove(sp)) {
                 level.removePlayerImmediately(sp, reason);
             }
         } catch (Throwable ignored) {}

@@ -4,6 +4,7 @@ import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -16,6 +17,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEquipment;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.vehicle.ContainerEntity;
@@ -175,6 +177,26 @@ public final class Mirrors {
             Mirror mirror = create(Place.newBuilder().setEntity(id).build(), size, null);
             Field items = field(declaring(entity.getClass(), "itemStacks"), "itemStacks");
             write(items, entity, new MirrorList(mirror, size));
+        }
+    }
+
+    /**
+     * Loads or saves an entity without the items that are mirrored. Loading would write them to the
+     * server, and saving would read them from there.
+     */
+    public static void withoutItems(Entity entity, Runnable work) {
+        Object equipment = entity instanceof LivingEntity living ? read(LIVING_EQUIPMENT, living) : null;
+        boolean isMirrored = equipment != null && read(EQUIPMENT_ITEMS, equipment) instanceof MirrorEquipment;
+        Object worn = isMirrored ? read(EQUIPMENT_ITEMS, equipment) : null;
+        Field list = entity instanceof ContainerEntity ? field(declaring(entity.getClass(), "itemStacks"), "itemStacks") : null;
+        Object stored = list == null ? null : read(list, entity);
+        if (isMirrored) write(EQUIPMENT_ITEMS, equipment, new EnumMap<>(EquipmentSlot.class));
+        if (stored instanceof MirrorList items) write(list, entity, NonNullList.withSize(items.size(), ItemStack.EMPTY));
+        try {
+            work.run();
+        } finally {
+            if (isMirrored) write(EQUIPMENT_ITEMS, equipment, worn);
+            if (stored instanceof MirrorList) write(list, entity, stored);
         }
     }
 

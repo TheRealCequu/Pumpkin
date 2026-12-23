@@ -236,8 +236,6 @@ message Event {
     EntityCombustByBlockEvent entity_combust_by_block = 208;
     EntityCombustByEntityEvent entity_combust_by_entity = 209;
     EntityDamageEvent entity_damage = 210;
-    EntityDamageByBlockEvent entity_damage_by_block = 211;
-    EntityDamageByEntityEvent entity_damage_by_entity = 212;
     EntityDeathEvent entity_death = 213;
     PlayerDeathEvent player_death = 214;
     EntityDismountEvent entity_dismount = 215;

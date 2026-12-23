@@ -16,6 +16,7 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.util.thread.BlockableEventLoop;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.VirtualChannelManager;
 import org.patchbukkit.world.ChunkValues;
@@ -51,9 +52,11 @@ public final class SchedulerBridge {
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
         Mirrors.begin();
+        NativeCall.changed();
 
         run("The time of the worlds", WorldSettings::tick);
         run("The data of the chunks", ChunkValues::flush);
+        run("The entities", ShadowEntities::tick);
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
         run("The Bukkit scheduler", () -> ((CraftScheduler) Bukkit.getScheduler()).mainThreadHeartbeat());

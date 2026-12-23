@@ -158,12 +158,21 @@ impl ToFromWasmEvent for EntityDamageEvent {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            damage: data.damage,
-            damage_type: from_wit_damage_type(data.damage_type),
             cancelled: data.cancelled,
+            ..Self::new(
+                consume_world(state, &data.target_world),
+                data.entity_id,
+                from_wit_damage_type(data.damage_type),
+                data.damage,
+            )
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let returned = Self::from_wasm_event(data, state);
+        self.damage = returned.damage;
+        self.damage_type = returned.damage_type;
+        self.cancelled = returned.cancelled;
     }
 }
 
@@ -178,10 +187,11 @@ impl ToFromWasmEvent for EntityDeathEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            dropped_exp: data.dropped_exp,
-        }
+        Self::new(data.entity_id, data.dropped_exp)
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.dropped_exp = data.dropped_exp;
     }
 }
 

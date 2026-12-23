@@ -385,17 +385,17 @@ impl Mob for CreeperEntity {
         true
     }
 
-    fn killed_entity(&self, killed: &dyn EntityBase) -> bool {
+    fn about_to_kill(&self, killed: &dyn EntityBase) {
         if !self.is_charged()
             || self.dropped_skulls.load(Ordering::Relaxed)
             || !Mob::should_drop_loot(self)
         {
-            return true;
+            return;
         }
         let victim = killed.get_entity();
         let world = victim.world.load();
         let Some(table) = world.get_loot_table("minecraft:charged_creeper/root") else {
-            return true;
+            return;
         };
         let params = LootContextParameters {
             world: Some(&world),
@@ -414,7 +414,6 @@ impl Mob for CreeperEntity {
                 self.dropped_skulls.store(true, Ordering::Relaxed);
             }
         }
-        true
     }
 }
 
@@ -525,7 +524,7 @@ mod tests {
         killer.set_charged(true);
         for kind in [&EntityType::COW, &EntityType::ZOMBIE, &EntityType::SKELETON] {
             let victim = from_type(kind, POS, &world, Uuid::new_v4());
-            assert!(killer.killed_entity(&*victim));
+            killer.about_to_kill(&*victim);
         }
         let drops = world.get_nearby_entities(POS, 2.0);
         let mut items = drops

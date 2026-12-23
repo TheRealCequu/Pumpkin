@@ -991,15 +991,20 @@ impl DamageReduction {
         factor: 1.0,
     };
 
+    /// Whether it works against damage of this type that comes from this angle.
+    #[must_use]
+    pub fn applies(&self, damage_type: &DamageType, angle_rad: f64) -> bool {
+        let max_rad = f64::from((std::f32::consts::PI / 180.0) * self.horizontal_blocking_angle);
+        angle_rad <= max_rad
+            && self
+                .damage_type
+                .as_ref()
+                .is_none_or(|types| types.contains(damage_type))
+    }
+
     #[must_use]
     pub fn resolve(&self, damage_type: &DamageType, dealt_damage: f32, angle_rad: f64) -> f32 {
-        let max_rad = f64::from((std::f32::consts::PI / 180.0) * self.horizontal_blocking_angle);
-        if angle_rad > max_rad {
-            return 0.0;
-        }
-        if let Some(types) = &self.damage_type
-            && !types.contains(damage_type)
-        {
+        if !self.applies(damage_type, angle_rad) {
             return 0.0;
         }
         (self.base + self.factor * dealt_damage).clamp(0.0, dealt_damage)
