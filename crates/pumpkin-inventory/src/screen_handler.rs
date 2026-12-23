@@ -422,8 +422,9 @@ pub trait ScreenHandler: Send + Sync {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if !cursor_stack_lock.is_empty() {
-            offer_or_drop_stack(player, cursor_stack_lock.clone());
-            *cursor_stack_lock = ItemStack::EMPTY.clone();
+            // Taken out first: a panic while giving it must not leave it in both places.
+            let stack = std::mem::replace(&mut *cursor_stack_lock, ItemStack::EMPTY.clone());
+            offer_or_drop_stack(player, stack);
         }
     }
 

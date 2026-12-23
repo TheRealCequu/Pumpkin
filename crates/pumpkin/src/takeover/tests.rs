@@ -51,7 +51,7 @@ fn reads_settings_like_java() {
          enable-rcon=true\r\nrcon.password=topsecret\r\n",
     );
     let report = run(folder.path(), false).unwrap().unwrap();
-    let config = PumpkinConfig::load(folder.path());
+    let config = PumpkinConfig::load(folder.path()).unwrap();
     let java = &config.advanced.networking.java;
     assert!(config.basic.white_list);
     assert_eq!(java.motd, "\u{a7}aA: b\\");
@@ -184,7 +184,10 @@ fn takes_over_forwarding_with_its_secret() {
         "proxies:\n  velocity: {enabled: true, secret: hidden}\n",
     );
     run(folder.path(), false).unwrap().unwrap();
-    let networking = PumpkinConfig::load(folder.path()).advanced.networking;
+    let networking = PumpkinConfig::load(folder.path())
+        .unwrap()
+        .advanced
+        .networking;
     assert!(!networking.java.encryption);
     let proxy = networking.proxy;
     assert!(proxy.enabled && proxy.velocity.enabled);
@@ -203,7 +206,11 @@ fn takes_over_forwarding_with_its_secret() {
         "allowed-tokens:\n- token\n",
     );
     run(folder.path(), false).unwrap().unwrap();
-    let proxy = PumpkinConfig::load(folder.path()).advanced.networking.proxy;
+    let proxy = PumpkinConfig::load(folder.path())
+        .unwrap()
+        .advanced
+        .networking
+        .proxy;
     assert!(proxy.enabled && proxy.bungeecord.enabled);
     assert_eq!(proxy.bungeecord.secret, "token");
 }
@@ -222,7 +229,7 @@ fn old_world() -> TempDir {
 fn copies_the_world_and_leaves_the_old_one() {
     let folder = old_world();
     let report = run(folder.path(), false).unwrap().unwrap();
-    let config = PumpkinConfig::load(folder.path());
+    let config = PumpkinConfig::load(folder.path()).unwrap();
     assert_eq!(config.basic.default_level_name, "phynix/lobby");
     assert_eq!(config.basic.seed.0, 42);
     for (file, content) in [
@@ -293,7 +300,7 @@ fn tells_a_new_folder_of_a_panel_from_an_old_server() {
         let folder = old_server("server-port=25570");
         write(folder.path(), file, "[]");
         run(folder.path(), false).unwrap().unwrap();
-        let config = PumpkinConfig::load(folder.path());
+        let config = PumpkinConfig::load(folder.path()).unwrap();
         assert_eq!(config.basic.white_list, is_old);
         assert_eq!(config.basic.default_level_name, "phynix/world");
     }

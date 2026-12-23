@@ -222,6 +222,18 @@ mod tests {
         let name = nested_translations(40, NbtTag::String("long enough to notice".into()));
         let name = TextComponent::try_from_nbt(&name).map(|name| name.get_text().len());
         assert!(name.is_some_and(|length| (1..1 << 20).contains(&length)));
+
+        // Each of the siblings alone stays within the budget.
+        let sibling = compound(vec![
+            ("translate", NbtTag::String("%1$s".repeat(1000).into())),
+            (
+                "with",
+                NbtTag::List(vec![NbtTag::String("x".repeat(3000).into())]),
+            ),
+        ]);
+        let name = TextComponent::try_from_nbt(&NbtTag::List(vec![sibling; 20]));
+        let length = name.map(|name| name.get_text().len());
+        assert!(length.is_some_and(|length| (1..5 << 20).contains(&length)));
     }
 
     #[test]

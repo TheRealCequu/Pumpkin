@@ -1,7 +1,12 @@
 //! Broken input over the whole path of a connection, from the handshake to the last save.
 
+mod random;
+
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -45,7 +50,10 @@ use crate::{
     containment,
     entity::{EntityBase, ai::test_support, player::Player},
     net::PacketRateLimiter,
-    plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketReceivedEvent},
+    plugin::{
+        BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,
+        server::packet::PacketReceivedEvent,
+    },
     serve_java_connection,
     server::Server,
 };
@@ -55,10 +63,24 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 /// Panics that would have stopped the server.
 static FATAL: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// All others, too, for [`random`].
+static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// The part of the server's panic hook that decides whether the server stops.
 #[expect(clippy::print_stderr, reason = "the hook replaces the one that prints")]
 fn watch_panics() {
     std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        // A test that panics on purpose does so on its own thread, which has its name.
+        let of_a_test = std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("::") && !name.contains("::random_"));
+        if !of_a_test && !text.contains("broken ") {
+            PANICS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(text);
+        }
         if !containment::on_panic(info) {
             eprintln!("{info}");
             FATAL
@@ -67,6 +89,10 @@ fn watch_panics() {
                 .push(info.to_string());
         }
     }));
+}
+
+fn take_panics() -> Vec<String> {
+    std::mem::take(&mut *PANICS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn fatal_panics(marker: &str) -> Vec<String> {
@@ -233,6 +259,45 @@ impl CommandExecutor for PanicCommand {
         );
         Ok(1)
     }
+}
+
+/// Breaks the first join, as broken data of the player would.
+struct PanicOnLogin(AtomicBool);
+
+impl EventRwHandler<PlayerLoginEvent> for PanicOnLogin {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            assert!(self.0.swap(true, Ordering::Relaxed), "broken join");
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_panic_during_the_join_leaves_room_for_the_next_try() -> TestResult {
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server.plugin_manager.register_blocking(
+        Arc::new(PanicOnLogin(AtomicBool::new(false))),
+        EventPriority::Normal,
+        None,
+    );
+    let (first, second) = (
+        Client::join(&server, "Unlucky").await,
+        Client::join(&server, "Unlucky").await,
+    );
+    assert_eq!(fatal_panics("broken join"), Vec::<String>::new());
+    assert!(first.is_err());
+    second?;
+    server.stop();
+    Ok(())
 }
 
 /// The player holds diamonds, breaks something, and has to find the same diamonds after it.
