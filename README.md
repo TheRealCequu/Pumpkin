@@ -48,9 +48,14 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
 
 - **With a Paper egg:** download `phynix-server.jar` from the
   [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
-  start. The jar unpacks the server into `.phynix` and starts it. It needs Linux on x86_64 and a Docker
-  image with glibc 2.35 or newer. The Java in it only waits for the server and takes about 50 MB.
+  start. The jar unpacks the server into `.phynix` and starts it, which takes 220 MB of disk space.
   To update, replace the file. Don't press "Reinstall", that downloads Paper again.
+  - It needs Linux on x86_64 and a Docker image with glibc 2.35 or newer. Choose Java 17 or newer:
+    Pterodactyl's images for Java 8, 11 and 16 are too old.
+  - The Java in it only waits for the server and takes about 50 MB. `-Xmx` does not limit the server.
+    Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
+  - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
+    `phynix.toml` (`[networking.bedrock]`) for all but one of them.
 - **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
   server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
 
@@ -96,7 +101,6 @@ None of this is in the repository yet:
   their commands work in a first test. Several regions at once are not tested.
 - **Whole worlds:** single worlds, for example the spawn, that are not split into regions and tick
   on a thread of their own.
-- **`server.jar`:** a file to upload to a hosting panel, without installing Rust.
 
 ## Credits and license
 
