@@ -53,8 +53,11 @@ pub fn build() -> LiteralArgumentBuilder {
             let (source, server) = (context.source.clone(), context.server().clone());
             let name = name.to_string();
             context.server().spawn_task(async move {
-                match server.unload(world).await {
-                    Ok(()) => tell(&source, done("Saved and unloaded", &name), PART),
+                match server.unload(world.clone()).await {
+                    Ok(()) if server.wait_until_gone(&world).await => {
+                        tell(&source, done("Saved and unloaded", &name), PART);
+                    }
+                    Ok(()) => fail(&source, format!("{name} isn't unloaded yet."), PART),
                     Err(error) => fail(&source, format!("{error}."), PART),
                 }
             });
@@ -137,6 +140,7 @@ fn names(server: &Server) -> Vec<String> {
     let worlds = server.worlds.load();
     worlds
         .iter()
+        .filter(|world| !world.is_unloading())
         .map(|world| server.name_of_world(world))
         .collect()
 }
@@ -146,7 +150,7 @@ fn find(context: &CommandContext, name: &str) -> Option<Arc<World>> {
     let worlds = server.worlds.load();
     let world = worlds
         .iter()
-        .find(|world| server.name_of_world(world) == name)
+        .find(|world| !world.is_unloading() && server.name_of_world(world) == name)
         .cloned()
         .or_else(|| server.get_world_by_name(name));
     if world.is_none() {
