@@ -635,23 +635,8 @@ fn check_players(target: &Path, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
-/// What is in the copy, but Phynix doesn't use yet.
+/// What is in the copy, but Phynix does not use.
 fn report_unused(target: &Path, report: &mut Report) {
-    let data = |file: &str| {
-        read_nbt(&target.join(file)).and_then(|mut root| match root.child_tags.remove("data") {
-            Some(NbtTag::Compound(data)) => Some(data),
-            _ => None,
-        })
-    };
-    if data("data/minecraft/scoreboard.dat").is_some_and(|scoreboard| {
-        scoreboard
-            .get_list("Objectives")
-            .is_some_and(|objectives| !objectives.is_empty())
-    }) {
-        report
-            .notes
-            .push("The scoreboard is in the new world, but Phynix doesn't read it yet".to_owned());
-    }
     let worlds: Vec<_> = names(&target.join("dimensions/minecraft"))
         .into_iter()
         .filter(|name| !["overworld", "the_nether", "the_end"].contains(&name.as_str()))

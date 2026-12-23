@@ -1,9 +1,14 @@
 use std::ops::{Deref, DerefMut};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError};
 
 use arc_swap::ArcSwap;
+use pumpkin_world::world_info::WorldInfoError;
+use pumpkin_world::world_info::data_files::{take_saved_data, write_saved_data};
 use uuid::Uuid;
 
+use super::saved::SAVE_FILE;
 use super::{Scoreboard, Team, TeamsByMember};
 
 /// The scoreboard of the server.
@@ -15,13 +20,39 @@ pub struct SharedScoreboard {
     board: Mutex<Scoreboard>,
     /// Follows `board`, written with it locked.
     teams: ArcSwap<TeamsByMember>,
+    /// Whether there is something that is not in the file.
+    changed: AtomicBool,
+    saving: Mutex<()>,
 }
 
 impl SharedScoreboard {
+    #[must_use]
+    pub fn load(world_folder: &Path) -> Self {
+        let board = take_saved_data(world_folder, SAVE_FILE)
+            .map(|data| Scoreboard::from_nbt(&data))
+            .unwrap_or_default();
+        Self {
+            teams: ArcSwap::from_pointee(board.teams_by_member()),
+            board: Mutex::new(board),
+            ..Self::default()
+        }
+    }
+
+    pub fn save(&self, world_folder: &Path) -> Result<(), WorldInfoError> {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.changed.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let data = self.lock_ignore_poison().to_nbt();
+        write_saved_data(world_folder, SAVE_FILE, data)
+            .inspect_err(|_| self.changed.store(true, Ordering::Release))
+    }
+
     pub fn lock(&self) -> LockResult<ScoreboardGuard<'_>> {
         let guard = |board| ScoreboardGuard {
             board,
             teams: &self.teams,
+            changed: &self.changed,
         };
         self.board
             .lock()
@@ -54,6 +85,7 @@ impl SharedScoreboard {
 pub struct ScoreboardGuard<'a> {
     board: MutexGuard<'a, Scoreboard>,
     teams: &'a ArcSwap<TeamsByMember>,
+    changed: &'a AtomicBool,
 }
 
 impl Deref for ScoreboardGuard<'_> {
@@ -66,6 +98,7 @@ impl Deref for ScoreboardGuard<'_> {
 
 impl DerefMut for ScoreboardGuard<'_> {
     fn deref_mut(&mut self) -> &mut Scoreboard {
+        self.changed.store(true, Ordering::Release);
         &mut self.board
     }
 }

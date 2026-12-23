@@ -488,7 +488,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(SharedScoreboard::load(&world_path)),
             players: ArcSwap::default(),
             sessions: watch::Sender::default(),
             map_manager: Arc::new(MapManager::new(
@@ -1336,7 +1336,7 @@ impl Server {
                 result = result.and(self.save_world_spawn(world));
             }
         }
-        result
+        result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
