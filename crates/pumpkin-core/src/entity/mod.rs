@@ -4330,6 +4330,7 @@ impl Entity {
     /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
     /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
     /// passengers along (`teleportCrossDimension`); a player leaves them behind.
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn complete_portal_teleport(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,

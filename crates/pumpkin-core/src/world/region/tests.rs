@@ -1201,8 +1201,8 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
     assert_eq!(hit_from(&away), 20.0);
     {
         let _scope = RegionScope::enter(&world, &home);
-        world.apply_remote_effects(&home);
-    }
+        world.apply_remote_effects(&home)
+    };
     let health = shooter.living_entity.health.load();
     assert!(health < 20.0);
     shooter
