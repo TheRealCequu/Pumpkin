@@ -1750,7 +1750,6 @@ impl Player {
     // The connection task waits for in-flight rewards. A reward callback
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
-        self.end_ticks().await;
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
             pumpkin_world::chunk::io::write_failed(format_args!(
@@ -1760,8 +1759,9 @@ impl Player {
     }
 
     /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
-    /// player could pick up an item after the save, and it would be gone.
-    async fn end_ticks(&self) {
+    /// player could pick up an item after the save, or a stack in a container that is closed
+    /// already, and it would be gone.
+    pub(crate) async fn end_ticks(&self) {
         let claimed = async {
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
