@@ -778,6 +778,7 @@ impl VillagerEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
                 .is_some_and(|(uuid, id)| *uuid == player_uuid && *id == sync_id)
+            && Arc::ptr_eq(&entity.world.load(), &player.world())
             && entity
                 .bounding_box
                 .load()

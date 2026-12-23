@@ -1100,8 +1100,8 @@ mod tests {
     use super::*;
     use crate::data_component::DataComponent;
     use crate::data_component_impl::{
-        CustomDataImpl, CustomNameImpl, DataComponentImpl, EnchantmentsImpl, ItemNameImpl,
-        LoreImpl, MapDecorationsImpl, UnbreakableImpl,
+        ContainerImpl, CustomDataImpl, CustomNameImpl, DataComponentImpl, EnchantmentsImpl,
+        ItemNameImpl, LoreImpl, MapDecorationsImpl, UnbreakableImpl,
     };
     use pumpkin_nbt::Nbt;
     use pumpkin_nbt::deserializer::NbtReadHelperJava;
@@ -1982,5 +1982,25 @@ mod tests {
             DamageResult::Untouched
         );
         assert_eq!(trident.get_damage(), 249);
+    }
+
+    #[test]
+    fn filled_shulker_boxes_are_compared_by_their_contents() {
+        let filled = |items: &[(u8, u8)]| {
+            let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+            shulker.set_data_component(ContainerImpl {
+                items: items
+                    .iter()
+                    .map(|(slot, count)| (*slot, ItemStack::new(*count, &Item::DIAMOND)))
+                    .collect(),
+            });
+            shulker
+        };
+        let shulker = filled(&[(0, 3), (5, 1)]);
+        assert!(shulker.are_equal(&shulker.clone()));
+        for other in [&[(0, 3)][..], &[(0, 3), (5, 2)], &[(0, 3), (6, 1)], &[]] {
+            assert!(!shulker.are_equal(&filled(other)));
+            assert!(!filled(other).are_equal(&shulker));
+        }
     }
 }

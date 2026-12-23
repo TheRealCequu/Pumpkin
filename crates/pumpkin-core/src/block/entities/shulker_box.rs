@@ -39,6 +39,19 @@ pub struct ShulkerBoxBlockEntity {
     pub metadata: super::ContainerMetadata,
 }
 
+fn set_contents(stack: &mut ItemStack, items: &[ItemStack]) {
+    let contents: Vec<(u8, ItemStack)> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !item.is_empty())
+        .map(|(slot, item)| (slot as u8, item.clone()))
+        .collect();
+
+    if !contents.is_empty() {
+        stack.set_data_component(ContainerImpl { items: contents });
+    }
+}
+
 impl BlockEntity for ShulkerBoxBlockEntity {
     fn resource_location(&self) -> &'static str {
         Self::ID
@@ -103,16 +116,18 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let contents: Vec<(u8, ItemStack)> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.is_empty())
-            .map(|(slot, item)| (slot as u8, item.clone()))
-            .collect();
+        set_contents(stack, items.as_slice());
+    }
 
-        if !contents.is_empty() {
-            stack.set_data_component(ContainerImpl { items: contents });
-        }
+    /// Another player can still have the box open, so the items must not stay here as well.
+    fn move_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.metadata.collect_item_components(stack);
+        let mut items = self
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_contents(stack, items.as_slice());
+        items.fill_with(|| ItemStack::EMPTY.clone());
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
@@ -455,5 +470,47 @@ mod tests {
         assert_eq!(nbt.get_byte("facing"), Some(1));
         assert_eq!(nbt.get_bool("isMovable"), Some(false));
         assert_eq!(nbt.get_string("CustomName"), Some("Box"));
+    }
+
+    #[tokio::test]
+    async fn a_broken_box_takes_its_contents_along() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, item::Item};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let pos = BlockPos::new(8, 64, 8);
+        world.level.loaded_chunks.insert(
+            pos.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        // What a player who has the box open still sees
+        let open = world
+            .get_block_entity(&pos)
+            .and_then(BlockEntity::get_inventory)
+            .ok_or("missing shulker box")?;
+        open.set_stack(3, ItemStack::new(5, &Item::DIAMOND));
+
+        let drops = crate::block::finish_loot(
+            &world,
+            &Block::SHULKER_BOX,
+            &pos,
+            None,
+            vec![ItemStack::new(1, &Item::SHULKER_BOX)],
+        );
+        let contents = drops
+            .first()
+            .and_then(|drop| drop.get_data_component::<ContainerImpl>())
+            .ok_or("empty drop")?;
+        assert_eq!(contents.items.len(), 1);
+        assert_eq!(contents.items[0].0, 3);
+        assert_eq!(contents.items[0].1.item_count, 5);
+        assert!(open.is_empty());
+        world.level.shutdown().await;
+        Ok(())
     }
 }

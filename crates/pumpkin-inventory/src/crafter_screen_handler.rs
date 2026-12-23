@@ -314,35 +314,22 @@ impl ScreenHandler for CrafterScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
-            return ItemStack::EMPTY.clone();
-        }
 
-        let mut stack = slot.get_stack();
-        let clicked = stack.clone();
-
-        if (slot_index as usize) < Self::SLOT_COUNT {
-            if !self.insert_item(
-                &mut stack,
-                Self::INV_SLOT_START as i32,
-                Self::USE_ROW_SLOT_END as i32,
-                true,
-            ) {
-                return ItemStack::EMPTY.clone();
+        let moved = self.move_from_slot(&slot, |handler, stack| {
+            if (slot_index as usize) < Self::SLOT_COUNT {
+                handler.insert_item(
+                    stack,
+                    Self::INV_SLOT_START as i32,
+                    Self::USE_ROW_SLOT_END as i32,
+                    true,
+                )
+            } else {
+                handler.insert_item(stack, 0, Self::SLOT_COUNT as i32, false)
             }
-        } else if !self.insert_item(&mut stack, 0, Self::SLOT_COUNT as i32, false) {
+        });
+        let Some((clicked, stack)) = moved else {
             return ItemStack::EMPTY.clone();
-        }
-
-        if stack.is_empty() {
-            slot.set_stack(ItemStack::EMPTY.clone());
-        } else {
-            slot.set_stack(stack.clone());
-        }
-
-        if stack.item_count == clicked.item_count {
-            return ItemStack::EMPTY.clone();
-        }
+        };
 
         let mut taken_stack = clicked.clone();
         taken_stack.set_count(clicked.item_count - stack.item_count);

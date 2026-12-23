@@ -55,6 +55,9 @@ impl JavaClient {
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !handler.can_use(player.as_ref()) {
+                return;
+            }
             let win_type = handler.window_type();
             match win_type {
                 Some(WindowType::Crafting) => (
@@ -267,9 +270,19 @@ impl JavaClient {
         // Fill each grid slot with exactly `amount_to_craft` matching items.
         for (idx, ing) in ingredient_slots.iter().enumerate() {
             let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
-            if !taken.is_empty() {
-                crafting_inv.set_stack(idx, taken);
+            let mut taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+            // Others can use the same furnace
+            let placed = crafting_inv.update_stack(idx, &mut |stack| {
+                let free = stack.is_empty() && !taken.is_empty();
+                if free {
+                    std::mem::swap(stack, &mut taken);
+                }
+                free
+            });
+            if placed {
+                crafting_inv.mark_dirty();
+            } else {
+                player.inventory.offer(taken, false, player.as_ref());
             }
         }
 
