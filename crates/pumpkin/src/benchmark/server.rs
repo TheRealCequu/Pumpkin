@@ -56,6 +56,7 @@ pub struct ServerReport {
     pub server_tick: Ticks,
     /// Empty when the regions are off: then the server tick does everything.
     pub regions: Vec<RegionReport>,
+    pub region_threads: usize,
     pub entities: usize,
     pub loaded_chunks: usize,
 }
@@ -336,10 +337,8 @@ fn report(server: &Server, mark: Instant, server_ticks: &[u32]) -> ServerReport 
             microseconds: server_ticks.to_vec(),
         },
         regions,
-        entities: worlds
-            .iter()
-            .map(|world| world.entities.load().len())
-            .sum(),
+        region_threads: server.region_load(TICK_POLL).threads,
+        entities: worlds.iter().map(|world| world.entities.load().len()).sum(),
         loaded_chunks: worlds
             .iter()
             .map(|world| world.level.loaded_chunks.len())

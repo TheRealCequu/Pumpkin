@@ -48,12 +48,21 @@ impl CpuSample {
     }
 
     pub fn until(&self, end: &Self) -> CpuUse {
-        let seconds = end.at.duration_since(self.at).as_secs_f64().max(f64::EPSILON);
+        let seconds = end
+            .at
+            .duration_since(self.at)
+            .as_secs_f64()
+            .max(f64::EPSILON);
         let cores = |from: f64, to: f64| round((to - from).max(0.0) / seconds);
         let groups: BTreeMap<_, _> = end
             .server
             .iter()
-            .map(|(name, to)| (*name, cores(self.server.get(name).copied().unwrap_or(0.0), *to)))
+            .map(|(name, to)| {
+                (
+                    *name,
+                    cores(self.server.get(name).copied().unwrap_or(0.0), *to),
+                )
+            })
             .collect();
         let server = round(groups.values().sum());
         let simulated_players = cores(self.players, end.players);
@@ -63,10 +72,14 @@ impl CpuSample {
             server,
             server_by_thread_group: groups,
             simulated_players,
-            other_programs: machine
-                .map(|(from, to)| round((cores(from.0, to.0) - server - simulated_players).max(0.0))),
+            other_programs: machine.map(|(from, to)| {
+                round((cores(from.0, to.0) - server - simulated_players).max(0.0))
+            }),
             taken_by_host: machine.map(|(from, to)| cores(from.1, to.1)),
-            held_back_by_limit: self.throttled.zip(end.throttled).map(|(from, to)| cores(from, to)),
+            held_back_by_limit: self
+                .throttled
+                .zip(end.throttled)
+                .map(|(from, to)| cores(from, to)),
         }
     }
 }
@@ -158,13 +171,19 @@ mod platform {
         let mut fields = stat.get(end + 2..)?.split_ascii_whitespace().skip(11);
         let user: f64 = fields.next()?.parse().ok()?;
         let system: f64 = fields.next()?.parse().ok()?;
-        Some((stat.get(start + 1..end)?, (user + system) / ticks_per_second()))
+        Some((
+            stat.get(start + 1..end)?,
+            (user + system) / ticks_per_second(),
+        ))
     }
 
     pub fn process_seconds(pid: u32) -> BTreeMap<&'static str, f64> {
         let mut groups = BTreeMap::new();
         let mut living = 0.0;
-        for task in fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten() {
+        for task in fs::read_dir(format!("/proc/{pid}/task"))
+            .into_iter()
+            .flatten()
+        {
             let Some(stat) = task
                 .ok()
                 .and_then(|task| fs::read_to_string(task.path().join("stat")).ok())
@@ -202,7 +221,10 @@ mod platform {
             return None;
         };
         let seconds = |ticks: f64| ticks / ticks_per_second();
-        Some((seconds(user + nice + system + irq + soft_irq), seconds(steal)))
+        Some((
+            seconds(user + nice + system + irq + soft_irq),
+            seconds(steal),
+        ))
     }
 
     /// The folders of this process's control group and all above it. A limit can be in any.
@@ -244,7 +266,11 @@ mod platform {
         let mut limits = Vec::new();
         for group in cgroups("memory") {
             let number = |file: &str| -> Option<u64> {
-                fs::read_to_string(group.join(file)).ok()?.trim().parse().ok()
+                fs::read_to_string(group.join(file))
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
             };
             for (limit, used, cache) in files {
                 let Some((limit, used)) = number(limit).zip(number(used)) else {

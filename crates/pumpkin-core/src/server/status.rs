@@ -308,7 +308,9 @@ impl Server {
     /// The ticks of every region, at most a minute back. Empty without region threads.
     #[must_use]
     pub fn region_ticks_since(&self, since: Instant) -> Vec<TickLog> {
-        let regions = self.region_threads().map(|threads| threads.ticks_since(since));
+        let regions = self
+            .region_threads()
+            .map(|threads| threads.ticks_since(since));
         let log = |(region, ticks): (RegionReport, _)| TickLog {
             center: Some(region.center),
             chunks: region.chunks,

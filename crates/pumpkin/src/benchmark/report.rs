@@ -93,6 +93,15 @@ pub struct Region {
     pub numbers: Numbers,
 }
 
+/// What all simulated players did while the measurement ran.
+#[derive(Clone, Copy, Serialize)]
+pub struct Actions {
+    pub blocks_placed_and_broken: u64,
+    pub chests_opened: u64,
+    pub hits: u64,
+    pub messages: u64,
+}
+
 /// One measurement with a fixed number of players.
 #[derive(Clone, Serialize)]
 pub struct Step {
@@ -103,6 +112,8 @@ pub struct Step {
     /// Share of the time for a tick that the busiest region or the server tick needed.
     pub busiest_thread: f64,
     pub server_tick: Numbers,
+    /// Share of the time in which the region threads worked, 0 when regions are off.
+    pub region_threads: f64,
     /// The ticks of all regions with players together. `tps` is the one of the slowest.
     pub all_regions: Numbers,
     /// The slowest first.
@@ -118,6 +129,7 @@ pub struct Step {
     pub client_ticks_per_second: f64,
     pub ping_ms_median: f64,
     pub ping_ms_99: f64,
+    pub actions: Actions,
 }
 
 /// What can be seen without asking the server.
@@ -129,6 +141,7 @@ pub struct Outside {
     pub kilobytes_per_second_and_player: f64,
     pub client_ticks_per_second: f64,
     pub pings: Vec<Duration>,
+    pub actions: Actions,
 }
 
 fn percentile(sorted: &[f64], share: f64) -> f64 {
@@ -157,7 +170,11 @@ impl Numbers {
 
 /// Seconds of work per second.
 fn busy(ticks: &Ticks, seconds: f64) -> f64 {
-    let sum: f64 = ticks.microseconds.iter().map(|length| f64::from(*length)).sum();
+    let sum: f64 = ticks
+        .microseconds
+        .iter()
+        .map(|length| f64::from(*length))
+        .sum();
     sum / 1e6 / seconds
 }
 
@@ -176,6 +193,7 @@ impl Step {
             warm_up_seconds: 0.0,
             measured_seconds: 0.0,
             busiest_thread: 0.0,
+            region_threads: 0.0,
             server_tick: NOTHING,
             all_regions: NOTHING,
             regions: Vec::new(),
@@ -189,6 +207,12 @@ impl Step {
             client_ticks_per_second: 0.0,
             ping_ms_median: 0.0,
             ping_ms_99: 0.0,
+            actions: Actions {
+                blocks_placed_and_broken: 0,
+                chests_opened: 0,
+                hits: 0,
+                messages: 0,
+            },
         }
     }
 
@@ -203,6 +227,12 @@ impl Step {
             .regions
             .into_iter()
             .partition(|region| region.players > 0);
+        let region_threads = with_players
+            .iter()
+            .chain(&others)
+            .map(|region| busy(&region.ticks, seconds))
+            .sum::<f64>()
+            / report.region_threads as f64;
         let slowest = with_players
             .iter()
             .map(|region| region.ticks.tps)
@@ -255,6 +285,7 @@ impl Step {
             warm_up_seconds: round(outside.warm_up_seconds),
             measured_seconds: round(seconds),
             busiest_thread: round(busiest),
+            region_threads: round(region_threads),
             server_tick: Numbers::new(
                 report.server_tick.tps,
                 report.server_tick.microseconds.into_iter(),
@@ -271,6 +302,7 @@ impl Step {
             client_ticks_per_second: round(outside.client_ticks_per_second),
             ping_ms_median: percentile(&pings, 0.5),
             ping_ms_99: percentile(&pings, 0.99),
+            actions: outside.actions,
         }
     }
 
@@ -281,7 +313,8 @@ impl Step {
     /// TPS and MSPT of the slowest place, which is the server tick when there are no regions.
     pub const fn slowest(&self) -> &Numbers {
         match self.regions.as_slice() {
-            [first, ..] if first.numbers.tps <= self.server_tick.tps => &first.numbers,
+            // At the same speed the region is the interesting one.
+            [first, ..] if first.numbers.tps * KEPT <= self.server_tick.tps => &first.numbers,
             _ => &self.server_tick,
         }
     }
@@ -289,14 +322,20 @@ impl Step {
     /// Share of all cores in use, by whoever.
     fn cpu_share(&self) -> f64 {
         self.cpu.as_ref().map_or(0.0, |cpu| {
-            let others = [cpu.other_programs, cpu.taken_by_host, cpu.held_back_by_limit];
+            let others = [
+                cpu.other_programs,
+                cpu.taken_by_host,
+                cpu.held_back_by_limit,
+            ];
             let others: f64 = others.into_iter().flatten().sum();
             (cpu.server + cpu.simulated_players + others) / cpu.cores
         })
     }
 
     pub fn load(&self) -> f64 {
-        self.busiest_thread.max(self.cpu_share())
+        self.busiest_thread
+            .max(self.region_threads)
+            .max(self.cpu_share())
     }
 
     pub fn line(&self) -> TextComponent {
@@ -340,6 +379,8 @@ pub enum Limit {
     Cpu,
     /// One thread is full while others are idle.
     OneThread,
+    /// All region threads are full, but there are cores left.
+    RegionThreads,
     Memory,
     /// The highest number that was allowed is no problem.
     NotReached,
@@ -351,6 +392,8 @@ impl Limit {
     pub fn of(step: &Step) -> Self {
         if step.cpu_share() >= CPU_FULL {
             Self::Cpu
+        } else if step.region_threads >= CPU_FULL {
+            Self::RegionThreads
         } else if step.busiest_thread >= THREAD_FULL {
             Self::OneThread
         } else {
@@ -362,9 +405,12 @@ impl Limit {
         match (self, spread) {
             (Self::Cpu, _) => "The limit is the CPU.",
             (Self::OneThread, Spread::Together) => {
-                "The limit is the speed of one CPU core: players in one place share a region, and a region runs on one core."
+                "The limit is the speed of a single CPU core: players in one place share a region, and most of its work runs on one core."
             }
             (Self::OneThread, _) => "The limit is the speed of one CPU core, others are idle.",
+            (Self::RegionThreads, _) => {
+                "The limit is the CPU: all region threads are busy. If CPU cores are left, more threads in the settings can help."
+            }
             (Self::Memory, _) => "The limit is the memory.",
             (Self::NotReached, _) => "It would keep more, that was the highest number tried.",
             (Self::Unknown, _) => "What the limit is could not be seen.",
@@ -405,11 +451,19 @@ pub fn summary(runs: &[Run], tps: f64) -> Vec<TextComponent> {
             .filter_map(|(run, _)| Some((run.spread, run.limit?)))
             .collect();
         let same = limits.iter().all(|limit| limit.1 == limits[0].1);
-        for (spread, limit) in &limits[..if same { limits.len().min(1) } else { limits.len() }] {
+        for (spread, limit) in &limits[..if same {
+            limits.len().min(1)
+        } else {
+            limits.len()
+        }] {
             let sentence = if same {
                 TextComponent::text(limit.words(*spread))
             } else {
-                TextComponent::text(format!("Players {}: {}", spread.words(), limit.words(*spread)))
+                TextComponent::text(format!(
+                    "Players {}: {}",
+                    spread.words(),
+                    limit.words(*spread)
+                ))
             };
             sentences.push(sentence);
         }

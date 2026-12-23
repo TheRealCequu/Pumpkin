@@ -26,8 +26,8 @@ mod search;
 pub mod server;
 mod session;
 
-pub use folder::RunFolder;
 use folder::FolderError;
+pub use folder::RunFolder;
 use machine::Memory;
 use report::{Limit, Run, Spread, Step, number, summary, text};
 use search::Search;
@@ -64,7 +64,12 @@ pub struct BenchmarkOptions {
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=5000))]
     max_players: u32,
     /// How the players are spread over the map
-    #[arg(long, value_enum, value_delimiter = ',', default_value = "groups,together")]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "groups,together"
+    )]
     spread: Vec<Spread>,
     /// Seconds of every measurement
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u64).range(5..=50))]
@@ -248,9 +253,7 @@ async fn benchmark(
     };
     toml::to_string_pretty(&config)
         .map_err(std::io::Error::other)
-        .and_then(|content| {
-            fs::write(folder.server().join(PumpkinConfig::get_path()), content)
-        })
+        .and_then(|content| fs::write(folder.server().join(PumpkinConfig::get_path()), content))
         .map_err(|error| failed(format!("The benchmark can't write its settings: {error}")))?;
 
     output.say(
@@ -330,7 +333,9 @@ async fn benchmark(
         ),
         Err(error) => output.say(
             EventKind::Failed,
-            TextComponent::text(format!("The file with all numbers can't be written: {error}")),
+            TextComponent::text(format!(
+                "The file with all numbers can't be written: {error}"
+            )),
         ),
     }
     Ok(())
@@ -425,6 +430,8 @@ fn test_config(owner: PumpkinConfig, options: &BenchmarkOptions) -> PumpkinConfi
     networking.management.enabled = false;
     networking.lan_broadcast.enabled = false;
     networking.bedrock.enabled = false;
+    // Even without Bedrock players it loads their keys from the internet.
+    networking.bedrock.authentication.enabled = false;
     let java = &mut networking.java;
     let theirs = owner.advanced.networking.java;
     java.address = ([127, 0, 0, 1], 0).into();
@@ -451,7 +458,11 @@ impl Measurements<'_> {
     /// Looks for the highest number of players that is kept.
     async fn search(mut self, max: u32) -> Result<Run, Abort> {
         let spread = self.options.spread;
-        let group = if spread == Spread::Alone { 1 } else { Spread::Groups.group() };
+        let group = if spread == Spread::Alone {
+            1
+        } else {
+            Spread::Groups.group()
+        };
         let mut search = Search::new(START, max, group);
         let mut short_of_memory = false;
         while let Some(players) = search.next() {
@@ -470,9 +481,7 @@ impl Measurements<'_> {
             .iter()
             .filter(|step| !step.is_kept() && step.players > keeps)
             .min_by_key(|step| step.players);
-        let out_of_memory = |step: &Step| {
-            matches!(&step.verdict, report::Verdict::Broken(reason) if reason == OUT_OF_MEMORY)
-        };
+        let out_of_memory = |step: &Step| matches!(&step.verdict, report::Verdict::Broken(reason) if reason == OUT_OF_MEMORY);
         let limit = match too_much {
             Some(step) if out_of_memory(step) => Limit::Memory,
             Some(step) => Limit::of(step),
@@ -579,7 +588,9 @@ fn notes(runs: &[Run], config: &PumpkinConfig, from_phynix_toml: bool) -> Vec<Te
         ));
     }
     if !from_phynix_toml {
-        notes.push(text("There is no phynix.toml here, so the default settings were used."));
+        notes.push(text(
+            "There is no phynix.toml here, so the default settings were used.",
+        ));
     }
     if config.advanced.performance.entities.tick_throttling.enabled {
         notes.push(text(

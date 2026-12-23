@@ -223,8 +223,7 @@ pub async fn io_read_work(
                         },
                         Chunk::Level,
                     );
-                    if send.send((pos, RecvChunk::IO(chunk))).is_err()
-                    {
+                    if send.send((pos, RecvChunk::IO(chunk))).is_err() {
                         break;
                     }
                 }

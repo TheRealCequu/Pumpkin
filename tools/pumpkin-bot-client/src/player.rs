@@ -324,17 +324,14 @@ impl Player<'_> {
     fn feet(&self, (x, z): (i32, i32)) -> Option<i32> {
         let playground = &self.options.playground;
         let walkable = playground.area.contains(x, z) && !playground.chests.contains(&(x, z));
-        walkable
-            .then(|| playground.ground.feet(x, z))
-            .flatten()
+        walkable.then(|| playground.ground.feet(x, z)).flatten()
     }
 
     fn is_in_area(&self) -> bool {
         let (x, z) = self.column();
         let area = &self.options.playground.area.columns;
-        area.first().is_some_and(|first| {
-            f64::from(x - first.0).hypot(f64::from(z - first.1)) < AREA_REACH
-        })
+        area.first()
+            .is_some_and(|first| f64::from(x - first.0).hypot(f64::from(z - first.1)) < AREA_REACH)
     }
 
     async fn act(&mut self) -> Result<(), String> {
@@ -668,8 +665,10 @@ impl Player<'_> {
             let health = CSetHealth::read(&mut payload, version).map_err(malformed)?;
             if health.health <= 0.0 {
                 Counters::add(&self.counters.deaths, 1);
-                self.send(&SClientCommand::new(VarInt(SClientCommand::PERFORM_RESPAWN)))
-                    .await?;
+                self.send(&SClientCommand::new(VarInt(
+                    SClientCommand::PERFORM_RESPAWN,
+                )))
+                .await?;
             }
         } else if id == CRespawn::to_id(*version) {
             self.respawning = true;

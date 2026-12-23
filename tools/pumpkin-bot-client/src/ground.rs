@@ -54,13 +54,9 @@ impl Ground {
         }
     }
 
-    fn reachable(
-        &self,
-        start: (i32, i32),
-        center: (i32, i32),
-        radius: i32,
-    ) -> HashSet<(i32, i32)> {
-        let inside = |(x, z): (i32, i32)| (x - center.0).pow(2) + (z - center.1).pow(2) <= radius.pow(2);
+    fn reachable(&self, start: (i32, i32), center: (i32, i32), radius: i32) -> HashSet<(i32, i32)> {
+        let inside =
+            |(x, z): (i32, i32)| (x - center.0).pow(2) + (z - center.1).pow(2) <= radius.pow(2);
         let mut found = HashSet::new();
         if !inside(start) || self.feet(start.0, start.1).is_none() {
             return found;

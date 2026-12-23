@@ -2,8 +2,10 @@
 
 /// Stops when the answer is known this well.
 const PRECISION: f64 = 0.08;
-/// A share of a tick below this is so little that the number can jump.
-const LOW_LOAD: f64 = 0.25;
+/// How far beyond the full load the next guess goes, and how far it goes at least and at most.
+/// Far too many players take minutes to join.
+const BEYOND: f64 = 1.15;
+const STEP: std::ops::RangeInclusive<f64> = 1.2..=4.0;
 /// Measurements that have to agree on the result.
 const CONFIRMATIONS: u32 = 2;
 /// Goes down by this share when a number that worked does not work again.
@@ -66,7 +68,7 @@ impl Search {
         (self.passed > 0 && self.confirmed < CONFIRMATIONS).then_some(self.passed)
     }
 
-    /// `load` is the share of a tick that the busiest region needed.
+    /// `load` is the share of what the server can do that it needed.
     pub fn record(&mut self, passed: bool, load: f64) {
         if passed {
             if self.current == self.passed {
@@ -75,7 +77,8 @@ impl Search {
                 self.passed = self.current;
                 self.confirmed = 0;
             }
-            self.step = self.current * if load < LOW_LOAD { 4 } else { 2 };
+            let step = (BEYOND / load.max(f64::EPSILON)).clamp(*STEP.start(), *STEP.end());
+            self.step = (f64::from(self.current) * step).ceil() as u32;
             return;
         }
         self.failed = Some(self.current);
@@ -89,7 +92,9 @@ impl Search {
 
     /// More players than `limit` are out of reach for another reason, such as the memory.
     pub fn cap(&mut self, limit: u32) {
-        self.max = (limit / self.group * self.group).max(self.passed).max(self.group);
+        self.max = (limit / self.group * self.group)
+            .max(self.passed)
+            .max(self.group);
         if self.failed.is_some_and(|failed| failed > self.max) {
             self.failed = Some(self.max + self.group);
         }
@@ -110,7 +115,10 @@ mod tests {
         while let Some(players) = search.next() {
             assert!(players > 0 && players <= max && players.is_multiple_of(group));
             let capacity = capacity(players, steps);
-            search.record(players <= capacity, f64::from(players) / f64::from(capacity.max(1)));
+            search.record(
+                players <= capacity,
+                f64::from(players) / f64::from(capacity.max(1)),
+            );
             steps += 1;
             assert!(steps < 30, "no end");
         }

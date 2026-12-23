@@ -23,7 +23,7 @@ use tokio::{
 
 use super::{
     machine::{self, CpuSample},
-    report::{Spread, Step, Verdict},
+    report::{Actions, Spread, Step, Verdict},
     server::{ANSWER, Answer, GROUND_FILE, Order, ServerReport, TILE_BLOCKS},
 };
 
@@ -100,7 +100,10 @@ pub struct Session<'a> {
     bots: Vec<watch::Sender<bool>>,
     /// Every bot that ever joined has its own name.
     names: u32,
-    joined: (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>),
+    joined: (
+        mpsc::UnboundedSender<String>,
+        mpsc::UnboundedReceiver<String>,
+    ),
     /// Places that have their chests and animals.
     furnished: u32,
     free_at_start: u64,
@@ -199,10 +202,15 @@ impl<'a> Session<'a> {
 
         let counters = self.counters.clone();
         let read = || {
-            (
-                counters.bytes_received.load(Ordering::Relaxed),
-                counters.ticks.load(Ordering::Relaxed),
-            )
+            [
+                &counters.bytes_received,
+                &counters.ticks,
+                &counters.blocks,
+                &counters.chests,
+                &counters.hits,
+                &counters.messages,
+            ]
+            .map(|counter| counter.load(Ordering::Relaxed))
         };
         self.server.order(&Order::Mark).await?;
         counters
@@ -214,7 +222,11 @@ impl<'a> Session<'a> {
         let cpu = CpuSample::take(self.server.pid);
         let (at, before) = (Instant::now(), read());
         sleep(time).await;
-        let (seconds, after) = (at.elapsed().as_secs_f64(), read());
+        let (seconds, mut done) = (at.elapsed().as_secs_f64(), read());
+        for (done, before) in done.iter_mut().zip(before) {
+            *done -= before;
+        }
+        let [bytes, ticks, blocks, chests, hits, messages] = done;
         let cpu = cpu.until(&CpuSample::take(self.server.pid));
         let report = self.server.report().await?;
         self.check_players()?;
@@ -235,9 +247,15 @@ impl<'a> Session<'a> {
                 warm_up_seconds,
                 server_memory: machine::process_memory(self.server.pid),
                 players_memory: machine::process_memory(std::process::id()),
-                kilobytes_per_second_and_player: per_player(after.0 - before.0) / 1000.0,
-                client_ticks_per_second: per_player(after.1 - before.1),
+                kilobytes_per_second_and_player: per_player(bytes) / 1000.0,
+                client_ticks_per_second: per_player(ticks),
                 pings,
+                actions: Actions {
+                    blocks_placed_and_broken: blocks,
+                    chests_opened: chests,
+                    hits,
+                    messages,
+                },
             },
         ))
     }
@@ -254,8 +272,7 @@ impl<'a> Session<'a> {
             while self.players() < players && self.players() - placed < LOGINS {
                 self.add_bot();
             }
-            if let Ok(Some(name)) =
-                timeout(Duration::from_millis(100), self.joined.1.recv()).await
+            if let Ok(Some(name)) = timeout(Duration::from_millis(100), self.joined.1.recv()).await
             {
                 self.place(&name).await?;
                 placed += 1;

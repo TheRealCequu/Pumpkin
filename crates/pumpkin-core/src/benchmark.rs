@@ -70,7 +70,11 @@ fn state() -> MutexGuard<'static, State> {
 
 /// The one entrance for commands and menus. `tell` gets the answer at once, and after
 /// [`Request::Start`] also the progress and the result, over many minutes.
-pub fn request(server: &Server, request: Request, tell: impl Fn(TextComponent) + Send + Sync + 'static) {
+pub fn request(
+    server: &Server,
+    request: Request,
+    tell: impl Fn(TextComponent) + Send + Sync + 'static,
+) {
     let mut state = state();
     match request {
         Request::Ask | Request::Start if state.running.is_some() => {
