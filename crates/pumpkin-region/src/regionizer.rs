@@ -176,12 +176,18 @@ impl<D: RegionData> Regionizer<D> {
             .map(|entry| entry.value().clone())
     }
 
+    /// The id of the region that owns the chunk, without touching the region's reference count.
+    #[must_use]
+    pub fn owner_id(&self, chunk_x: i32, chunk_z: i32) -> Option<u64> {
+        self.owners
+            .get(&self.section_of(chunk_x, chunk_z))
+            .map(|owner| owner.id)
+    }
+
     /// Whether `region` owns the chunk.
     #[must_use]
     pub fn owns(&self, region: &Region<D>, chunk_x: i32, chunk_z: i32) -> bool {
-        self.owners
-            .get(&self.section_of(chunk_x, chunk_z))
-            .is_some_and(|owner| owner.id == region.id)
+        self.owner_id(chunk_x, chunk_z) == Some(region.id)
     }
 
     #[must_use]

@@ -164,6 +164,7 @@ use pumpkin_protocol::{
         CBlockEvent, CParticle, CRemoveMobEffect, CSetEquipment, CUpdateMobEffect,
     },
 };
+use pumpkin_region::section_of;
 use pumpkin_util::resource_location::ResourceLocation;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -1198,12 +1199,20 @@ impl World {
 
     #[expect(clippy::rc_buffer, reason = "most calls share an existing list")]
     pub(crate) fn players_of(&self, region: &RegionState) -> Arc<Vec<Arc<Player>>> {
-        let players = self.players.load_full();
         if self.regions.regionizer().is_none() {
-            return players;
+            return self.players.load_full();
         }
-        let owned = |player: &&Arc<Player>| self.owns(region, player.get_entity().chunk_pos.load());
-        Arc::new(players.iter().filter(owned).cloned().collect())
+        let view = region.view();
+        // Every region goes through all players of the world, so this has to do without a lookup.
+        // Sections the region gains while it ticks count from its next tick on.
+        let owned = |player: &&Arc<Player>| {
+            let chunk = player.get_entity().chunk_pos.load();
+            view.sections.as_ref().map_or_else(
+                || self.owns(region, chunk),
+                |sections| sections.contains(&section_of(chunk.x, chunk.y)),
+            )
+        };
+        Arc::new(self.players.load().iter().filter(owned).cloned().collect())
     }
 
     /// The entities of a region in tick order, without players.
@@ -1216,8 +1225,14 @@ impl World {
             let sections: Vec<_> = sections.iter().copied().collect();
             return Arc::new(self.entities.in_sections(&sections));
         }
-        let owned =
-            |entity: &&Arc<dyn EntityBase>| self.owns(region, entity.get_entity().chunk_pos.load());
+        // One lookup per section instead of one for every entity of the world.
+        let mut owned_sections = FxHashMap::default();
+        let owned = |entity: &&Arc<dyn EntityBase>| {
+            let chunk = entity.get_entity().chunk_pos.load();
+            *owned_sections
+                .entry(section_of(chunk.x, chunk.y))
+                .or_insert_with(|| self.owns(region, chunk))
+        };
         Arc::new(self.entities.load().iter().filter(owned).cloned().collect())
     }
 

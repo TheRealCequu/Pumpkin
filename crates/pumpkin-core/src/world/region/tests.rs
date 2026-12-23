@@ -474,6 +474,60 @@ async fn a_chunk_that_changes_its_region_on_the_way_is_sent_again() -> TestResul
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn everyone_belongs_to_the_region_of_their_chunk() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    attach_idle_regions(&world);
+    world.regions.update_active(&chunks([0, 100]), &[]);
+    // The last chunk belongs to no region, so to the root.
+    let positions = chunks([0, 100, 1000]);
+    let owners = [
+        world.region_at(positions[0]),
+        world.region_at(positions[1]),
+        world.regions.root.clone(),
+    ];
+    let mut ids = Vec::new();
+    let mut peers = Vec::new();
+    for chunk in &positions {
+        let pos = Vector3::new(f64::from(chunk.x * 16 + 8), 64.0, 8.0);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "Resident")?;
+        player.get_entity().set_pos(pos);
+        let cow = from_type(&EntityType::COW, pos, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(cow.clone()));
+        ids.push((player.entity_id(), cow.get_entity().entity_id));
+        peers.push(peer);
+    }
+
+    let check = |place: &str| {
+        for (region, id) in owners.iter().zip(&ids) {
+            for (chunk, owner) in positions.iter().zip(&owners) {
+                assert_eq!(world.owns(region, *chunk), owner.id == region.id, "{place}");
+            }
+            let players = world.players_of(region);
+            let players: Vec<_> = players.iter().map(|player| player.entity_id()).collect();
+            assert_eq!(players, [id.0], "{place}");
+            let entities = world.entities_of(region);
+            let entities: Vec<_> = entities
+                .iter()
+                .map(|cow| cow.get_entity().entity_id)
+                .collect();
+            assert_eq!(entities, [id.1], "{place}");
+        }
+    };
+    check("before the first tick");
+    for region in world.regions.regionizer().ok_or("no regions")?.regions() {
+        world.regions.refresh(&region);
+    }
+    check("outside of the regions");
+    let scope = RegionScope::enter(&world, &owners[0]);
+    check("inside of a region");
+    drop(scope);
+    server.shutdown().await;
+    Ok(())
+}
+
 /// Every piece of mail ends in exactly one mailbox, whatever happens to the regions meanwhile.
 #[tokio::test]
 async fn no_mail_gets_lost_or_doubled() -> TestResult {
