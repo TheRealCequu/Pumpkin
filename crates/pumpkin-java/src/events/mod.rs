@@ -59,6 +59,9 @@ pub trait JavaEvent: Payload + 'static {
     fn lane(&self) -> Lane {
         Lane::Main
     }
+
+    /// Called when the plugins are done, also if they never saw it.
+    fn finish(&self) {}
 }
 
 struct ToJava;
@@ -76,10 +79,12 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
             let Some(message) = event.to_java() else {
                 return;
             };
+            let answer = fire(bridge, E::get_name_static(), &message, event.lane()).await;
+            event.finish();
             if let Some(Event {
                 cancelled,
                 data: Some(data),
-            }) = fire(bridge, E::get_name_static(), &message, event.lane()).await
+            }) = answer
             {
                 event.apply(cancelled, data);
             }

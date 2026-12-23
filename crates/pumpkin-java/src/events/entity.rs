@@ -1,25 +1,35 @@
 //! Events of entities. `EntityEvents.java` is the other half.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering::Relaxed},
+};
 
 use pumpkin_core::{
-    entity::EntityBase,
+    entity::{EntityBase, vehicle::minecart::is_minecart},
     plugin::entity::{
         entity_damage::{DamageDefense, EntityDamageEvent},
         entity_death::EntityDeathEvent,
+        entity_spawn::EntitySpawnEvent,
     },
     world::World,
 };
-use pumpkin_data::{Block, damage::DamageType};
+use pumpkin_data::{
+    Block,
+    damage::DamageType,
+    entity::EntityType,
+    tag::{self, Taggable},
+};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use tracing::warn;
 
 use super::{JavaEvent, listen};
 use crate::{
     calls::{
-        entity::{state, vector},
+        entity::{spawns_for_java, state, vector},
         itemstack,
     },
+    host::access::{finish_spawning, start_spawning},
     proto::patchbukkit::{
         common,
         events::{self, DamageReduction, DamageSource, Event, event::Data},
@@ -32,9 +42,63 @@ pub fn connect(class: &str) -> bool {
         | "org.bukkit.event.entity.EntityDamageByEntityEvent"
         | "org.bukkit.event.entity.EntityDamageByBlockEvent" => listen::<EntityDamageEvent>(),
         "org.bukkit.event.entity.EntityDeathEvent" => listen::<EntityDeathEvent>(),
-        _ => return false,
+        _ => {
+            let Some(kinds) = spawn_kinds(class) else {
+                return false;
+            };
+            WANTED.fetch_or(kinds, Relaxed);
+            listen::<EntitySpawnEvent>();
+        }
     }
     true
+}
+
+/// What Bukkit has a spawn event of its own for.
+#[derive(Clone, Copy)]
+enum Kind {
+    Creature = 1,
+    Item = 2,
+    Vehicle = 4,
+    /// Projectiles too. Java tells them apart.
+    Other = 8,
+}
+
+/// The spawn events that plugins listen to. Most spawns are items, and going to the Java thread for
+/// one that nobody wants would cost a lot.
+static WANTED: AtomicU8 = AtomicU8::new(0);
+
+impl Kind {
+    fn of(entity: &dyn EntityBase) -> Self {
+        let kind = entity.get_entity().entity_type;
+        if entity.get_living_entity().is_some() {
+            Self::Creature
+        } else if kind == &EntityType::ITEM {
+            Self::Item
+        } else if is_minecart(kind) || kind.has_tag(&tag::EntityType::MINECRAFT_BOAT) {
+            Self::Vehicle
+        } else {
+            Self::Other
+        }
+    }
+
+    fn is_wanted(self) -> bool {
+        WANTED.load(Relaxed) & self as u8 != 0
+    }
+}
+
+/// The kinds of entities that this Bukkit event is about.
+fn spawn_kinds(class: &str) -> Option<u8> {
+    Some(match class {
+        "org.bukkit.event.entity.CreatureSpawnEvent" => Kind::Creature as u8,
+        "org.bukkit.event.entity.ItemSpawnEvent" => Kind::Item as u8,
+        "org.bukkit.event.entity.ProjectileLaunchEvent" => Kind::Other as u8,
+        "org.bukkit.event.vehicle.VehicleCreateEvent" => Kind::Vehicle as u8,
+        // All but the vehicles are one of these too.
+        "org.bukkit.event.entity.EntitySpawnEvent" => {
+            Kind::Creature as u8 | Kind::Item as u8 | Kind::Other as u8
+        }
+        _ => return None,
+    })
 }
 
 /// An entity by its id, in the world of the event or in any.
@@ -203,6 +267,41 @@ impl JavaEvent for EntityDeathEvent {
                         .ok()
                 })
                 .collect();
+        }
+    }
+}
+
+impl JavaEvent for EntitySpawnEvent {
+    fn to_java(&self) -> Option<Event> {
+        let entity = self.entity.as_ref()?;
+        let base = entity.get_entity();
+        // Lightning has an event of the world.
+        if entity.get_player().is_some()
+            || base.entity_type == &EntityType::LIGHTNING_BOLT
+            || spawns_for_java(base.entity_uuid)
+        {
+            return None;
+        }
+        if !Kind::of(entity.as_ref()).is_wanted() {
+            return None;
+        }
+        start_spawning(Arc::clone(entity));
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::EntitySpawn(events::EntitySpawnEvent {
+                entity: Some(state(entity.as_ref())),
+                reason: self.reason.as_str().to_owned(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+
+    fn finish(&self) {
+        if let Some(entity) = &self.entity {
+            finish_spawning(entity.as_ref());
         }
     }
 }

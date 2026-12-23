@@ -3,7 +3,10 @@
 //! Other regions tick while a plugin runs. This is the place that decides whether a job may
 //! touch something directly or has to stop them first.
 
-use std::{ops::Deref, sync::Arc};
+use std::{
+    ops::Deref,
+    sync::{Arc, Mutex},
+};
 
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
@@ -12,7 +15,7 @@ use pumpkin_core::{
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use uuid::Uuid;
 
-use super::ffi::CallResult;
+use super::{ffi::CallResult, lock};
 
 /// What a call does with the thing it asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,12 +69,32 @@ pub fn claim_block(world: Uuid, block: &BlockPos, access: Access) -> CallResult<
     }
 }
 
+/// The entities that a spawn event is about: plugins already use them, but no world has them yet.
+static SPAWNING: Mutex<Vec<Arc<dyn EntityBase>>> = Mutex::new(Vec::new());
+
+pub fn start_spawning(entity: Arc<dyn EntityBase>) {
+    lock(&SPAWNING).push(entity);
+}
+
+pub fn finish_spawning(entity: &dyn EntityBase) {
+    let id = entity.get_entity().entity_uuid;
+    lock(&SPAWNING).retain(|other| other.get_entity().entity_uuid != id);
+}
+
+pub fn find_spawning(id: Uuid) -> Option<Arc<dyn EntityBase>> {
+    lock(&SPAWNING)
+        .iter()
+        .find(|entity| entity.get_entity().entity_uuid == id)
+        .cloned()
+}
+
 /// An entity or a player.
 pub fn claim_entity(id: Uuid, _access: Access) -> CallResult<Claim<dyn EntityBase>> {
     let worlds = crate::server()?.worlds.load();
     worlds
         .iter()
         .find_map(|world| world.get_entity_by_uuid(id))
+        .or_else(|| find_spawning(id))
         .map(Claim)
         .ok_or_else(|| format!("there is no entity {id}").into())
 }

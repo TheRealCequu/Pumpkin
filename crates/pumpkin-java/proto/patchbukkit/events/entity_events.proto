@@ -287,12 +287,10 @@ message EntityShootBowEvent {
 }
 
 message EntitySpawnEvent {
-  int32 entity_id = 1;
-  string entity_type = 2;
-  double pos_x = 3;
-  double pos_y = 4;
-  double pos_z = 5;
-  patchbukkit.common.UUID world_uuid = 6;
+  // No world has it yet.
+  patchbukkit.entity.EntityState entity = 1;
+  // The name of the constant in Bukkit's SpawnReason, in lower case.
+  string reason = 2;
 }
 
 message EntitySpellCastEvent {

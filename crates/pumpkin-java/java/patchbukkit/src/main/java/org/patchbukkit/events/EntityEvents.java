@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -25,13 +26,21 @@ import net.minecraft.world.phys.Vec3;
 import org.bukkit.craftbukkit.damage.CraftDamageSource;
 import org.bukkit.craftbukkit.event.CraftEventFactory;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.ThrownPotion;
+import org.bukkit.entity.Vehicle;
+import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.bukkit.event.entity.EntityDamageByBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityDamageEvent.DamageModifier;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
+import org.bukkit.event.vehicle.VehicleCreateEvent;
 import org.bukkit.inventory.ItemStack;
 import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.Convert;
@@ -63,6 +72,7 @@ final class EntityEvents {
         return switch (event.getDataCase()) {
             case ENTITY_DAMAGE -> damage(event.getEntityDamage());
             case ENTITY_DEATH -> death(event.getEntityDeath());
+            case ENTITY_SPAWN -> spawn(event.getEntitySpawn());
             default -> null;
         };
     }
@@ -286,5 +296,22 @@ final class EntityEvents {
                 .setDroppedExp(event.getDroppedExp())
                 .setReviveHealth((float) event.getReviveHealth()));
         });
+    }
+
+    // ---- Spawning ----
+
+    private static Fired spawn(patchbukkit.events.EntitySpawnEvent data) {
+        Entity entity = ShadowEntities.of(data.getEntity());
+        SpawnReason reason = SpawnReason.valueOf(data.getReason().toUpperCase(Locale.ROOT));
+        ShadowEntities.setSpawnReason(entity, reason);
+        // Like CraftEventFactory.doEntityAddEventCalling.
+        org.bukkit.event.Event event = switch (entity.getBukkitEntity()) {
+            case org.bukkit.entity.LivingEntity living -> new CreatureSpawnEvent(living, reason);
+            case Item item -> new ItemSpawnEvent(item);
+            case org.bukkit.entity.Projectile projectile -> new ProjectileLaunchEvent(projectile);
+            case Vehicle vehicle -> new VehicleCreateEvent(vehicle);
+            case org.bukkit.entity.Entity other -> new EntitySpawnEvent(other);
+        };
+        return new Fired(event, answer -> {});
     }
 }

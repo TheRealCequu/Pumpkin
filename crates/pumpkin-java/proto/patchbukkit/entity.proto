@@ -14,6 +14,8 @@ service EntityCalls {
   // Those of the given ones that are no longer in any world.
   rpc FindGoneEntities(EntityIds) returns (EntityIds);
   rpc GetEntityData(patchbukkit.common.UUID) returns (EntityData);
+  // Without an event for Java plugins, because Paper has called it before.
+  rpc SpawnEntity(SpawnEntityRequest) returns (SpawnedEntity);
   rpc ChangeEntity(ChangeEntityRequest) returns (google.protobuf.Empty);
   rpc RemoveEntity(patchbukkit.common.UUID) returns (google.protobuf.Empty);
   rpc TeleportEntity(TeleportEntityRequest) returns (Success);
@@ -146,6 +148,23 @@ message ChangeEntityRequest {
   optional int32 stingers = 18;
   // An empty id takes the target away.
   patchbukkit.common.UUID target = 19;
+}
+
+message SpawnEntityRequest {
+  string type = 1;
+  patchbukkit.common.UUID world = 2;
+  patchbukkit.common.Vec3 position = 3;
+  // The name of the constant in Bukkit's SpawnReason.
+  string reason = 4;
+  // All of it.
+  ChangeEntityRequest data = 5;
+  // Lightning that hurts nobody, which is not saved.
+  bool visual_only = 6;
+}
+
+message SpawnedEntity {
+  // Not set if the entity limits or another plugin did not let it in.
+  EntityState entity = 1;
 }
 
 message TeleportEntityRequest {
