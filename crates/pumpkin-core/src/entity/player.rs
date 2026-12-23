@@ -370,7 +370,7 @@ use pumpkin_world::world::BlockFlags;
 use crate::block;
 use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
-use crate::command::context::command_source::CommandSource;
+use crate::command::context::command_source::{CommandSource, Origin};
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
@@ -410,6 +410,12 @@ const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
+
+/// Vanilla `Player.getCurrentItemAttackStrengthDelay`. It counts ticks, so a slower server also has
+/// slower weapons.
+pub(crate) fn attack_delay(attack_speed: f64) -> f64 {
+    20.0 / attack_speed
+}
 
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
     let value = uuid.as_u128();
@@ -2006,11 +2012,7 @@ impl Player {
             )
             && min_charge.charge > 0.0
         {
-            let charge_progress = self.get_attack_cooldown_progress(
-                f64::from(server.basic_config.tps),
-                5.0,
-                attack_speed,
-            );
+            let charge_progress = self.get_attack_cooldown_progress(5.0, attack_speed);
             if (charge_progress as f32) < min_charge.charge {
                 return;
             }
@@ -2018,7 +2020,7 @@ impl Player {
         let attack_cooldown_progress = if is_bedrock {
             1.0
         } else {
-            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed)
+            self.get_attack_cooldown_progress(0.5, attack_speed)
         };
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
@@ -3609,16 +3611,22 @@ impl Player {
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
+                    let mut sent_by = Origin::Typed;
                     let cancelled = if server_arc
                         .plugin_manager
                         .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-                    ) {
+                    ) && !crate::net::bedrock::has_secret(&packet)
+                    {
                         let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
                             player_arc.clone(),
                             packet.id,
                             packet.payload.clone(),
                         );
                         event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                        if event.packet_id != packet.id || event.payload != packet.payload {
+                            // A plugin has made something else of it.
+                            sent_by = Origin::Program;
+                        }
                         if !event.cancelled {
                             packet = RawPacket {
                                 id: event.packet_id,
@@ -3631,7 +3639,7 @@ impl Player {
                     };
                     if !cancelled
                         && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
+                            client.handle_play_packet(&player_arc, &server_arc, &packet, sent_by)
                     {
                         tracing::error!("Failed to handle Bedrock play packet: {err}");
                     }
@@ -4651,11 +4659,10 @@ impl Player {
         }
     }
 
-    pub fn get_attack_cooldown_progress(&self, tps: f64, base_time: f64, attack_speed: f64) -> f64 {
+    pub fn get_attack_cooldown_progress(&self, base_time: f64, attack_speed: f64) -> f64 {
         let x = f64::from(self.last_attacked_ticks.load(Ordering::Acquire)) + base_time;
 
-        let progress_per_tick = tps / attack_speed;
-        let progress = x / progress_per_tick;
+        let progress = x / attack_delay(attack_speed);
         progress.clamp(0.0, 1.0)
     }
 

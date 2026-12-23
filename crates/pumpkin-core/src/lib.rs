@@ -53,6 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 pub mod block;
 pub mod command;
+pub mod console_output;
 pub mod crash;
 pub mod data;
 pub mod enchantment;
@@ -117,10 +118,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             }
         };
 
-        let (logger, rl): (
-            ConsoleWriter,
-            Option<Editor<PumpkinCommandCompleter, FileHistory>>,
-        ) = if advanced_config.commands.use_tty && stdin().is_terminal() {
+        let rl = if advanced_config.commands.use_tty && stdin().is_terminal() {
             let rl_config = Config::builder()
                 .auto_add_history(true)
                 .completion_type(rustyline::CompletionType::List)
@@ -131,25 +129,24 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             match Editor::with_config(rl_config) {
                 Ok(mut rl) => {
                     rl.set_helper(Some(helper));
-                    let printer = rl.create_external_printer().ok().map(|p| {
-                        let boxed: Box<dyn rustyline::ExternalPrinter + Send> = Box::new(p);
-                        boxed
-                    });
-                    (ConsoleWriter::new(printer), Some(rl))
+                    if let Ok(printer) = rl.create_external_printer() {
+                        console_output::use_printer(Box::new(printer));
+                    }
+                    Some(rl)
                 }
                 Err(e) => {
                     eprintln!(
                         "Failed to initialize console input ({e}); falling back to simple logger"
                     );
-                    (ConsoleWriter::new(None), None)
+                    None
                 }
             }
         } else {
-            (ConsoleWriter::new(None), None)
+            None
         };
 
         let fmt_layer = fmt::layer()
-            .with_writer(std::sync::Mutex::new(logger))
+            .with_writer(|| ConsoleWriter)
             .with_ansi(advanced_config.logging.color)
             .with_ansi_sanitization(false)
             .with_target(advanced_config.logging.target)

@@ -255,6 +255,12 @@ fn nonsense_is_refused_and_changes_nothing() {
     ] {
         assert_eq!(running.set(path, to(value)).unwrap_err(), answer);
     }
+    assert_eq!(
+        running
+            .set("networking.java.motd", to(&"x".repeat(2001)))
+            .unwrap_err(),
+        "networking.java.motd can have at most 2000 characters."
+    );
     // One wrong value takes the good ones with it.
     let changes = [
         Change::new("hardcore", to("true")),
