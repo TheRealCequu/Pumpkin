@@ -1493,7 +1493,12 @@ impl Server {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(mut data)) = self.player_data_storage.load_data(id) else {
+        let data = self
+            .player_data_storage
+            .load_data(id)
+            .inspect_err(|error| error!("Can't read the data of player {id}: {error}"))
+            .ok()?;
+        let Some(mut data) = data else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -1542,7 +1547,13 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
+            client.try_kick(
+                DisconnectReason::UnrecoverableError,
+                &TextComponent::text("The server can't read your data. Please tell its owner."),
+            );
+            return None;
+        };
 
         let mut player = Player::new(
             client,
