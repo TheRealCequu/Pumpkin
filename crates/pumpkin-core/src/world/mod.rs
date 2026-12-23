@@ -52,7 +52,7 @@ pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
 pub(crate) mod region;
-pub use region::{ThreadContext, ThreadOrigin};
+pub use region::{RegionScope, ThreadContext, ThreadOrigin};
 pub mod spawner;
 pub use spawner::{
     cat_spawner, natural_spawner, patrol_spawner, phantom_spawner, village_siege,
@@ -212,9 +212,7 @@ use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
-use crate::world::region::{
-    Phase, PhaseTimer, RegionJobs, RegionScope, RegionState, RemoteEffect, TickState,
-};
+use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionState, RemoteEffect, TickState};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};

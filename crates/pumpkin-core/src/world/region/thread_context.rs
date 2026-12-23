@@ -35,6 +35,23 @@ pub enum ThreadOrigin {
     Loose,
 }
 
+impl ThreadOrigin {
+    pub(super) fn of_this_thread() -> Self {
+        CURRENT.with_borrow(|region| Self::new(region.as_ref(), SERVER_TICK.get()))
+    }
+
+    fn new(region: Option<&CurrentRegion>, server_tick: bool) -> Self {
+        match region {
+            Some(region) => Self::Region {
+                world: region.world,
+                region: region.state.id,
+            },
+            None if server_tick => Self::ServerTick,
+            None => Self::Loose,
+        }
+    }
+}
+
 /// Everything that code further down the stack reads from the thread it runs on.
 ///
 /// Leave thread locals that only cache something or that check one thread, like the
@@ -82,14 +99,7 @@ impl ThreadContext {
 
     #[must_use]
     pub fn origin(&self) -> ThreadOrigin {
-        match &self.region {
-            Some(region) => ThreadOrigin::Region {
-                world: region.world,
-                region: region.state.id,
-            },
-            None if self.server_tick => ThreadOrigin::ServerTick,
-            None => ThreadOrigin::Loose,
-        }
+        ThreadOrigin::new(self.region.as_ref(), self.server_tick)
     }
 
     fn swap(&mut self) {
