@@ -1,3 +1,4 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -5,9 +6,10 @@ use std::collections::HashMap;
 ///
 /// Controls default URLs for bug reports, support, community, and other resources,
 /// as well as allowing custom links.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct ServerLinksConfig {
     /// Whether server links are enabled.
     #[toml(default = Self::default().enabled)]

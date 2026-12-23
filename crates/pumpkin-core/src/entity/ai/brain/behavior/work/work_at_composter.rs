@@ -1,18 +1,19 @@
 use std::sync::Arc;
 
 use pumpkin_data::block_properties::ComposterLikeProperties;
+use pumpkin_data::data_component_impl::CompostableImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 
-use super::super::super::BrainTick;
-use super::super::super::memory::types;
 use super::work_at_poi::WorkAtPoi;
 use crate::block::blocks::composter::ComposterBlock;
 use crate::entity::EntityBase;
 use crate::entity::passive::villager::VillagerEntity;
+use crate::world::World;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 const COMPOSTABLE_ITEMS: [&Item; 2] = [&Item::WHEAT_SEEDS, &Item::BEETROOT_SEEDS];
 
@@ -28,14 +29,11 @@ pub fn create() -> WorkAtPoi {
     WorkAtPoi::with_workstation(use_workstation)
 }
 
-fn use_workstation(tick: &mut BrainTick<'_>, villager: &VillagerEntity) {
-    let Some(job_site) = tick.state.get(types::JOB_SITE).copied() else {
-        return;
-    };
-    let (block, state) = tick.world.get_block_and_state(&job_site.pos);
+fn use_workstation(world: &Arc<World>, villager: &VillagerEntity, pos: BlockPos) {
+    let (block, state) = world.get_block_and_state(&pos);
     if block == &Block::COMPOSTER {
         make_bread(villager);
-        compost_items(tick.world, villager, job_site.pos, state.id);
+        compost_items(world, villager, pos, state.id);
     }
 }
 
@@ -56,6 +54,7 @@ fn make_bread(villager: &VillagerEntity) {
     );
     drop(inventory);
     if !leftover.is_empty() {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
         villager.get_entity().spawn_at_location(leftover);
     }
 }
@@ -76,7 +75,7 @@ fn bread_to_make(wheat_count: i32, bread_count: i32) -> Option<(u8, i32)> {
 }
 
 fn compost_items(
-    world: &Arc<crate::world::World>,
+    world: &Arc<World>,
     villager: &VillagerEntity,
     pos: BlockPos,
     state_id: BlockStateId,
@@ -89,36 +88,53 @@ fn compost_items(
     let original_state_id = state_id;
     let mut total_items_to_use = TOTAL_ITEMS_TO_USE;
     let mut items_seen_so_far = [0i32; COMPOSTABLE_ITEMS.len()];
-    let mut inventory = villager
-        .inventory
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let container_size = inventory.len();
+    let lock_inventory = || {
+        villager
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let container_size = lock_inventory().len();
     let mut temp_state_id = state_id;
 
     for i in (0..container_size).rev() {
-        if total_items_to_use <= 0 {
+        // A full composter takes nothing, so no item may leave the inventory for it.
+        if total_items_to_use <= 0
+            || ComposterLikeProperties::from_state_id(temp_state_id).level == 7
+        {
             break;
         }
-        let item_stack = &mut inventory[i];
-        let Some(item_index) = COMPOSTABLE_ITEMS
-            .iter()
-            .position(|item| item.id == item_stack.item.id)
-        else {
+        let (item_id, item_count) = {
+            let inventory = lock_inventory();
+            (inventory[i].item.id, inventory[i].item_count)
+        };
+        let Some(item_index) = COMPOSTABLE_ITEMS.iter().position(|item| item.id == item_id) else {
             continue;
         };
-        let stack_size = i32::from(item_stack.item_count);
+        let stack_size = i32::from(item_count);
         let total_item_count = items_seen_so_far[item_index] + stack_size;
         items_seen_so_far[item_index] = total_item_count;
         let items_to_use = items_to_use(total_item_count, total_items_to_use, stack_size);
         if items_to_use > 0 {
             total_items_to_use -= items_to_use;
             for _ in 0..items_to_use {
+                // Taken before the insert: its events must not run under the inventory lock.
+                let mut item = {
+                    let mut inventory = lock_inventory();
+                    if inventory[i].item.id != item_id
+                        || inventory[i]
+                            .get_data_component::<CompostableImpl>()
+                            .is_none()
+                    {
+                        break;
+                    }
+                    inventory[i].split(1)
+                };
                 temp_state_id = ComposterBlock::insert_item(
                     Some(villager),
                     temp_state_id,
                     world,
-                    item_stack,
+                    &mut item,
                     &pos,
                 );
                 if ComposterLikeProperties::from_state_id(temp_state_id).level == 7 {
@@ -139,7 +155,7 @@ fn items_to_use(total_item_count: i32, total_items_to_use: i32, stack_size: i32)
 }
 
 fn spawn_composter_fill_effects(
-    world: &Arc<crate::world::World>,
+    world: &Arc<World>,
     pos: &BlockPos,
     original_state_id: BlockStateId,
     new_state_id: BlockStateId,

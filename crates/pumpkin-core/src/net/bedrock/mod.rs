@@ -73,6 +73,7 @@ pub mod login;
 pub mod versions;
 use self::level_chunk::CLevelChunk;
 use self::nethernet::NetherNetSession;
+use crate::net::logged;
 use crate::{
     entity::player::Player,
     net::{
@@ -189,8 +190,6 @@ pub struct BedrockClient {
     parent: Option<std::sync::Weak<Self>>,
     /// Active split-screen sub-clients multiplexed over this connection (main client only).
     sub_clients: std::sync::Mutex<HashMap<SubClient, Arc<Self>>>,
-    /// Sub-client UUIDs currently mid-teardown until their final save completes (main client only).
-    saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
     pending_actor_removals: std::sync::Mutex<HashSet<i32>>,
     pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
@@ -274,7 +273,6 @@ impl BedrockClient {
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
-            saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
@@ -340,7 +338,6 @@ impl BedrockClient {
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
-            saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
@@ -491,7 +488,7 @@ impl BedrockClient {
         let Some((packet_id, payload)) = split_raw_packet(data) else {
             warn!(
                 "Dropping malformed outgoing Bedrock packet for {}",
-                self.address
+                logged(self.address)
             );
             return true;
         };
@@ -510,7 +507,7 @@ impl BedrockClient {
         if let Err(error) = encode_res {
             error!(
                 "Failed to encode Bedrock packet {packet_id} for {}: {error}",
-                self.address
+                logged(self.address)
             );
             return true;
         }
@@ -520,7 +517,7 @@ impl BedrockClient {
         if let Err(error) = self.session.send(Bytes::copy_from_slice(data)).await {
             warn!(
                 "Failed to send NetherNet packet to {}: {error}",
-                self.address
+                logged(self.address)
             );
             return false;
         }
@@ -543,7 +540,7 @@ impl BedrockClient {
 
     async fn tick_connection(&self) -> bool {
         if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
-            debug!("Bedrock client {} timed out", self.address);
+            debug!("Bedrock client {} timed out", logged(self.address));
             self.close().await;
             return false;
         }
@@ -558,7 +555,7 @@ impl BedrockClient {
         if let Err(error) = self.process_batch(server, batch).await {
             error!(
                 "Failed to handle NetherNet payload for {}: {error}",
-                self.address
+                logged(self.address)
             );
             self.kick(DisconnectReason::BadPacket, error.to_string())
                 .await;
@@ -594,7 +591,11 @@ impl BedrockClient {
     }
 
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
             .serialize_packet(&packet)
@@ -615,7 +616,11 @@ impl BedrockClient {
     }
 
     pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
             .await;
     }
@@ -628,7 +633,11 @@ impl BedrockClient {
         filtered_message: String,
         send_packet: bool,
     ) {
-        warn!("Closing connection for {}: {message}", self.address);
+        warn!(
+            "Closing connection for {}: {}",
+            logged(self.address),
+            crate::net::hide_addresses(&message)
+        );
         if send_packet {
             self.send_disconnect_and_close(CDisconnect {
                 reason: pumpkin_protocol::codec::var_int::VarInt(reason as i32),
@@ -957,7 +966,9 @@ impl BedrockClient {
             if !self.is_closed() {
                 warn!(
                     "Bedrock client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
-                    self.address, new_bytes, MAX_PENDING_BYTES
+                    logged(self.address),
+                    new_bytes,
+                    MAX_PENDING_BYTES
                 );
                 self.close_token.cancel();
             }
@@ -1283,17 +1294,6 @@ impl BedrockClient {
         }
     }
 
-    pub(super) fn is_sub_client_saving(&self, uuid: uuid::Uuid) -> bool {
-        let Some(parent) = self.parent.as_ref().and_then(std::sync::Weak::upgrade) else {
-            return false;
-        };
-        parent
-            .saving_sub_clients
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&uuid)
-    }
-
     pub async fn close(&self) {
         let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
@@ -1358,7 +1358,7 @@ impl BedrockClient {
             if !self.packet_limiter.check_packet() {
                 warn!(
                     "Bedrock client {} exceeded packet rate limit (rate: {}/s)",
-                    self.address,
+                    logged(self.address),
                     self.packet_limiter.max_rate()
                 );
                 self.kick(
@@ -1413,7 +1413,9 @@ impl BedrockClient {
         let Some(sub_client) = sub_client else {
             debug!(
                 "Ignoring Bedrock game packet {} for inactive sub-client {:?} from {}",
-                packet.id, sub_client_id, self.address
+                packet.id,
+                sub_client_id,
+                logged(self.address)
             );
             return;
         };
@@ -1422,7 +1424,7 @@ impl BedrockClient {
             warn!(
                 "Bedrock sub-client {:?} on {} exceeded packet rate limit (rate: {}/s)",
                 sub_client_id,
-                self.address,
+                logged(self.address),
                 sub_client.packet_limiter.max_rate()
             );
             sub_client
@@ -1450,7 +1452,8 @@ impl BedrockClient {
             Err(TrySendError::Full(_)) => {
                 warn!(
                     "Bedrock sub-client {:?} on {} overflowed incoming packet queue",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
                 sub_client
                     .kick(
@@ -1462,7 +1465,8 @@ impl BedrockClient {
             Err(TrySendError::Closed(_)) => {
                 debug!(
                     "Sub-client {:?} incoming packet channel closed for {}",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
             }
         }
@@ -1495,7 +1499,8 @@ impl BedrockClient {
         if self.player.load().is_none() {
             warn!(
                 "Rejecting early SubClientLogin ({:?}) from {} before primary player joined",
-                sub_client_id, self.address
+                sub_client_id,
+                logged(self.address)
             );
             self.send_sub_client_rejection(
                 sub_client_id,
@@ -1516,7 +1521,8 @@ impl BedrockClient {
             {
                 warn!(
                     "Ignoring duplicate SubClientLogin for active slot {:?} from {}",
-                    sub_client_id, self.address
+                    sub_client_id,
+                    logged(self.address)
                 );
                 return;
             }
@@ -1617,39 +1623,19 @@ impl BedrockClient {
                     .await;
                 self.progress_player_packets(&player).await;
             }
-            self.teardown_sub_client_player(parent.as_deref(), &server, &player)
-                .await;
+            self.teardown_sub_client_player(&server, &player).await;
         } else {
             self.close().await;
             self.await_tasks().await;
         }
     }
 
-    async fn teardown_sub_client_player(
-        &self,
-        parent: Option<&Self>,
-        server: &Arc<Server>,
-        player: &Arc<Player>,
-    ) {
-        if let Some(parent) = parent {
-            parent
-                .saving_sub_clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(player.gameprofile.id);
-        }
+    async fn teardown_sub_client_player(&self, server: &Arc<Server>, player: &Arc<Player>) {
         self.close().await;
         self.await_tasks().await;
         player.remove().await;
         player.save_on_disconnect(server).await;
         server.remove_player(player);
-        if let Some(parent) = parent {
-            parent
-                .saving_sub_clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&player.gameprofile.id);
-        }
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {
@@ -1837,8 +1823,7 @@ impl BedrockClient {
                 let client = self.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
-                player.spawn_task(async move {
+                server.run_player_command(player, async move {
                     client.handle_chat_command(&player_c, &server_c, req).await;
                 });
             }

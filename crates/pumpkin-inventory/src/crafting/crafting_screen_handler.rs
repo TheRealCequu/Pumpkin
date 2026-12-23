@@ -1360,7 +1360,7 @@ pub(crate) mod tests {
     use crate::entity_equipment::EntityEquipment;
     use crate::screen_handler::InventoryPlayer;
 
-    pub(crate) struct TestPlayer {
+    pub struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         pub(crate) drops: Mutex<Vec<ItemStack>>,
     }

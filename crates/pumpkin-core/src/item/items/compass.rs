@@ -4,6 +4,7 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::data_component_impl::{LodestoneTarget, LodestoneTrackerImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -61,6 +62,7 @@ impl ItemBehaviour for CompassItem {
                 item.decrement_unless_creative(gamemode, 1);
                 let was_added = player.inventory.insert_stack_anywhere(&mut new_compass);
                 if !was_added && !new_compass.is_empty() {
+                    let _exempt = ExemptionScope::enter(Exemption::Items);
                     world.drop_stack(&player.position().to_block_pos(), new_compass);
                 }
             }

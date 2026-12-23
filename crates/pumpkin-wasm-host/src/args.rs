@@ -200,6 +200,7 @@ mod tests {
         CommandDispatcher, CommandSender, CommandSource,
         argument_builder::{ArgumentBuilder, argument, command},
         argument_types::game_profile::GameProfileArgumentType,
+        context::command_source::Origin,
         source::ResultValueTaker,
     };
 
@@ -217,6 +218,7 @@ mod tests {
             silent: false,
             command_result_taker: ResultValueTaker(Vec::new()),
             entity_anchor: EntityAnchor::Feet,
+            origin: Origin::Program,
         })
     }
 

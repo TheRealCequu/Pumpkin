@@ -163,6 +163,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             .worlds
             .load()
             .iter()
+            .filter(|world| !world.is_unloading())
             .map(|world| {
                 self.add(world.clone())
                     .expect("failed to add world resource")
@@ -756,6 +757,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         let server = accessor.server()?;
 
         let internal_dim = to_internal_dimension(dimension);
+        server.wait_for_unload(&name, &internal_dim).await;
         let world = run_blocking(accessor, move || {
             server.try_create_world_with_seed(name, internal_dim, seed)
         })
@@ -781,6 +783,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         let internal_dim = to_internal_dimension(dimension);
         let cache_dir = accessor.with(|mut host| host.get().cache_dir.clone());
 
+        server.wait_for_unload(&name, &internal_dim).await;
         let world = run_blocking(accessor, move || {
             server.create_world_with_generator(name, internal_dim, seed, |generator| {
                 crate::world::build_hybrid_generator(
@@ -1279,7 +1282,12 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned player {} ({}): {}", name, uuid, reason_text);
+                tracing::info!(
+                    "Banned player {} ({}): {}",
+                    name,
+                    uuid,
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await
@@ -1343,7 +1351,11 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
             }
 
             if log_to_console {
-                tracing::info!("Banned IP {}: {}", ip_addr, reason_text);
+                tracing::info!(
+                    "Banned IP {}: {}",
+                    pumpkin_core::net::logged(ip_addr),
+                    pumpkin_core::net::hide_addresses(&reason_text)
+                );
             }
         })
         .await

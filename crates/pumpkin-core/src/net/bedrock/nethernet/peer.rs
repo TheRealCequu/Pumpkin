@@ -23,6 +23,7 @@ use super::{
     session::NetherNetSession,
     state::NetherNetState,
 };
+use crate::net::logged;
 
 pub(super) async fn negotiate(
     state: &NetherNetState,
@@ -163,7 +164,7 @@ async fn negotiate_inner(
         } else {
             answer
         };
-        trace!(%address, signaling, "Completed NetherNet negotiation");
+        trace!(address = %logged(address), signaling, "Completed NetherNet negotiation");
 
         let identity_key = state.identity_key.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -260,7 +261,7 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
     }
 
     async fn on_connection_state_change(&self, connection_state: RTCPeerConnectionState) {
-        trace!(?connection_state, address = %self.address, "NetherNet peer connection state changed");
+        trace!(?connection_state, address = %logged(self.address), "NetherNet peer connection state changed");
         if matches!(
             connection_state,
             RTCPeerConnectionState::Failed
@@ -273,11 +274,11 @@ impl PeerConnectionEventHandler for NetherNetEventHandler {
     }
 
     async fn on_ice_connection_state_change(&self, connection_state: RTCIceConnectionState) {
-        trace!(?connection_state, address = %self.address, "NetherNet ICE connection state changed");
+        trace!(?connection_state, address = %logged(self.address), "NetherNet ICE connection state changed");
     }
 
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
-        trace!(?state, address = %self.address, "NetherNet ICE gathering state changed");
+        trace!(?state, address = %logged(self.address), "NetherNet ICE gathering state changed");
         if state == RTCIceGatheringState::Complete {
             self.gathering_notify.notify_waiters();
         }

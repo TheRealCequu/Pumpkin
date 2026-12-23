@@ -103,6 +103,29 @@ def thread_foreign_write(t):
     t.equal("both regions tick", t.ticking(near, far), t.ticks(near, far))
 
 
+@test(only="phynix", broken={"nobody writes": "nothing else ticks after a foreign write"})
+def thread_others_stand_still(t):
+    """A clock in another region runs while a listener only looks, and stands still once it has written there."""
+    near = t.bot("Near")
+    t.bot("Far", at=t.far())
+    x, y, z = t.far(3, 3)
+    t.console(
+        f"setblock {x} {y} {z} minecraft:observer[facing=east]",
+        f"setblock {x + 1} {y} {z} minecraft:observer[facing=west]",
+    )
+    look = f"watch-block world {x} {y} {z} 1000"
+    run = t.server.when("BlockBreakEvent", look)
+    dig(t, near)
+    t.at_least("the clock runs while the listener looks", 5, t.server.probe_answer(run, 5))
+    t.server.probe(f"stop {run}")
+    write = "" if t.broken_by("nobody writes") else " world {} {} {} {}".format(*t.far(3, 5), GOLD)
+    run = t.server.when("BlockBreakEvent", look + write)
+    dig(t, near, 0, 1)
+    t.equal("nothing else ticks after a foreign write", 0, t.server.probe_answer(run, 5))
+    t.server.probe(f"stop {run}")
+    t.at_least("the clock runs again", 5, t.server.probe(look))
+
+
 @test(broken={"the listener blocks the main thread": "the others are ticked while the listener sleeps"})
 def thread_slow_login(t):
     """A listener that blocks AsyncPlayerPreLoginEvent stops neither the ticks nor other logins."""

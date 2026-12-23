@@ -96,6 +96,8 @@ pub unsafe fn serve<I: Message + Default, O: Message>(
 pub fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -> CallResult<T> {
     static LOGGED: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
 
+    // The server starts tasks for some changes.
+    let _runtime = crate::server().ok().map(|server| server.runtime.enter());
     let result = catch_unwind(AssertUnwindSafe(handler))
         .unwrap_or_else(|_| Err("the server panicked, see the log".into()));
     if let Err(error) = &result

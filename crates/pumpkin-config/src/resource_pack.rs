@@ -1,8 +1,9 @@
+use pumpkin_macros::Settings;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Server resource pack configuration for Java and Bedrock clients.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct ResourcePackConfig {
@@ -15,11 +16,12 @@ pub struct ResourcePackConfig {
 }
 
 /// Java-specific resource pack configuration (Single URL/Hash)
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct JavaResourcePackConfig {
-    /// Whether the resource pack system is enabled.
+    /// Offers players the resource pack. Set url and sha1 before, or nobody can join.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
     /// The URL to the resource pack.
@@ -30,6 +32,7 @@ pub struct JavaResourcePackConfig {
     pub sha1: String,
     /// Custom prompt text component shown to players; leave blank for none.
     #[toml(default = Self::default().prompt_message)]
+    #[setting(multiline)]
     pub prompt_message: String,
     /// Whether players are forced to accept the resource pack.
     #[toml(default = Self::default().force)]
@@ -37,9 +40,10 @@ pub struct JavaResourcePackConfig {
 }
 
 /// Bedrock-specific configuration (Supports multiple local/remote packs)
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct BedrockResourcePackConfig {
     /// Whether Bedrock resource packs are enabled.
     #[toml(default = Self::default().enabled)]
@@ -49,12 +53,14 @@ pub struct BedrockResourcePackConfig {
     pub force: bool,
     /// List of packs to be sent to the client.
     #[toml(default = Self::default().packs)]
+    #[setting(console)]
     pub packs: Vec<BedrockPack>,
 }
 
 /// Bedrock resource pack manifest configuration entry.
-#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[toml(ignore_unknown_fields, recoverable)]
+#[setting(next = "players who join from now on")]
 pub struct BedrockPack {
     /// Unique identifier for the Bedrock pack.
     #[toml(with = toml_spanner::helper::parse_string)]
@@ -72,6 +78,7 @@ pub struct BedrockPack {
     /// Optional encryption content key for encrypted packs.
     #[serde(default)]
     #[toml(default)]
+    #[setting(secret)]
     pub content_key: String,
     /// Optional sub-pack name inside the archive.
     #[serde(default)]

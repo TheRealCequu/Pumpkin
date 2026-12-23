@@ -526,6 +526,7 @@ macro_rules! impl_block_entity_for_cooking {
 
                             if self.is_burning() {
                                 is_dirty = true;
+                                let mut dropped_remainder = None;
                                 if let Ok(mut items_guard) = self.items.try_write() {
                                     if !items_guard[1].is_empty() {
                                         let remainder = items_guard[1].item.crafting_remainder;
@@ -536,24 +537,24 @@ macro_rules! impl_block_entity_for_cooking {
                                             if items_guard[1].is_empty() {
                                                 items_guard[1] = remainder_stack;
                                             } else {
-                                                let pos = self.position.to_centered_f64();
-                                                let entity = $crate::entity::Entity::new(
-                                                    world.clone(),
-                                                    pos,
-                                                    &pumpkin_data::entity::EntityType::ITEM,
-                                                );
-                                                let _exempt = $crate::world::entities::entity_limits::ExemptionScope::enter(
-                                                    $crate::world::entities::entity_limits::Exemption::Items,
-                                                );
-                                                world.spawn_entity(std::sync::Arc::new(
-                                                    $crate::entity::item::ItemEntity::new(
-                                                        entity,
-                                                        remainder_stack,
-                                                    ),
-                                                ));
+                                                dropped_remainder = Some(remainder_stack);
                                             }
                                         }
                                     }
+                                }
+                                if let Some(remainder_stack) = dropped_remainder {
+                                    let pos = self.position.to_centered_f64();
+                                    let entity = $crate::entity::Entity::new(
+                                        world.clone(),
+                                        pos,
+                                        &pumpkin_data::entity::EntityType::ITEM,
+                                    );
+                                    let _exempt = $crate::world::entities::entity_limits::ExemptionScope::enter(
+                                        $crate::world::entities::entity_limits::Exemption::Items,
+                                    );
+                                    world.spawn_entity(std::sync::Arc::new(
+                                        $crate::entity::item::ItemEntity::new(entity, remainder_stack),
+                                    ));
                                 }
                             }
                         }

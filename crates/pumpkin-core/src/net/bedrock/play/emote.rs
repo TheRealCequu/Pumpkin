@@ -20,6 +20,10 @@ impl BedrockClient {
         broadcast_packet.actor_runtime_id = VarULong(entity.entity_id as u64);
         broadcast_packet.flags |= pumpkin_protocol::bedrock::server::emote::EMOTE_FLAG_SERVER_SIDE;
 
+        if !world.shows_swings() {
+            world.broadcast_bedrock_except(player, &broadcast_packet);
+            return;
+        }
         world.broadcast_packet_except_editioned(
             &[player.gameprofile.id],
             // Fallback for Java? Or just ignore

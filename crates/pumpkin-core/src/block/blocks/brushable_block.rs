@@ -12,6 +12,7 @@ use crate::block::{
     PlacedArgs,
 };
 use crate::entity::falling::FallingEntity;
+use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub struct BrushableBlock;
 
@@ -35,19 +36,23 @@ impl BrushableBlock {
         if let Some(be) = world.get_block_entity(pos)
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
         {
-            let mut hits = brush_be
-                .hits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *hits += 1;
+            let hits = {
+                let mut hits = brush_be
+                    .hits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *hits += 1;
+                *hits
+            };
 
-            if *hits >= 4 {
+            if hits >= 4 {
                 let item = brush_be
                     .item
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take();
                 if let Some(item_stack) = item {
+                    let _exempt = ExemptionScope::enter(Exemption::Items);
                     world.drop_stack(pos, item_stack);
                 }
 
@@ -67,7 +72,7 @@ impl BrushableBlock {
 
                 world.play_sound(sound, SoundCategory::Blocks, &pos.to_f64());
             } else {
-                props.dusted = (*hits as u8).min(3);
+                props.dusted = (hits as u8).min(3);
                 world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 
                 let sound = if is_gravel {
@@ -103,15 +108,21 @@ impl BlockBehaviour for BrushableBlock {
         if let Some(be) = args.world.get_block_entity(args.position)
             && let Some(brush_be) = be.as_any().downcast_ref::<BrushableBlockBlockEntity>()
         {
-            let mut hits = brush_be
-                .hits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *hits > 0 {
-                *hits -= 1;
+            let was_brushed = {
+                let mut hits = brush_be
+                    .hits
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let was_brushed = *hits > 0;
+                if was_brushed {
+                    *hits -= 1;
+                }
+                was_brushed.then_some(*hits)
+            };
+            if let Some(hits) = was_brushed {
                 let state = args.world.get_block_state(args.position);
                 let mut props = SuspiciousSandLikeProperties::from_state_id(state.id);
-                let new_dusted = (*hits as u8).min(3);
+                let new_dusted = (hits as u8).min(3);
                 if props.dusted != new_dusted {
                     props.dusted = new_dusted;
                     args.world.set_block_state(

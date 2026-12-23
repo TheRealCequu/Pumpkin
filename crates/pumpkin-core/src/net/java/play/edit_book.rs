@@ -21,7 +21,7 @@ impl JavaClient {
         }
 
         let held_stack = player.inventory().held_item();
-        if held_stack.item.id != Item::WRITABLE_BOOK.id {
+        if player.living_entity.is_dead_or_dying() || held_stack.item.id != Item::WRITABLE_BOOK.id {
             return;
         }
 
@@ -50,7 +50,7 @@ impl JavaClient {
             title = event.title;
         }
 
-        if let Some(title) = title {
+        let book = if let Some(title) = title {
             let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
             let content = WrittenBookContentImpl {
                 title: title.into(),
@@ -65,9 +65,9 @@ impl JavaClient {
             written_book
                 .patch
                 .push((DataComponent::WrittenBookContent, Some(content.to_dyn())));
-            player.inventory().set_held_item(written_book);
+            written_book
         } else {
-            let mut writable_book = held_stack;
+            let mut writable_book = held_stack.clone();
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
@@ -77,12 +77,15 @@ impl JavaClient {
             writable_book
                 .patch
                 .push((DataComponent::WritableBookContent, Some(content.to_dyn())));
-            player.inventory().set_held_item(writable_book);
-        }
+            writable_book
+        };
+        player
+            .inventory()
+            .replace_stack_in_hand(Hand::Right, &held_stack, book);
     }
 }
 
-/// Returns the UTF-8 size of `pages` and the byte budget they are allowed, as Paper computes it.
+/// Returns the UTF-8 size of `pages` and the byte budget they are allowed.
 ///
 /// Each page adds a share of `page_max` proportional to its length (at least a tenth, at
 /// most a full page), and pages with several multi-byte characters lose one byte each.

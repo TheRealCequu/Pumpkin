@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::CURRENT_MC_VERSION;
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry};
@@ -10,6 +10,7 @@ use tracing::warn;
 
 pub mod anvil;
 pub mod data_files;
+pub mod directory_lock;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
@@ -659,6 +660,11 @@ impl LevelData {
 pub enum WorldInfoError {
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
+    #[error(
+        "The world folder {} is used by another server. Stop that server first, or end its process if it hangs",
+        .0.display()
+    )]
+    InUse(PathBuf),
     #[error("Info not found!")]
     InfoNotFound,
     #[error("Deserialization error: {0}")]
