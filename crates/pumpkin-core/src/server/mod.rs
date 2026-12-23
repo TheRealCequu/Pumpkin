@@ -1893,10 +1893,21 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let admitted = !*closed && world.add_player(player).is_ok();
-        if admitted {
+        if *closed {
+            return false;
+        }
+        // Before the world has them: if that panics, `add_player_contained` must find who to remove.
+        let id = player.gameprofile.id;
+        let mut claim = None;
+        self.sessions
+            .send_modify(|sessions| claim = sessions.insert(id, Some(player.clone())));
+        let admitted = world.add_player(player).is_ok();
+        if !admitted {
             self.sessions.send_modify(|sessions| {
-                sessions.insert(player.gameprofile.id, Some(player.clone()));
+                match claim {
+                    Some(claim) => sessions.insert(id, claim),
+                    None => sessions.remove(&id),
+                };
             });
         }
         admitted
