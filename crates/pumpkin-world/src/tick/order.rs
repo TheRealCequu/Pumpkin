@@ -14,6 +14,12 @@ pub fn set_entity_order(first: Option<u64>) {
     NEXT_ORDER.set(first);
 }
 
+/// Ends the orders of this thread and returns where they stopped.
+#[must_use]
+pub fn take_entity_order() -> Option<u64> {
+    NEXT_ORDER.take()
+}
+
 /// Next order of the entity ticking on this thread, if any.
 #[must_use]
 pub fn next_entity_order() -> Option<u64> {

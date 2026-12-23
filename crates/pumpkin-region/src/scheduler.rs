@@ -620,12 +620,7 @@ impl RegionScheduler {
 
     /// Finishes the running ticks and ends the workers.
     pub fn stop(&self) {
-        let queue = self.shared.lock();
-        self.shared.stopped.store(true, Ordering::Release);
-        drop(queue);
-        self.shared.gate.wake();
-        self.shared.work.notify_all();
-        self.shared.lone_work.notify_all();
+        self.halt();
         if IS_WORKER.get() {
             return;
         }
@@ -635,6 +630,16 @@ impl RegionScheduler {
                 tracing::error!("A region thread panicked");
             }
         }
+    }
+
+    /// Starts no new ticks, without waiting for the running ones.
+    pub fn halt(&self) {
+        let queue = self.shared.lock();
+        self.shared.stopped.store(true, Ordering::Release);
+        drop(queue);
+        self.shared.gate.wake();
+        self.shared.work.notify_all();
+        self.shared.lone_work.notify_all();
     }
 }
 

@@ -12,6 +12,7 @@ use crate::{
         commands::phynix::hide_secret,
         context::command_source::{CommandSource, Origin},
     },
+    console::is_stop,
     plugin::{PluginManager, server::server_command::ServerCommandEvent},
 };
 
@@ -24,11 +25,6 @@ struct QueuedCommand {
 
 #[derive(Default)]
 pub struct CommandQueue(SegQueue<QueuedCommand>);
-
-/// `stop` changes no world, and it must also work while a tick hangs.
-fn is_stop(command: &str) -> bool {
-    command.strip_prefix('/').unwrap_or(command).trim() == "stop"
-}
 
 impl Server {
     /// Runs a command at the start of the next server tick, while no region ticks. The receiver

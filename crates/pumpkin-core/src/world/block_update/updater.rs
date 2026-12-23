@@ -178,6 +178,32 @@ struct PhysicsListeners {
     listening: bool,
 }
 
+/// The cascade of one thread.
+pub struct Cascade {
+    updates: UpdateStack<Arc<World>>,
+    shape_limit: u16,
+    listeners: Option<PhysicsListeners>,
+}
+
+impl Default for Cascade {
+    fn default() -> Self {
+        Self {
+            updates: UpdateStack::new(MAX_CHAINED_UPDATES),
+            shape_limit: UPDATE_LIMIT,
+            listeners: None,
+        }
+    }
+}
+
+impl Cascade {
+    /// Exchanges the cascade of this thread with `self`.
+    pub fn swap(&mut self) {
+        PENDING_UPDATES.with_borrow_mut(|updates| std::mem::swap(updates, &mut self.updates));
+        self.shape_limit = SHAPE_LIMIT.replace(self.shape_limit);
+        self.listeners = PHYSICS_LISTENERS.replace(self.listeners.take());
+    }
+}
+
 struct CascadeGuard;
 
 impl Drop for CascadeGuard {
