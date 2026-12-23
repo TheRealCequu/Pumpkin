@@ -9,9 +9,9 @@ use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
         client::{
-            config::{CFinishConfig, CKnownPacks},
-            login::{CLoginSuccess, CSetCompression},
-            play::{CChunkBatchEnd, CLogin, CPlayerPosition},
+            config::{CConfigDisconnect, CFinishConfig, CKnownPacks},
+            login::{CLoginDisconnect, CLoginSuccess, CSetCompression},
+            play::{CChunkBatchEnd, CKeepAlive, CLogin, CPlayDisconnect, CPlayerPosition},
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -19,11 +19,11 @@ use pumpkin_protocol::{
             config::{SAcknowledgeFinishConfig, SClientInformationConfig, SKnownPacks},
             handshake::SHandShake,
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SChunkBatch, SConfirmTeleport, SPlayerLoaded, SPlayerPosition},
+            play::{SChunkBatch, SConfirmTeleport, SKeepAlive, SPlayerLoaded, SPlayerPosition},
         },
     },
     packet::MultiVersionJavaPacket,
-    ser::NetworkWriteExt,
+    ser::{NetworkReadSliceExt, NetworkWriteExt},
 };
 use pumpkin_util::math::vector3::Vector3;
 use tokio::{
@@ -49,6 +49,10 @@ pub struct HeadlessBot {
     pub position: Vector3<f64>,
     pub yaw: f32,
     pub pitch: f32,
+    /// The packets of the configuration state, among them the registries.
+    pub config_packets: Vec<RawPacket>,
+    /// The play packets that came before the first position.
+    pub early_packets: Vec<RawPacket>,
 }
 
 impl HeadlessBot {
@@ -104,6 +108,8 @@ impl HeadlessBot {
             position: Vector3::new(0.0, 0.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,
+            config_packets: Vec::new(),
+            early_packets: Vec::new(),
         };
 
         // 1. Handshake -> Login
@@ -123,6 +129,7 @@ impl HeadlessBot {
 
         let set_compression_id = CSetCompression::to_id(CURRENT_MC_VERSION);
         let login_success_id = CLoginSuccess::to_id(CURRENT_MC_VERSION);
+        let login_disconnect_id = CLoginDisconnect::to_id(CURRENT_MC_VERSION);
         let mut compression_threshold = None;
         loop {
             let pkt = bot.next_packet().await?;
@@ -132,6 +139,10 @@ impl HeadlessBot {
                 compression_threshold = usize::try_from(packet.threshold.0).ok();
             } else if pkt.id == login_success_id {
                 break;
+            } else if pkt.id == login_disconnect_id {
+                let packet = CLoginDisconnect::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
+                    .map_err(|err| format!("Failed to read CLoginDisconnect: {err}"))?;
+                return Err(format!("Refused: {}", packet.json_reason));
             }
         }
 
@@ -157,6 +168,7 @@ impl HeadlessBot {
 
         let known_packs_id = CKnownPacks::to_id(CURRENT_MC_VERSION);
         let finish_config_id = CFinishConfig::to_id(CURRENT_MC_VERSION);
+        let config_disconnect_id = CConfigDisconnect::to_id(CURRENT_MC_VERSION);
         loop {
             let pkt = bot.next_packet().await?;
             if pkt.id == known_packs_id {
@@ -167,13 +179,18 @@ impl HeadlessBot {
             } else if pkt.id == finish_config_id {
                 bot.send_packet(&SAcknowledgeFinishConfig).await?;
                 break;
+            } else if pkt.id == config_disconnect_id {
+                return Err(kick_reason(&pkt.payload));
             }
+            bot.config_packets.push(pkt);
         }
 
         // 3. Play state: wait for CLogin and initial CPlayerPosition synchronize packet
         let play_login_id = CLogin::to_id(CURRENT_MC_VERSION);
         let player_pos_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
         let batch_end_id = CChunkBatchEnd::to_id(CURRENT_MC_VERSION);
+        let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
+        let disconnect_id = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
         let mut saw_play_login = false;
         let mut saw_initial_pos = false;
 
@@ -192,6 +209,7 @@ impl HeadlessBot {
                 .await?;
                 bot.send_packet(&SPlayerLoaded).await?;
                 saw_initial_pos = true;
+                continue;
             } else if pkt.id == batch_end_id {
                 // The first batch can overtake the position, and the server sends no other
                 // chunk before it is acknowledged.
@@ -199,7 +217,15 @@ impl HeadlessBot {
                     chunks_per_tick: CHUNKS_PER_TICK,
                 })
                 .await?;
+            } else if pkt.id == keep_alive_id {
+                let CKeepAlive { keep_alive_id } =
+                    CKeepAlive::read(&mut &pkt.payload[..], &CURRENT_MC_VERSION)
+                        .map_err(|err| format!("Failed to read CKeepAlive: {err}"))?;
+                bot.send_packet(&SKeepAlive { keep_alive_id }).await?;
+            } else if pkt.id == disconnect_id {
+                return Err(kick_reason(&pkt.payload));
             }
+            bot.early_packets.push(pkt);
         }
 
         Ok(bot)
@@ -213,6 +239,17 @@ impl HeadlessBot {
         })
         .await
     }
+}
+
+/// The text of a disconnect packet of the configuration or play state.
+#[must_use]
+pub fn kick_reason(payload: &[u8]) -> String {
+    (&mut &payload[..])
+        .get_component(&CURRENT_MC_VERSION)
+        .map_or_else(
+            |err| format!("Kicked, unreadable reason: {err}"),
+            |reason| format!("Kicked: {}", reason.get_text()),
+        )
 }
 
 /// Applies a [`CPlayerPosition`] to the bot's pose and confirms it.
