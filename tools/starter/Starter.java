@@ -67,7 +67,7 @@ public final class Starter extends Thread {
         command.addAll(Arrays.asList(args));
         Properties properties = serverProperties();
         if (!hasOption(args, "-p", "--port")) {
-            // Pterodactyl sets the variable, other panels write the file of vanilla and Paper.
+            // Pterodactyl sets the variable, other panels write vanilla's file.
             String port = System.getenv("SERVER_PORT");
             if (port != null && !port.isEmpty()) {
                 command.add("--port");

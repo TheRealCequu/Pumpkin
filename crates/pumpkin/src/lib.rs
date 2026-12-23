@@ -110,7 +110,7 @@ pub fn parse_startup_command(
         arg == "--tests"
             || arg.starts_with("--tests=")
             || arg == "--help"
-            // Vanilla and Paper take an address after it.
+            // Start commands of other servers have an address after it.
             || arg == "-h" && args.get(index + 1).is_none_or(|next| next.starts_with('-'))
     }) {
         return parse_dedicated_args(args, warn_unknown).map(StartupCommand::DedicatedServer);
