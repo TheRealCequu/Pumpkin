@@ -1578,10 +1578,10 @@ mod tests {
             fn current_page(&self) -> i32 {
                 self.0.load(Ordering::Relaxed)
             }
-            fn set_page(&self, page: i32) {
+            fn set_page(&self, _player: &dyn InventoryPlayer, page: i32) {
                 self.0.store(page, Ordering::Relaxed);
             }
-            fn on_book_taken(&self) {}
+            fn on_book_taken(&self, _player: &dyn InventoryPlayer) {}
         }
 
         let page = Arc::new(Page(AtomicI32::new(0)));
@@ -1589,7 +1589,7 @@ mod tests {
             LecternScreenHandler::new(1, Arc::new(crate::SimpleInventory::new(1)), page.clone());
         menu.update_sync_handler(Arc::new(SyncHandler::new()));
         menu.disable_sync();
-        page.set_page(1);
+        page.0.store(1, Ordering::Relaxed);
         menu.send_content_updates();
         assert_eq!(menu.get_behaviour().tracked_property_values, [0]);
         menu.enable_sync();

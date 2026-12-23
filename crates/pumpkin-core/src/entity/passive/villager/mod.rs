@@ -31,7 +31,7 @@ use crate::entity::ai::brain::Brain;
 use crate::entity::ai::brain::memory::PackedMemories;
 use crate::entity::mob::conversion::{ConversionParams, convert_to};
 use crate::entity::mob::spawn::EntitySpawnReason;
-use crate::entity::player::Player;
+use crate::entity::player::{Player, held_calls::call_or_hold};
 use crate::entity::{
     Entity, EntityBase,
     experience_orb::ExperienceOrbEntity,
@@ -1301,7 +1301,14 @@ impl ScreenHandlerFactory for VillagerEntity {
 
         handler.on_trade = Some(Box::new(move |offer_index| {
             if let Some(villager) = self_weak.upgrade() {
-                villager.complete_trade(offer_index, &world, player_uuid);
+                let world = world.clone();
+                let Some(player) = world.get_player_by_uuid(player_uuid) else {
+                    villager.complete_trade(offer_index, &world, player_uuid);
+                    return;
+                };
+                call_or_hold(&player, move |_| {
+                    villager.complete_trade(offer_index, &world, player_uuid);
+                });
             }
         }));
 
