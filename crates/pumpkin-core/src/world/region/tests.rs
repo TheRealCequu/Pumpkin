@@ -9,7 +9,15 @@ use pumpkin_region::{RegionHooks, RegionizerConfig};
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::{threads::RegionThreads, *};
-use crate::{block::entities::BlockEntity, entity::ai::test_support, server::Server};
+use crate::{
+    block::entities::BlockEntity,
+    entity::ai::test_support,
+    plugin::{
+        BoxFuture, EventRoHandler,
+        api::events::{EventPriority, server::server_tick_start::ServerTickStartEvent},
+    },
+    server::{Server, ticker::Ticker},
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -174,6 +182,43 @@ async fn regions_follow_their_chunks() -> TestResult {
     for probe in &probes {
         assert!(!probe.overlapped.load(Ordering::SeqCst));
     }
+    Ok(())
+}
+
+struct FailingTick;
+
+impl EventRoHandler<ServerTickStartEvent> for FailingTick {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a ServerTickStartEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async { assert!(event.tick < 0, "a server tick that fails") })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_region_ticks_on_after_a_panic_in_the_server_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.start_regions()?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let probe = Probe::add(&world, 0, Duration::ZERO);
+    world.regions.update_active(&chunks([0]), &[]);
+    wait_until("a tick", || probe.ticks() > 0)?;
+
+    server
+        .plugin_manager
+        .register_nonblocking::<ServerTickStartEvent, _>(
+            Arc::new(FailingTick),
+            EventPriority::Normal,
+            None,
+        );
+    Ticker::spawn(server.clone())?;
+    server.shutdown().await;
+    let ticks = probe.ticks();
+    sleep(Duration::from_millis(200));
+    assert_eq!(probe.ticks(), ticks);
     Ok(())
 }
 

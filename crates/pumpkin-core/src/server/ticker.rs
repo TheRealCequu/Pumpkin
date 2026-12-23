@@ -41,6 +41,16 @@ impl TickSchedule {
 
 pub struct Ticker;
 
+/// Ends the region ticks together with the server tick, also when that panics. The worlds are
+/// saved right after, and nothing may move between two chunks then.
+struct StopRegions<'a>(&'a Server);
+
+impl Drop for StopRegions<'_> {
+    fn drop(&mut self) {
+        self.0.stop_regions();
+    }
+}
+
 impl Ticker {
     pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
         // Register before spawning so shutdown cannot miss the last tick.
@@ -56,6 +66,7 @@ impl Ticker {
 
     /// Runs the main server tick loop on a dedicated thread.
     pub fn run(server: &Arc<Server>) {
+        let _regions = StopRegions(server);
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
@@ -146,7 +157,6 @@ impl Ticker {
         }
 
         server.game_test_driver.set_ticker_running(false);
-        server.stop_regions();
         debug!("Ticker stopped");
     }
 }
