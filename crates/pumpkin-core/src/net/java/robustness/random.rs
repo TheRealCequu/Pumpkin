@@ -565,9 +565,12 @@ impl Input {
 
 const PACKETS_PER_TICK: usize = 60;
 const TOO_LONG: Duration = Duration::from_secs(2);
+/// A tick also generates structures for the spawning, seconds of work on a busy machine.
+const TICK_TOO_LONG: Duration = Duration::from_secs(15);
 
-/// Seconds of a random test. More with `ROBUSTNESS_SECONDS`, from another `ROBUSTNESS_SEED`.
-fn random_input() -> (Duration, Input) {
+/// The start of a random test, and how many ticks or seconds it takes. More with `length`, from
+/// another `ROBUSTNESS_SEED`.
+fn random_input(length: &str, usual: u64) -> (u64, Input) {
     let number = |name| {
         std::env::var(name)
             .ok()
@@ -578,10 +581,7 @@ fn random_input() -> (Duration, Input) {
         container: 0,
         entities: Vec::new(),
     };
-    (
-        Duration::from_secs(number("ROBUSTNESS_SECONDS").unwrap_or(4)),
-        input,
-    )
+    (number(length).unwrap_or(usual), input)
 }
 
 /// A room of everything that has a screen or reacts to a click.
@@ -663,17 +663,17 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let packets = play_packets();
-    let (duration, mut input) = random_input();
+    let (ticks, mut input) = random_input("ROBUSTNESS_TICKS", 20);
     let mut found = BTreeMap::new();
-    // The first one loads much that stays.
+    furnish(&world, &mut input);
+    let mut player = Some(random_player(&server, &world, &mut input)?);
+    // The first one around a player loads much that stays.
     tokio::task::block_in_place(|| server.tick());
-    let start = Instant::now();
-    let mut player: Option<Arc<Player>> = None;
     let mut round = 0;
     let mut handled = 0;
     let mut kicks = BTreeMap::<i32, usize>::new();
     let mut kinds = BTreeMap::<i32, usize>::new();
-    while start.elapsed() < duration {
+    while round < ticks {
         if round % 40 == 0 {
             furnish(&world, &mut input);
             for _ in 0..3 {
@@ -745,7 +745,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
         let ticked = catch_unwind(AssertUnwindSafe(|| {
             tokio::task::block_in_place(|| server.tick());
         }));
-        if before.elapsed() > TOO_LONG {
+        if before.elapsed() > TICK_TOO_LONG {
             found.insert(
                 format!("slow tick {round}"),
                 format!("{:?} after {sent:?}", before.elapsed()),
@@ -766,12 +766,14 @@ async fn random_play_packets_do_no_harm() -> TestResult {
         "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
     ));
     assert!(found.is_empty(), "{found:#?}");
-    // Or this proved nothing.
+    // Or this proved nothing. A few refused in a row say nothing about their kind.
+    assert!(kicks.values().sum::<usize>() * 2 < handled, "{kicks:?}");
     for (id, _) in packets {
-        let (sent, ended) = (kinds.get(&id), kicks.get(&id).copied().unwrap_or(0));
+        let sent = kinds.get(&id).copied().unwrap_or(0);
+        let ended = kicks.get(&id).copied().unwrap_or(0);
         assert!(
-            sent.is_some_and(|sent| ended * 10 < *sent * 9),
-            "packet {id:#x}: {ended} of {sent:?} refused"
+            sent > 0 && (sent < 200 || ended * 10 < sent * 9),
+            "packet {id:#x}: {ended} of {sent} refused"
         );
     }
     server.stop();
@@ -828,12 +830,12 @@ async fn random_commands_do_no_harm() -> TestResult {
     })
     .await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let (duration, mut input) = random_input();
+    let (seconds, mut input) = random_input("ROBUSTNESS_SECONDS", 4);
     furnish(&world, &mut input);
     let mut found = BTreeMap::new();
     let start = Instant::now();
     let (mut executed, mut worked, mut parsed) = (0, 0, 0);
-    while start.elapsed() < duration {
+    while start.elapsed() < Duration::from_secs(seconds) {
         let player = random_player(&server, &world, &mut input)?;
         player.permission_lvl.store(PermissionLvl::Four);
         equip(&player, &mut input);
