@@ -656,8 +656,10 @@ mod tests {
             entities::campfire::CampfireBlockEntity,
         },
         entity::{
-            ai::test_support, decoration::item_frame::ItemFrameEntity,
-            mob::enderman::EndermanEntity, r#type::from_type,
+            ai::test_support,
+            decoration::{item_frame::ItemFrameEntity, leash_knot::LeashKnotEntity},
+            mob::enderman::EndermanEntity,
+            r#type::from_type,
         },
     };
     use pumpkin_data::{
@@ -896,6 +898,9 @@ mod tests {
         world.spawn_structure_entity(vindicator, None, false);
         note("mob of a structure");
 
+        LeashKnotEntity::create_knot(&world, pos);
+        note("leash knot");
+
         let expected: Vec<(&str, Vec<&str>)> = vec![
             ("a dropped item", vec![]),
             ("an item dropped by a plugin", vec!["dirt"]),
@@ -910,6 +915,7 @@ mod tests {
             ("frogspawn", vec!["tadpole"]),
             ("copper golem statue", vec!["copper_golem"]),
             ("mob of a structure", vec!["vindicator"]),
+            ("leash knot", vec!["leash_knot"]),
         ];
         assert_eq!(appeared, expected);
         Ok(())
