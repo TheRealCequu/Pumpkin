@@ -97,11 +97,11 @@ impl Default for AuthenticationConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct PlayerProfileConfig {
-    /// Allow players flagged by Mojang (e.g. banned, forced name change).
+    /// Lets everybody in, also those whose name or skin Mojang has banned.
     #[toml(default = Self::default().allow_banned_players)]
     pub allow_banned_players: bool,
-    /// What Mojang may have flagged players for who are let in anyway. Only counts if flagged
-    /// players are allowed.
+    /// What Mojang may have banned of players who are let in all the same. Only counts while
+    /// `allow_banned_players` is off.
     #[toml(default = Self::default().allowed_actions, with = crate::toml_adapters::serde_vec)]
     pub allowed_actions: Vec<ProfileAction>,
 }

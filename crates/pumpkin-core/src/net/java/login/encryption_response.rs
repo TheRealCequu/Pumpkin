@@ -281,43 +281,11 @@ impl PendingConnection {
         )
         .await?;
 
-        if let Some(actions) = &profile.profile_actions {
-            if server
-                .advanced_config
-                .networking
-                .java
-                .authentication
-                .player_profile
-                .allow_banned_players
-            {
-                for allowed in &server
-                    .advanced_config
-                    .networking
-                    .java
-                    .authentication
-                    .player_profile
-                    .allowed_actions
-                {
-                    if !actions.contains(allowed) {
-                        return Err(AuthError::DisallowedAction);
-                    }
-                }
-                if !actions.is_empty() {
-                    return Err(AuthError::Banned);
-                }
-            } else if !actions.is_empty() {
-                return Err(AuthError::Banned);
-            }
+        let config = &server.advanced_config.networking.java.authentication;
+        if !authentication::is_profile_allowed(&profile, &config.player_profile) {
+            return Err(AuthError::Banned);
         }
-        authentication::retain_valid_textures(
-            &mut profile,
-            &server
-                .advanced_config
-                .networking
-                .java
-                .authentication
-                .textures,
-        );
+        authentication::retain_valid_textures(&mut profile, &config.textures);
         Ok(profile)
     }
 }
