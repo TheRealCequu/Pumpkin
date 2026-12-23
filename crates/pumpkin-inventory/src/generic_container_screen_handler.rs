@@ -223,7 +223,7 @@ impl ScreenHandler for GenericContainerScreenHandler {
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         // Assuming bounds check passed for slot_index by caller or within quick_move spec
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        let container_slots = i32::from(self.rows * 9);
+        let container_slots = i32::from(self.rows * self.columns);
         let slots = self.get_behaviour().slots.len() as i32;
 
         self.move_from_slot(&slot, |handler, stack| {
@@ -446,5 +446,42 @@ mod tests {
         menu.on_slot_click(0, 0, SlotActionType::Pickup, &player);
         assert!(container.get_stack(0).are_equal(&dirt));
         assert!(cursor.lock().unwrap().are_equal(&shulker));
+    }
+
+    type Create = fn(
+        u8,
+        &Arc<PlayerInventory>,
+        Arc<dyn Inventory>,
+        &dyn InventoryPlayer,
+    ) -> GenericContainerScreenHandler;
+
+    #[test]
+    fn shift_clicks_know_the_size_of_small_containers() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(rustc_hash::FxHashMap::default()),
+        ));
+        let player = TestPlayer::new(inventory.clone());
+        let dirt = ItemStack::new(4, &Item::DIRT);
+        for (size, create) in [(5, create_hopper as Create), (9, create_generic_3x3)] {
+            let container = Arc::new(SimpleInventory::new(size));
+            for slot in 0..size {
+                container.set_stack(slot, ItemStack::new(64, &Item::STONE));
+            }
+            let mut menu = create(1, &inventory, container.clone(), &player);
+            // The last slot before the hotbar
+            inventory.set_stack(35, dirt.clone());
+            menu.on_slot_click(size as i32 + 26, 0, SlotActionType::QuickMove, &player);
+            assert!(inventory.get_stack(35).are_equal(&dirt));
+
+            // Everything of the player is full but the first row
+            for slot in (0..9).chain(18..PlayerInventory::MAIN_SIZE) {
+                inventory.set_stack(slot, dirt.copy_with_count(64));
+            }
+            menu.on_slot_click(0, 0, SlotActionType::QuickMove, &player);
+            assert!(container.get_stack(0).is_empty());
+            assert_eq!(inventory.get_stack(17).item_count, 64);
+            inventory.clear();
+        }
     }
 }
