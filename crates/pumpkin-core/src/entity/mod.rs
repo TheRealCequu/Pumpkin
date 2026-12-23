@@ -5956,7 +5956,8 @@ impl Entity {
     /// entity that just teleported into another region skips a tick instead of ticking twice at
     /// once.
     pub(crate) fn claim_tick(&self) -> Option<TickClaim<'_>> {
-        (!self.ticking.swap(true, Ordering::Acquire)).then_some(TickClaim(&self.ticking))
+        // A `then_some` would drop the claim that another thread holds.
+        (!self.ticking.swap(true, Ordering::Acquire)).then(|| TickClaim(&self.ticking))
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
