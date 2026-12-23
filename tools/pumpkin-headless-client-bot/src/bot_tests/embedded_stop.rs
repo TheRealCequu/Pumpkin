@@ -31,7 +31,7 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
         ..Default::default()
     };
 
-    let pumpkin_server = PumpkinServer::new(
+    let mut pumpkin_server = PumpkinServer::new(
         basic_config,
         advanced_config,
         telemetry_config,
@@ -41,6 +41,10 @@ pub async fn run_embedded_stop_test(summary_lines: &mut Vec<String>) -> Result<(
     )
     .await
     .map_err(|err| format!("Failed to initialize embedded server: {err}"))?;
+    pumpkin_server
+        .open()
+        .await
+        .map_err(|err| format!("Failed to open the embedded server: {err}"))?;
     let server = pumpkin_server.server.clone();
     harness::prepare_spawn_chunk(&server).await;
 

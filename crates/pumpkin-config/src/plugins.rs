@@ -66,6 +66,46 @@ pub struct PluginsConfig {
     #[toml(default = Self::default().verify_signatures)]
     #[setting(restart)]
     pub verify_signatures: bool,
+    /// Plugins for Bukkit, Spigot, Paper and Folia, the `.jar` files in the plugin folder.
+    #[toml(default = Self::default().java)]
+    pub java: JavaPluginsConfig,
+}
+
+/// How to run Java plugins. Without a `.jar` file in the plugin folder nothing of this is used.
+#[derive(Deserialize, Serialize, Clone, Debug, toml_spanner::Toml, Settings)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+#[setting(restart, console)]
+pub struct JavaPluginsConfig {
+    /// Whether Java plugins are loaded.
+    #[toml(default = Self::default().enabled)]
+    pub enabled: bool,
+    /// The folder of the Java to use. Without a value the server looks for one that is new enough.
+    #[toml(default = Self::default().java_home)]
+    pub java_home: Option<String>,
+    /// Most memory all Java plugins together may use, in megabytes. Without a value it is half of
+    /// the memory of the machine or container, but at most 4096.
+    #[toml(default = Self::default().max_memory_mb)]
+    #[setting(range = 512..)]
+    pub max_memory_mb: Option<u64>,
+    /// More arguments for Java, for example `-XX:+UseZGC`.
+    #[toml(default = Self::default().arguments)]
+    pub arguments: Vec<String>,
+    /// Whether the server may download Paper, which Java plugins need. It does that once.
+    #[toml(default = Self::default().download)]
+    pub download: bool,
+}
+
+impl Default for JavaPluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            java_home: None,
+            max_memory_mb: None,
+            arguments: Vec::new(),
+            download: true,
+        }
+    }
 }
 
 impl Default for PluginsConfig {
@@ -82,6 +122,7 @@ impl Default for PluginsConfig {
             max_memory_mb: None,
             overrides: HashMap::new(),
             verify_signatures: true,
+            java: JavaPluginsConfig::default(),
         }
     }
 }
