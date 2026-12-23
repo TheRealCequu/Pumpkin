@@ -3644,6 +3644,7 @@ impl World {
         jobs.batches(&self.players_of(region), 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.run_tick_work();
                     player.process_inbound_packets(|chunk| {
                         is_here(player) && self.owns(region, chunk)
                     });
@@ -3652,7 +3653,10 @@ impl World {
         });
         if region.is_root() {
             for player in self.players_in_credits.load().iter() {
-                player.process_inbound_packets(|_| is_here(player));
+                if let Some(_claim) = player.get_entity().claim_tick() {
+                    player.run_tick_work();
+                    player.process_inbound_packets(|_| is_here(player));
+                }
             }
         }
     }
@@ -7035,7 +7039,7 @@ impl World {
         }
 
         // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
+        player.finish_respawn(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
     }
@@ -8116,7 +8120,7 @@ impl World {
             let mut new_list = (**current_list).clone();
             removed = new_list
                 .iter()
-                .position(|p| p.gameprofile.id == player.gameprofile.id)
+                .position(|p| std::ptr::eq(p.as_ref(), player))
                 .map(|pos| new_list.remove(pos));
             new_list
         });

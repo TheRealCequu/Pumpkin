@@ -37,6 +37,7 @@ pub mod host;
     clippy::all,
     clippy::nursery,
     clippy::pedantic,
+    clippy::empty_structs_with_brackets,
     unreachable_pub,
     reason = "generated from proto/"
 )]
