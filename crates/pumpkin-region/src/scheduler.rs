@@ -6,6 +6,10 @@
 //!
 //! One idle worker, the leader, sleeps until the next deadline while the others sleep without a
 //! timeout. Whoever takes a tick wakes a new leader, so no due tick waits while a worker is idle.
+//!
+//! A handle can also have a thread of its own, see [`RegionScheduler::schedule_alone`]. It never
+//! enters the queue, but pauses, [`RegionScheduler::running`] and the end of the scheduler
+//! include it.
 
 use std::{
     cell::Cell,
@@ -72,6 +76,8 @@ struct HandleState {
 struct HandleInner {
     id: u64,
     task: Arc<dyn Tickable>,
+    /// Ticks on a thread of its own instead of a worker.
+    alone: bool,
     /// Locked after the queue, never before it.
     state: Mutex<HandleState>,
 }
@@ -153,6 +159,12 @@ impl TickHandle {
     pub fn is_dead(&self) -> bool {
         self.0.lock().status == Status::Dead
     }
+
+    /// Whether a tick is in progress. Once this is `false` for a dead handle, it stays so.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.0.lock().running_since.is_some()
+    }
 }
 
 /// A tick in progress, for watchdogs.
@@ -203,6 +215,8 @@ struct Shared {
     queue: Mutex<Queue>,
     /// Wakes workers.
     work: Condvar,
+    /// Wakes the threads that tick only one handle.
+    lone_work: Condvar,
     /// Signalled when the last running tick ends.
     idle: Condvar,
 }
@@ -266,38 +280,81 @@ impl Shared {
             let Some(Reverse(due)) = queue.due.pop() else {
                 continue;
             };
-            let handle = due.handle;
-            if !Self::start(&handle, now) {
+            queue = self.run(queue, due.handle, now);
+        }
+    }
+
+    /// Ticks one handle until it is dead.
+    fn run_alone(&self, handle: &Arc<HandleInner>) {
+        IS_WORKER.set(true);
+        let mut queue = self.lock();
+        while !queue.stopped {
+            let (status, at) = {
+                let state = handle.lock();
+                (state.status, state.next)
+            };
+            if status == Status::Dead {
+                return;
+            }
+            if status != Status::Queued || queue.pauses > 0 {
+                queue = self
+                    .lone_work
+                    .wait(queue)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 continue;
             }
-            queue.running.push(handle.clone());
-            if queue.leader.is_none() && !queue.due.is_empty() {
-                self.work.notify_one();
-            }
-            drop(queue);
-
-            // An unwinding worker would leave its handle running forever.
-            let outcome =
-                catch_unwind(AssertUnwindSafe(|| handle.task.tick())).unwrap_or_else(|payload| {
-                    let message = payload
-                        .downcast_ref::<&str>()
-                        .copied()
-                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
-                    handle.task.panicked(message.unwrap_or("unknown panic"));
-                    TickOutcome::Ticked
-                });
-            let duration = now.elapsed();
-            let period = handle.task.period();
-
-            queue = self.lock();
-            queue.running.retain(|other| !Arc::ptr_eq(other, &handle));
-            if queue.running.is_empty() {
-                self.idle.notify_all();
-            }
-            if let Some(at) = Self::finish(&handle, outcome, now, duration, period) {
-                self.push(&mut queue, handle, at);
-            }
+            let now = Instant::now();
+            queue = if at > now {
+                self.lone_work
+                    .wait_timeout(queue, at - now)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                self.run(queue, handle.clone(), now)
+            };
         }
+    }
+
+    /// Ticks the handle, with the queue unlocked meanwhile, and schedules its next tick.
+    fn run<'a>(
+        &'a self,
+        mut queue: MutexGuard<'a, Queue>,
+        handle: Arc<HandleInner>,
+        now: Instant,
+    ) -> MutexGuard<'a, Queue> {
+        if !Self::start(&handle, now) {
+            return queue;
+        }
+        queue.running.push(handle.clone());
+        if !handle.alone && queue.leader.is_none() && !queue.due.is_empty() {
+            self.work.notify_one();
+        }
+        drop(queue);
+
+        // An unwinding worker would leave its handle running forever.
+        let outcome =
+            catch_unwind(AssertUnwindSafe(|| handle.task.tick())).unwrap_or_else(|payload| {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+                handle.task.panicked(message.unwrap_or("unknown panic"));
+                TickOutcome::Ticked
+            });
+        let duration = now.elapsed();
+        let period = handle.task.period();
+
+        queue = self.lock();
+        queue.running.retain(|other| !Arc::ptr_eq(other, &handle));
+        if queue.running.is_empty() {
+            self.idle.notify_all();
+        }
+        if let Some(at) = Self::finish(&handle, outcome, now, duration, period)
+            && !handle.alone
+        {
+            self.push(&mut queue, handle, at);
+        }
+        queue
     }
 
     fn wait<'a>(&self, queue: MutexGuard<'a, Queue>) -> MutexGuard<'a, Queue> {
@@ -370,6 +427,7 @@ impl Drop for Pause<'_> {
     fn drop(&mut self) {
         self.0.shared.lock().pauses -= 1;
         self.0.shared.work.notify_all();
+        self.0.shared.lone_work.notify_all();
     }
 }
 
@@ -377,16 +435,17 @@ pub struct RegionScheduler {
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     thread_count: usize,
+    stack_size: usize,
     next_id: AtomicU64,
 }
 
 impl RegionScheduler {
-    /// Starts `threads` workers, at least one.
-    pub fn new(threads: usize, stack_size: usize) -> std::io::Result<Self> {
-        let thread_count = threads.max(1);
+    /// Starts `thread_count` workers. Without any, only [`Self::schedule_alone`] ticks something.
+    pub fn new(thread_count: usize, stack_size: usize) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             work: Condvar::new(),
+            lone_work: Condvar::new(),
             idle: Condvar::new(),
         });
         let mut handles = Vec::with_capacity(thread_count);
@@ -403,32 +462,64 @@ impl RegionScheduler {
             shared,
             threads: Mutex::new(handles),
             thread_count,
+            stack_size,
             next_id: AtomicU64::new(1),
         })
     }
 
+    /// The number of workers.
     #[must_use]
     pub const fn thread_count(&self) -> usize {
         self.thread_count
     }
 
-    /// Adds a task whose first tick is due now.
-    pub fn schedule(&self, task: Arc<dyn Tickable>) -> TickHandle {
-        let now = Instant::now();
-        let handle = Arc::new(HandleInner {
+    fn lock_threads(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.threads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn new_handle(&self, task: Arc<dyn Tickable>, alone: bool) -> Arc<HandleInner> {
+        Arc::new(HandleInner {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             task,
+            alone,
             state: Mutex::new(HandleState {
                 status: Status::Queued,
-                next: now,
+                next: Instant::now(),
                 running_since: None,
                 samples: VecDeque::new(),
                 skipped: 0,
             }),
-        });
+        })
+    }
+
+    /// Adds a task whose first tick is due now.
+    pub fn schedule(&self, task: Arc<dyn Tickable>) -> TickHandle {
+        let handle = self.new_handle(task, false);
+        let due = handle.lock().next;
         self.shared
-            .push(&mut self.shared.lock(), handle.clone(), now);
+            .push(&mut self.shared.lock(), handle.clone(), due);
         TickHandle(handle)
+    }
+
+    /// Adds a task that ticks on a new thread, which nothing else uses. The thread ends when the
+    /// handle is cancelled.
+    pub fn schedule_alone(
+        &self,
+        task: Arc<dyn Tickable>,
+        thread_name: String,
+    ) -> std::io::Result<TickHandle> {
+        let handle = self.new_handle(task, true);
+        let (shared, ticked) = (self.shared.clone(), handle.clone());
+        let thread = std::thread::Builder::new()
+            .name(thread_name)
+            .stack_size(self.stack_size)
+            .spawn(move || shared.run_alone(&ticked))?;
+        let mut threads = self.lock_threads();
+        threads.retain(|thread| !thread.is_finished());
+        threads.push(thread);
+        Ok(TickHandle(handle))
     }
 
     /// Schedules a parked handle again. A handle that is running gets another tick.
@@ -451,12 +542,21 @@ impl RegionScheduler {
                 Status::Queued | Status::Dead => return,
             }
         };
-        self.shared.push(&mut queue, handle.0.clone(), at);
+        if handle.0.alone {
+            self.shared.lone_work.notify_all();
+        } else {
+            self.shared.push(&mut queue, handle.0.clone(), at);
+        }
     }
 
     /// Never ticks the handle again. A tick in progress still finishes.
     pub fn cancel(&self, handle: &TickHandle) {
         handle.0.lock().status = Status::Dead;
+        if handle.0.alone {
+            // Its thread either sees the new status or already waits.
+            drop(self.shared.lock());
+            self.shared.lone_work.notify_all();
+        }
     }
 
     /// Waits for the running ticks and holds back new ones. `None` on a worker thread, which
@@ -500,15 +600,11 @@ impl RegionScheduler {
     pub fn stop(&self) {
         self.shared.lock().stopped = true;
         self.shared.work.notify_all();
+        self.shared.lone_work.notify_all();
         if IS_WORKER.get() {
             return;
         }
-        let threads = std::mem::take(
-            &mut *self
-                .threads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let threads = std::mem::take(&mut *self.lock_threads());
         for thread in threads {
             if thread.join().is_err() {
                 tracing::error!("A region thread panicked");
@@ -693,6 +789,60 @@ mod tests {
         std::thread::sleep(PERIOD * 3);
         assert_eq!(job.count(), count);
         assert!(handle.is_dead());
+    }
+
+    #[test]
+    fn a_lone_handle_ticks_while_the_workers_are_busy() {
+        let scheduler = scheduler(1);
+        scheduler.schedule(Job::new(Duration::from_millis(400), TickOutcome::Parked));
+        let lone = Job::new(Duration::from_millis(2), TickOutcome::Ticked);
+        scheduler
+            .schedule_alone(lone.clone(), "Lone".into())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(lone.count() > 5, "only {} of 30 ticks", lone.count());
+    }
+
+    #[test]
+    fn a_lone_handle_obeys_the_scheduler() {
+        let scheduler = scheduler(0);
+        let job = Job::new(Duration::from_millis(3), TickOutcome::Ticked);
+        let handle = scheduler
+            .schedule_alone(job.clone(), "Lone".into())
+            .unwrap();
+        wait_until("ticks", || job.count() > 2);
+        let pause = scheduler.pause().unwrap();
+        assert!(!handle.is_running());
+        let count = job.count();
+        std::thread::sleep(PERIOD * 5);
+        assert_eq!(job.count(), count);
+        drop(pause);
+        wait_until("ticks after the pause", || job.count() > count);
+
+        let parked = Job::new(Duration::ZERO, TickOutcome::Parked);
+        let parked_handle = scheduler
+            .schedule_alone(parked.clone(), "Parked".into())
+            .unwrap();
+        wait_until("the first turn", || parked.count() == 1);
+        std::thread::sleep(PERIOD * 3);
+        assert_eq!(parked.count(), 1);
+        scheduler.wake(&parked_handle);
+        wait_until("the second turn", || parked.count() == 2);
+
+        let threads = || {
+            let threads = scheduler.lock_threads();
+            threads
+                .iter()
+                .filter(|thread| !thread.is_finished())
+                .count()
+        };
+        std::thread::sleep(PERIOD);
+        scheduler.cancel(&parked_handle);
+        wait_until("the end of its thread", || threads() == 1);
+        let count = job.count();
+        wait_until("the other one to go on", || job.count() > count);
+        scheduler.stop();
+        assert_eq!(threads(), 0);
     }
 
     #[test]

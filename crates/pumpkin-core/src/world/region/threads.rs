@@ -1,34 +1,42 @@
 //! Runs the regions of all worlds on the region threads.
 
 use std::{
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
 
 use dashmap::DashMap;
+use pumpkin_config::region_threading::RegionThreadingConfig;
 use pumpkin_region::{
     Pause, RegionHooks, RegionScheduler, Regionizer, RegionizerConfig, RunningTick, TickHandle,
     TickOutcome, TickStats, Tickable,
 };
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxBuildHasher;
-use tracing::error;
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use super::{RegionCell, RegionState, WorldRegion};
-use crate::world::World;
+use super::{ROOT_REGION, RegionCell, RegionState, WorldRegion};
+use crate::{server::status::RegionLoad, world::World};
 
 /// Vanilla's server thread gets this much too.
 const STACK_SIZE: usize = 8 * 1024 * 1024;
 
-/// The threads that tick regions, shared by all worlds.
+/// Stands for every world in `region_threading.whole_worlds`.
+const EVERY_WORLD: &str = "*";
+
+/// The threads that tick regions, shared by all worlds, and those of the whole worlds.
 pub struct RegionThreads {
     scheduler: RegionScheduler,
-    /// The running regions by world and region id.
+    /// Off when only the whole worlds have threads.
+    splits_worlds: bool,
+    /// `region_threading.whole_worlds` without spelling differences.
+    whole_worlds: Vec<String>,
+    /// The running regions by world and region id. A whole world has its root region here.
     regions: DashMap<(Uuid, u64), (Arc<RegionTicker>, TickHandle), FxBuildHasher>,
 }
 
-/// A region as commands and the watchdog see it.
+/// A region as commands see it.
 pub struct RegionReport {
     pub id: u64,
     pub world: Arc<World>,
@@ -40,25 +48,63 @@ pub struct RegionReport {
     pub stats: TickStats,
 }
 
+/// A world name as [`is_called`] compares it.
+pub(super) fn plain_name(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    name.strip_prefix("minecraft:").unwrap_or(&name).to_owned()
+}
+
+/// Whether `name`, a [`plain_name`], means this world.
+pub(super) fn is_called(world: &World, name: &str) -> bool {
+    plain_name(world.own_name()) == name
+        || (world.is_in_main_folder() && plain_name(world.dimension.minecraft_name) == name)
+}
+
 impl RegionThreads {
-    /// `threads` 0 picks a count for this machine.
-    pub fn new(threads: usize) -> std::io::Result<Self> {
-        let threads = if threads == 0 {
-            // The rest is for chunk generation, networking and the simulation pool.
-            let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-            (cpus * 3 / 4).max(1)
-        } else {
-            threads
+    pub fn new(config: &RegionThreadingConfig) -> std::io::Result<Self> {
+        let threads = match config.threads {
+            _ if !config.enabled => 0,
+            0 => {
+                // The rest is for chunk generation, networking and the simulation pool.
+                let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+                (cpus * 3 / 4).max(1)
+            }
+            threads => threads,
         };
         Ok(Self {
             scheduler: RegionScheduler::new(threads, STACK_SIZE)?,
+            splits_worlds: config.enabled,
+            whole_worlds: config
+                .whole_worlds
+                .iter()
+                .map(|it| plain_name(it))
+                .collect(),
             regions: DashMap::default(),
         })
     }
 
+    /// The number of threads that split worlds share.
     #[must_use]
     pub const fn thread_count(&self) -> usize {
         self.scheduler.thread_count()
+    }
+
+    #[must_use]
+    pub const fn splits_worlds(&self) -> bool {
+        self.splits_worlds
+    }
+
+    /// Warns about names in the config that none of the `loaded` worlds has.
+    pub fn warn_about_unknown_worlds(&self, loaded: &[Arc<World>]) {
+        for name in &self.whole_worlds {
+            if name != EVERY_WORLD && !loaded.iter().any(|world| is_called(world, name)) {
+                let known: Vec<_> = loaded.iter().map(|world| world.own_name()).collect();
+                warn!(
+                    "region_threading.whole_worlds: {name:?} is none of the loaded worlds ({})",
+                    known.join(", ")
+                );
+            }
+        }
     }
 
     /// Reports ticks that hang to the log.
@@ -78,8 +124,55 @@ impl RegionThreads {
         )
     }
 
-    /// Lets the world's regions tick on their own from now on.
+    /// Lets the world tick on its own from now on, whole or split into regions. Without region
+    /// threading, a world that is not whole stays in the server tick.
     pub fn attach(self: &Arc<Self>, world: &Arc<World>) {
+        let is_whole = |name: &String| name == EVERY_WORLD || is_called(world, name);
+        if self.whole_worlds.iter().any(is_whole) {
+            match self.attach_whole(world) {
+                Ok(()) => return,
+                Err(err) => error!("No thread for the world {}: {err}", world.own_name()),
+            }
+        }
+        if self.splits_worlds {
+            self.attach_split(world);
+        }
+    }
+
+    /// Ticks the root region of the world on a new thread.
+    fn attach_whole(&self, world: &Arc<World>) -> std::io::Result<()> {
+        let name = world.own_name();
+        let ticker = Arc::new(RegionTicker {
+            world: Arc::downgrade(world),
+            state: world.regions.root.clone(),
+            region: None,
+        });
+        // The first tick must know.
+        world.regions.whole.store(true, Ordering::Release);
+        let handle = self
+            .scheduler
+            .schedule_alone(ticker.clone(), format!("World-{name}"))
+            .inspect_err(|_| world.regions.whole.store(false, Ordering::Release))?;
+        info!("The world {name} ticks as one region on its own thread");
+        self.regions
+            .insert((world.uuid, ROOT_REGION), (ticker, handle));
+        Ok(())
+    }
+
+    /// Ends the ticks of a whole world and waits for the one that runs.
+    pub(super) async fn stop_whole(&self, world: &World) {
+        let key = (world.uuid, ROOT_REGION);
+        let Some(handle) = self.regions.get(&key).map(|entry| entry.value().1.clone()) else {
+            return;
+        };
+        self.scheduler.cancel(&handle);
+        while handle.is_running() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.regions.remove(&key);
+    }
+
+    fn attach_split(self: &Arc<Self>, world: &Arc<World>) {
         let hooks = Arc::new(WorldHooks {
             threads: Arc::downgrade(self),
             world: Arc::downgrade(world),
@@ -135,12 +228,18 @@ impl RegionThreads {
             .collect()
     }
 
-    /// The number of regions and how many threads' worth of work they are.
     #[must_use]
-    pub fn load(&self, window: Duration) -> (usize, f64) {
-        self.regions.iter().fold((0, 0.0), |(count, load), entry| {
-            (count + 1, load + entry.value().1.stats(window).utilisation)
-        })
+    pub fn load(&self, window: Duration) -> RegionLoad {
+        let mut load = RegionLoad {
+            threads: self.thread_count(),
+            ..RegionLoad::default()
+        };
+        for entry in &self.regions {
+            load.regions += 1;
+            load.threads += usize::from(entry.key().1 == ROOT_REGION);
+            load.used += entry.value().1.stats(window).utilisation;
+        }
+        load
     }
 
     #[must_use]
@@ -169,7 +268,8 @@ impl RegionHooks<RegionCell> for WorldHooks {
         };
         let ticker = Arc::new(RegionTicker {
             world: self.world.clone(),
-            region: region.clone(),
+            state: region.data.0.clone(),
+            region: Some(region.clone()),
         });
         let handle = threads.scheduler.schedule(ticker.clone());
         threads
@@ -202,31 +302,37 @@ impl RegionHooks<RegionCell> for WorldHooks {
 
 struct RegionTicker {
     world: Weak<World>,
-    region: Arc<WorldRegion>,
+    state: Arc<RegionState>,
+    /// `None` for the root region of a whole world.
+    region: Option<Arc<WorldRegion>>,
 }
 
 impl RegionTicker {
     fn describe(&self) -> String {
-        let state = &self.region.data.0;
-        let center = state.center();
+        let state = &self.state;
         let world = self.world.upgrade();
+        let phase = state.phase().name();
+        if self.region.is_none() {
+            let name = world.as_ref().map_or("?", |world| world.own_name());
+            return format!("the whole world {name}, busy with {phase}");
+        }
+        let center = state.center();
         format!(
-            "region {} of {} around chunk {}, {}, busy with {}",
+            "region {} of {} around chunk {}, {}, busy with {phase}",
             state.id,
             world.as_ref().map_or("?", |world| world.get_world_name()),
             center.x,
             center.y,
-            state.phase().name(),
         )
     }
 
     fn report(&self, handle: &TickHandle, window: Duration) -> Option<RegionReport> {
         let world = self.world.upgrade()?;
-        let state = &self.region.data.0;
+        let state = &self.state;
         Some(RegionReport {
-            id: self.region.id,
+            id: state.id,
             center: state.center(),
-            chunks: state.view().active_chunks.len(),
+            chunks: world.active_chunks_of(state).len(),
             players: world.players_of(state).len(),
             entities: world.entities_of(state).len(),
             stats: handle.stats(window),
@@ -253,18 +359,21 @@ impl Tickable for RegionTicker {
         let Some(world) = self.world.upgrade() else {
             return TickOutcome::Parked;
         };
-        let (Some(server), Some(regionizer)) = (world.server.upgrade(), world.regions.regionizer())
-        else {
+        let Some(server) = world.server.upgrade() else {
             return TickOutcome::Parked;
         };
-        if !regionizer.try_start_tick(&self.region) {
+        let Some(region) = &self.region else {
+            world.tick_threaded_region(&server, None);
+            return TickOutcome::Ticked;
+        };
+        let Some(regionizer) = world.regions.regionizer() else {
+            return TickOutcome::Parked;
+        };
+        if !regionizer.try_start_tick(region) {
             return TickOutcome::Blocked;
         }
-        let _finish = FinishTick {
-            regionizer,
-            region: &self.region,
-        };
-        world.tick_threaded_region(&server, &self.region);
+        let _finish = FinishTick { regionizer, region };
+        world.tick_threaded_region(&server, Some(region));
         // Also when it now has to wait for a merge: the next tick finds out.
         TickOutcome::Ticked
     }

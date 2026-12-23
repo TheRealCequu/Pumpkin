@@ -1,16 +1,20 @@
 use std::{
+    collections::BTreeSet,
     thread::sleep,
     time::{Duration, Instant},
 };
 
-use pumpkin_config::performance::EntityLimitsConfig;
+use pumpkin_config::{performance::EntityLimitsConfig, region_threading::RegionThreadingConfig};
 use pumpkin_data::{dimension::Dimension, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::math::vector3::Vector3;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
-use super::{threads::RegionThreads, *};
+use super::{
+    threads::{RegionThreads, is_called, plain_name},
+    *,
+};
 use crate::{
     block::entities::BlockEntity,
     entity::{Entity, EntityBase, ai::test_support, passive::cow::CowEntity, r#type::from_type},
@@ -38,6 +42,8 @@ struct Probe {
     gate: tokio::sync::Mutex<()>,
     ticks: AtomicU64,
     region: AtomicU64,
+    /// The names of the threads that ticked it.
+    threads: std::sync::Mutex<BTreeSet<String>>,
     running: AtomicBool,
     overlapped: AtomicBool,
 }
@@ -50,6 +56,7 @@ impl Probe {
             gate: tokio::sync::Mutex::default(),
             ticks: AtomicU64::new(0),
             region: AtomicU64::new(ROOT_REGION),
+            threads: std::sync::Mutex::default(),
             running: AtomicBool::new(false),
             overlapped: AtomicBool::new(false),
         }
@@ -72,6 +79,11 @@ impl Probe {
     fn region(&self) -> u64 {
         self.region.load(Ordering::SeqCst)
     }
+
+    fn threads(&self) -> Vec<String> {
+        let threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.iter().cloned().collect()
+    }
 }
 
 impl BlockEntity for Probe {
@@ -93,6 +105,11 @@ impl BlockEntity for Probe {
         sleep(self.delay);
         self.region
             .store(world.current_region().id, Ordering::SeqCst);
+        let thread = std::thread::current().name().unwrap_or("?").to_owned();
+        self.threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(thread);
         self.ticks.fetch_add(1, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
     }
@@ -131,7 +148,10 @@ async fn threaded_world(
 ) -> Result<(Arc<Server>, Arc<World>, Arc<RegionThreads>), Box<dyn std::error::Error>> {
     let server = test_support::server(folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let threads = Arc::new(RegionThreads::new(2)?);
+    let threads = Arc::new(RegionThreads::new(&RegionThreadingConfig {
+        threads: 2,
+        ..Default::default()
+    })?);
     threads.attach(&world);
     Ok((server, world, threads))
 }
@@ -293,6 +313,134 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
     }
+}
+
+async fn server_with_whole_worlds(
+    folder: &tempfile::TempDir,
+    enabled: bool,
+    whole_worlds: &[&str],
+) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+    let server = test_support::server_with(folder, |config| {
+        config.region_threading = RegionThreadingConfig {
+            enabled,
+            threads: 1,
+            whole_worlds: whole_worlds.iter().map(ToString::to_string).collect(),
+        };
+    });
+    let server = server.await?;
+    server.start_regions()?;
+    Ok(server)
+}
+
+/// Adds a probe to a chunk that ticks without players or a region update by hand.
+fn add_forced_probe(world: &Arc<World>, chunk_x: i32) -> Arc<Probe> {
+    let probe = Probe::add(world, chunk_x, Duration::from_millis(1));
+    let mut forced = world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    forced.insert(Vector2::new(chunk_x, 0));
+    probe
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_ticks_on_its_own_thread() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, true, &["minecraft:SPAWN"]).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let blocked = Probe::add(&overworld, 0, Duration::ZERO);
+    let gate = blocked.gate.lock().await;
+    overworld.regions.update_active(&chunks([0]), &[]);
+    wait_until("the only region thread to hang", || {
+        blocked.running.load(Ordering::SeqCst)
+    })?;
+
+    let create = || server.create_world("spawn".into(), Dimension::OVERWORLD);
+    let spawn = create()?;
+    let probes = [0, 1000].map(|x| add_forced_probe(&spawn, x));
+    let age = spawn.get_world_age();
+    for _ in 0..20 {
+        server.tick_worlds();
+        sleep(Duration::from_millis(10));
+    }
+    wait_until("ticks far apart", || {
+        probes.iter().all(|probe| probe.ticks() > 5)
+    })?;
+    for probe in &probes {
+        assert_eq!(probe.threads(), ["World-spawn"]);
+        assert!(!probe.overlapped.load(Ordering::SeqCst));
+    }
+    assert!(spawn.get_world_age() > age, "the time stands still");
+    assert_eq!(server.region_load(Duration::from_secs(5)).threads, 2);
+
+    server.unload_world("spawn").await?;
+    let ticks = probes[0].ticks();
+    sleep(Duration::from_millis(150));
+    assert_eq!(probes[0].ticks(), ticks);
+    let probe = add_forced_probe(&create()?, 0);
+    wait_until("the next world of that name", || probe.ticks() > 0)?;
+
+    drop(gate);
+    server.stop_regions();
+    let ticks = probe.ticks();
+    sleep(Duration::from_millis(150));
+    assert_eq!(probe.ticks(), ticks);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_whole_world_needs_no_region_threading() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server_with_whole_worlds(&folder, false, &["spawn"]).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.create_world("spawn".into(), Dimension::OVERWORLD)?;
+    let [shared, own] = [&overworld, &spawn].map(|world| add_forced_probe(world, 0));
+    wait_until("the spawn to tick itself", || own.ticks() > 3)?;
+    assert_eq!(shared.ticks(), 0);
+    server.tick();
+    assert_eq!(shared.ticks(), 1);
+    assert_eq!(server.region_load(Duration::from_secs(5)).threads, 2);
+    server.stop_regions();
+    let ticks = own.ticks();
+    server.tick();
+    assert_eq!(own.ticks(), ticks);
+    assert_eq!(own.threads(), ["World-spawn"]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worlds_go_by_their_folder_and_their_key() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let spawn = server.try_create_world_with_seed("Spawn".into(), Dimension::OVERWORLD, None)?;
+    let main_folder = overworld.get_world_name().to_owned();
+    let nether = server.try_create_world_with_seed(main_folder, Dimension::THE_NETHER, None)?;
+    let names = |world: &World| {
+        let folder = overworld.get_world_name();
+        ["overworld", folder, "Minecraft:The_Nether ", "spawn"]
+            .map(|name| is_called(world, &plain_name(name)))
+    };
+    assert_eq!(names(&overworld), [true, true, false, false]);
+    assert_eq!(names(&nether), [false, false, true, false]);
+    assert_eq!(names(&spawn), [false, false, false, true]);
+    Ok(())
+}
+
+/// The next tick would send its older changes after these.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_its_own_thread_sends_the_block_changes_of_a_whole_world() {
+    let folder = tempfile::tempdir().unwrap();
+    let world = test_support::world(&folder);
+    let root = &world.regions.root;
+    let waiting = || root.take(|mail| mail.block_changes.len());
+    world.regions.whole.store(true, Ordering::SeqCst);
+    world.register_block_change(BlockPos::ZERO, BlockStateId::AIR);
+    world.flush_block_updates();
+    assert_eq!(waiting(), 1);
+    let _scope = RegionScope::enter(&world, root);
+    world.flush_block_updates();
+    assert_eq!(waiting(), 0);
 }
 
 struct FailingTick;
