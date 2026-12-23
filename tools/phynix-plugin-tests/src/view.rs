@@ -18,12 +18,13 @@ use pumpkin_protocol::{
         config::CRegistryData,
         play::{
             CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
-            CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin, CMultiBlockUpdate,
-            COpenScreen, CPlayerAbilities, CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities,
-            CRemovePlayerInfo, CRespawn, CSetContainerContent, CSetContainerSlot, CSetCursorItem,
-            CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity,
-            CSubtitle, CSystemChatMessage, CTabList, CTeleportEntity, CTitleText, CUnloadChunk,
-            CUpdateEntityPos, CUpdateEntityPosRot, PlayerInfoFlags,
+            CCommands, CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin,
+            CMultiBlockUpdate, COpenScreen, CPlayerAbilities, CPlayerChatMessage,
+            CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn, CSetContainerContent,
+            CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
+            CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage, CTabList,
+            CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos, CUpdateEntityPosRot,
+            PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -36,7 +37,7 @@ use pumpkin_util::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::chunk::Chunk;
+use crate::{chunk::Chunk, commands};
 
 /// Slots of `InventoryMenu`.
 const INVENTORY_SLOTS: usize = 46;
@@ -98,6 +99,7 @@ pub struct View {
     chat_types: Vec<ChatType>,
     /// Name and lowest block of the dimension types.
     dimension_types: Vec<i32>,
+    commands: Vec<String>,
     /// The packets that this bot could not read.
     unreadable: Vec<String>,
 }
@@ -126,6 +128,7 @@ impl View {
             players: HashMap::new(),
             chat_types: Vec::new(),
             dimension_types: Vec::new(),
+            commands: Vec::new(),
             unreadable: Vec::new(),
         }
     }
@@ -148,6 +151,7 @@ impl View {
                 "title": window.title,
                 "slots": window.slots,
             })),
+            "commands": self.commands,
             "unreadable": self.unreadable,
         })
     }
@@ -266,6 +270,9 @@ impl View {
             id if id == CRespawn::to_id(*version) => {
                 self.read_spawn(read)?;
                 events(json!({"event": "respawn", "dimension": self.dimension}));
+            }
+            id if id == CCommands::to_id(*version) => {
+                self.commands = commands::read_names(read)?;
             }
             id if id == CSystemChatMessage::to_id(*version) => {
                 let text = read.get_component(version)?.get_text();

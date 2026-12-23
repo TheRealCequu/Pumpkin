@@ -65,9 +65,10 @@ public final class Probe extends JavaPlugin {
         });
         new WorldProbe(this).register(actions);
         new EntityProbe(this).register(actions);
-        new PlayerProbe().register(actions);
+        new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
         new CommandProbe(this).register(actions);
+        new ServerProbe().register(actions);
         new ThreadProbe(this).register(actions);
         new LogProbe(this).register(actions);
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {

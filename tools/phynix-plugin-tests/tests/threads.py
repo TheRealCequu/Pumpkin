@@ -148,7 +148,8 @@ def thread_commands(t):
     word = "say" if t.broken_by("the command isn't used") else "probe-double"
     t.equal("a Brigadier command answers", "Twice is 42", bot.command(f"{word} 21", "Twice", 5))
     t.server.probe(f"register-command hello{t.number}")
-    t.equal("a command registered at runtime answers", f"Hello {bot.name}", bot.command(f"hello{t.number}", "Hello", 5))
+    t.equal("a command registered at runtime answers", f"Hello {bot.name} from hello{t.number}[]",
+            bot.command(f"hello{t.number}", "Hello", 5))
     t.equal("it completes its words", ["first", "second"], bot.do("complete", text=f"/hello{t.number} "))
     x, y, z = t.at(2, 2)
     said = t.server.probe(f"command minecraft:setblock {x} {y} {z} minecraft:stone")

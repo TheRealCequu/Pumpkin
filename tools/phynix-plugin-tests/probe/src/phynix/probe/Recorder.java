@@ -31,7 +31,8 @@ final class Recorder implements Listener {
         "org.bukkit.event.vehicle.", "org.bukkit.event.hanging.", "org.bukkit.event.weather.",
         "io.papermc.paper.event.player.", "io.papermc.paper.event.block.", "io.papermc.paper.event.entity.",
         "io.papermc.paper.event.world.", "com.destroystokyo.paper.event.player.", "com.destroystokyo.paper.event.entity.",
-        "com.destroystokyo.paper.event.block.", "com.destroystokyo.paper.event.server.", "phynix.probe.",
+        "com.destroystokyo.paper.event.block.", "com.destroystokyo.paper.event.server.",
+        "io.papermc.paper.event.connection.configuration.", "phynix.probe.",
     };
 
     private final Plugin plugin;
