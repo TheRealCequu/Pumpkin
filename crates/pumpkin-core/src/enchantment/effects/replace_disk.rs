@@ -162,10 +162,11 @@ impl ReplaceDisk {
                 continue;
             }
 
-            let formed = match &source {
-                Some(source) => world.entity_formed_state(source, &pos, self.block_state.id),
-                None => world.formed_state(&pos, self.block_state.id),
-            };
+            let new_state = self.block_state.id;
+            let formed = source.as_ref().map_or_else(
+                || world.formed_state(&pos, new_state),
+                |source| world.entity_formed_state(source, &pos, new_state),
+            );
             let Some(new_state_id) = formed else {
                 continue;
             };

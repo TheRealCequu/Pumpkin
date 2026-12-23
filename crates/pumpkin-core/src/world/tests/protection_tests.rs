@@ -65,7 +65,7 @@ pub(super) fn put(world: &Arc<World>, position: BlockPos, block: &Block) {
 }
 
 /// Everything within ten blocks that is not air.
-fn blocks_around(world: &World, center: BlockPos) -> Vec<(BlockPos, BlockStateId)> {
+pub(super) fn blocks_around(world: &World, center: BlockPos) -> Vec<(BlockPos, BlockStateId)> {
     BlockPos::iterate(center.add(-10, -3, -10), center.add(10, 16, 10))
         .map(|position| (position, world.get_block_state_id(&position)))
         .filter(|(_, state)| *state != BlockStateId::AIR)

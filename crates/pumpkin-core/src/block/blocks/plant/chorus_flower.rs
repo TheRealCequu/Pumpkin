@@ -113,9 +113,8 @@ impl BlockBehaviour for ChorusFlowerBlock {
                     && all_neighbors_empty(args.world.as_ref(), &above, None)
                     && args.world.get_block(&above_2).default_state.is_air()
                 {
-                    let Some(flower) =
-                        args.world
-                            .spread_state(args.position, &above, flower_state(current_age))
+                    let flower = flower_state(current_age);
+                    let Some(flower) = args.world.spread_state(args.position, &above, flower)
                     else {
                         return;
                     };
