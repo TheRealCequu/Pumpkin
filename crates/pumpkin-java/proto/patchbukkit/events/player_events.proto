@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -45,12 +46,12 @@ message PlayerExpChangeEvent {
 
 message PlayerFishEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  patchbukkit.common.UUID caught_uuid = 2;
-  string caught_type = 3;
-  patchbukkit.common.UUID hook_uuid = 4;
-  string state = 5;
-  string hand = 6;
-  int32 exp_to_drop = 7;
+  optional patchbukkit.common.UUID caught_uuid = 2;
+  // The world does not have the hook yet in the state FISHING.
+  patchbukkit.common.UUID hook_uuid = 3;
+  string state = 4;
+  bool off_hand = 5;
+  int32 exp_to_drop = 6;
 }
 
 message InventoryCloseEvent {
@@ -78,6 +79,8 @@ message PlayerItemHeldEvent {
 message PlayerAdvancementDoneEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string advancement_id = 2;
+  // Not set if nobody hears of it.
+  optional string message = 3;
 }
 
 message PlayerAnimationEvent {
@@ -96,6 +99,7 @@ message PlayerBedEnterEvent {
   int32 bed_pos_x = 2;
   int32 bed_pos_y = 3;
   int32 bed_pos_z = 4;
+  patchbukkit.common.UUID world_uuid = 5;
 }
 
 message PlayerBedLeaveEvent {
@@ -233,20 +237,27 @@ message PlayerInteractAtEntityEvent {
 message PlayerInteractEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
   patchbukkit.common.UUID target_uuid = 2;
-  string action = 3;
-  double target_position_x = 4;
-  double target_position_y = 5;
-  double target_position_z = 6;
-  bool sneaking = 7;
+  // Where on the entity the click was.
+  optional patchbukkit.common.Vec3 position = 3;
+  bool off_hand = 4;
 }
 
 message PlayerInteractEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  // The name of the Bukkit action.
   string action = 2;
-  int32 clicked_pos_x = 3;
-  int32 clicked_pos_y = 4;
-  int32 clicked_pos_z = 5;
-  string block = 6;
+  patchbukkit.common.UUID world_uuid = 3;
+  // Not set for a click into the air.
+  optional patchbukkit.common.Vec3 block = 4;
+  // The number of the side.
+  int32 face = 5;
+  // From the corner of the block.
+  optional patchbukkit.common.Vec3 cursor = 6;
+  bool off_hand = 7;
+  patchbukkit.itemstack.ItemStack item = 8;
+  // The names of Bukkit results.
+  string use_block = 9;
+  string use_item = 10;
 }
 
 message PlayerInteractUnknownEntityEvent {
@@ -262,7 +273,10 @@ message PlayerItemBreakEvent {
 
 message PlayerItemConsumeEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string item_name = 2;
+  patchbukkit.itemstack.ItemStack item = 2;
+  bool off_hand = 3;
+  // What the hand holds afterwards, if a plugin decides that.
+  optional patchbukkit.itemstack.ItemStack replacement = 4;
 }
 
 message PlayerItemDamageEvent {
@@ -337,20 +351,13 @@ message PlayerLoginEvent {
   string kick_message = 2;
   string ip_address = 3;
   string hostname = 4;
+  bool server_full = 5;
 }
 
 message PlayerMoveEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  double from_x = 2;
-  double from_y = 3;
-  double from_z = 4;
-  double to_x = 5;
-  double to_y = 6;
-  double to_z = 7;
-  float from_yaw = 8;
-  float from_pitch = 9;
-  float to_yaw = 10;
-  float to_pitch = 11;
+  patchbukkit.common.Location from = 2;
+  patchbukkit.common.Location to = 3;
 }
 
 message PlayerNameEntityEvent {
@@ -446,8 +453,9 @@ message PlayerRiptideEvent {
 
 message PlayerShearEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  uint32 hand = 3;
+  patchbukkit.common.UUID entity_uuid = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  bool off_hand = 4;
 }
 
 message PlayerShowEntityEvent {

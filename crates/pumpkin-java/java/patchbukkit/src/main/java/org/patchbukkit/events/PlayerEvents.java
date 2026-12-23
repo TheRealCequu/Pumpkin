@@ -1,42 +1,88 @@
 package org.patchbukkit.events;
 
 import com.google.common.net.InetAddresses;
+import com.mojang.datafixers.util.Either;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
+import net.minecraft.advancements.AdvancementHolder;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
+import net.minecraft.network.protocol.common.custom.DiscardedPayload;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Unit;
+import net.minecraft.world.attribute.BedRule;
+import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.projectile.FishingHook;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.Sound;
+import org.bukkit.SoundCategory;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.event.CraftEventFactory;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.damage.DamageSource;
+import org.bukkit.entity.Egg;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.FishHook;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Event.Result;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.FoodLevelChangeEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
-import org.bukkit.event.player.AsyncPlayerPreLoginEvent.Result;
+import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.bukkit.event.player.PlayerEggThrowEvent;
 import org.bukkit.event.player.PlayerExpChangeEvent;
+import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
+import org.bukkit.event.player.PlayerInteractAtEntityEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.event.player.PlayerLevelChangeEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerShearEntityEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 import org.bukkit.event.player.PlayerToggleSneakEvent;
 import org.bukkit.event.player.PlayerToggleSprintEvent;
 import org.bukkit.event.player.PlayerVelocityEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
+import org.patchbukkit.bootstrap.EntityBridge;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
 import org.patchbukkit.bootstrap.PlayerBridge;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.network.ShadowChat;
 import org.patchbukkit.network.ShadowPlayers;
+import patchbukkit.common.Vec3;
 import patchbukkit.events.ChatDelivery;
 import patchbukkit.events.Event;
 
@@ -87,6 +133,35 @@ final class PlayerEvents {
             }
             case PLAYER_EXP_CHANGE -> expChange(event.getPlayerExpChange());
             case PLAYER_VELOCITY -> velocity(event.getPlayerVelocity());
+            case PLAYER_MOVE -> move(event.getPlayerMove());
+            case PLAYER_INTERACT -> interact(event.getPlayerInteract(), event.getCancelled());
+            case PLAYER_INTERACT_ENTITY -> interactEntity(event.getPlayerInteractEntity());
+            case PLAYER_ITEM_CONSUME -> consume(event.getPlayerItemConsume());
+            case FOOD_LEVEL_CHANGE -> foodLevel(event.getFoodLevelChange());
+            case PLAYER_ADVANCEMENT_DONE -> advancementDone(event.getPlayerAdvancementDone());
+            case PLAYER_BED_ENTER -> bedEnter(event.getPlayerBedEnter());
+            case PLAYER_EGG_THROW -> eggThrow(event.getPlayerEggThrow());
+            case PLAYER_FISH -> fish(event.getPlayerFish());
+            case PLAYER_SHEAR_ENTITY -> {
+                var data = event.getPlayerShearEntity();
+                // What falls off is only decided afterwards.
+                yield new Fired(new PlayerShearEntityEvent(
+                    Convert.player(data.getPlayerUuid()), entity(data.getEntityUuid()), item(data.getItem()),
+                    hand(data.getOffHand()), List.of()));
+            }
+            case PLAYER_DEATH -> death(event.getPlayerDeath());
+            case PLAYER_CUSTOM_PAYLOAD -> {
+                var data = event.getPlayerCustomPayload();
+                handle(data.getPlayerUuid()).connection.handleCustomPayload(new ServerboundCustomPayloadPacket(
+                    new DiscardedPayload(Identifier.parse(data.getChannel()), data.getData().toByteArray())));
+                yield new Fired(null);
+            }
+            case PLAYER_RESOURCE_PACK_STATUS -> {
+                var data = event.getPlayerResourcePackStatus();
+                handle(data.getPlayerUuid()).connection.handleResourcePackResponse(new ServerboundResourcePackPacket(
+                    UUID.fromString(data.getPackId()), ServerboundResourcePackPacket.Action.valueOf(data.getStatus())));
+                yield new Fired(null);
+            }
             default -> null;
         };
     }
@@ -97,9 +172,9 @@ final class PlayerEvents {
             InetAddresses.forString(data.getIpAddress()),
             BridgeUtils.convertUuid(data.getPlayerUuid())
         );
-        if (refused) event.disallow(Result.KICK_OTHER, Convert.text(data.getKickMessage()));
+        if (refused) event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, Convert.text(data.getKickMessage()));
         return new Fired(event, answer -> {
-            boolean kicked = event.getLoginResult() != Result.ALLOWED;
+            boolean kicked = event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED;
             answer.setCancelled(kicked);
             if (kicked) {
                 answer.setAsyncPlayerPreLogin(data.toBuilder().setKickMessage(Convert.json(event.kickMessage())));
@@ -116,7 +191,10 @@ final class PlayerEvents {
             ? ""
             : connection.virtualHost.getHostString() + ":" + connection.virtualHost.getPort();
         PlayerLoginEvent event = new PlayerLoginEvent(player, hostname, address, address);
-        if (refused) event.disallow(PlayerLoginEvent.Result.KICK_OTHER, Convert.text(data.getKickMessage()));
+        PlayerLoginEvent.Result refusal = data.getServerFull()
+            ? PlayerLoginEvent.Result.KICK_FULL
+            : PlayerLoginEvent.Result.KICK_OTHER;
+        if (refused) event.disallow(refusal, Convert.text(data.getKickMessage()));
         return new Fired(event, answer -> {
             boolean kicked = event.getResult() != PlayerLoginEvent.Result.ALLOWED;
             answer.setCancelled(kicked);
@@ -259,5 +337,201 @@ final class PlayerEvents {
             .setVelocityX(event.getVelocity().getX())
             .setVelocityY(event.getVelocity().getY())
             .setVelocityZ(event.getVelocity().getZ())));
+    }
+
+    private static Fired move(patchbukkit.events.PlayerMoveEvent data) {
+        Location to = Convert.location(data.getTo());
+        PlayerMoveEvent event = new PlayerMoveEvent(Convert.player(data.getPlayerUuid()), Convert.location(data.getFrom()), to.clone());
+        return new Fired(event, answer -> {
+            // What nobody changed stays exactly as it is, because a change teleports.
+            if (!event.getTo().equals(to)) answer.setPlayerMove(data.toBuilder().setTo(Convert.location(event.getTo())));
+        });
+    }
+
+    private static Fired interact(patchbukkit.events.PlayerInteractEvent data, boolean cancelled) {
+        Player player = Convert.player(data.getPlayerUuid());
+        Action action = Action.valueOf(data.getAction());
+        Vec3 position = data.getBlock();
+        Block block = data.hasBlock()
+            ? Convert.world(data.getWorldUuid()).getBlockAt((int) position.getX(), (int) position.getY(), (int) position.getZ())
+            : null;
+        ItemStack item = item(data.getItem());
+        PlayerInteractEvent event = new PlayerInteractEvent(
+            player,
+            action,
+            item.isEmpty() ? null : item,
+            block,
+            block == null ? BlockFace.SOUTH : CraftBlock.notchToBlockFace(Direction.from3DDataValue(data.getFace())),
+            hand(data.getOffHand()),
+            data.hasCursor() ? vector(data.getCursor()) : null
+        );
+        Result useBlock = Result.valueOf(data.getUseBlock());
+        if (useBlock != Result.DEFAULT) event.setUseInteractedBlock(useBlock);
+        event.setUseItemInHand(cancelled ? Result.DENY : Result.valueOf(data.getUseItem()));
+        return new Fired(event, answer -> {
+            boolean deniesAll = event.useInteractedBlock() == Result.DENY && event.useItemInHand() == Result.DENY;
+            // Nobody can cancel a click into the air with the left hand, the arm swings anyway.
+            answer.setCancelled(deniesAll && action != Action.LEFT_CLICK_AIR);
+            answer.setPlayerInteract(data.toBuilder()
+                .setUseBlock(event.useInteractedBlock().name())
+                .setUseItem(event.useItemInHand().name()));
+        });
+    }
+
+    private static ServerPlayer handle(patchbukkit.common.UUID id) {
+        return ((CraftPlayer) Convert.player(id)).getHandle();
+    }
+
+    private static ItemStack item(patchbukkit.itemstack.ItemStack item) {
+        return CraftItemStack.asBukkitMirror(Convert.item(item));
+    }
+
+    private static patchbukkit.itemstack.ItemStack item(ItemStack item) {
+        return Convert.item(CraftItemStack.asNMSCopy(item));
+    }
+
+    private static EquipmentSlot hand(boolean offHand) {
+        return offHand ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
+    }
+
+    private static Vector vector(Vec3 vector) {
+        return new Vector(vector.getX(), vector.getY(), vector.getZ());
+    }
+
+    private static Entity entity(patchbukkit.common.UUID id) {
+        Entity entity = EntityBridge.getOrMirrorEntityByUuid(BridgeUtils.convertUuid(id));
+        if (entity == null) throw new IllegalArgumentException("Java has no entity " + id.getValue());
+        return entity;
+    }
+
+    private static Fired interactEntity(patchbukkit.events.PlayerInteractEntityEvent data) {
+        Player player = Convert.player(data.getPlayerUuid());
+        Entity target = entity(data.getTargetUuid());
+        EquipmentSlot hand = hand(data.getOffHand());
+        return new Fired(data.hasPosition()
+            ? new PlayerInteractAtEntityEvent(player, target, vector(data.getPosition()), hand)
+            : new PlayerInteractEntityEvent(player, target, hand));
+    }
+
+    private static Fired consume(patchbukkit.events.PlayerItemConsumeEvent data) {
+        ItemStack item = item(data.getItem());
+        PlayerItemConsumeEvent event = new PlayerItemConsumeEvent(
+            Convert.player(data.getPlayerUuid()), item.clone(), hand(data.getOffHand()));
+        if (data.hasReplacement()) event.setReplacement(item(data.getReplacement()));
+        return new Fired(event, answer -> {
+            var changed = data.toBuilder().clearItem().clearReplacement();
+            if (!event.getItem().equals(item)) changed.setItem(item(event.getItem()));
+            if (event.getReplacement() != null) changed.setReplacement(item(event.getReplacement()));
+            answer.setPlayerItemConsume(changed);
+        });
+    }
+
+    private static Fired foodLevel(patchbukkit.events.FoodLevelChangeEvent data) {
+        FoodLevelChangeEvent event = new FoodLevelChangeEvent(
+            Convert.player(data.getPlayerUuid()), data.getFoodLevel(), data.hasItem() ? item(data.getItem()) : null);
+        return new Fired(event, answer -> answer.setFoodLevelChange(data.toBuilder().setFoodLevel(event.getFoodLevel())));
+    }
+
+    private static Fired death(patchbukkit.events.PlayerDeathEvent data) {
+        DamageSource.Builder source = DamageSource.builder(RegistryAccess.registryAccess()
+            .getRegistry(RegistryKey.DAMAGE_TYPE)
+            .getOrThrow(NamespacedKey.fromString(data.getDamageType())));
+        if (data.hasCausingEntity()) {
+            source.withCausingEntity(entity(data.getCausingEntity()));
+            source.withDirectEntity(entity(data.hasDirectEntity() ? data.getDirectEntity() : data.getCausingEntity()));
+        } else if (data.hasDirectEntity()) {
+            source.withDirectEntity(entity(data.getDirectEntity()));
+        }
+        List<ItemStack> drops = new ArrayList<>();
+        for (var drop : data.getDropsList()) drops.add(item(drop));
+        PlayerDeathEvent event = new PlayerDeathEvent(
+            Convert.player(data.getPlayerUuid()), source.build(), drops, data.getDroppedExp(), data.getNewExp(),
+            0, data.getNewLevel(), Convert.text(data.getDeathMessage()), data.getShowMessage());
+        event.setKeepInventory(data.getKeepInventory());
+        event.setKeepLevel(data.getKeepLevel());
+        event.setReviveHealth(data.getReviveHealth());
+        event.setShouldPlayDeathSound(data.getPlaySound());
+        event.setDeathSound(Sound.ENTITY_PLAYER_DEATH);
+        event.setDeathSoundCategory(SoundCategory.PLAYERS);
+        event.setDeathSoundVolume(1);
+        event.setDeathSoundPitch(1);
+        return new Fired(event, answer -> {
+            var changed = data.toBuilder()
+                .clearDrops()
+                .clearKeptItems()
+                .setDroppedExp(event.shouldDropExperience() ? event.getDroppedExp() : 0)
+                .setKeepInventory(event.getKeepInventory())
+                .setKeepLevel(event.getKeepLevel())
+                .setNewLevel(event.getNewLevel())
+                .setNewExp(event.getNewExp())
+                .setShowMessage(event.getShowDeathMessages())
+                .setReviveHealth(event.getReviveHealth())
+                .setPlaySound(event.shouldPlayDeathSound() && event.getDeathSound() != null);
+            for (ItemStack drop : event.getDrops()) {
+                if (drop != null) changed.addDrops(item(drop));
+            }
+            for (ItemStack kept : event.getItemsToKeep()) {
+                if (kept != null) changed.addKeptItems(item(kept));
+            }
+            Component message = event.deathMessage();
+            if (isEmpty(message)) {
+                changed.setClearDeathMessage(true);
+            } else {
+                changed.setDeathMessage(Convert.json(message));
+            }
+            answer.setPlayerDeath(changed);
+        });
+    }
+
+    private static Fired advancementDone(patchbukkit.events.PlayerAdvancementDoneEvent data) {
+        AdvancementHolder advancement = HeadlessPaperServer.get().getAdvancements().get(Identifier.parse(data.getAdvancementId()));
+        // Java only knows those of the game.
+        if (advancement == null) return new Fired(null);
+        PlayerAdvancementDoneEvent event = new PlayerAdvancementDoneEvent(
+            Convert.player(data.getPlayerUuid()), advancement.toBukkit(), data.hasMessage() ? Convert.text(data.getMessage()) : null);
+        Component before = event.message();
+        return new Fired(event, answer -> {
+            Component message = event.message();
+            if (message == null) {
+                answer.setPlayerAdvancementDone(data.toBuilder().clearMessage());
+            } else if (!message.equals(before)) {
+                answer.setPlayerAdvancementDone(data.toBuilder().setMessage(Convert.json(message)));
+            }
+        });
+    }
+
+    /** The server only asks when nothing else keeps the player from sleeping. */
+    private static Fired bedEnter(patchbukkit.events.PlayerBedEnterEvent data) {
+        ServerPlayer player = handle(data.getPlayerUuid());
+        BlockPos bed = new BlockPos(data.getBedPosX(), data.getBedPosY(), data.getBedPosZ());
+        BedRule rule = player.level().environmentAttributes().getValue(EnvironmentAttributes.BED_RULE, bed);
+        boolean refused = CraftEventFactory.callPlayerBedEnterEvent(player, bed, rule, Either.right(Unit.INSTANCE)).left().isPresent();
+        return new Fired(null, answer -> answer.setCancelled(refused));
+    }
+
+    private static Fired eggThrow(patchbukkit.events.PlayerEggThrowEvent data) {
+        PlayerEggThrowEvent event = new PlayerEggThrowEvent(
+            Convert.player(data.getPlayerUuid()), (Egg) entity(data.getEggUuid()), data.getHatching(), (byte) data.getNumHatches(),
+            Registry.ENTITY_TYPE.getOrThrow(NamespacedKey.minecraft(data.getHatchingType())));
+        return new Fired(event, answer -> answer.setPlayerEggThrow(data.toBuilder()
+            .setHatching(event.isHatching())
+            .setNumHatches(event.getNumHatches())
+            .setHatchingType(event.getHatchingType().getKey().getKey())));
+    }
+
+    private static Fired fish(patchbukkit.events.PlayerFishEvent data) {
+        Player player = Convert.player(data.getPlayerUuid());
+        PlayerFishEvent.State state = PlayerFishEvent.State.valueOf(data.getState());
+        FishHook hook;
+        if (state == PlayerFishEvent.State.FISHING) {
+            ServerPlayer handle = handle(data.getPlayerUuid());
+            hook = (FishHook) new FishingHook(handle, handle.level(), 0, 0).getBukkitEntity();
+        } else {
+            hook = (FishHook) entity(data.getHookUuid());
+        }
+        PlayerFishEvent event = new PlayerFishEvent(
+            player, data.hasCaughtUuid() ? entity(data.getCaughtUuid()) : null, hook, hand(data.getOffHand()), state);
+        event.setExpToDrop(data.getExpToDrop());
+        return new Fired(event, answer -> answer.setPlayerFish(data.toBuilder().setExpToDrop(event.getExpToDrop())));
     }
 }

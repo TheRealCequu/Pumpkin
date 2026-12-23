@@ -3483,6 +3483,7 @@ dependencies = [
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-nbt",
+ "pumpkin-protocol",
  "pumpkin-util",
  "pumpkin-world",
  "reqwest",

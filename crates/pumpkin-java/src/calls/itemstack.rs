@@ -1,9 +1,5 @@
 //! Items between the server and Java. Every event and every call with an item goes through here.
 //! `Convert.item` is the other half.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no call or event with an item is connected")
-)]
 
 use std::io::Cursor;
 
