@@ -138,6 +138,23 @@ struct Settings {
     from_phynix_toml: bool,
 }
 
+impl Settings {
+    fn of(config: &PumpkinConfig, options: &BenchmarkOptions, from_phynix_toml: bool) -> Self {
+        let java = &config.advanced.networking.java;
+        Self {
+            tps: config.basic.tps,
+            scenario: options.scenario,
+            seconds_per_measurement: options.time,
+            regions: config.advanced.region_threading.enabled,
+            region_threads: config.advanced.region_threading.threads,
+            view_distance: java.view_distance.get(),
+            simulation_distance: java.simulation_distance.get(),
+            players_view_distance: java.view_distance.get().min(options.view_distance),
+            from_phynix_toml,
+        }
+    }
+}
+
 const HOW: &[&str] = &[
     "All players are simulated on the same machine and share its CPU and memory with the server. Real players come over the network, so a real server has the CPU time of 'simulated_players' for itself.",
     "The simulated players log in and play with the packets of a real client. Every place is a copy of the same piece of land in a clear night, with monsters, animals and chests.",
@@ -239,18 +256,7 @@ async fn benchmark(
 
     let from_phynix_toml = owner.is_some();
     let config = test_config(owner.unwrap_or_default(), options);
-    let java = &config.advanced.networking.java;
-    let settings = Settings {
-        tps: config.basic.tps,
-        scenario: options.scenario,
-        seconds_per_measurement: options.time,
-        regions: config.advanced.region_threading.enabled,
-        region_threads: config.advanced.region_threading.threads,
-        view_distance: java.view_distance.get(),
-        simulation_distance: java.simulation_distance.get(),
-        players_view_distance: java.view_distance.get().min(options.view_distance),
-        from_phynix_toml,
-    };
+    let settings = Settings::of(&config, options, from_phynix_toml);
     toml::to_string_pretty(&config)
         .map_err(std::io::Error::other)
         .and_then(|content| fs::write(folder.server().join(PumpkinConfig::get_path()), content))
@@ -417,7 +423,7 @@ fn test_config(owner: PumpkinConfig, options: &BenchmarkOptions) -> PumpkinConfi
         advanced.region_threading.threads = threads;
     }
     advanced.logging.color = false;
-    advanced.logging.level = "warn".to_owned();
+    advanced.logging.level = "warn".into();
     advanced.commands.use_console = false;
     advanced.commands.log_console = false;
     advanced.commands.broadcast_console_to_ops = false;

@@ -1,4 +1,5 @@
 //! A headless Java client: login, configuration and joining the world of an offline-mode server.
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod frames;
 pub mod ground;
@@ -123,7 +124,6 @@ impl HeadlessBot {
             next_state: ConnectionState::Login,
         })
         .await?;
-
         bot.send_packet(&SLoginStart {
             name: name.into(),
             uuid: Uuid::new_v4(),
@@ -191,8 +191,7 @@ impl HeadlessBot {
         while !(saw_play_login && saw_initial_pos) {
             let pkt = bot.next_packet().await?;
             if pkt.id == play_login_id {
-                let mut payload = &pkt.payload[..];
-                bot.entity_id = payload
+                bot.entity_id = (&pkt.payload[..])
                     .get_i32_be()
                     .map_err(|err| format!("Failed to read CLogin: {err}"))?;
                 saw_play_login = true;

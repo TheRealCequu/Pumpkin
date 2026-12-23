@@ -2,6 +2,7 @@
 //! messages passed on. Whoever calls [`request`] checks that only operators and the console can.
 
 use std::{
+    path::PathBuf,
     process::Stdio,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -148,12 +149,7 @@ async fn run(
     mut stopped: mpsc::Receiver<()>,
     tell: &(impl Fn(TextComponent) + Send + Sync),
 ) -> std::io::Result<()> {
-    // The binary that runs, even when the file was replaced for an update.
-    #[cfg(target_os = "linux")]
-    let binary = std::path::PathBuf::from("/proc/self/exe");
-    #[cfg(not(target_os = "linux"))]
-    let binary = std::env::current_exe()?;
-    let mut command = Command::new(binary);
+    let mut command = Command::new(own_binary());
     command
         .args(["--benchmark", "--benchmark-events"])
         .stdin(Stdio::piped())
@@ -205,6 +201,15 @@ async fn run(
         tell(reason.embers());
     }
     Ok(())
+}
+
+/// The binary that runs, even when the file was replaced for an update.
+#[must_use]
+pub fn own_binary() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    return PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    std::env::current_exe().unwrap_or_default()
 }
 
 fn text(text: &'static str) -> TextComponent {

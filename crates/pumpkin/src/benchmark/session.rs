@@ -39,9 +39,9 @@ const MEMORY_WATCH: Duration = Duration::from_millis(250);
 /// Bots that log in at the same time.
 const LOGINS: u32 = 25;
 /// Entities count as settled when they grow slower than this share in [`WARM_UP_STEP`].
-const SETTLED_GROWTH: f64 = 0.05;
-const WARM_UP_STEP: Duration = Duration::from_secs(5);
-const WARM_UP_STEPS: u32 = 8;
+const SETTLED_GROWTH: f64 = 0.02;
+const WARM_UP_STEP: Duration = Duration::from_secs(10);
+const WARM_UP_STEPS: u32 = 6;
 /// Far enough apart that two places never share a chunk or a region.
 const SITE_DISTANCE: i32 = TILE_BLOCKS * 4;
 const SITES_PER_ROW: u32 = 32;
@@ -134,11 +134,9 @@ impl<'a> Session<'a> {
         let ground = fs::read(options.folder.join(GROUND_FILE))
             .ok()
             .and_then(|bytes| {
-                let heights = bytes
-                    .chunks_exact(2)
-                    .map(|height| i16::from_le_bytes([height[0], height[1]]))
-                    .collect();
-                Ground::new(TILE_BLOCKS, heights)
+                let (heights, _) = bytes.as_chunks();
+                let heights = heights.iter().copied().map(i16::from_le_bytes);
+                Ground::new(TILE_BLOCKS, heights.collect())
             })
             .ok_or_else(|| Failure::Crashed("It wrote no land".to_owned()))?;
         for command in PREPARE {
@@ -421,7 +419,7 @@ impl<'a> Session<'a> {
 impl Server {
     async fn start(folder: &Path) -> Result<Self, Failure> {
         let failed = |error: std::io::Error| Failure::Crashed(error.to_string());
-        let mut command = Command::new(own_binary().map_err(failed)?);
+        let mut command = Command::new(pumpkin_core::benchmark::own_binary());
         command
             .arg(super::SERVER_FLAG)
             .current_dir(folder)
@@ -527,14 +525,6 @@ impl Server {
             words
         })
     }
-}
-
-/// The binary that runs, even when somebody replaced the file with a newer version.
-fn own_binary() -> std::io::Result<std::path::PathBuf> {
-    #[cfg(target_os = "linux")]
-    return Ok("/proc/self/exe".into());
-    #[cfg(not(target_os = "linux"))]
-    std::env::current_exe()
 }
 
 /// What to add to a column of the tile to get to the place with this number.

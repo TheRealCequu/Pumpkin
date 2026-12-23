@@ -346,28 +346,26 @@ impl Step {
         })
         .add_child(number(self.players))
         .add_child(text(" players"));
-        match &self.verdict {
-            Verdict::Broken(reason) => line.add_child(TextComponent::text(format!(", {reason}"))),
-            _ => {
-                let slowest = self.slowest();
-                let line = line
-                    .add_child(text(", "))
-                    .add_child(number(format!("{:.1}", slowest.tps.min(20.0))))
-                    .add_child(text(" TPS, "))
-                    .add_child(number(format!("{:.1}", slowest.mspt_median)))
-                    .add_child(text(" ms per tick (95%: "))
-                    .add_child(number(format!("{:.1}", slowest.mspt_95)))
-                    .add_child(text(" ms)"));
-                match &self.cpu {
-                    Some(cpu) => line
-                        .add_child(text(", "))
-                        .add_child(number(format!("{:.1}", cpu.server)))
-                        .add_child(text(" of "))
-                        .add_child(number(cpu.cores))
-                        .add_child(text(" cores")),
-                    None => line,
-                }
-            }
+        if let Verdict::Broken(reason) = &self.verdict {
+            return line.add_child(TextComponent::text(format!(", {reason}")));
+        }
+        let slowest = self.slowest();
+        let line = line
+            .add_child(text(", "))
+            .add_child(number(format!("{:.1}", slowest.tps)))
+            .add_child(text(" TPS, "))
+            .add_child(number(format!("{:.1}", slowest.mspt_median)))
+            .add_child(text(" ms per tick (95%: "))
+            .add_child(number(format!("{:.1}", slowest.mspt_95)))
+            .add_child(text(" ms)"));
+        match &self.cpu {
+            Some(cpu) => line
+                .add_child(text(", "))
+                .add_child(number(format!("{:.1}", cpu.server)))
+                .add_child(text(" of "))
+                .add_child(number(cpu.cores))
+                .add_child(text(" cores")),
+            None => line,
         }
     }
 }
@@ -510,6 +508,6 @@ pub fn text(text: &'static str) -> TextComponent {
     TextComponent::text(text)
 }
 
-pub fn number(number: impl ToString) -> TextComponent {
-    TextComponent::text(number.to_string()).color_rgb(SPARK)
+pub fn number(number: impl std::fmt::Display) -> TextComponent {
+    TextComponent::text(format!("{number}")).color_rgb(SPARK)
 }

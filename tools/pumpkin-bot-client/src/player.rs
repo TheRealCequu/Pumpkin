@@ -314,7 +314,7 @@ impl Player<'_> {
         self.send(&SPlayPingRequest { payload: 0 }).await
     }
 
-    fn column(&self) -> (i32, i32) {
+    const fn column(&self) -> (i32, i32) {
         (
             self.position.x.floor() as i32 - self.options.offset.0,
             self.position.z.floor() as i32 - self.options.offset.1,

@@ -53,6 +53,7 @@ impl RunFolder {
         }
     }
 
+    #[must_use]
     pub fn server(&self) -> PathBuf {
         self.path.join(SERVER)
     }
@@ -120,6 +121,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn only_the_folder_of_a_dead_benchmark_is_thrown_away() {
         let base = tempfile::tempdir().unwrap();
         let path = base.path().join(FOLDER);
@@ -129,16 +131,13 @@ mod tests {
         fs::create_dir(&own).unwrap();
         fs::write(own.join("precious"), "x").unwrap();
         fs::write(own.join(LOCK), "").unwrap();
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&own, &path).unwrap();
-            RunFolder::remove_leftovers(base.path());
-            assert!(matches!(
-                RunFolder::create(base.path()),
-                Err(FolderError::Foreign(_))
-            ));
-            fs::remove_file(&path).unwrap();
-        }
+        std::os::unix::fs::symlink(&own, &path).unwrap();
+        RunFolder::remove_leftovers(base.path());
+        assert!(matches!(
+            RunFolder::create(base.path()),
+            Err(FolderError::Foreign(_))
+        ));
+        fs::remove_file(&path).unwrap();
         fs::remove_file(own.join(LOCK)).unwrap();
         fs::rename(&own, &path).unwrap();
         RunFolder::remove_leftovers(base.path());
@@ -156,11 +155,11 @@ mod tests {
         ));
         assert!(running.server().join("world").exists());
 
-        // A killed one
-        let RunFolder { path: _, _lock } = &running;
-        _lock.unlock().unwrap();
-        std::mem::forget(running);
-        assert!(path.exists());
+        // A killed one, whose lock the system took back
+        drop(running);
+        assert!(!path.exists());
+        fs::create_dir_all(path.join(SERVER)).unwrap();
+        fs::write(path.join(LOCK), "").unwrap();
         RunFolder::remove_leftovers(base.path());
         assert!(!path.exists());
     }
