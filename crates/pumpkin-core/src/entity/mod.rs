@@ -4373,7 +4373,7 @@ impl Entity {
             && !entity_arc.is_spectator()
             && !on_platform
         {
-            if dest_world.regions.regionizer().is_some() {
+            if dest_world.regions.is_threaded() {
                 // The chunks must not unload before the region there gets to the platform.
                 dest_world.place_portal_ticket(EndPortal::END_SPAWN_POINT);
                 dest_world.queue_end_arrival(source_world.clone(), entity.entity_id, transition);

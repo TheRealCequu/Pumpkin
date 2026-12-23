@@ -425,6 +425,12 @@ impl WorldRegions {
         self.whole.load(Ordering::Acquire)
     }
 
+    /// Whether something else than the server tick ticks the world or parts of it.
+    #[must_use]
+    pub fn is_threaded(&self) -> bool {
+        self.is_split() || self.is_whole()
+    }
+
     pub fn for_each_mailbox(&self, mut visit: impl FnMut(&mut Mailbox)) {
         self.root.try_post(&mut visit);
         if let Some(regionizer) = self.regionizer() {
@@ -638,6 +644,11 @@ impl World {
                     .as_ref()
                     .is_some_and(|current| current.world == self.uuid)
             })
+    }
+
+    /// Whether the region this thread works for owns the chunk.
+    pub(crate) fn is_ours(&self, chunk: Vector2<i32>) -> bool {
+        self.may_help_region() && self.owns(&self.current_region(), chunk)
     }
 
     /// Reads the region this thread works for, if it owns the chunk.
