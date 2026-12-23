@@ -191,7 +191,7 @@ class Traffic:
 
     def watch_regions(self):
         while not self.t.server.is_paper and not self.stop.wait(1):
-            line = self.t.server.ask("tps", r"Regions: \d+", 5)
+            line = self.t.query("tps", r"Regions: \d+", 5)
             if found := re.search(r"Regions: (\d+)", line):
                 self.regions.append(int(found[1]))
 
