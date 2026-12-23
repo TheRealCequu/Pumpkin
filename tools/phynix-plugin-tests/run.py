@@ -44,6 +44,7 @@ def arguments():
     parser.add_argument("--results", help="write the results to this JSON file")
     parser.add_argument("--prove", action="store_true", help="also run the broken cases, each has to be noticed")
     parser.add_argument("--together", action="store_true", help="give every server the plugins of all chosen tests")
+    parser.add_argument("--plugin", action="append", default=[], help="one more plugin for every server, may be repeated")
     parser.add_argument("--parallel", type=int, default=1, help="servers at the same time")
     parser.add_argument("--minutes", type=float, default=2, help="length of the load tests, 30 before a release")
     parser.add_argument("--players", type=int, default=6, help="bots of the load tests, 20 before a release")
@@ -218,7 +219,7 @@ def main():
     for function in functions:
         plugins = ()
         if function in needed:
-            plugins = {PROBE, *(everything if options.together else function.settings["plugins"])}
+            plugins = {PROBE, *options.plugin, *(everything if options.together else function.settings["plugins"])}
         cases = [None, *(function.settings["broken"] if options.prove else [])]
         for case in cases:
             runs.append(Run(function, len(runs), case, plugins))
