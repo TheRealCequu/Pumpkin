@@ -81,6 +81,7 @@ pub fn send_c_commands_packet(
 ) {
     let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
     let source = &player.get_command_source(server).with_origin(Origin::Typed);
+    let nobody = source.clone().with_origin(Origin::Nobody);
     // Only what the player can get to is sent, so nobody can read the names of the rest.
     let mut sent = SentNodes::default();
     sent.number(ROOT_NODE_ID);
@@ -144,7 +145,8 @@ pub fn send_c_commands_packet(
             .and_then(|redirection| dispatcher.tree.resolve(redirection))
             .map(|id| sent.number(id));
 
-        let satisfies_requirements = node.requirements().evaluate(source);
+        // The game asks before a click in a book, a sign or the chat runs one of these.
+        let restricted = !node.requirements().evaluate(&nobody);
 
         match node {
             AttachedNode::Root(_) => {
@@ -161,7 +163,7 @@ pub fn send_c_commands_packet(
                         name,
                         is_executable: literal_attached_node.owned.command.is_some(),
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -174,7 +176,7 @@ pub fn send_c_commands_packet(
                         name,
                         is_executable: command_attached_node.owned.command.is_some(),
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -198,7 +200,7 @@ pub fn send_c_commands_packet(
                             arg_type.override_suggestion_providers()
                         },
                         redirect_target,
-                        restricted: !satisfies_requirements,
+                        restricted,
                     },
                 };
                 proto_nodes.push(node);
@@ -517,7 +519,7 @@ mod tests {
         packet::MultiVersionJavaPacket,
         ser::NetworkReadExt,
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{GameMode, PermissionLvl};
     use uuid::Uuid;
 
     use super::send_c_commands_packet;
@@ -705,6 +707,35 @@ mod tests {
         assert_eq!(root_children_len, 1);
         let only_child_idx = cursor.get_var_int()?.0;
         assert_eq!(only_child_idx, 1);
+
+        if let Some(client) = player.client.java() {
+            client.close();
+            client.await_tasks().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_game_asks_before_a_click_runs_what_only_operators_can()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const RESTRICTED: u8 = 0x20;
+        let (_dir, server, player, peer) = test_server_and_player().await?;
+        player.permission_lvl.store(PermissionLvl::Four);
+
+        let mut dispatcher = CommandDispatcher::default();
+        dispatcher.register(
+            command("op_only_cmd", "op")
+                .requires("minecraft:command.op")
+                .executes(NoopExecutor),
+        );
+        send_c_commands_packet(&player, &server, &dispatcher);
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet =
+            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        // Two nodes; the root with one child, node 1; then the flags of the command.
+        assert_eq!(packet.payload[..4], [2, 0, 1, 1]);
+        assert_eq!(packet.payload[4] & RESTRICTED, RESTRICTED);
 
         if let Some(client) = player.client.java() {
             client.close();

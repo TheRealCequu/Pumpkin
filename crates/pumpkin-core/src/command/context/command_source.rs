@@ -14,6 +14,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::permission::{PermissionDefault, PermissionLvl};
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 
@@ -36,6 +37,8 @@ pub enum Origin {
     Typed,
     /// The output clicked on it in the menu of `/phynix`.
     Menu,
+    /// Somebody without any special permission. Only for asking what everybody may do.
+    Nobody,
 }
 
 /// Represents a source of a command, which
@@ -465,6 +468,18 @@ impl CommandSource {
     /// server (i.e. this is a dummy [`CommandSource`].)
     #[must_use]
     pub fn has_permission(&self, permission: &str) -> bool {
+        if self.origin == Origin::Nobody {
+            let permission = self
+                .server
+                .as_ref()
+                .and_then(|server| server.permission_manager.get_permission(permission));
+            return permission.is_some_and(|permission| {
+                matches!(
+                    permission.default,
+                    PermissionDefault::Allow | PermissionDefault::Op(PermissionLvl::Zero)
+                )
+            });
+        }
         self.server.as_ref().map_or(
             matches!(
                 self.output,
