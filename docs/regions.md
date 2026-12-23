@@ -2,7 +2,6 @@
 
 Every world is split into regions of nearby active chunks. Each region ticks on its own schedule,
 on a pool of region threads, so an overloaded region loses TPS without slowing the others down.
-The principle comes from Folia.
 
 ```toml
 [region_threading]

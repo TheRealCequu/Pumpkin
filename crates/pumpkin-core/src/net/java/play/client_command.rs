@@ -21,7 +21,7 @@ impl JavaClient {
                     return;
                 };
                 let hardcore = server.basic_config.hardcore;
-                server.spawn_task(async move {
+                player.spawn_task(async move {
                     player_c
                         .world()
                         .clone()

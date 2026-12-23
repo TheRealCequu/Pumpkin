@@ -189,8 +189,6 @@ pub struct BedrockClient {
     parent: Option<std::sync::Weak<Self>>,
     /// Active split-screen sub-clients multiplexed over this connection (main client only).
     sub_clients: std::sync::Mutex<HashMap<SubClient, Arc<Self>>>,
-    /// Sub-client UUIDs currently mid-teardown until their final save completes (main client only).
-    saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
     pending_actor_removals: std::sync::Mutex<HashSet<i32>>,
     pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
@@ -274,7 +272,6 @@ impl BedrockClient {
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
-            saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
@@ -340,7 +337,6 @@ impl BedrockClient {
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
-            saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
@@ -1283,17 +1279,6 @@ impl BedrockClient {
         }
     }
 
-    pub(super) fn is_sub_client_saving(&self, uuid: uuid::Uuid) -> bool {
-        let Some(parent) = self.parent.as_ref().and_then(std::sync::Weak::upgrade) else {
-            return false;
-        };
-        parent
-            .saving_sub_clients
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&uuid)
-    }
-
     pub async fn close(&self) {
         let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
@@ -1617,39 +1602,19 @@ impl BedrockClient {
                     .await;
                 self.progress_player_packets(&player).await;
             }
-            self.teardown_sub_client_player(parent.as_deref(), &server, &player)
-                .await;
+            self.teardown_sub_client_player(&server, &player).await;
         } else {
             self.close().await;
             self.await_tasks().await;
         }
     }
 
-    async fn teardown_sub_client_player(
-        &self,
-        parent: Option<&Self>,
-        server: &Arc<Server>,
-        player: &Arc<Player>,
-    ) {
-        if let Some(parent) = parent {
-            parent
-                .saving_sub_clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(player.gameprofile.id);
-        }
+    async fn teardown_sub_client_player(&self, server: &Arc<Server>, player: &Arc<Player>) {
         self.close().await;
         self.await_tasks().await;
         player.remove().await;
         player.save_on_disconnect(server).await;
         server.remove_player(player);
-        if let Some(parent) = parent {
-            parent
-                .saving_sub_clients
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&player.gameprofile.id);
-        }
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {

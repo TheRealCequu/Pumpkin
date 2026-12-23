@@ -45,6 +45,8 @@ pub enum PortalType {
 
 pub(crate) enum PortalDestination {
     Ready(TeleportTransition),
+    /// To the End, where the platform is in place.
+    OnPlatform(TeleportTransition),
     Gateway(Arc<()>, Option<GatewayExit>),
 }
 
@@ -81,7 +83,7 @@ impl PortalType {
     ) -> Option<TeleportTransition> {
         if current_level.dimension != Dimension::THE_END {
             let spawn = end::EndPortal::END_SPAWN_POINT;
-            for chunk in [spawn.chunk_position(), spawn.add(0, 0, -2).chunk_position()] {
+            for chunk in end::EndPortal::platform_chunks() {
                 dest_world
                     .level
                     .try_get_or_fetch_chunk(chunk, |_| ())

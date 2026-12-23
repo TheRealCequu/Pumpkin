@@ -22,6 +22,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use crate::{
+    entity::player::Player,
     net::{
         EncryptionError, GameProfile, PacketHandlerResult,
         authentication::{self, AuthError},

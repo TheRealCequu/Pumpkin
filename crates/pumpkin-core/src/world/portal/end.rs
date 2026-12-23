@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pumpkin_data::{Block, BlockDirection, entity::EntityType, fluid::Fluid, world::WorldEvent};
 use pumpkin_util::{
     GameMode,
-    math::{position::BlockPos, vector3::Vector3},
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use rand::RngExt;
@@ -170,6 +170,12 @@ impl EndPortal {
 
     pub(crate) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
 
+    pub(crate) fn platform_chunks() -> [Vector2<i32>; 2] {
+        let spawn = Self::END_SPAWN_POINT;
+        [spawn.chunk_position(), spawn.add(0, 0, -2).chunk_position()]
+    }
+
+    /// Call it with [`Self::platform_chunks`] loaded.
     pub(crate) fn create_platform(world: &Arc<World>) -> bool {
         let mut complete = true;
         let origin = Self::END_SPAWN_POINT.add(0, -1, 0);
