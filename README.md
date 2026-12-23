@@ -68,9 +68,13 @@ binutils.
 
 If another server ran in the folder, the first start takes over its operators, whitelist, bans, the
 settings in `server.properties`, the forwarding of a proxy with its secret, and the world with the
-Nether, the End and the data of the players. The old files are only read. The world is copied to
-`phynix/`, so there has to be room for a second one. `phynix/taken-over.txt` says what was taken over
+Nether, the End and the data of the players. The takeover only reads the old files. The world is copied
+to `phynix/`, so there has to be room for a second one. `phynix/taken-over.txt` says what was taken over
 and what was not.
+
+Java plugins go on with their files in `plugins/` and with the old settings, like `spigot.yml`. If you
+may want to go back, copy `plugins/` before the first start. `phynix/old-settings` has a copy of the
+settings.
 
 The server does not start if it can't read something that decides who may join, or if a chunk was
 saved by a version before 1.21.11. It says why, and changes nothing.
