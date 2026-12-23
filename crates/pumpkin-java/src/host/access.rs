@@ -20,6 +20,7 @@ use pumpkin_core::{
 };
 use pumpkin_region::Stopped;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::level::ChunkHold;
 use uuid::Uuid;
 
 use super::{ffi::CallResult, lock, server_thread};
@@ -42,6 +43,7 @@ pub enum Access {
 pub struct Claim<T: ?Sized> {
     found: Arc<T>,
     _scope: Option<Scope>,
+    _chunk: Option<ChunkHold>,
 }
 
 impl<T: ?Sized> Deref for Claim<T> {
@@ -132,9 +134,9 @@ fn find_world(id: Uuid) -> CallResult<Arc<World>> {
         .ok_or_else(|| format!("there is no world {id}").into())
 }
 
-fn load(world: &World, chunk: Vector2<i32>) -> CallResult<()> {
+fn load(world: &World, chunk: Vector2<i32>) -> CallResult<ChunkHold> {
     // Without a chunk a block reads as air, and one that is set is lost.
-    crate::wait(world.level.try_get_or_fetch_chunk(chunk, |_| ()))?
+    crate::wait(world.level.hold_chunk(chunk))?
         .ok_or_else(|| format!("chunk {}, {} could not be loaded", chunk.x, chunk.y).into())
 }
 
@@ -149,6 +151,7 @@ fn claim<T: ?Sized>(
         return Ok(Claim {
             found,
             _scope: None,
+            _chunk: None,
         });
     }
     stop_others()?;
@@ -156,6 +159,7 @@ fn claim<T: ?Sized>(
     Ok(Claim {
         found,
         _scope: Some(Scope::enter(&world, chunk)),
+        _chunk: None,
     })
 }
 
@@ -167,12 +171,16 @@ pub fn claim_world(id: Uuid, access: Access) -> CallResult<Claim<World>> {
     })
 }
 
-/// The world, for everything that is in this chunk. Loads the chunk if it is not there.
+/// The world, for everything that is in this chunk. The chunk stays loaded as long as the claim.
 pub fn claim_chunk(world: Uuid, chunk: Vector2<i32>, access: Access) -> CallResult<Claim<World>> {
-    claim(access, || {
+    let held = load(&*find_world(world)?, chunk)?;
+    let claimed = claim(access, || {
         let world = find_world(world)?;
-        load(&world, chunk)?;
         Ok((Arc::clone(&world), world, Some(chunk)))
+    })?;
+    Ok(Claim {
+        _chunk: Some(held),
+        ..claimed
     })
 }
 
@@ -186,6 +194,7 @@ pub fn claim_block(world: Uuid, block: &BlockPos, access: Access) -> CallResult<
         Ok(Claim {
             found,
             _scope: None,
+            _chunk: None,
         })
     }
 }

@@ -192,10 +192,11 @@ impl BoundingBox {
 
     #[must_use]
     pub const fn closest_point_to(&self, point: Vector3<f64>) -> Vector3<f64> {
+        // Unlike `clamp` this takes a box with NaN.
         Vector3::new(
-            point.x.clamp(self.min.x, self.max.x),
-            point.y.clamp(self.min.y, self.max.y),
-            point.z.clamp(self.min.z, self.max.z),
+            point.x.max(self.min.x).min(self.max.x),
+            point.y.max(self.min.y).min(self.max.y),
+            point.z.max(self.min.z).min(self.max.z),
         )
     }
 
@@ -632,6 +633,13 @@ mod tests {
             Vector3::new(min.0, min.1, min.2),
             Vector3::new(max.0, max.1, max.2),
         )
+    }
+
+    #[test]
+    fn the_closest_point_to_a_box_at_nan_does_not_panic() {
+        let nan = bb((0.0, f64::NAN, 0.0), (1.0, f64::NAN, 1.0));
+        let point = nan.closest_point_to(Vector3::new(5.0, 5.0, 5.0));
+        assert_eq!((point.x, point.z), (1.0, 1.0));
     }
 
     #[test]

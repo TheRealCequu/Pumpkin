@@ -33,12 +33,15 @@ impl DirectoryLock {
             // Some network and container mounts have no locks.
             Err(TryLockError::Error(err)) => {
                 static WARNING: Once = Once::new();
-                WARNING.call_once(|| {
-                    warn!(
-                        "Can't lock {}: {err}. Never start two servers on this world",
-                        folder.display()
-                    );
-                });
+                // The first lock is taken before there is a log.
+                if tracing::enabled!(tracing::Level::WARN) {
+                    WARNING.call_once(|| {
+                        warn!(
+                            "Can't lock {}: {err}. Never start two servers on this world",
+                            folder.display()
+                        );
+                    });
+                }
             }
         }
         file.write_all("\u{2603}".as_bytes())?;

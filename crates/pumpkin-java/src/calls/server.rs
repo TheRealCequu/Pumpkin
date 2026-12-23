@@ -18,7 +18,6 @@ not_connected! {
     set_server_default_gamemode(server::SetServerDefaultGamemodeRequest) -> ();
     get_server_tick_info(common::EmptyRequest) -> server::ServerTickInfoResponse;
     set_server_tick_rate(server::SetServerTickRateRequest) -> ();
-    shutdown_server(server::ShutdownServerRequest) -> ();
     broadcast_message(server::BroadcastMessageRequest) -> ();
     get_whitelist(common::EmptyRequest) -> server::GetWhitelistResponse;
     set_whitelist_player(server::SetWhitelistPlayerRequest) -> ();
@@ -29,6 +28,13 @@ not_connected! {
     create_world(server::CreateWorldRequest) -> server::CreateWorldResponse;
     unload_world(server::UnloadWorldRequest) -> server::UnloadWorldResponse;
     save_all_worlds(common::EmptyRequest) -> ();
+}
+
+/// `Bukkit.shutdown()`, `System.exit()` and `/restart` of a plugin. The server stops as with
+/// `/stop`, after the job that asked for it.
+pub fn shutdown_server(_: server::ShutdownServerRequest) -> CallResult<()> {
+    crate::server()?.stop();
+    Ok(())
 }
 
 pub fn get_server_info(_: common::EmptyRequest) -> CallResult<server::ServerInfoResponse> {

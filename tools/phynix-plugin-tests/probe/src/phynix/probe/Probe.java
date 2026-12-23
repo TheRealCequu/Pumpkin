@@ -2,6 +2,8 @@ package phynix.probe;
 
 import com.google.gson.JsonObject;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
@@ -70,7 +72,28 @@ public final class Probe extends JavaPlugin {
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
             writeState("placeholder", new NameExpansion().register());
         }
+        try {
+            hangAtStart();
+        } catch (IOException | ClassNotFoundException error) {
+            throw new IllegalStateException(error);
+        }
         writeState("state", "enabled");
+    }
+
+    /** Once, if the file `hang-at-start` says where: in onEnable or in ServerLoadEvent. */
+    private void hangAtStart() throws IOException, ClassNotFoundException {
+        Path order = Path.of("hang-at-start");
+        if (!Files.exists(order)) {
+            return;
+        }
+        String where = Files.readString(order).strip();
+        Files.delete(order);
+        String[] hang = {"start", "now", "hang"};
+        if (where.equals("enable")) {
+            run("start", null, hang, 2);
+        } else {
+            Recorder.listen(this, "ServerLoadEvent", new Listener() { }, EventPriority.NORMAL, event -> run("start", event, hang, 2));
+        }
     }
 
     @Override

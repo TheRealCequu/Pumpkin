@@ -861,6 +861,10 @@ impl<'a> Explosion<'a> {
         {
             player
                 .try_send_client_packet(&CAddEntityMotion::new(entity.entity_id.into(), knockback));
+            // The server keeps track of it too, or the launch would count as moving too quickly.
+            if entity_base.get_player().is_some() {
+                entity.velocity.store(entity.velocity.load() + knockback);
+            }
         } else {
             entity.add_velocity(knockback);
         }

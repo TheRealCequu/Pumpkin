@@ -88,6 +88,7 @@ public final class HeadlessPaperServer {
         ServerBridge.patch();
         EventBridge.patch();
         CommandBridge.patch();
+        ExitBridge.patch(new File(cache, "bridge"));
         BridgePatcher.applyAll();
 
         server = create(createOptions(relative(plugins), relative(cache)));

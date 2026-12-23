@@ -50,7 +50,7 @@ pub use networking::lan_broadcast::LANBroadcastConfig;
 pub use networking::management::ManagementServerConfig;
 pub use networking::packet_limiter::PacketLimiterConfig;
 pub use performance::PerformanceConfig;
-pub use plugins::{PluginOverride, PluginsConfig};
+pub use plugins::{JavaPluginsConfig, PluginOverride, PluginsConfig};
 pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
 pub use telemetry::TelemetryConfig;
@@ -127,6 +127,13 @@ const MAX_COMPRESSION_LEVEL: u32 = 9;
 /// Largest chunk view accepted for Java and Bedrock players.
 pub const MAX_VIEW_DISTANCE: u8 = 64;
 
+/// Largest distance that chunks can tick in.
+pub const MAX_SIMULATION_DISTANCE: u8 = 48;
+
+/// Clients only take 32767 characters for everything in the list of servers, and the icon needs a
+/// good part of them.
+const MAX_MOTD_LENGTH: usize = 2000;
+
 impl LoadConfiguration for PumpkinConfig {
     fn get_path() -> &'static Path {
         Path::new("phynix.toml")
@@ -161,6 +168,16 @@ impl PumpkinConfig {
             if !(2..=MAX_VIEW_DISTANCE).contains(&distance.get()) {
                 return Err(format!(
                     "networking.{name}.view_distance must be from 2 to {MAX_VIEW_DISTANCE}."
+                ));
+            }
+        }
+        for (name, motd) in [
+            ("java", &networking.java.motd),
+            ("bedrock", &networking.bedrock.motd),
+        ] {
+            if motd.chars().count() > MAX_MOTD_LENGTH {
+                return Err(format!(
+                    "networking.{name}.motd can have at most {MAX_MOTD_LENGTH} characters."
                 ));
             }
         }
@@ -337,6 +354,11 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().spawn_protection)]
     #[setting(live)]
     pub spawn_protection: u32,
+    /// Minutes after which a player who does nothing is kicked. Set to 0 to never do that.
+    /// `/setidletimeout` changes it until the next restart.
+    #[toml(default = Self::default().player_idle_timeout)]
+    #[setting(restart)]
+    pub player_idle_timeout: i32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
     #[toml(default = Self::default().status_contact_details)]
@@ -376,6 +398,7 @@ impl Default for BasicConfiguration {
             accepts_transfers: true,
             allow_flight: false,
             spawn_protection: 16,
+            player_idle_timeout: 0,
             status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),

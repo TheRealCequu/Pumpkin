@@ -21,18 +21,17 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
-use crate::plugin::server::server_command::ServerCommandEvent;
 use crate::server::{Server, ticker::Ticker};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
+use pumpkin_world::chunk::io::{WRITE_FAILED, write_failed};
 use pumpkin_world::world_info::WorldInfoError;
+use rustyline::Config;
 use rustyline::Editor;
-use rustyline::history::FileHistory;
-use rustyline::{Config, error::ReadlineError};
 use std::collections::HashMap;
-use std::io::{BufRead, ErrorKind, IsTerminal, stdin};
+use std::io::{ErrorKind, IsTerminal, stdin};
 use std::process::exit;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -52,6 +51,8 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 pub mod block;
 pub mod command;
+pub mod console;
+pub mod console_output;
 pub mod crash;
 pub mod data;
 pub mod enchantment;
@@ -116,10 +117,7 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             }
         };
 
-        let (logger, rl): (
-            ConsoleWriter,
-            Option<Editor<PumpkinCommandCompleter, FileHistory>>,
-        ) = if advanced_config.commands.use_tty && stdin().is_terminal() {
+        let rl = if advanced_config.commands.use_tty && stdin().is_terminal() {
             let rl_config = Config::builder()
                 .auto_add_history(true)
                 .completion_type(rustyline::CompletionType::List)
@@ -130,25 +128,24 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             match Editor::with_config(rl_config) {
                 Ok(mut rl) => {
                     rl.set_helper(Some(helper));
-                    let printer = rl.create_external_printer().ok().map(|p| {
-                        let boxed: Box<dyn rustyline::ExternalPrinter + Send> = Box::new(p);
-                        boxed
-                    });
-                    (ConsoleWriter::new(printer), Some(rl))
+                    if let Ok(printer) = rl.create_external_printer() {
+                        console_output::use_printer(Box::new(printer));
+                    }
+                    Some(rl)
                 }
                 Err(e) => {
                     eprintln!(
                         "Failed to initialize console input ({e}); falling back to simple logger"
                     );
-                    (ConsoleWriter::new(None), None)
+                    None
                 }
             }
         } else {
-            (ConsoleWriter::new(None), None)
+            None
         };
 
         let fmt_layer = fmt::layer()
-            .with_writer(std::sync::Mutex::new(logger))
+            .with_writer(|| ConsoleWriter)
             .with_ansi(advanced_config.logging.color)
             .with_ansi_sanitization(false)
             .with_target(advanced_config.logging.target)
@@ -307,6 +304,8 @@ pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
     pub nethernet_listener: Option<NetherNetListener>,
+    /// For the `nethernet_listener`.
+    ice_socket: Option<IceSocket>,
     /// Whether this instance owns the process: on shutdown, a standalone server also stops the
     /// process, while an embedded server only ends its own world.
     standalone: bool,
@@ -316,6 +315,9 @@ impl PumpkinServer {
     pub fn log_info(&self, message: &str) {
         tracing::info!(target: "plugin", "{}", message);
     }
+
+    /// Loads the worlds and takes the ports. Nothing ticks and nobody can join before
+    /// [`Self::open`], so plugins that protect the worlds can be enabled first.
     pub async fn new(
         basic_config: BasicConfiguration,
         advanced_config: AdvancedConfiguration,
@@ -341,8 +343,6 @@ impl PumpkinServer {
         result
     }
 
-    /// Binds the listeners, then starts the services and the ticker. Binding comes first, so a
-    /// bind error leaves nothing running.
     async fn setup(server: Arc<Server>, standalone: bool) -> Result<Self, ServerSetupError> {
         #[cfg(target_family = "unix")]
         adjust_file_descriptor_limit();
@@ -369,6 +369,19 @@ impl PumpkinServer {
 
         let ice_socket = Self::bind_bedrock_ice(&server).await?;
 
+        Ok(Self {
+            server,
+            tcp_listener,
+            nethernet_listener: None,
+            ice_socket,
+            standalone,
+        })
+    }
+
+    /// Starts the ticks and everything that tells others about the server. Players can join as
+    /// soon as [`Self::start`] runs too.
+    pub async fn open(&mut self) -> Result<(), ServerSetupError> {
+        let server = &self.server;
         let management = server.advanced_config.networking.management.clone();
 
         if management.enabled {
@@ -378,7 +391,7 @@ impl PumpkinServer {
             });
         }
 
-        if let Some(listener) = &tcp_listener {
+        if let Some(listener) = &self.tcp_listener {
             // In the event the user puts 0 for their port, this will allow us to know what port it is running on
             let addr = listener.local_addr().unwrap_or_else(|_| {
                 std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0)
@@ -406,14 +419,8 @@ impl PumpkinServer {
             .map_err(ServerSetupError::TickerSpawn)?;
         Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
 
-        let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
-
-        Ok(Self {
-            server,
-            tcp_listener,
-            nethernet_listener,
-            standalone,
-        })
+        self.nethernet_listener = Self::bind_nethernet(server, self.ice_socket.take()).await;
+        Ok(())
     }
 
     async fn bind_java(address: SocketAddr) -> Result<TcpListener, ServerSetupError> {
@@ -529,20 +536,8 @@ impl PumpkinServer {
     /// players are still online and nothing is saved yet.
     pub async fn start_with(&self, before_stop: impl AsyncFnOnce()) {
         // Console input belongs to the process, so an embedded server leaves it to the host
-        if self.standalone
-            && self.server.advanced_config.commands.use_console
-            && let Some((wrapper, _, _)) = LOGGER_IMPL.wait()
-        {
-            if let Some(rl) = wrapper.take_readline() {
-                setup_console(rl, self.server.clone());
-            } else {
-                if self.server.advanced_config.commands.use_tty {
-                    warn!(
-                        "The input is not a TTY; falling back to simple logger and ignoring `use_tty` setting"
-                    );
-                }
-                setup_stdin_console(&self.server);
-            }
+        if self.standalone {
+            console::run(&self.server);
         }
 
         let tasks = Arc::new(TaskTracker::new());
@@ -609,13 +604,16 @@ impl PumpkinServer {
     /// plugins and saves the worlds.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
+        WRITE_FAILED.store(false, Ordering::Release);
 
         if let Err(e) = self
             .server
             .player_data_storage
             .save_all_players(&self.server)
         {
-            error!("Error saving all players during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players during shutdown: {e}"
+            ));
         }
 
         if let Err(e) = self
@@ -624,7 +622,9 @@ impl PumpkinServer {
             .save_all_players(&self.server.get_all_players())
             .await
         {
-            error!("Error saving all players advancements during shutdown: {e}");
+            write_failed(format_args!(
+                "Error saving all players advancements during shutdown: {e}"
+            ));
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -634,8 +634,7 @@ impl PumpkinServer {
 
         info!("Ending player tasks");
 
-        tasks.close();
-        tasks.wait().await;
+        self.server.wait_for_tasks(tasks).await;
 
         self.unload_plugins().await;
 
@@ -643,7 +642,12 @@ impl PumpkinServer {
 
         self.server.shutdown().await;
 
-        info!("Completed save!");
+        if WRITE_FAILED.load(Ordering::Acquire) {
+            error!("The save is incomplete, see the errors above");
+            SERVER_EXIT_CODE.store(1, Ordering::Release);
+        } else {
+            info!("Completed save!");
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -773,140 +777,6 @@ impl PumpkinServer {
             }
         });
     }
-}
-
-fn setup_stdin_console(server: &Arc<Server>) {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    std::thread::spawn(move || {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let mut line = Vec::new();
-            // if no bytes were read, we may have hit EOF
-            if !matches!(stdin().lock().read_until(b'\n', &mut line), Ok(1..)) {
-                break;
-            }
-            // A panel can send another encoding, which must not end the console.
-            let line = String::from_utf8_lossy(&line);
-            if !line.ends_with('\n') {
-                warn!("Console command was not terminated with a newline");
-            }
-            let command = line.trim();
-            // Vanilla ignores empty console input instead of answering with an unknown-command error.
-            if command.is_empty() {
-                continue;
-            }
-            if tx.blocking_send(command.to_string()).is_err() {
-                break;
-            }
-        }
-    });
-    let server_clone = server.clone();
-    server.spawn_task(async move {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            // stdin may never reach EOF (a pipe), so stopping must wake this up too
-            let command = select! {
-                command = rx.recv() => command,
-                () = STOP_INTERRUPT.cancelled() => None,
-            };
-            let Some(command) = command else {
-                break;
-            };
-            let mut event =
-                ServerCommandEvent::new(command::commands::phynix::hide_secret(&command));
-            event = server_clone.plugin_manager.fire(&server_clone, event).await;
-            if !event.cancelled {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console
-                        .into_source(&server_clone)
-                        .with_origin(crate::command::context::command_source::Origin::Typed),
-                    command.as_str(),
-                );
-            }
-        }
-    });
-}
-
-fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: Arc<Server>) {
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let (tx_reply, mut rx_reply) = tokio::sync::mpsc::channel(1);
-
-    if let Some(helper) = rl.helper_mut() {
-        if let Ok(mut server_lock) = helper.server.write() {
-            *server_lock = Some(server.clone());
-        }
-        let _ = helper.rt.set(tokio::runtime::Handle::current());
-    }
-
-    std::thread::spawn(move || {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let readline = rl.readline("$ ");
-            match readline {
-                Ok(line) => {
-                    // Vanilla ignores an empty console line instead of answering with an unknown-command error.
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let _ = rl.add_history_entry(line.clone());
-                    if tx.blocking_send(line).is_err() {
-                        break;
-                    }
-
-                    // Wait for the command to be fully processed before continuing
-                    let _ = rx_reply.blocking_recv();
-                }
-                Err(ReadlineError::Interrupted) => {
-                    info!("CTRL-C");
-                    stop_or_exit_server();
-                    break;
-                }
-                Err(ReadlineError::Eof) => {
-                    info!("CTRL-D");
-                    stop_server();
-                    break;
-                }
-                Err(ReadlineError::Io(err)) if err.kind() == ErrorKind::InvalidData => {
-                    warn!("Ignoring a console command that is not valid UTF-8");
-                }
-                Err(err) => {
-                    error!("Error reading console input: {err}");
-                    break;
-                }
-            }
-        }
-        if let Some((wrapper, _, _)) = LOGGER_IMPL.wait() {
-            wrapper.return_readline(rl);
-        }
-    });
-
-    server.clone().spawn_task(async move {
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let t1 = rx.recv();
-            let t2 = STOP_INTERRUPT.cancelled();
-
-            let result = select! {
-                line = t1 => line,
-                () = t2 => None,
-            };
-
-            if let Some(line) = result {
-                let mut event =
-                    ServerCommandEvent::new(command::commands::phynix::hide_secret(&line));
-                event = server.plugin_manager.fire(&server, event).await;
-                if !event.cancelled {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console
-                            .into_source(&server)
-                            .with_origin(crate::command::context::command_source::Origin::Typed),
-                        &line,
-                    );
-                }
-                let _ = tx_reply.send(1).await;
-            } else {
-                break;
-            }
-        }
-        drop(rx);
-        debug!("Stopped console commands task");
-    });
 }
 
 #[cfg(target_family = "unix")]
