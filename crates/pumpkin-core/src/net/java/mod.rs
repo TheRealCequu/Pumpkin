@@ -1540,13 +1540,13 @@ impl JavaClient {
             }
             id if id == SSetCreativeSlot::to_id(version) => {
                 // Before reading the item, which is much more work than any other packet.
-                if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-                    return Err(pumpkin_inventory::InventoryError::PermissionError.into());
+                // The game mode may have changed while the packet was on its way.
+                if player.gamemode.load() == pumpkin_util::GameMode::Creative {
+                    self.handle_set_creative_slot(
+                        player,
+                        SSetCreativeSlot::read(&mut payload, &version)?,
+                    )?;
                 }
-                self.handle_set_creative_slot(
-                    player,
-                    SSetCreativeSlot::read(&mut payload, &version)?,
-                )?;
             }
             id if id == SSwingArm::to_id(version) => {
                 self.handle_swing_arm(server, player, &SSwingArm::read(&mut payload, &version)?);
