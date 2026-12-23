@@ -3410,6 +3410,7 @@ async fn an_autosave_is_enough_after_a_crash() -> Result<(), Box<dyn std::error:
     .await?;
 
     // The first server never shuts down. This one only finds what the autosave wrote.
+    server.world_locks().clear();
     let restarted = test_support::server(&folder).await?;
     let world = restarted.get_world_from_dimension(&Dimension::OVERWORLD);
     let records = world.level.get_entity_chunk(chunk).await;
