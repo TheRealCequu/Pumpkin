@@ -300,7 +300,10 @@ pub fn change_over_time(world: &Arc<World>, position: &BlockPos, block: &Block) 
     let current_state_id = world.get_block_state_id(position);
     let new_state_id = next_block.with_properties_of(block, current_state_id);
 
-    world.set_block_state(position, new_state_id, BlockFlags::NOTIFY_ALL);
+    match world.formed_state(position, new_state_id) {
+        Some(formed) => world.set_block_state(position, formed, BlockFlags::NOTIFY_ALL),
+        None => return,
+    };
 
     if block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_DOORS) {
         let door_props = OakDoorLikeProperties::from_state_id(current_state_id);

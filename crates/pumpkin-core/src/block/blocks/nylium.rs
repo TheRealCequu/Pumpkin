@@ -40,7 +40,7 @@ impl BlockBehaviour for NyliumBlock {
     fn random_tick(&self, args: RandomTickArgs<'_>) {
         let state = args.world.get_block_state(args.position);
         if !Self::can_be_nylium(state, args.world, args.position) {
-            args.world.set_block_state(
+            args.world.fade_block(
                 args.position,
                 Block::NETHERRACK.default_state.id,
                 BlockFlags::NOTIFY_ALL,

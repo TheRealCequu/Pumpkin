@@ -13,6 +13,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::block::block_dispense::BlockDispenseEvent;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::plugin_consent::ItemMove;
 
 use crate::block::entities::dropper::DropperBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
@@ -204,24 +205,27 @@ impl BlockBehaviour for DropperBlock {
                 let direction = props.facing.to_block_direction();
                 let target_pos = args.position.offset(direction.to_offset());
 
-                if let Some(container) =
+                if let Some((container, at)) =
                     HopperBlockEntity::get_container_at(args.world, &target_pos)
                 {
+                    let replacement =
+                        match args
+                            .world
+                            .item_move((*args.position).into(), at, true, &item, 1)
+                        {
+                            ItemMove::Unchanged => None,
+                            ItemMove::Replaced(replacement) => Some(replacement),
+                            ItemMove::Refused => return,
+                        };
                     // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
-                    let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
-                    else {
-                        return;
-                    };
-                    if !HopperBlockEntity::add_item(
-                        Some(dropper),
+                    if let Err(leftover) = HopperBlockEntity::transfer_one(
+                        dropper,
+                        slot_index,
+                        &item,
+                        replacement,
                         container.as_ref(),
-                        one_item.clone(),
                         Some(direction.opposite()),
-                    )
-                    .is_empty()
-                        && let Some(leftover) =
-                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
-                    {
+                    ) {
                         let _exempt = ExemptionScope::enter(Exemption::Items);
                         args.world.drop_stack(args.position, leftover);
                     }

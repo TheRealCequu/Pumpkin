@@ -71,11 +71,13 @@ impl PitcherCropBlock {
         if Self::can_grow(world, lower_pos, lower_props, updated_age) {
             let mut new_lower = lower_props;
             new_lower.age = updated_age;
-            world.set_block_state(
+            if !world.grow_block(
                 lower_pos,
                 new_lower.to_state_id(&Block::PITCHER_CROP),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
+            ) {
+                return;
+            }
             if updated_age >= 3 {
                 let mut upper_props = new_lower;
                 upper_props.half = DoubleBlockHalf::Upper;

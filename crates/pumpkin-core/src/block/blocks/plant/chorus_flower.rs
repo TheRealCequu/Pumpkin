@@ -110,6 +110,12 @@ impl BlockBehaviour for ChorusFlowerBlock {
                     && all_neighbors_empty(args.world.as_ref(), &above, None)
                     && args.world.get_block(&above_2).default_state.is_air()
                 {
+                    let Some(flower) =
+                        args.world
+                            .spread_state(args.position, &above, flower_state(current_age))
+                    else {
+                        return;
+                    };
                     let plant_state_id = chorus_plant::get_state_with_connections(
                         args.world.as_ref(),
                         &Block::CHORUS_PLANT,
@@ -120,7 +126,7 @@ impl BlockBehaviour for ChorusFlowerBlock {
                         plant_state_id,
                         BlockFlags::NOTIFY_ALL,
                     );
-                    place_grown_flower(args.world, &above, current_age);
+                    place_grown_flower(args.world, &above, flower);
                 } else if current_age < 4 {
                     let mut num_branch_attempts = rand::rng().random_range(0..4);
                     if pillar_on_support_block {
@@ -141,8 +147,13 @@ impl BlockBehaviour for ChorusFlowerBlock {
                                 &target,
                                 Some(direction.opposite()),
                             )
+                            && let Some(flower) = args.world.spread_state(
+                                args.position,
+                                &target,
+                                flower_state(current_age + 1),
+                            )
                         {
-                            place_grown_flower(args.world, &target, current_age + 1);
+                            place_grown_flower(args.world, &target, flower);
                             created_branch = true;
                         }
                     }
@@ -169,26 +180,21 @@ impl BlockBehaviour for ChorusFlowerBlock {
     }
 }
 
-pub fn place_grown_flower(world: &Arc<World>, pos: &BlockPos, age: u8) {
+fn flower_state(age: u8) -> BlockStateId {
     let mut props = ChorusFlowerLikeProperties::default(&Block::CHORUS_FLOWER);
     props.age = age;
-    world.set_block_state(
-        pos,
-        props.to_state_id(&Block::CHORUS_FLOWER),
-        BlockFlags::NOTIFY_ALL,
-    );
+    props.to_state_id(&Block::CHORUS_FLOWER)
+}
+
+fn place_grown_flower(world: &Arc<World>, pos: &BlockPos, flower: BlockStateId) {
+    world.set_block_state(pos, flower, BlockFlags::NOTIFY_ALL);
     world.sync_world_event(WorldEvent::SoundChorusGrow, *pos, 0);
 }
 
-pub fn place_dead_flower(world: &Arc<World>, pos: &BlockPos) {
-    let mut props = ChorusFlowerLikeProperties::default(&Block::CHORUS_FLOWER);
-    props.age = DEAD_AGE;
-    world.set_block_state(
-        pos,
-        props.to_state_id(&Block::CHORUS_FLOWER),
-        BlockFlags::NOTIFY_ALL,
-    );
-    world.sync_world_event(WorldEvent::SoundChorusDeath, *pos, 0);
+fn place_dead_flower(world: &Arc<World>, pos: &BlockPos) {
+    if world.grow_block(pos, flower_state(DEAD_AGE), BlockFlags::NOTIFY_ALL) {
+        world.sync_world_event(WorldEvent::SoundChorusDeath, *pos, 0);
+    }
 }
 
 #[must_use]

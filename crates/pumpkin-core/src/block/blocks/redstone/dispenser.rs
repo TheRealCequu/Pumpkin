@@ -49,9 +49,11 @@ use crate::item::items::bucket::{dispense_filled_bucket_at, try_pickup_fluid_at}
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::items::spawn_egg::prepare_egg_mob;
+use crate::plugin::api::events::block::block_dispense_armor::BlockDispenseArmorEvent;
 use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
+use crate::world::plugin_consent::ItemMove;
 
 use crate::block::entities::dispenser::DispenserBlockEntity;
 use crate::block::entities::hopper::HopperBlockEntity;
@@ -293,7 +295,7 @@ impl BlockBehaviour for DispenserBlock {
                 return;
             };
 
-            if let Some((slot_index, mut item)) = dispenser.get_random_slot() {
+            if let Some((slot, item)) = dispenser.get_random_slot() {
                 let props = DispenserLikeProperties::from_state_id(state.id);
                 let ctx = DispenseContext {
                     world: args.world,
@@ -302,8 +304,7 @@ impl BlockBehaviour for DispenserBlock {
                     spawn_refused: Cell::new(false),
                     velocity: Cell::new(None),
                 };
-                Self::dispense(&ctx, dispenser, &mut item);
-                dispenser.set_stack(slot_index, item);
+                Self::dispense(&ctx, dispenser, slot, &item);
             } else {
                 args.world
                     .sync_world_event(WorldEvent::SoundDispenserFail, *args.position, 0);
@@ -341,8 +342,13 @@ impl From<bool> for DispenseResult {
 }
 
 impl DispenserBlock {
-    fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
-        let kinds = Self::behaviors_of(item);
+    fn dispense(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        slot: usize,
+        chosen: &ItemStack,
+    ) {
+        let kinds = Self::behaviors_of(chosen);
         let drops = kinds.iter().all(|kind| {
             matches!(
                 kind,
@@ -357,7 +363,7 @@ impl DispenserBlock {
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
             ctx.world.clone(),
-            item.copy_with_count(1),
+            chosen.copy_with_count(1),
             velocity,
         );
         if let Some(server) = ctx.world.server.upgrade() {
@@ -374,11 +380,18 @@ impl DispenserBlock {
             Self::run_behaviors(ctx, dispenser, &mut event.item);
             return;
         }
+        // A listener may have changed what is in the dispenser.
+        let before = dispenser.get_stack(slot);
+        if before.is_empty() || !before.are_items_and_components_equal(chosen) {
+            Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
+            return;
+        }
+        let mut item = before.clone();
         if drops {
             ctx.velocity.set(Some(event.velocity));
         }
         if event.item.item_count == 1 && event.item.are_equal(&item.copy_with_count(1)) {
-            Self::run_behaviors(ctx, dispenser, item);
+            Self::run_behaviors(ctx, dispenser, &mut item);
         } else if drops {
             item.decrement(1);
             Self::eject_item(ctx, event.item);
@@ -387,9 +400,21 @@ impl DispenserBlock {
         } else {
             event.item.item_count = 1;
             if Self::run_behaviors(ctx, dispenser, &mut event.item) {
-                Self::consume_with_remainder(ctx, dispenser, item, event.item);
+                Self::consume_with_remainder(ctx, dispenser, &mut item, event.item);
             }
         }
+        dispenser.update_stack(slot, &mut |current| {
+            if current.item_count == before.item_count
+                && current.are_items_and_components_equal(&before)
+            {
+                *current = item.clone();
+            } else if current.are_items_and_components_equal(&before) {
+                current.decrement(before.item_count.saturating_sub(item.item_count));
+            } else {
+                return false;
+            }
+            true
+        });
     }
 
     fn behaviors_of(item: &ItemStack) -> &'static [DispenseBehaviorKind] {
@@ -483,8 +508,8 @@ impl DispenserBlock {
             }
             DispenseBehaviorKind::Ignite => Self::dispense_flint_and_steel(ctx, item).into(),
             DispenseBehaviorKind::GrowPlant => Self::dispense_bone_meal(ctx, item).into(),
-            DispenseBehaviorKind::BrushArmadillo => Self::dispense_brush(ctx, item).into(),
-            DispenseBehaviorKind::EquipChest => Self::dispense_chest(ctx, item).into(),
+            DispenseBehaviorKind::BrushArmadillo => Self::dispense_brush(ctx, item),
+            DispenseBehaviorKind::EquipChest => Self::dispense_chest(ctx, item),
             DispenseBehaviorKind::TransformBlock => Self::dispense_honeycomb(ctx, item).into(),
             DispenseBehaviorKind::SpawnMob => {
                 (crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack(item).is_some()
@@ -536,18 +561,27 @@ impl DispenserBlock {
         dispenser: &DispenserBlockEntity,
         item: &mut ItemStack,
     ) -> DispenseResult {
-        let Some(container) =
+        let Some((container, at)) =
             HopperBlockEntity::get_container_at(ctx.world, &Self::target_position(ctx))
         else {
             return DispenseResult::Failure;
         };
+        let offered = match ctx
+            .world
+            .item_move((*ctx.position).into(), at, true, item, 1)
+        {
+            ItemMove::Unchanged => item.copy_with_count(1),
+            ItemMove::Replaced(replacement) => replacement,
+            ItemMove::Refused => return DispenseResult::StoppingFailure,
+        };
+        let count = offered.item_count;
         let remaining = HopperBlockEntity::add_item(
             Some(dispenser),
             container.as_ref(),
-            item.copy_with_count(1),
+            offered,
             Some(ctx.facing.to_block_direction().opposite()),
         );
-        if !remaining.is_empty() {
+        if count > 0 && remaining.item_count == count {
             return DispenseResult::StoppingFailure;
         }
         item.decrement(1);
@@ -1073,7 +1107,27 @@ impl DispenserBlock {
         true
     }
 
-    fn dispense_brush(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+    /// The item that a mob gets from the dispenser, `None` if a plugin is against it.
+    fn item_for_mob(
+        ctx: &DispenseContext<'_>,
+        mob: &Arc<dyn EntityBase>,
+        item: &ItemStack,
+    ) -> Option<ItemStack> {
+        let offered = item.copy_with_count(1);
+        let Some(event) = ctx.world.plugin_event(|| {
+            BlockDispenseArmorEvent::new(
+                *ctx.position,
+                ctx.world.clone(),
+                mob.clone(),
+                offered.clone(),
+            )
+        }) else {
+            return Some(offered);
+        };
+        (!event.cancelled).then_some(event.item)
+    }
+
+    fn dispense_brush(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> DispenseResult {
         let target_box = BoundingBox::from_block(&Self::target_position(ctx));
         for entity in ctx.world.get_entities_at_box(&target_box) {
             if entity.is_spectator() {
@@ -1082,21 +1136,35 @@ impl DispenserBlock {
             let Some(armadillo) = entity.cast_any().downcast_ref::<ArmadilloEntity>() else {
                 continue;
             };
+            if !armadillo.can_be_brushed() {
+                continue;
+            }
+            if Self::item_for_mob(ctx, &entity, item).is_none() {
+                return DispenseResult::StoppingFailure;
+            }
             if armadillo.brush_off_scute(None, item) {
                 let _ = item.damage_item(BRUSH_DURABILITY_COST);
-                return true;
+                return DispenseResult::Success;
             }
         }
-        false
+        DispenseResult::Failure
     }
 
-    fn dispense_chest(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+    fn dispense_chest(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> DispenseResult {
         let target = Self::target_position(ctx);
         for entity in ctx
             .world
             .get_entities_at_box(&BoundingBox::from_block(&target))
         {
-            if let Some(sound) = try_equip_dispenser_chest(entity.as_ref()) {
+            let mut refused = false;
+            let sound = try_equip_dispenser_chest(entity.as_ref(), &mut || {
+                refused = Self::item_for_mob(ctx, &entity, item).is_none();
+                !refused
+            });
+            if refused {
+                return DispenseResult::StoppingFailure;
+            }
+            if let Some(sound) = sound {
                 let mut random = rng();
                 let pitch = (random.random::<f32>() - random.random::<f32>()).mul_add(0.2, 1.0);
                 ctx.world.play_sound_fine(
@@ -1107,10 +1175,10 @@ impl DispenserBlock {
                     pitch,
                 );
                 item.decrement(1);
-                return true;
+                return DispenseResult::Success;
             }
         }
-        false
+        DispenseResult::Failure
     }
 
     fn dispense_honeycomb(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1502,15 +1570,23 @@ impl DispenserBlock {
                 continue;
             }
 
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !equipment.get(slot).is_empty() {
+            let lock_equipment = || {
+                living
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
+            if !lock_equipment().get(slot).is_empty() {
                 continue;
             }
-
-            let stack = item.split(1);
+            let Some(stack) = Self::item_for_mob(ctx, &entity, item) else {
+                return false;
+            };
+            let mut equipment = lock_equipment();
+            if !living.is_alive() || !equipment.get(slot).is_empty() {
+                continue;
+            }
+            item.decrement(1);
             equipment.put(slot, stack.clone());
             drop(equipment);
 
@@ -1695,7 +1771,6 @@ mod tests {
     ) -> ItemStack {
         let dispenser = DispenserBlockEntity::new(pos);
         dispenser.set_stack(0, stack);
-        let mut dispensed = dispenser.get_stack(0);
         let ctx = DispenseContext {
             world,
             position: &pos,
@@ -1703,8 +1778,7 @@ mod tests {
             spawn_refused: Cell::new(false),
             velocity: Cell::new(None),
         };
-        DispenserBlock::dispense(&ctx, &dispenser, &mut dispensed);
-        dispenser.set_stack(0, dispensed);
+        DispenserBlock::dispense(&ctx, &dispenser, 0, &dispenser.get_stack(0));
         dispenser.get_stack(0)
     }
 

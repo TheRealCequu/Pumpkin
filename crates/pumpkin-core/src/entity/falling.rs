@@ -272,8 +272,10 @@ impl EntityBase for FallingEntity {
                 } else if may_replace && would_survive {
                     if let Some(concrete) = FallingBlock::concrete_of(block)
                         && FallingBlock::should_solidify(&**world, &landing_pos)
+                        && let Some(formed) =
+                            world.formed_state(&landing_pos, concrete.default_state.id)
                     {
-                        state_id = concrete.default_state.id;
+                        state_id = formed;
                     }
                     let place_block = Block::from_state_id(state_id);
                     // TODO: vanilla waterlogs only for source water (`Fluids.WATER`), this tag also matches flowing water.

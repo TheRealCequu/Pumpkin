@@ -146,7 +146,8 @@ impl BlockBehaviour for CaveVinesBlock {
                 if args.world.get_block_state(&growth_pos).is_air() {
                     props.age += 1;
                     props.berries = rand::rng().random::<f32>() < 0.11;
-                    args.world.set_block_state(
+                    args.world.spread_block(
+                        args.position,
                         &growth_pos,
                         props.to_state_id(&Block::CAVE_VINES),
                         BlockFlags::NOTIFY_ALL,

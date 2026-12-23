@@ -418,13 +418,21 @@ impl SpeleothemBlock {
         {
             Self::create_merged_tips(world, block, existing_state.id, &target_pos);
         } else if existing_state.is_air() || existing_block == &Block::WATER {
-            Self::create_speleothem(world, block, &target_pos, grow_to, SpeleothemThickness::Tip);
+            Self::create_speleothem(
+                world,
+                block,
+                grow_from,
+                &target_pos,
+                grow_to,
+                SpeleothemThickness::Tip,
+            );
         }
     }
 
     fn create_speleothem(
         world: &Arc<World>,
         block: &Block,
+        source: &BlockPos,
         pos: &BlockPos,
         tip: VerticalDirection,
         thickness: SpeleothemThickness,
@@ -433,7 +441,7 @@ impl SpeleothemBlock {
         props.tip_direction = tip;
         props.thickness = thickness;
         props.waterlogged = is_water_source(world.as_ref(), pos);
-        world.set_block_state(pos, props.to_state(block), BlockFlags::NOTIFY_ALL);
+        world.spread_block(source, pos, props.to_state(block), BlockFlags::NOTIFY_ALL);
     }
 
     fn create_merged_tips(
@@ -452,6 +460,7 @@ impl SpeleothemBlock {
         Self::create_speleothem(
             world,
             block,
+            tip_pos,
             &stalactite_pos,
             VerticalDirection::Down,
             SpeleothemThickness::TipMerge,
@@ -459,6 +468,7 @@ impl SpeleothemBlock {
         Self::create_speleothem(
             world,
             block,
+            tip_pos,
             &stalagmite_pos,
             VerticalDirection::Up,
             SpeleothemThickness::TipMerge,
@@ -718,11 +728,13 @@ fn maybe_transfer_fluid(
 
     if fluid_info.from_mud && fluid_info.fluid == CauldronDripFluid::Water {
         let mud = world.get_block_state(&fluid_info.pos);
-        world.set_block_state(
+        if !world.form_block(
             &fluid_info.pos,
             Block::CLAY.default_state.id,
             BlockFlags::NOTIFY_ALL,
-        );
+        ) {
+            return;
+        }
         crate::block::push_entities_up(
             world,
             mud,

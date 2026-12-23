@@ -23,11 +23,18 @@ use crate::entity::{
 };
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
-    block::entity_block_form::EntityBlockFormEvent,
+    block::{
+        block_fade::BlockFadeEvent, block_form::BlockFormEvent,
+        cauldron_level_change::CauldronLevelChangeEvent, entity_block_form::EntityBlockFormEvent,
+    },
     entity::{
-        EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
-        EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
-        StriderTemperatureChangeEvent,
+        EntityBreedEvent, EntityChangeBlockEvent, EntityInteractEvent, EntityMountEvent,
+        EntityPoseChangeEvent, EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent,
+        PigZombieAngerEvent, StriderTemperatureChangeEvent,
+    },
+    inventory::{
+        inventory_move_item::InventoryMoveItemEvent,
+        inventory_pickup_item::InventoryPickupItemEvent,
     },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent},
     world::GenericGameEvent,
@@ -144,6 +151,14 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
         || plugins.has_handlers::<EntityChangeBlockEvent>()
+        // Brittle ice, falling concrete powder and cauldrons that put out a fire.
+        || plugins.has_handlers::<BlockFadeEvent>()
+        || plugins.has_handlers::<BlockFormEvent>()
+        || plugins.has_handlers::<CauldronLevelChangeEvent>()
+        || plugins.has_handlers::<EntityInteractEvent>()
+        // Hopper minecarts.
+        || plugins.has_handlers::<InventoryMoveItemEvent>()
+        || plugins.has_handlers::<InventoryPickupItemEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()

@@ -4391,8 +4391,8 @@ impl Entity {
     }
 
     pub(crate) fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
-        // A plugin can protect part of the platform without blocking the landing.
-        EndPortal::create_platform(world)
+        // A plugin can protect the platform or part of it without blocking the landing.
+        EndPortal::create_platform(world, self.entity_id)
             || world.no_block_collision(
                 self.current_bounding_box(position, &self.entity_dimension.load()),
             )

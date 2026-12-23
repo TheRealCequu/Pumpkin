@@ -2,6 +2,9 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/events/block_events.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -84,14 +87,17 @@ message InventoryInteractEvent {
 }
 
 message InventoryMoveItemEvent {
-  int32 source_pos_x = 1;
-  int32 source_pos_y = 2;
-  int32 source_pos_z = 3;
-  int32 target_pos_x = 4;
-  int32 target_pos_y = 5;
-  int32 target_pos_z = 6;
-  string item_id = 7;
-  uint32 item_amount = 8;
+  ItemContainer source = 1;
+  ItemContainer destination = 2;
+  bool source_initiates = 3;
+  patchbukkit.itemstack.ItemStack item = 4;
+}
+
+message ItemContainer {
+  // One half of a double chest stands for both.
+  BlockAt block = 1;
+  // The minecart or boat that holds the items instead of a block.
+  patchbukkit.entity.EntityState entity = 2;
 }
 
 message InventoryOpenEvent {
@@ -99,11 +105,8 @@ message InventoryOpenEvent {
 }
 
 message InventoryPickupItemEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  int32 item_entity_id = 4;
-  string item_id = 5;
+  ItemContainer container = 1;
+  patchbukkit.entity.EntityState item = 2;
 }
 
 message PrepareAnvilEvent {

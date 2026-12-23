@@ -89,6 +89,7 @@ impl TurtleEggBlock {
     ) {
         if Self::can_destroy_egg(world, entity)
             && (randomness <= 1 || rand::random::<u32>().is_multiple_of(randomness))
+            && world.may_trigger_block(entity, pos)
         {
             Self::decrease_eggs(world, pos, state_id, block);
         }
@@ -175,11 +176,13 @@ impl BlockBehaviour for TurtleEggBlock {
 
         if props.hatch < 2 {
             props.hatch += 1;
-            args.world.set_block_state(
+            if !args.world.grow_block(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
+            ) {
+                return;
+            }
 
             args.world.play_sound(
                 Sound::EntityTurtleEggCrack,
@@ -187,6 +190,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 
