@@ -20,7 +20,7 @@ use crate::{
     world::World,
 };
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+pub(super) type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 struct Listener<F>(F);
 
@@ -30,7 +30,7 @@ impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> 
     }
 }
 
-fn listen<E: Payload + 'static>(
+pub(super) fn listen<E: Payload + 'static>(
     server: &Server,
     listener: impl Fn(&mut E) + Send + Sync + 'static,
 ) {
@@ -42,7 +42,9 @@ fn listen<E: Payload + 'static>(
 }
 
 /// The overworld with empty chunks around the origin.
-async fn test_world(folder: &TempDir) -> Result<(Arc<Server>, Arc<World>), std::io::Error> {
+pub(super) async fn test_world(
+    folder: &TempDir,
+) -> Result<(Arc<Server>, Arc<World>), std::io::Error> {
     let server = test_support::server(folder)
         .await
         .map_err(std::io::Error::other)?;
@@ -58,12 +60,12 @@ async fn test_world(folder: &TempDir) -> Result<(Arc<Server>, Arc<World>), std::
     Ok((server, world))
 }
 
-fn put(world: &Arc<World>, position: BlockPos, block: &Block) {
+pub(super) fn put(world: &Arc<World>, position: BlockPos, block: &Block) {
     world.set_block_state(&position, block.default_state.id, BlockFlags::empty());
 }
 
 /// Everything within ten blocks that is not air.
-fn blocks_around(world: &World, center: BlockPos) -> Vec<(BlockPos, BlockStateId)> {
+pub(super) fn blocks_around(world: &World, center: BlockPos) -> Vec<(BlockPos, BlockStateId)> {
     BlockPos::iterate(center.add(-10, -3, -10), center.add(10, 16, 10))
         .map(|position| (position, world.get_block_state_id(&position)))
         .filter(|(_, state)| *state != BlockStateId::AIR)
