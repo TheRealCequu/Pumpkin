@@ -1434,7 +1434,13 @@ impl Player {
         cooldowns.retain(|_, cooldown| start_tick - cooldown.start_tick < cooldown.duration);
         // The components of an item can name any group.
         if cooldowns.len() >= MAX_COOLDOWNS && !cooldowns.contains_key(&group) {
-            return;
+            let ends_last = cooldowns
+                .iter()
+                .max_by_key(|(_, cooldown)| cooldown.start_tick.saturating_add(cooldown.duration))
+                .map(|(group, _)| group.clone());
+            if let Some(ends_last) = ends_last {
+                cooldowns.remove(&ends_last);
+            }
         }
         cooldowns.insert(
             group.clone(),
@@ -3807,7 +3813,8 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
-        self.moves_this_tick.store(MovesThisTick::default());
+        self.moves_this_tick
+            .store(MovesThisTick::from(self.position()));
         crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);

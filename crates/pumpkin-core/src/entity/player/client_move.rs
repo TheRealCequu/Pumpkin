@@ -46,6 +46,16 @@ pub struct MovesThisTick {
     packets: u32,
 }
 
+impl MovesThisTick {
+    pub const fn from(start: Vector3<f64>) -> Self {
+        Self {
+            start,
+            last: start,
+            packets: 0,
+        }
+    }
+}
+
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
 pub struct ClientMove {
@@ -412,8 +422,8 @@ impl Player {
             return false;
         }
         let mut moves = self.moves_this_tick.load();
-        if moves.packets == 0 || moves.last != from {
-            // Also after the server moved the player, by a teleport for example.
+        if moves.last != from {
+            // The server moved the player, by a teleport for example.
             moves.start = from;
         }
         moves.packets += 1;

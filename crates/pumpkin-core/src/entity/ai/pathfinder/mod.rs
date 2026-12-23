@@ -105,6 +105,7 @@ impl PathFinder {
         max_visited_nodes_multiplier: f32,
         edge_distance: fn(&Node, &Node) -> f32,
     ) -> Option<Path> {
+        const MAX_SEARCHED_BLOCKS: usize = 1 << 20;
         self.open_set.clear();
         self.neighbors_buf.clear();
         if targets.is_empty() {
@@ -131,8 +132,16 @@ impl PathFinder {
 
         let mut count = 0usize;
         let mut reached_targets: Vec<usize> = Vec::new();
-        let max_visited_nodes_adjusted =
-            (self.max_visited_nodes as f32 * max_visited_nodes_multiplier) as usize;
+        // Not in vanilla: each node looks at all blocks the mob would fill there.
+        let base = evaluator.base_mut();
+        let size = [base.entity_width, base.entity_height, base.entity_depth];
+        let blocks_per_node = size
+            .iter()
+            .map(|&side| side.max(1) as usize)
+            .product::<usize>();
+        let max_visited_nodes_adjusted = ((self.max_visited_nodes as f32
+            * max_visited_nodes_multiplier) as usize)
+            .min(MAX_SEARCHED_BLOCKS / blocks_per_node);
 
         while !self.open_set.is_empty() {
             count += 1;

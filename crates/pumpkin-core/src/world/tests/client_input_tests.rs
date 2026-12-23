@@ -212,6 +212,18 @@ async fn a_vehicle_and_a_bed_do_not_start_a_new_count_of_the_way() -> TestResult
     assert!(entity.stop_riding());
     assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
 
+    // A tick can also start on a vehicle.
+    boat.interact(player, &mut ItemStack::EMPTY.clone());
+    assert!(entity.has_vehicle());
+    player.tick(server);
+    boat.get_entity()
+        .set_pos(entity.pos.load().add_raw(9.0, 0.0, 0.0));
+    let before = entity.pos.load();
+    entity.set_pos(before.add_raw(9.0, 0.0, 0.0));
+    player.keep_move_start(before);
+    assert!(entity.stop_riding());
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+
     player.tick(server);
     assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
     player.sleep(BlockPos::floored_v(entity.pos.load()));
