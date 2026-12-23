@@ -115,7 +115,7 @@ impl CommandExecutor for SelfToEntityExecutor {
                 translation::bedrock::COMMANDS_TP_SUCCESSVICTIM,
                 [
                     entity.get_display_name(),
-                    destination_entity.get_display_name(),
+                    destination.get_display_name(),
                 ],
             ),
             true,
@@ -160,7 +160,7 @@ impl CommandExecutor for EntitiesToEntityExecutor {
             TextComponent::translate_cross(
                 key,
                 translation::bedrock::COMMANDS_TP_SUCCESSVICTIM,
-                [target_arg, destination_entity.get_display_name()],
+                [target_arg, destination.get_display_name()],
             ),
             true,
         );
