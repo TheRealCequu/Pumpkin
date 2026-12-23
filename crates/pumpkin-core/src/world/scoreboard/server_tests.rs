@@ -357,6 +357,8 @@ async fn nobody_waits_for_a_save_of_the_world_they_leave() -> TestResult {
     let saving = nether.dimension_data_save_lock.lock().await;
     tokio::time::timeout(LIMIT, player.remove()).await?;
     drop(saving);
+    // A region was still handling a move of the player.
+    chunker::update_position(player);
     shutdown(&server).await;
     assert!(!watches(overworld) && !watches(nether));
     Ok(())

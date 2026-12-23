@@ -1803,8 +1803,13 @@ impl Player {
         }
     }
 
-    /// The chunks the player watched. Taken, so that nobody else unwatches them again.
+    /// The chunks the player watched. Taken, so that nobody else unwatches them again. Only for a
+    /// player who is out of the world's list already, see `chunker::update_position`.
     fn take_watched_section(&self) -> Cylindrical {
+        let _tickets = self
+            .held_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // A view distance of 1 holds no chunks.
         self.watched_section
             .swap(Cylindrical::new(Vector2::new(0, 0), NonZero::<u8>::MIN))

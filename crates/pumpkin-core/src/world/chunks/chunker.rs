@@ -85,16 +85,25 @@ pub fn update_position(player: &Arc<Player>) {
         }
         ClientPlatform::SimulatedPlayer(_) => {}
     }
-    let (loading_iter, unloading_iter) =
-        Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
-    let loading_chunks: Vec<_> = loading_iter.collect();
-    let unloading_chunks: Vec<_> = unloading_iter.collect();
 
     let level = &world.level;
     let mut held_tickets = player
         .held_chunk_tickets
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Who left this world has given their chunks back under this lock and must not take new ones.
+    if !world
+        .players
+        .load()
+        .iter()
+        .any(|other| Arc::ptr_eq(other, player))
+    {
+        return;
+    }
+    let (loading_iter, unloading_iter) =
+        Cylindrical::changed_chunks(player.watched_section.load(), new_cylindrical);
+    let loading_chunks: Vec<_> = loading_iter.collect();
+    let unloading_chunks: Vec<_> = unloading_iter.collect();
 
     let is_spectator = player.is_spectator();
     let spectators_generate_chunks = world
@@ -132,11 +141,9 @@ pub fn update_position(player: &Arc<Player>) {
     }
     loading.send_change();
     drop(loading);
-    drop(held_tickets);
-    if let Some(tickets_in_another_world) = old_tickets {
-        tickets_in_another_world.release();
-    }
-
+    // Together, so a player who leaves right now gives back exactly the chunks they watch.
+    level.mark_chunks_as_newly_watched(&loading_chunks);
+    player.watched_section.store(new_cylindrical);
     {
         let mut sender = player
             .chunk_sender
@@ -149,10 +156,11 @@ pub fn update_position(player: &Arc<Player>) {
             sender.enqueue_chunk(*pos);
         }
     }
-    player.watched_section.store(new_cylindrical);
+    drop(held_tickets);
+    if let Some(tickets_in_another_world) = old_tickets {
+        tickets_in_another_world.release();
+    }
 
-    // Right away, so a player who leaves now gives back exactly the chunks they watch.
-    world.level.mark_chunks_as_newly_watched(&loading_chunks);
     if !unloading_chunks.is_empty()
         && let Some(server) = world.server.upgrade()
     {
