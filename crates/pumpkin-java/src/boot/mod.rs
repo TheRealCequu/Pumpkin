@@ -29,6 +29,7 @@ pub struct Prepared {
 pub async fn prepare(
     server_folder: &Path,
     config: &PluginsConfig,
+    found: impl FnOnce(),
 ) -> anyhow::Result<Option<Prepared>> {
     let settings = &config.java;
     if !config.enabled || !settings.enabled {
@@ -40,6 +41,7 @@ pub async fn prepare(
         return Ok(None);
     }
     info!("Found {plugins} Java plugin files");
+    found();
     if jvm::BRIDGE.is_none() {
         bail!("This build has no Java plugin support.");
     }
@@ -52,6 +54,7 @@ pub async fn prepare(
     let paper = paper::install(&layout.cache, &java, settings.download).await?;
     let mut options = Vec::from_iter(memory::option(settings.max_memory_mb));
     options.extend_from_slice(&settings.arguments);
+    jvm::check(&java, &options).await?;
     Ok(Some(Prepared {
         java,
         layout,

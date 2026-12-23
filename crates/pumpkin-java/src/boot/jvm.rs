@@ -5,17 +5,18 @@ use std::{
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
+    process::Stdio,
     thread,
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use jni::{
     Env, InitArgsBuilder, JNIVersion, JavaVM, NativeMethod, jni_sig, jni_str, objects::JLongArray,
     strings::JNIString,
 };
-use tokio::sync::oneshot;
+use tokio::{process::Command, sync::oneshot};
 
-use super::Prepared;
+use super::{Prepared, java_home::JavaHome};
 use crate::{
     calls::fast_path,
     host::{async_pool::STACK_SIZE, ffi::SERVICES},
@@ -41,6 +42,27 @@ const OPTIONS: &[&str] = &[
     // Protobuf would use an API of Java that warns on every start.
     "-Dcom.google.protobuf.useUnsafe=false",
 ];
+
+/// Asks Java whether it can start with these options. Inside of the server it would end the
+/// whole process instead of returning an error.
+pub async fn check(java: &JavaHome, options: &[String]) -> anyhow::Result<()> {
+    let output = Command::new(java.executable())
+        .args(OPTIONS)
+        .args(options)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("Java could not be started")?;
+    ensure!(
+        output.status.success(),
+        "Java does not start with these options, look at max_memory_mb and arguments of plugins.java:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
 
 /// Starts the virtual machine and the Java main thread, which then waits for jobs.
 pub async fn start(prepared: &Prepared) -> anyhow::Result<()> {

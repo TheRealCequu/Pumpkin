@@ -106,15 +106,20 @@ impl ServerThread {
         self.shared.tick(move || with_env(work))
     }
 
-    /// Whether [`Self::tick`] is called on every server tick. Without ticks nobody waits for one.
-    pub fn set_ticking(&self, ticking: bool) {
+    /// From now on [`Self::tick`] is called on every server tick.
+    pub fn start_ticking(&self) {
+        lock(&self.shared.queue).ticking = true;
+    }
+
+    /// There was the last tick. Refuses the jobs that still wait for one.
+    pub fn stop_ticking(&self) {
         let mut queue = lock(&self.shared.queue);
-        queue.ticking = ticking;
-        if !ticking {
-            let waiting = mem::take(&mut queue.on_tick);
-            queue.jobs.extend(waiting.into_iter().map(|(_, job)| job));
+        queue.ticking = false;
+        let waiting = mem::take(&mut queue.on_tick);
+        drop(queue);
+        for (_, job) in waiting {
+            job.refuse();
         }
-        self.shared.wake(&queue);
     }
 
     #[must_use]
@@ -501,7 +506,7 @@ mod tests {
     #[test]
     fn a_command_waits_for_the_next_tick() {
         let main = start();
-        main.set_ticking(true);
+        main.start_ticking();
         let (log, seen) = mpsc::channel();
         let write = |line: &'static str| {
             let log = log.clone();
@@ -523,6 +528,13 @@ mod tests {
             seen.try_iter().collect::<Vec<_>>(),
             ["event", "command", "scheduler"]
         );
+
+        let mut late = Box::pin(main.shared.run("late", true, write("late")));
+        assert!(wait(poll_fn(|task| {
+            Poll::Ready(late.as_mut().poll(task).is_pending())
+        })));
+        main.stop_ticking();
+        assert!(matches!(wait(late), Err(JobError::Closed)));
         assert!(main.close(LONG));
     }
 

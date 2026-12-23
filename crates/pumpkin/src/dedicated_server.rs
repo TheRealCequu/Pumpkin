@@ -12,9 +12,10 @@ use pumpkin::{
 };
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
-    PumpkinServer, SERVER_EXIT_CODE, STOP_INTERRUPT, data::VanillaData,
-    plugin::loader::PluginLoader,
+    PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
 };
+#[cfg(feature = "java-plugins")]
+use pumpkin_core::{STOP_INTERRUPT, console};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
@@ -200,7 +201,12 @@ pub async fn run(options: DedicatedServerOptions) {
 
     #[cfg(feature = "java-plugins")]
     let java_plugins = tokio::select! {
-        prepared = pumpkin_java::JavaPlugins::prepare(&exec_dir, &config.advanced.plugins) => {
+        prepared = pumpkin_java::JavaPlugins::prepare(
+            &exec_dir,
+            &config.advanced.plugins,
+            // So that `stop` works already. Not sooner, because other plugins ask questions there.
+            || console::open(&config.advanced.commands),
+        ) => {
             prepared.unwrap_or_else(|error| fail(without_plugins(&error)))
         }
         () = STOP_INTERRUPT.cancelled() => exit(0),
@@ -226,11 +232,17 @@ pub async fn run(options: DedicatedServerOptions) {
     pumpkin_server
         .server
         .use_settings_file(settings_file, start_options);
-    let plugin_wait_time = pumpkin_server.init_plugins().await;
     #[cfg(feature = "java-plugins")]
     let java_plugins = match java_plugins {
         Some(plugins) => match plugins.boot(&pumpkin_server.server).await {
-            Ok(plugins) => Some(plugins),
+            Ok(plugins) => {
+                if let Err(error) = plugins.ready().await {
+                    plugins.stop().await;
+                    pumpkin_server.shutdown(&TaskTracker::new()).await;
+                    fail(without_plugins(&error))
+                }
+                Some(plugins)
+            }
             Err(error) => {
                 pumpkin_server.shutdown(&TaskTracker::new()).await;
                 fail(without_plugins(&error))
@@ -238,10 +250,6 @@ pub async fn run(options: DedicatedServerOptions) {
         },
         None => None,
     };
-    #[cfg(feature = "java-plugins")]
-    if let Some(plugins) = &java_plugins {
-        plugins.ready().await;
-    }
     if let Err(error) = pumpkin_server.open().await {
         #[cfg(feature = "java-plugins")]
         if let Some(plugins) = java_plugins {
@@ -250,6 +258,8 @@ pub async fn run(options: DedicatedServerOptions) {
         pumpkin_server.shutdown(&TaskTracker::new()).await;
         fail(error.to_string());
     }
+    // These may wait for a tick while they load.
+    let plugin_wait_time = pumpkin_server.init_plugins().await;
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 

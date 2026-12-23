@@ -45,7 +45,7 @@ mod proto {
 }
 
 /// How long the plugins may take to stop.
-const DISABLE_TIME: Duration = Duration::from_secs(30);
+const DISABLE_TIME: Duration = Duration::from_secs(25);
 /// Nobody waits for a job that is older than this when the server stops.
 const HANG_TIME: Duration = Duration::from_secs(10);
 const CLOSE_TIME: Duration = Duration::from_secs(5);
@@ -90,11 +90,13 @@ impl JavaPlugins {
     /// nothing else happens.
     ///
     /// The server must not start after an error. The plugin that protects it could be missing.
+    /// `found` is called if there are plugins, because the rest can take minutes.
     pub async fn prepare(
         server_folder: &Path,
         config: &PluginsConfig,
+        found: impl FnOnce(),
     ) -> anyhow::Result<Option<Self>> {
-        Ok(boot::prepare(server_folder, config).await?.map(Self))
+        Ok(boot::prepare(server_folder, config, found).await?.map(Self))
     }
 
     /// Starts Java and enables the plugins. The worlds have to be there, but nothing ticks and
@@ -123,16 +125,7 @@ impl JavaPlugins {
             )?;
             Ok(())
         });
-        // Whoever stops the server now does not want to wait for a plugin that hangs.
-        let stopped = async {
-            server.stop_token.cancelled().await;
-            tokio::time::sleep(DISABLE_TIME).await;
-        };
-        let booted = tokio::select! {
-            // The log has the stack trace already.
-            booted = booted => booted.map_err(|_| anyhow!("Paper did not start, see the error above")),
-            () = stopped => Err(anyhow!("The start of the plugins took too long")),
-        };
+        let booted = unless_stopped(server, booted).await;
         if let Err(error) = booted {
             bridge.main.close(CLOSE_TIME);
             return Err(error);
@@ -141,17 +134,34 @@ impl JavaPlugins {
     }
 }
 
+/// Whoever stops the server while it starts does not want to wait for a plugin that hangs.
+async fn unless_stopped(
+    server: &Server,
+    start: impl Future<Output = Result<(), host::JobError>>,
+) -> anyhow::Result<()> {
+    let stopped = async {
+        server.stop_token.cancelled().await;
+        tokio::time::sleep(DISABLE_TIME).await;
+    };
+    tokio::select! {
+        // The log has the stack trace already.
+        started = start => started.map_err(|_| anyhow!("Paper did not start, see the error above")),
+        () = stopped => Err(anyhow!("The start of the plugins took too long")),
+    }
+}
+
 /// The plugins, once they are enabled.
 pub struct RunningPlugins(&'static Bridge);
 
 impl RunningPlugins {
     /// Tells the plugins that the server is there. From here on they get events and ticks, so
-    /// call it before both begin.
-    pub async fn ready(&self) {
-        let _ = self.on_paper("the ready server", "ready").await;
+    /// call it before both begin. After an error only [`Self::stop`] is left.
+    pub async fn ready(&self) -> anyhow::Result<()> {
+        unless_stopped(&self.0.server, self.on_paper("the ready server", "ready")).await?;
         events::start_ticking(&self.0.server);
         self.0.active.store(true, Ordering::Release);
-        self.0.main.set_ticking(true);
+        self.0.main.start_ticking();
+        Ok(())
     }
 
     /// Disables the plugins while the players are still online, as soon as nothing ticks any
@@ -166,7 +176,7 @@ impl RunningPlugins {
         } = self.0;
         server.ticks_ended().await;
         active.store(false, Ordering::Release);
-        main.set_ticking(false);
+        main.stop_ticking();
 
         let hanging = main.running().filter(|job| job.since.elapsed() > HANG_TIME);
         if let Some(job) = hanging {

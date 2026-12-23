@@ -43,14 +43,17 @@ pub async fn install(
 ) -> anyhow::Result<Vec<PathBuf>> {
     let folder = cache.join("paper");
     let marker = folder.join(INSTALLED);
-    if fs::read_to_string(&marker).is_ok_and(|build| build.trim() == SHA256)
+    if let Ok(installed) = fs::read_to_string(&marker)
         && let Ok(jars) = jars(&folder)
     {
-        return Ok(jars);
+        if installed == describe(&jars)? {
+            return Ok(jars);
+        }
+        warn!("Paper in {} is damaged", folder.display());
     }
     ensure!(
         download,
-        "Java plugins need Paper {VERSION} build {BUILD}, which is not in {}, and \
+        "Java plugins need Paper {VERSION} build {BUILD}, which is not complete in {}, and \
          plugins.java.download is off",
         folder.display()
     );
@@ -67,7 +70,8 @@ pub async fn install(
     })
     .await?;
     let jars = jars(&folder)?;
-    fs::write(&marker, SHA256).with_context(|| format!("Could not write {}", marker.display()))?;
+    fs::write(&marker, describe(&jars)?)
+        .with_context(|| format!("Could not write {}", marker.display()))?;
     Ok(jars)
 }
 
@@ -144,6 +148,17 @@ async fn fetch(target: &Path) -> anyhow::Result<()> {
     );
     fs::rename(&part, target)?;
     Ok(())
+}
+
+/// The build and the size of each jar, to find one that was cut off.
+fn describe(jars: &[PathBuf]) -> anyhow::Result<String> {
+    let mut lines = vec![SHA256.to_owned()];
+    for jar in jars {
+        let size = fs::metadata(jar)?.len();
+        let name = jar.file_name().unwrap_or_default().display();
+        lines.push(format!("{size} {name}"));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn jars(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {

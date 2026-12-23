@@ -96,4 +96,7 @@ def start_refused(t):
     t.server.stop()
     config.write_text(settings)
     (folder / "versions").rename(installed)
+    java("arguments", '["-Xmx1"]')
+    refuses(t, "bad arguments", "Java does not start with these options")
+    config.write_text(settings)
     t.equal("and with them again", True, t.server.start())
