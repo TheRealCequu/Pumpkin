@@ -143,6 +143,7 @@ impl ClientPacket for CChunkData<'_> {
                     "LootTableSeed",
                     "PumpkinCustomData",
                     "BukkitValues",
+                    "PublicBukkitValues",
                 ] {
                     client_nbt.child_tags.remove(key);
                 }
