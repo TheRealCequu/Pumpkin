@@ -337,12 +337,13 @@ mod tests {
 
     /// A plugin can still make such a stack.
     #[test]
-    fn offering_a_stack_that_fits_nowhere_ends() {
+    fn offering_a_stack_without_a_size_ends() {
         let (_, player) = make_handler(true);
         let mut stack = ItemStack::new(5, &Item::STONE);
         stack.set_data_component(MaxStackSizeImpl { size: 0 });
         player.inventory.offer(stack, true, &player);
-        assert!(player.inventory.is_empty());
+        let counts = [4, 5].map(|slot| player.inventory.get_stack(slot).item_count);
+        assert_eq!(counts, [1, 0]);
     }
 
     #[test]
