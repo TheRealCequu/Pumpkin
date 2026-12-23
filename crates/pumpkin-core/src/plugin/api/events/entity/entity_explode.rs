@@ -36,7 +36,7 @@ pub struct EntityExplodeEvent {
 
 impl EntityExplodeEvent {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         world: Arc<World>,
         entity: &Entity,
         position: Vector3<f64>,

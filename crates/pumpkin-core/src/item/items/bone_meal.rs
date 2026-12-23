@@ -100,8 +100,15 @@ pub(crate) fn fertilize(
     else {
         return result(grow());
     };
-    let (grown, changes) = World::recording_changes(grow);
+    let (grown, recorded) = World::recording_changes(grow);
+    let changes = recorded.blocks;
+    let drop_items = || {
+        for (position, stack) in recorded.drops {
+            world.spawn_item_at(position, stack);
+        }
+    };
     if changes.is_empty() {
+        drop_items();
         return result(grown);
     }
     let mut changed_blocks: Vec<(BlockPos, BlockStateId)> = Vec::new();
@@ -127,7 +134,7 @@ pub(crate) fn fertilize(
             *pos,
             world.clone(),
             player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id)),
-            changed_blocks,
+            changed_blocks.clone(),
         ),
     );
     if event.cancelled {
@@ -137,9 +144,25 @@ pub(crate) fn fertilize(
         world.send_changes_back(&changes);
         return Fertilized::Cancelled;
     }
+    // A listener may have taken blocks out of the list or changed what grows there.
+    let (kept, dropped): (Vec<_>, Vec<_>) = changes.into_iter().partition(|change| {
+        event
+            .changed_blocks
+            .iter()
+            .any(|(position, _)| *position == change.position)
+    });
     if shows_old_blocks {
-        world.make_changes_again(&changes);
+        world.make_changes_again(&kept);
+    } else {
+        world.take_changes_back(&dropped);
     }
+    world.send_changes_back(&dropped);
+    for changed in &event.changed_blocks {
+        if !changed_blocks.contains(changed) {
+            world.set_block_state(&changed.0, changed.1, BlockFlags::NOTIFY_ALL);
+        }
+    }
+    drop_items();
     result(grown)
 }
 
