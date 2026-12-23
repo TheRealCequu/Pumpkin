@@ -203,12 +203,12 @@ public final class WorldSettings {
         syncBorder(level, level.getWorldBorder());
     }
 
-    /** The end of {@link #attach}, before the server unloads the world. */
-    public static void detach(ServerLevel level) {
+    /** The end of {@link #attach}, when the server has unloaded the world. */
+    public static void detach(ServerLevel level, GameRules rules) {
         if (!LIVE.remove(level)) return;
         saveValues(level);
         SAVED_VALUES.remove(level);
-        KNOWN_RULES.remove(level.getGameRules());
+        KNOWN_RULES.remove(rules);
         KNOWN_BORDERS.remove(level.getWorldBorder());
     }
 
