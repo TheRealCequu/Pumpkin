@@ -56,6 +56,9 @@ Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port
     Remove `-XX:+AlwaysPreTouch` from the start command, with it Java keeps all of `-Xms` for itself.
   - Panels without Docker: Bedrock Edition uses UDP port 19132 for every server. Turn it off in
     `phynix.toml` (`[networking.bedrock]`) for all but one of them.
+  - From `server.properties` it only takes `server-port` and `server-ip`. **A server that ran Paper
+    before starts without its whitelist, bans and operators, and does not read `world_nether` and
+    `world_the_end` either.** Set `white_list = true` in `phynix.toml` before you let players in.
 - **With the egg of Phynix:** an administrator imports [egg-phynix.json](egg-phynix.json) and creates the
   server with it. This needs no Java, also runs on ARM and updates with "Reinstall".
 
