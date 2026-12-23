@@ -45,7 +45,7 @@ impl JavaClient {
                         interact_event = server_arc
                             .plugin_manager
                             .fire_blocking(&server_arc, interact_event);
-                        if interact_event.cancelled {
+                        if interact_event.denies_block() || interact_event.denies_item() {
                             player.sync_block_state(&world, position);
                             self.update_sequence(player_action.sequence.0);
                             return;

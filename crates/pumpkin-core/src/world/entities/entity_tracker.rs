@@ -1687,9 +1687,13 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if !self.is_seen_by(&player.gameprofile.id) {
-            return;
+        if self.is_seen_by(&player.gameprofile.id) {
+            self.hide_from(player);
         }
+    }
+
+    /// Like [`Self::remove_player`], but also waits for a pairing that has just begun.
+    pub(crate) fn hide_from(&self, player: &Player) {
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
@@ -1734,6 +1738,10 @@ impl TrackedEntity {
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return None;
         };
+        // Asked under the lock that `hide_from` takes after the entity was hidden.
+        if !player.can_see(&self.entity.get_entity().entity_uuid) {
+            return None;
+        }
         // The caller's list can still have a player who left. `World::remove_player` takes them
         // off the list before it cleans up here, so either it or this check catches them.
         let world = self.entity.get_entity().world.load();

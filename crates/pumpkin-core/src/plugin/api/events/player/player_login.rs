@@ -1,3 +1,4 @@
+use pumpkin_data::translation;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
@@ -19,6 +20,9 @@ pub struct PlayerLoginEvent {
 
     /// The kick message to display if the event is cancelled.
     pub kick_message: TextComponent,
+
+    /// Whether the server is full. The event is cancelled from the start then, and a plugin may let the player in.
+    pub server_full: bool,
 }
 
 impl PlayerLoginEvent {
@@ -34,7 +38,23 @@ impl PlayerLoginEvent {
         Self {
             player,
             kick_message,
+            server_full: false,
             cancelled: false,
+        }
+    }
+
+    /// The event of a player for whom there is no room.
+    #[must_use]
+    pub fn server_full(player: Arc<Player>) -> Self {
+        Self {
+            player,
+            kick_message: TextComponent::translate_cross(
+                translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
+                translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
+                [],
+            ),
+            server_full: true,
+            cancelled: true,
         }
     }
 }

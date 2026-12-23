@@ -1291,15 +1291,31 @@ impl Server {
         self.admit_new_player(player, world, config)
     }
 
+    /// Whether there is no room for one more player of the Java Edition.
+    pub fn is_full_for_java(&self) -> bool {
+        let max_players = self.advanced_config.networking.java.max_players;
+        max_players > 0 && self.get_player_count() >= max_players as usize
+    }
+
     fn admit_new_player(
         self: &Arc<Self>,
         player: Arc<Player>,
         world: Arc<World>,
         config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
+        let login = if matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            && self.is_full_for_java()
+        {
+            PlayerLoginEvent::server_full(player.clone())
+        } else {
+            PlayerLoginEvent::new(
+                player.clone(),
+                TextComponent::text("You have been kicked from the server"),
+            )
+        };
         send_cancellable_blocking! {{
             self;
-            &mut PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
+            &mut login;
             'after: {
                 player.screen_handler_sync_handler.store_player(player.clone());
                 if !self.admit_player(&world, &player) {

@@ -1,6 +1,6 @@
 use super::{NBTStorage, NBTStorageInit, player::Player};
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::damage::DamageType;
+use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
 
@@ -47,8 +47,10 @@ impl HungerManager {
             exhaustion -= EXHAUSTION_COST;
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
-            } else if difficulty != Difficulty::Peaceful {
-                level = level.saturating_sub(1);
+            } else if difficulty != Difficulty::Peaceful
+                && let Some(changed) = player.food_level_event(level.saturating_sub(1), None)
+            {
+                level = changed;
             }
             needs_sync = true;
         }
@@ -107,8 +109,12 @@ impl HungerManager {
         }
     }
 
-    pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
-        let new_level = self.level.load().saturating_add(food).min(MAX_FOOD);
+    pub fn eat(&self, player: &Player, food: u8, saturation: f32, item: Option<&ItemStack>) {
+        let level = self.level.load().saturating_add(food).min(MAX_FOOD);
+        let Some(new_level) = player.food_level_event(level, item) else {
+            player.send_health();
+            return;
+        };
         let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
 
         self.level.store(new_level);

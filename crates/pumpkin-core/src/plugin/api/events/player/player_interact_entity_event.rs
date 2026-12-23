@@ -4,6 +4,7 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_protocol::java::server::play::ActionType;
+use pumpkin_util::Hand;
 use pumpkin_util::math::vector3::Vector3;
 
 use super::PlayerEvent;
@@ -30,6 +31,9 @@ pub struct PlayerInteractEntityEvent {
 
     /// Whether the player was sneaking during the interaction.
     pub sneaking: bool,
+
+    /// The hand that clicked. An attack is always the main hand.
+    pub hand: Hand,
 }
 
 impl PlayerInteractEntityEvent {
@@ -39,6 +43,7 @@ impl PlayerInteractEntityEvent {
         action: ActionType,
         target_position: Option<Vector3<f64>>,
         sneaking: bool,
+        hand: Hand,
     ) -> Self {
         Self {
             player: Arc::clone(player),
@@ -46,6 +51,7 @@ impl PlayerInteractEntityEvent {
             action,
             target_position,
             sneaking,
+            hand,
             cancelled: false,
         }
     }

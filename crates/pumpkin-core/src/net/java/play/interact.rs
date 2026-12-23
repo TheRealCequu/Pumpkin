@@ -14,6 +14,9 @@ impl JavaClient {
         }
         player.update_last_action_time();
         let entity_id = interact.entity_id;
+        let Ok(hand) = Hand::from_packet_id(interact.hand.map_or(0, |hand| hand.0)) else {
+            return;
+        };
 
         let sneaking = interact.sneaking;
         let player_entity = &player.get_entity();
@@ -50,6 +53,7 @@ impl JavaClient {
                     action,
                     interact.target_position,
                     sneaking,
+                    hand,
                 );
 
                 'after: {
@@ -104,10 +108,6 @@ impl JavaClient {
                                     return;
                                 }
                             }
-                            let packet_hand = interact.hand.map_or(0, |hand| hand.0);
-                            let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
-                                return;
-                            };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
                             let group = stack
                                 .get_use_cooldown()
@@ -153,6 +153,10 @@ impl JavaClient {
                             player.inventory().set_stack_in_hand(hand, stack);
                         }
                     }
+                }
+                'cancelled: {
+                    // The client has already used the item.
+                    player.sync_hand(hand);
                 }
             }}
         } else {
