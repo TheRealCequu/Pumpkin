@@ -223,7 +223,7 @@ fn apply_dyes_rgb(current: Option<&DyedColorImpl>, dyes: &[DyeColor]) -> DyedCol
 fn match_special_recipe(
     special: &SpecialCraftingRecipe,
     count: usize,
-    inventory: &dyn RecipeInputInventory,
+    inventory: &CraftingGrid,
 ) -> Option<RecipeResult> {
     match special {
         SpecialCraftingRecipe::Dye {
@@ -234,7 +234,7 @@ fn match_special_recipe(
             if count < 2 {
                 return None;
             }
-            let mut target_stack: Option<ItemStack> = None;
+            let mut target_stack: Option<&ItemStack> = None;
             let mut dyes = Vec::new();
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
@@ -300,8 +300,8 @@ fn match_special_recipe(
             if count != 2 {
                 return None;
             }
-            let mut banner_stack: Option<(ItemStack, DyeColor)> = None;
-            let mut target_stack: Option<ItemStack> = None;
+            let mut banner_stack: Option<(&ItemStack, DyeColor)> = None;
+            let mut target_stack: Option<&ItemStack> = None;
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
                 if slot.is_empty() {
@@ -346,7 +346,7 @@ fn match_special_recipe(
                 return None;
             }
             let mut color: Option<DyeColor> = None;
-            let mut source_slot_and_stack: Option<(usize, ItemStack)> = None;
+            let mut source_slot_and_stack: Option<(usize, &ItemStack)> = None;
             let mut has_blank = false;
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
@@ -401,7 +401,7 @@ fn match_special_recipe(
             if count < 2 {
                 return None;
             }
-            let mut source_slot_and_stack: Option<(usize, ItemStack, WrittenBookContentImpl)> =
+            let mut source_slot_and_stack: Option<(usize, &ItemStack, WrittenBookContentImpl)> =
                 None;
             let mut material_count: u8 = 0;
             for i in 0..inventory.size() {
@@ -509,7 +509,7 @@ fn match_special_recipe(
             if count < 2 {
                 return None;
             }
-            let mut target_stack: Option<ItemStack> = None;
+            let mut target_stack: Option<&ItemStack> = None;
             let mut fade_colors = Vec::new();
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
@@ -626,8 +626,8 @@ fn match_special_recipe(
             if count != 2 {
                 return None;
             }
-            let mut first: Option<ItemStack> = None;
-            let mut second: Option<ItemStack> = None;
+            let mut first: Option<&ItemStack> = None;
+            let mut second: Option<&ItemStack> = None;
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
                 if slot.is_empty() {
@@ -688,6 +688,42 @@ fn match_special_recipe(
     }
 }
 
+/// The stacks of a crafting inventory, read once: every read copies the stack, and hundreds of
+/// recipes look at them.
+struct CraftingGrid {
+    width: usize,
+    height: usize,
+    stacks: Vec<ItemStack>,
+}
+
+impl CraftingGrid {
+    fn read(inventory: &dyn RecipeInputInventory) -> Self {
+        Self {
+            width: inventory.get_width(),
+            height: inventory.get_height(),
+            stacks: (0..inventory.size())
+                .map(|slot| inventory.get_stack(slot))
+                .collect(),
+        }
+    }
+
+    const fn get_width(&self) -> usize {
+        self.width
+    }
+
+    const fn get_height(&self) -> usize {
+        self.height
+    }
+
+    const fn size(&self) -> usize {
+        self.stacks.len()
+    }
+
+    fn get_stack(&self, slot: usize) -> &ItemStack {
+        self.stacks.get(slot).unwrap_or(ItemStack::EMPTY)
+    }
+}
+
 /// Checks if a recipe pattern is symmetrical horizontally.
 fn is_symmetrical_horizontally(pattern: &[&str]) -> bool {
     let width = pattern.first().map_or(0, |s| s.len());
@@ -713,7 +749,7 @@ fn recipe_matches(
     top_x: usize,
     top_y: usize,
     count: usize,
-    inventory: &dyn RecipeInputInventory,
+    inventory: &CraftingGrid,
 ) -> Option<RecipeResult> {
     match recipe {
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingShaped {
@@ -849,7 +885,7 @@ fn recipe_matches(
             if count < usize::from(min_mat) + 1 || count > usize::from(max_mat) + 1 {
                 return None;
             }
-            let mut found_input: Option<ItemStack> = None;
+            let mut found_input: Option<&ItemStack> = None;
             let mut mat_seen: u8 = 0;
             for i in 0..inventory.size() {
                 let slot = inventory.get_stack(i);
@@ -893,7 +929,7 @@ fn recipe_matches(
             }
             let mut sherds = std::array::from_fn(|_| ItemStack::EMPTY.clone());
             for (idx, position) in (1..=7).step_by(2).enumerate() {
-                let mut slot = inventory.get_stack(position);
+                let mut slot = inventory.get_stack(position).clone();
                 if slot.is_empty()
                     || (!slot
                         .item
@@ -1007,6 +1043,7 @@ pub fn match_crafting_recipe(
     inventory: &dyn RecipeInputInventory,
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<RecipeResult> {
+    let inventory = &CraftingGrid::read(inventory);
     let mut count: usize = 0;
     let inventory_width = inventory.get_width();
     let mut top_x = 9;
@@ -1875,5 +1912,57 @@ pub(crate) mod tests {
         assert_eq!(grid, 64);
         assert_eq!(source, 63);
         assert_eq!(grid + source, 63 + 64);
+    }
+
+    #[test]
+    fn a_crafting_grid_is_read_once_for_all_recipes() {
+        use crate::{Clearable, Inventory};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Counts the reads, each of which copies a stack.
+        struct Counting(CraftingInventory, AtomicUsize);
+        impl Clearable for Counting {
+            fn clear(&self) {
+                self.0.clear();
+            }
+        }
+        impl Inventory for Counting {
+            fn size(&self) -> usize {
+                self.0.size()
+            }
+            fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+            fn get_stack(&self, slot: usize) -> ItemStack {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.get_stack(slot)
+            }
+            fn remove_stack(&self, slot: usize) -> ItemStack {
+                self.0.remove_stack(slot)
+            }
+            fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+                self.0.remove_stack_specific(slot, amount)
+            }
+            fn set_stack(&self, slot: usize, stack: ItemStack) {
+                self.0.set_stack(slot, stack);
+            }
+            fn mark_dirty(&self) {}
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+        }
+        impl RecipeInputInventory for Counting {
+            fn get_width(&self) -> usize {
+                2
+            }
+            fn get_height(&self) -> usize {
+                2
+            }
+        }
+        let grid = Counting(CraftingInventory::new(2, 2), AtomicUsize::new(0));
+        grid.set_stack(0, ItemStack::new(1, &Item::SHULKER_BOX));
+        grid.set_stack(1, ItemStack::new(1, &Item::STICK));
+        assert!(match_crafting_recipe(&grid, None).is_none());
+        assert_eq!(grid.1.load(Ordering::Relaxed), 4);
     }
 }

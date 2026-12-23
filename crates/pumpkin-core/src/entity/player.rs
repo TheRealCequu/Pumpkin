@@ -10,7 +10,7 @@ mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
 
-pub use client_move::{ClientMove, ClientMoveOutcome};
+pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
 use std::collections::{HashMap, VecDeque};
@@ -834,6 +834,7 @@ pub struct Player {
     /// Set while a dimension change awaits its teleport confirmation.
     // TODO: vanilla also skips the portal cooldown countdown while this is set.
     pub is_changing_dimension: AtomicBool,
+    pub moves_this_tick: AtomicCell<MovesThisTick>,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
     /// The coordinates of the chunk section the player is currently watching.
@@ -1181,6 +1182,7 @@ impl Player {
             teleport_id_count: AtomicI32::new(0),
             teleport_issued_tick: AtomicI32::new(0),
             is_changing_dimension: AtomicBool::new(false),
+            moves_this_tick: AtomicCell::new(MovesThisTick::default()),
             mining: AtomicBool::new(false),
             mining_pos: Mutex::new(BlockPos::ZERO),
             mining_face: AtomicU8::new(0),
@@ -3735,6 +3737,7 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
+        self.moves_this_tick.store(MovesThisTick::default());
         crate::world::chunker::follow_settings(self, server);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);

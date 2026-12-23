@@ -613,11 +613,24 @@ pub trait ScreenHandler: Send + Sync {
         let slots_len = self.get_behaviour().slots.len();
 
         for i in 0..slots_len {
-            let slot = self.get_behaviour().slots[i].clone();
-            let stack = slot.get_cloned_stack();
+            let behaviour = self.get_behaviour_mut();
+            let slot = behaviour.slots[i].clone();
+            // Compared in place: this runs every tick, and a copy of a full container is large.
+            let mut changed = None;
+            slot.update_stack(&mut |stack| {
+                if !behaviour.tracked_stacks[i].are_equal(stack)
+                    || !behaviour.disable_sync
+                        && !behaviour.previous_tracked_stacks[i].is_in_sync(stack)
+                {
+                    changed = Some(stack.clone());
+                }
+                false
+            });
 
-            self.update_tracked_slot(i, stack.clone());
-            self.check_slot_updates(i, stack);
+            if let Some(stack) = changed {
+                self.update_tracked_slot(i, stack.clone());
+                self.check_slot_updates(i, stack);
+            }
         }
 
         self.check_cursor_stack_updates();
