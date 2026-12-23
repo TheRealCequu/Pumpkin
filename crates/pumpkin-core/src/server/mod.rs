@@ -582,14 +582,8 @@ impl Server {
             });
         }
 
-        if server.advanced_config.networking.bedrock.online_mode
-            && server
-                .advanced_config
-                .networking
-                .bedrock
-                .authentication
-                .enabled
-        {
+        let bedrock = &server.advanced_config.networking.bedrock;
+        if bedrock.enabled && bedrock.online_mode && bedrock.authentication.enabled {
             let server_clone = server.clone();
             server.spawn_task(async move {
                 let auth = server_clone
@@ -1516,7 +1510,12 @@ impl Server {
             return None;
         }
         let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(mut data)) = self.player_data_storage.load_data(id) else {
+        let data = self
+            .player_data_storage
+            .load_data(id)
+            .inspect_err(|error| error!("Can't read the data of player {id}: {error}"))
+            .ok()?;
+        let Some(mut data) = data else {
             return Some((respawn_world, None));
         };
         let Some(dimension_key) = data.get_string("Dimension") else {
@@ -1565,7 +1564,13 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
+            client.try_kick(
+                DisconnectReason::UnrecoverableError,
+                &TextComponent::text("The server can't read your data. Please tell its owner."),
+            );
+            return None;
+        };
 
         let mut player = Player::new(
             client,
@@ -1888,10 +1893,21 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let admitted = !*closed && world.add_player(player).is_ok();
-        if admitted {
+        if *closed {
+            return false;
+        }
+        // Before the world has them: if that panics, `add_player_contained` must find who to remove.
+        let id = player.gameprofile.id;
+        let mut claim = None;
+        self.sessions
+            .send_modify(|sessions| claim = sessions.insert(id, Some(player.clone())));
+        let admitted = world.add_player(player).is_ok();
+        if !admitted {
             self.sessions.send_modify(|sessions| {
-                sessions.insert(player.gameprofile.id, Some(player.clone()));
+                match claim {
+                    Some(claim) => sessions.insert(id, claim),
+                    None => sessions.remove(&id),
+                };
             });
         }
         admitted

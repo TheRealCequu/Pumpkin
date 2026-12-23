@@ -486,7 +486,7 @@ pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemS
         .collect();
     if !contents.is_empty() {
         stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
-            items: contents,
+            items: contents.into(),
         });
     }
 }

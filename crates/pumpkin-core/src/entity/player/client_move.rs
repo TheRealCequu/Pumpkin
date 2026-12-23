@@ -28,10 +28,23 @@ use crate::world::chunker;
 use super::Player;
 use super::statistics::StatisticCategory;
 
-/// Vanilla `handlePlayerPositionChange`: squared blocks per move beyond the speed the server
-/// gave the player.
+/// Vanilla: whoever sinks faster than this per move falls and does not float.
+pub(crate) const FLOATING_MIN_RISE: f64 = -0.031_25;
+
+/// Vanilla `handlePlayerPositionChange`: squared blocks per move packet beyond the speed the
+/// server gave the player.
 const MOVED_TOO_QUICKLY_THRESHOLD_SQ: f64 = 100.0;
 const MOVED_TOO_QUICKLY_GLIDING_THRESHOLD_SQ: f64 = 300.0;
+/// More packets than this in one tick count as a single one.
+const MAX_MOVE_PACKETS_PER_TICK: u32 = 5;
+
+/// The moves a client sent since the last tick of its player.
+#[derive(Clone, Copy, Default)]
+pub struct MovesThisTick {
+    start: Vector3<f64>,
+    last: Vector3<f64>,
+    packets: u32,
+}
 
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
@@ -251,15 +264,17 @@ impl Player {
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
+        if self.is_sleeping() {
+            return ClientMoveOutcome::Ignored;
+        }
 
-        if let Some(pos) = target
-            && self.moved_too_quickly(pos - last_pos)
-        {
+        if self.moved_too_quickly(server, last_pos, target.unwrap_or(last_pos)) {
             debug!("{} moved too quickly!", self.gameprofile.name);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;
         }
 
+        let asked = target;
         if let Some(pos) = target
             && pos != last_pos
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
@@ -287,6 +302,13 @@ impl Player {
         let pos = target.unwrap_or(last_pos);
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
+        let mut moves = self.moves_this_tick.load();
+        moves.last = entity.pos.load();
+        if target != asked {
+            // A listener put the player somewhere else.
+            moves.start = moves.last;
+        }
+        self.moves_this_tick.store(moves);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
         let distance = last_pos.squared_distance_to_vec(&pos).sqrt();
@@ -322,7 +344,8 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = !self.is_spectator()
+            let floating = delta.y >= FLOATING_MIN_RISE
+                && !self.is_spectator()
                 && !allow_flight
                 && !may_fly
                 && !self
@@ -376,9 +399,21 @@ impl Player {
         ClientMoveOutcome::Applied
     }
 
-    /// Vanilla measures from the start of the tick and allows more for each packet. Here every
-    /// packet is measured on its own, so a client that catches up after a lag isn't sent back.
-    fn moved_too_quickly(&self, delta: Vector3<f64>) -> bool {
+    /// Vanilla `handlePlayerPositionChange`: measures the way since the start of the tick, against
+    /// what the packets since then may cover.
+    fn moved_too_quickly(&self, server: &Server, from: Vector3<f64>, to: Vector3<f64>) -> bool {
+        if !server.tick_rate_manager.runs_normally() {
+            return false;
+        }
+        let mut moves = self.moves_this_tick.load();
+        if moves.packets == 0 || moves.last != from {
+            // Also after the server moved the player, by a teleport for example.
+            moves.start = from;
+        }
+        moves.packets += 1;
+        moves.last = from;
+        self.moves_this_tick.store(moves);
+
         let entity = self.get_entity();
         let gliding = entity.is_fall_flying();
         let level_info = self.world().level_info.load_full();
@@ -394,7 +429,13 @@ impl Player {
         } else {
             MOVED_TOO_QUICKLY_THRESHOLD_SQ
         };
-        delta.length_squared() - entity.velocity.load().length_squared() > threshold
+        let packets = if moves.packets > MAX_MOVE_PACKETS_PER_TICK {
+            1
+        } else {
+            moves.packets
+        };
+        moves.start.squared_distance_to_vec(&to) - entity.velocity.load().length_squared()
+            > threshold * f64::from(packets)
     }
 
     /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a

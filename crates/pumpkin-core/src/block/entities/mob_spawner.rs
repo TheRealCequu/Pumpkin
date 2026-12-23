@@ -106,6 +106,9 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
     }
 }
 
+/// Attempts of one tick. More can't find room around one spawner, and vanilla saves this as a short.
+const MAX_SPAWN_ATTEMPTS: i32 = i16::MAX as i32;
+
 fn reset_spawner_delay<F: FnOnce()>(
     delay: &AtomicI32,
     min_delay: i32,
@@ -116,7 +119,7 @@ fn reset_spawner_delay<F: FnOnce()>(
         if max_delay <= min_delay {
             min_delay
         } else {
-            min_delay + rand::random_range(0..max_delay - min_delay)
+            rand::random_range(min_delay..max_delay)
         },
         Ordering::Relaxed,
     );
@@ -221,7 +224,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
     let search_box = BoundingBox::from_block(&position).expand_all(f64::from(params.spawn_range));
     let entity_nbt = params.entity_nbt.as_deref();
     let mut reset_delay = false;
-    for _ in 0..params.spawn_count {
+    for _ in 0..params.spawn_count.min(MAX_SPAWN_ATTEMPTS) {
         let spawn_pos = spawn_position(entity_nbt, position, params.spawn_range);
         let spawn_block_pos = BlockPos::floored_v(spawn_pos);
         if !World::is_valid(spawn_block_pos) {
@@ -500,5 +503,12 @@ mod tests {
         assert_eq!(slime.get_entity().pos.load(), Vector3::new(10.5, 64.0, 8.5));
         server.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn delays_as_far_apart_as_possible_are_drawn_from() {
+        let delay = AtomicI32::new(0);
+        reset_spawner_delay(&delay, -2_000_000_000, 2_000_000_000, || {});
+        assert_ne!(delay.load(Ordering::Relaxed), 0);
     }
 }

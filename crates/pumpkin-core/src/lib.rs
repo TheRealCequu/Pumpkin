@@ -285,6 +285,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
 /// others from running, or the player could never join again.
 pub(crate) async fn end_session(server: &Arc<Server>, player: &Arc<Player>) {
     let name = &player.gameprofile.name;
+    player.end_ticks().await;
     let _ = contain_future(
         format!("{name} leaving the world"),
         Box::pin(player.remove()),
