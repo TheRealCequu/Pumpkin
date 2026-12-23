@@ -868,6 +868,16 @@ impl Level {
             })
     }
 
+    /// Leaves the chunks of the regions alone when the whole level ticks: every visit with
+    /// another clock counts as a tick.
+    fn is_ticked_by(&self, area: &TickArea<'_>, pos: Vector2<i32>) -> bool {
+        area.sections.is_some()
+            || self
+                .region_clock
+                .get()
+                .is_none_or(|clock| clock(pos).is_none())
+    }
+
     /// Fills `ticks` (cleared first) with the due random and block ticks of `area`. The fluid
     /// ticks come from `collect_fluid_ticks` once the block ticks ran.
     pub fn get_tick_data(&self, ticks: &mut TickData, area: &TickArea<'_>, random_tick_speed: i64) {
@@ -989,6 +999,9 @@ impl Level {
             .extend(area.sections, &mut ticks.scheduled_chunks);
         ticks
             .scheduled_chunks
+            .retain(|&pos| self.is_ticked_by(area, pos));
+        ticks
+            .scheduled_chunks
             .sort_unstable_by_key(|pos| (pos.x, pos.y));
     }
 
@@ -1070,7 +1083,7 @@ impl Level {
             self.entity_tick_updates
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extract_if(|pos| area.contains(*pos)),
+                .extract_if(|pos| area.contains(*pos) && self.is_ticked_by(area, *pos)),
         );
         for pos in ticks.entity_tick_updates.drain() {
             let live = self
@@ -2163,6 +2176,47 @@ mod tests {
         }
         set_entities_live(&level, pos, true);
         assert_eq!(ticks_until_due(&level, &active), 1);
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_region_alone_counts_its_scheduled_ticks_down() {
+        use crate::tick::TickPriority;
+        let folder = TempDir::new().unwrap();
+        let pos = Vector2::new(0, 0);
+        let level = tick_test_level(&folder, &[pos]);
+        let clock = |now| TickClock { id: 1, now };
+        let now = Arc::new(AtomicI64::new(100));
+        let region_now = now.clone();
+        level.set_region_clock(move |chunk| {
+            (chunk == pos).then(|| clock(region_now.load(Ordering::Relaxed)))
+        });
+        let block = BlockPos::new(1, 64, 1);
+        level.schedule_block_tick(&Block::OBSERVER, block, 4, TickPriority::Normal);
+
+        let active: FxHashSet<_> = std::iter::once(pos).collect();
+        let sections = std::iter::once(pumpkin_region::section_of(pos.x, pos.y)).collect();
+        let none = FxHashSet::default();
+        let mut ticks = TickData::default();
+        for tick in 1..=4 {
+            // The server tick runs next to the region and more often than a slow one.
+            for _ in 0..3 {
+                let area = TickArea::level(level.advance_tick_clock(), &none);
+                level.get_tick_data(&mut ticks, &area, 0);
+                assert!(ticks.block_ticks.is_empty());
+            }
+            let area = TickArea {
+                sections: Some(&sections),
+                ..TickArea::level(clock(100 + tick), &active)
+            };
+            now.store(100 + tick, Ordering::Relaxed);
+            level.get_tick_data(&mut ticks, &area, 0);
+            assert_eq!(
+                ticks.block_ticks.len(),
+                usize::from(tick == 4),
+                "tick {tick}"
+            );
+        }
         level.shutdown().await;
     }
 
