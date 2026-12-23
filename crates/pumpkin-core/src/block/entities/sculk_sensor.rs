@@ -67,7 +67,9 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
     }
 
     pub(crate) fn step(&self, world: &World, entity: &dyn EntityBase) {
-        if self.accepts(world, GameEvent::Step, self.position) {
+        if self.accepts(world, GameEvent::Step, self.position)
+            && world.may_trigger_block(entity, &self.position)
+        {
             let context = GameEventContext::new(Some(entity), None);
             self.schedule(
                 world,
