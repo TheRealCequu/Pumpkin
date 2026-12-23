@@ -47,8 +47,11 @@ Time per tick of the busiest region, with regions, one option changed at a time:
 | --- | --- | --- | --- |
 | `entities.tick_throttling` | 406 villagers, before the lookup below | 322 ms | 121 ms |
 | Looking up villages in memory (no option) | 406 villagers, no throttling | 320 ms | 33 ms |
+| `redstone.update_throttling` | 20,000 observers that trigger each other | 72 ms | 21 ms |
 | `items.lazy_ticking` | 5000 items | 42 ms | 29 ms |
 | `block_entities.lazy_hoppers` | 6400 hoppers | 15.3 ms | 12.2 ms |
 
-`block_entities.tick_throttling` and `redstone.update_throttling` start at 40 % load. No scenario
-got there with them, so their effect isn't measured.
+`block_entities.tick_throttling` hardly helps so far: 60,000 idle furnaces take 45 ms without it and
+39 ms with it, not much more than the runs differ from each other.
+
+The redstone throttling delays the ticks over its budget, so an overloaded clock runs slower.

@@ -346,15 +346,16 @@ LOADS = {
 
 def fill_layers(blocks):
     """Fills the glass box with blocks, `blocks` tells what goes into column x and layer y."""
-    def commands(x0, x1, floor, z0, z1):
-        for layer in range(4):
+    def commands(x0, x1, floor, z0, z1, layers):
+        for layer in range(layers):
             for x in range(x0 + 1, x1):
                 yield f"fill {x} {floor + 1 + layer} {z0 + 1} {x} {floor + 1 + layer} {z1 - 1} {blocks(x, layer)}"
     return commands
 
 
-# Loads made of blocks: 4 layers in a box of 41 x 41 blocks.
+# Loads made of blocks: `--load-count` layers in a box of 41 x 41 blocks.
 BLOCK_LOADS = {
+    "furnaces": fill_layers(lambda x, y: "minecraft:furnace"),
     "hoppers": fill_layers(lambda x, y: "minecraft:hopper[facing=down]"),
     # Pairs of observers that watch each other are clocks.
     "observers": fill_layers(
@@ -367,8 +368,9 @@ def load_commands(name, count, center):
     if name in BLOCK_LOADS:
         floor = HEIGHT + 20
         x0, x1, z0, z1 = (int(c + d) for c in center for d in (-21, 21))
-        yield f"fill {x0} {floor} {z0} {x1} {floor + 6} {z1} minecraft:glass hollow"
-        yield from BLOCK_LOADS[name](x0, x1, floor, z0, z1)
+        layers = count or 4
+        yield f"fill {x0} {floor} {z0} {x1} {floor + layers + 2} {z1} minecraft:glass hollow"
+        yield from BLOCK_LOADS[name](x0, x1, floor, z0, z1, layers)
         return
     before, entity, default_count, spacing, nbt = LOADS[name]
     count = count or default_count
@@ -713,7 +715,7 @@ def main():
     parser.add_argument("--view-distance", type=int, default=8)
     parser.add_argument("--simulation-distance", type=int, default=6)
     parser.add_argument("--load", default="villagers", choices=[*LOADS, *BLOCK_LOADS], help="load of the lag scenario")
-    parser.add_argument("--load-count", type=int)
+    parser.add_argument("--load-count", type=int, help="entities, or layers of blocks")
     parser.add_argument("--set", action="append", default=[], metavar="a.b=VALUE",
                         help="config value (TOML), on top of the bench config")
     parser.add_argument("--config-extra", action="append", default=[], help="TOML file to merge in")
