@@ -2453,6 +2453,45 @@ fn game_rules_registry() {
     }
 }
 
+/// All regions of a world visit their chunks at the same time.
+#[tokio::test]
+async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::{border::Worldborder, spawner::natural_spawner::SpawnState};
+    use pumpkin_data::entity::MobCategory;
+    use pumpkin_world::chunk::ChunkData;
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let chunk_pos = Vector2::new(0, 0);
+    let chunk = ChunkData::empty_sync(0, 0);
+    world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
+
+    let locked = (world.weather.lock(), world.worldborder.lock());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let region = {
+        let world = world.clone();
+        std::thread::spawn(move || {
+            world.tick_chunk_weather(chunk_pos, 1000, true, false);
+            world.tick_spawning_chunk(
+                chunk_pos,
+                &chunk,
+                &vec![&MobCategory::MONSTER],
+                &Arc::new(SpawnState::empty()),
+                &Worldborder::new(1000.0, 1000.0, 16.0, 0, 5, 15),
+                true,
+            );
+            sender.send(())
+        })
+    };
+    let ticked = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    drop(locked);
+    region.join().map_err(|_| "the region panicked")??;
+    ticked?;
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn listener_collision_changes_in_ticking_chunks_invalidate_nearby_routes()
 -> Result<(), Box<dyn std::error::Error>> {

@@ -3822,9 +3822,16 @@ impl World {
         let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
+        // Read once instead of per chunk, as all regions of the world share these locks.
+        let (raining, thundering) = (self.is_raining(), self.is_thundering());
+        let border = *self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
         for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
+            self.tick_chunk_weather(chunk_pos, random_tick_speed, raining, thundering);
         }
 
         // 6. Vanilla `tickSpawningChunk`: inhabited time, then spawning, in shuffled order.
@@ -3839,7 +3846,7 @@ impl World {
         }
         for (pos, chunk) in spawning_chunks.iter() {
             chunk.inhabited_time.fetch_add(1, Relaxed);
-            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state);
+            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state, &border, thundering);
         }
         spawning_chunks.clear();
         region.put_tick_state(tick);
@@ -4331,32 +4338,27 @@ impl World {
         chunk: &Arc<ChunkData>,
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
+        border: &Worldborder,
+        thundering: bool,
     ) {
-        if spawn_list.is_empty()
-            || !self
-                .worldborder
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_chunk(chunk_pos.x, chunk_pos.y)
-        {
+        if spawn_list.is_empty() || !border.contains_chunk(chunk_pos.x, chunk_pos.y) {
             return;
         }
-        spawn_for_chunk(
-            self,
-            chunk_pos,
-            chunk,
-            spawn_state,
-            spawn_list,
-            self.is_thundering(),
-        );
+        spawn_for_chunk(self, chunk_pos, chunk, spawn_state, spawn_list, thundering);
     }
 
-    fn tick_chunk_weather(self: &Arc<Self>, chunk_pos: Vector2<i32>, random_tick_speed: i64) {
+    fn tick_chunk_weather(
+        self: &Arc<Self>,
+        chunk_pos: Vector2<i32>,
+        random_tick_speed: i64,
+        raining: bool,
+        thundering: bool,
+    ) {
         if !self.level.is_chunk_loaded(&chunk_pos) {
             return;
         }
         let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
+        if raining && thundering && rand_gen.random_range(0..100_000) == 0 {
             self.tick_thunder(chunk_pos);
         }
         let samples = random_tick_speed.max(0);
@@ -4367,12 +4369,12 @@ impl World {
                 let rand_val = rand_gen.random::<i32>() >> 2;
                 let random_pos =
                     BlockPos::new(min_x + (rand_val & 15), 0, min_z + ((rand_val >> 8) & 15));
-                self.tick_precipitation(random_pos);
+                self.tick_precipitation(random_pos, raining);
             }
         }
     }
 
-    pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos) {
+    pub fn tick_precipitation(self: &Arc<Self>, pos: BlockPos, raining: bool) {
         let top_pos = BlockPos::new(
             pos.0.x,
             self.get_heightmap_height(MotionBlocking, pos.0.x, pos.0.z) + 1,
@@ -4385,7 +4387,7 @@ impl World {
             crate::block::fluid::form_from_fluid(self, &below_pos, &Block::WATER, &Block::ICE);
         }
 
-        if !self.is_raining() {
+        if !raining {
             return;
         }
 
