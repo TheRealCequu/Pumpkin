@@ -1664,7 +1664,7 @@ impl Mob for VillagerEntity {
             self.last_restock_time.store(restock, Ordering::Relaxed);
         }
         if let Some(today) = nbt.get_int("RestocksToday") {
-            self.restocks_today.store(today, Ordering::Relaxed);
+            self.restocks_today.store(today.max(0), Ordering::Relaxed);
         }
         if let Some(last_decay) = nbt.get_long("LastGossipDecay") {
             self.last_gossip_decay_time

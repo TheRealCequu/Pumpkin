@@ -38,6 +38,8 @@ impl ExperienceOrbEntity {
 
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
+    const LARGEST_ORB: u32 = 2477;
+    const MAX_ORBS_PER_SIZE: u32 = 40;
 
     pub fn new(entity: Entity, amount: u32) -> Self {
         entity.yaw.store(rand::random::<f32>() * 360.0);
@@ -136,8 +138,13 @@ impl ExperienceOrbEntity {
         amount: u32,
     ) {
         let mut amount = amount;
+        // Vanilla merges further orbs of a size into the ones already there.
+        let share = amount / Self::MAX_ORBS_PER_SIZE;
         while amount > 0 {
-            let i = Self::round_to_orb_size(amount);
+            let mut i = Self::round_to_orb_size(amount);
+            if i == Self::LARGEST_ORB {
+                i = share.clamp(i, amount);
+            }
             amount -= i;
             let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
             world.spawn_entity(orb);
@@ -181,8 +188,8 @@ impl ExperienceOrbEntity {
     }
 
     const fn round_to_orb_size(value: u32) -> u32 {
-        if value >= 2477 {
-            2477
+        if value >= Self::LARGEST_ORB {
+            Self::LARGEST_ORB
         } else if value >= 1237 {
             1237
         } else if value >= 617 {
