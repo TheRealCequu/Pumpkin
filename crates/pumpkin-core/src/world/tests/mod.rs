@@ -4129,3 +4129,29 @@ async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::entity::ai::test_support;
+    use pumpkin_world::world_info::data_files::read_forced_chunks;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let first = world.forced_chunks_save.lock().await;
+    let mut second = std::pin::pin!(world.save_forced_chunks());
+    let wait = std::time::Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut second).await.is_err());
+    // Forced while the second save waits.
+    let chunk = Vector2::new(3, -4);
+    world.forced_chunks.lock().unwrap().insert(chunk);
+    drop(first);
+    second.await;
+    let saved: Vec<_> = read_forced_chunks(&world.level.level_folder.dim_folder)
+        .into_iter()
+        .collect();
+    assert_eq!(saved, [chunk]);
+    world.level.shutdown().await;
+    Ok(())
+}
