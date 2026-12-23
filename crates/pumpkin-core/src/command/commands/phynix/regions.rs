@@ -10,6 +10,7 @@ use super::page::{Page, close, fail, value};
 use super::{WINDOW, action, part};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder, argument};
 use crate::command::argument_types::core::integer::IntegerArgumentType;
+use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::commands::tps::region_line;
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
@@ -22,11 +23,15 @@ use std::sync::Arc;
 pub const PART: &str = "regions";
 const MAX_REGIONS: usize = 10;
 const ID: &str = "id";
+const WORLD: &str = "world";
 
 pub fn build() -> LiteralArgumentBuilder {
     part(PART, show).then(
-        action(PART, "teleport")
-            .then(argument(ID, IntegerArgumentType::with_min(0)).executes(teleport)),
+        action(PART, "teleport").then(
+            argument(ID, IntegerArgumentType::with_min(0))
+                .executes(teleport)
+                .then(argument(WORLD, StringArgumentType::GreedyPhrase).executes(teleport)),
+        ),
     )
 }
 
@@ -58,11 +63,20 @@ fn show(context: &CommandContext) -> i32 {
         page = page.line(region_line(server, region, target));
     }
     for region in regions.iter().take(MAX_REGIONS) {
-        page = page.button(
-            format!("Teleport to region {}", region.id),
-            "",
-            format!("regions teleport {}", region.id),
-        );
+        let name = server.name_of_world(&region.world);
+        page = if region.world.regions.is_whole() {
+            page.button(
+                format!("Teleport to {name}"),
+                "",
+                format!("worlds teleport {name}"),
+            )
+        } else {
+            page.button(
+                format!("Teleport to region {} in {name}", region.id),
+                "",
+                format!("regions teleport {} {name}", region.id),
+            )
+        };
     }
     page.button(
         "Settings",
@@ -76,13 +90,23 @@ fn show(context: &CommandContext) -> i32 {
 
 fn teleport(context: &CommandContext) -> CommandExecutorResult {
     let id = IntegerArgumentType::get(context, ID)?;
-    let region = busiest(context.server())
-        .into_iter()
-        .find(|region| i64::try_from(region.id) == Ok(i64::from(id)));
-    let Some(region) = region else {
+    let server = context.server();
+    let world = StringArgumentType::get(context, WORLD).ok().map(str::trim);
+    // Every world counts its regions on its own.
+    let mut regions = busiest(server).into_iter().filter(|region| {
+        i64::try_from(region.id) == Ok(i64::from(id))
+            && !region.world.regions.is_whole()
+            && world.is_none_or(|name| server.name_of_world(&region.world) == name)
+    });
+    let Some(region) = regions.next() else {
         fail(&context.source, "There is no such region any more.", PART);
         return Ok(0);
     };
+    if regions.next().is_some() {
+        let problem = format!("Several worlds have a region {id}. Add the name of the world.");
+        fail(&context.source, problem, PART);
+        return Ok(0);
+    }
     let block = Vector2::new((region.center.x << 4) | 7, (region.center.y << 4) | 7);
     go(&context.source, &region.world, block, PART);
     Ok(1)
