@@ -1340,8 +1340,9 @@ impl World {
 
     pub(crate) fn place_portal_ticket(&self, pos: BlockPos) {
         let center = pos.chunk_position();
+        // The root region ends the tickets, by its own clock.
         let expires = self
-            .get_world_age()
+            .shared_world_age()
             .saturating_add(Self::PORTAL_TICKET_TIMEOUT);
         let mut tickets = self
             .portal_tickets
@@ -1365,7 +1366,7 @@ impl World {
     }
 
     fn has_portal_ticket(&self, pos: Vector2<i32>) -> bool {
-        let now = self.get_world_age();
+        let now = self.shared_world_age();
         let tickets = self
             .portal_tickets
             .lock()
@@ -1375,7 +1376,7 @@ impl World {
     }
 
     fn collect_portal_chunks(&self, active: &mut FxHashSet<Vector2<i32>>) {
-        let now = self.get_world_age();
+        let now = self.shared_world_age();
         self.portal_tickets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2973,7 +2974,7 @@ impl World {
     ) {
         let state = &region.data.0;
         let start = std::time::Instant::now();
-        state.start_world_age(self.shared_world_age());
+        state.start_world_age(turn, self.shared_world_age());
         self.regions.refresh(region);
         let _scope = RegionScope::enter(self, state);
         // Do not flush mid-tick, as in `Server::tick`.
@@ -3627,6 +3628,7 @@ impl World {
 
     pub fn tick_environment(self: &Arc<Self>) {
         let advance_time = self.level_info.load().game_rules.advance_time;
+        let dropped_ticks = self.regions.dropped_ticks.swap(0, Relaxed);
         // Every region needs this lock to start a tick, so the cleanup comes after it.
         let (previous_age, world_age, time_of_day) = {
             let mut level_time = self
@@ -3634,6 +3636,7 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let previous_age = level_time.world_age;
+            level_time.world_age += dropped_ticks;
             // Vanilla `ServerLevel.tickTime`. Periodic `CUpdateTime` is
             // `forceGameTimeSynchronization` in `Server::tick_worlds`, *before*
             // this increment.

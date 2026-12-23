@@ -59,12 +59,7 @@ impl Player {
             return false;
         };
         shoulders.entities[side] = Some(nbt);
-        shoulders.mounted_at = self
-            .world()
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age;
+        shoulders.mounted_at = self.world().get_world_age();
         self.sync_shoulder(side, shoulders.entities[side].as_ref());
         true
     }

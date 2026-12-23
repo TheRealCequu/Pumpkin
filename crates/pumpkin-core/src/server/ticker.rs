@@ -89,6 +89,7 @@ impl Ticker {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
                 );
+                server.age_worlds(ticks);
             }
 
             // Deadline for the next wait. Work below may finish late; then the

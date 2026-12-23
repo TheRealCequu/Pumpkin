@@ -443,7 +443,8 @@ impl World {
         let category = Category::of(entity);
         let region = self.region_at(chunk);
         let in_same_region = |other| self.owns(&region, other);
-        let now = self.get_world_age();
+        // The regions share the tally.
+        let now = self.shared_world_age();
         let mut tally = lock(&self.entity_limiter.tally);
         let age = tally.counted_at.map_or(i64::MAX, |then| now - then);
         // The world age can be set back.
@@ -579,7 +580,7 @@ impl World {
                 .limits
                 .warning_cooldown_ticks,
         );
-        let now = self.get_world_age();
+        let now = self.shared_world_age();
         let position = entity.pos.load();
         let player = {
             let mut warned = lock(&self.entity_limiter.warned);

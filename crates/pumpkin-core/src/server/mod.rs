@@ -917,6 +917,20 @@ impl Server {
         }
     }
 
+    /// Adds the ticks that the server tick dropped to the age of all worlds. Their regions went
+    /// on in the meantime.
+    pub(crate) fn age_worlds(&self, ticks: i64) {
+        if self.region_threads().is_none() || self.tick_rate_manager.is_frozen() {
+            return;
+        }
+        for world in self.worlds.load().iter() {
+            world
+                .regions
+                .dropped_ticks
+                .fetch_add(ticks, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn region_threads(&self) -> Option<&Arc<RegionThreads>> {
         self.region_threads.get()
     }

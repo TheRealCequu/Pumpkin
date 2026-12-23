@@ -40,9 +40,11 @@ A region tick may only change what its region owns. For everything else:
   the region that owns the chunk: block changes, block events, portal teleports and so on. Only
   the tick of a region empties its mailbox, and passes on what the region no longer owns.
 - **Ask who owns it.** `World::owns(region, chunk)` and `World::region_at(chunk)`.
-- **Don't count world ages.** A region at 10 TPS sees every other world age. Use
+- **Don't count world ages.** A region that can't keep up skips some. Use
   `World::world_age_passed(interval)` instead of `get_world_age() % interval == 0`. Scheduled block
   and fluid ticks count the ticks of the region.
+- **Use one clock for a timer.** `World::get_world_age()` is the age in the current region and can
+  be a second behind the shared one in `World::level_time`. Don't compare one with the other.
 - **Spread work with `RegionJobs`.** Idle threads of the simulation pool then help the region thread.
   Don't use rayon directly: one of its threads that waits takes on any other work, even the whole
   tick of another region.
