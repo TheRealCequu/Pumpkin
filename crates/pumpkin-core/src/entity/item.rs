@@ -47,6 +47,8 @@ pub struct ItemEntity {
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
     thrower: AtomicCell<Option<uuid::Uuid>>,
+    /// Who alone may pick it up.
+    target: AtomicCell<Option<uuid::Uuid>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
     item_stack: Mutex<ItemStack>,
@@ -169,6 +171,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: AtomicCell::new(None),
+            target: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(Self::DEFAULT_PICKUP_DELAY)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -193,6 +196,7 @@ impl ItemEntity {
             item_stack: Mutex::new(item_stack),
             item_age: AtomicI32::new(0),
             thrower: AtomicCell::new(None),
+            target: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(i32::from(pickup_delay)),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -209,6 +213,7 @@ impl ItemEntity {
             item_stack: Mutex::new(ItemStack::new(1, &pumpkin_data::item::Item::AIR)),
             item_age: AtomicI32::new(0),
             thrower: AtomicCell::new(None),
+            target: AtomicCell::new(None),
             pickup_delay: AtomicI32::new(0),
             health: AtomicF32::new(5.0),
             merge_reserved: AtomicBool::new(false),
@@ -334,7 +339,10 @@ impl ItemEntity {
             let Some(item) = other.get_item_entity() else {
                 continue;
             };
-            if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
+            if item.entity.entity_id == self.entity.entity_id
+                || !item.is_mergeable()
+                || item.target.load() != self.target.load()
+            {
                 continue;
             }
 
@@ -670,10 +678,14 @@ impl ItemEntity {
         if age >= LIFETIME {
             let entity_id = entity.entity_id;
             let world = entity.world.load_full();
-            if !world.cancelled_by_plugin(|| {
+            if world.cancelled_by_plugin(|| {
                 crate::plugin::api::events::entity::item_despawn::ItemDespawnEvent::new(entity_id)
-            }) && let Some(e) = world.get_entity_by_id(entity_id)
-            {
+            }) {
+                // It gets a whole new life, or the event would come every tick.
+                self.item_age.store(0, Ordering::Relaxed);
+                return true;
+            }
+            if let Some(e) = world.get_entity_by_id(entity_id) {
                 e.get_entity().remove();
             }
             return false;
@@ -929,7 +941,12 @@ impl EntityBase for ItemEntity {
             }
         }
 
-        if !self.may_attempt_pickup(player) {
+        if !self.may_attempt_pickup(player)
+            || self
+                .target
+                .load()
+                .is_some_and(|target| target != player.gameprofile.id)
+        {
             return;
         }
 
@@ -1075,10 +1092,14 @@ impl EntityBase for ItemEntity {
         if let Some(thrower) = self.thrower.load() {
             nbt.put_uuid("Thrower", thrower);
         }
+        if let Some(target) = self.target.load() {
+            nbt.put_uuid("Owner", target);
+        }
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.thrower.store(nbt.get_uuid("Thrower"));
+        self.target.store(nbt.get_uuid("Owner"));
         // Restore the item stack from the "Item" compound
         if let Some(item_compound) = nbt.get_compound("Item")
             && let Some(stack) = ItemStack::read_item_stack(item_compound)

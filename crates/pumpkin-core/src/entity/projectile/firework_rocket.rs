@@ -10,6 +10,7 @@ use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::optional_int::OptionalInt;
@@ -209,6 +210,38 @@ impl FireworkRocketEntity {
 }
 
 impl EntityBase for FireworkRocketEntity {
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.entity.owner.write_nbt(nbt);
+        nbt.put_int("Life", self.life.load(Ordering::Relaxed) as i32);
+        nbt.put_int("LifeTime", self.life_time.load(Ordering::Relaxed) as i32);
+        let stack = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(item) = stack.to_nbt() {
+            nbt.put_compound("FireworksItem", item);
+        }
+        nbt.put_bool("ShotAtAngle", self.shot_at_angle.load(Ordering::Relaxed));
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.entity.owner.read_nbt(nbt);
+        let ticks = |key| nbt.get_numeric_int(key).unwrap_or(0).max(0).cast_unsigned();
+        self.life.store(ticks("Life"), Ordering::Relaxed);
+        self.life_time.store(ticks("LifeTime"), Ordering::Relaxed);
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound("FireworksItem")
+            .and_then(ItemStack::read_item_stack)
+            .unwrap_or_else(|| ItemStack::new(1, &Item::FIREWORK_ROCKET));
+        self.shot_at_angle.store(
+            nbt.get_bool("ShotAtAngle").unwrap_or(false),
+            Ordering::Relaxed,
+        );
+    }
+
     fn hurt_knockback_direction(&self, hurt: &Entity) -> Option<(f64, f64)> {
         super::knockback_away_from(self.get_entity(), hurt)
     }
@@ -234,12 +267,10 @@ impl EntityBase for FireworkRocketEntity {
                 OptionalInt(Some(attached_id)),
             );
         }
-        if self.shot_at_angle.load(Ordering::Relaxed) {
-            entity.set_synced_data(
-                pumpkin_data::tracked_data::firework_rocket::SHOT_AT_ANGLE,
-                true,
-            );
-        }
+        entity.set_synced_data(
+            pumpkin_data::tracked_data::firework_rocket::SHOT_AT_ANGLE,
+            self.shot_at_angle.load(Ordering::Relaxed),
+        );
     }
 
     fn tick_in_void(&self, _dyn_self: &dyn EntityBase) {
