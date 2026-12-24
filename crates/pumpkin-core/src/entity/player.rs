@@ -2887,7 +2887,7 @@ impl Player {
             // Another player can hit while this one moves the item.
             if !self
                 .inventory
-                .replace_slot(slot_index, &before, updated_stack.clone())
+                .replace_slot(slot_index, &before, &updated_stack)
             {
                 return false;
             }
@@ -9388,7 +9388,7 @@ impl Player {
             let updated_stack = stack;
             if !self
                 .inventory
-                .replace_slot(slot_index, &before, updated_stack.clone())
+                .replace_slot(slot_index, &before, &updated_stack)
             {
                 return xp;
             }
