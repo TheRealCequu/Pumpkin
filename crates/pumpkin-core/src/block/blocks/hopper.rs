@@ -142,15 +142,11 @@ fn check_powered_state(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateI
     let mut state = HopperLikeProperties::from_state_id(state_id);
     let was_powered = !state.enabled;
     if powered != was_powered {
-        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
-            world,
-            *pos,
-            state_id,
-            was_powered,
-            powered,
-        ) else {
+        if powered != was_powered
+            && !crate::block::blocks::redstone::may_switch(world, pos, state_id, powered)
+        {
             return;
-        };
+        }
         let signal = !powered;
         if signal != state.enabled {
             state.enabled = signal;
