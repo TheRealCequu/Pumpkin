@@ -164,6 +164,8 @@ pub(super) enum OutgoingPacket {
         chunk_batch: Option<ChunkBatchPacket>,
         /// The frame of `data`, when other clients get the same packet.
         frame: Option<Arc<SharedFrame>>,
+        /// Where each packet ends when `data` is a [`PacketList`], else empty.
+        ends: Vec<u32>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -177,9 +179,62 @@ struct FramePacket {
     completion: Option<Completion>,
     chunk_batch: Option<ChunkBatchPacket>,
     frame: Option<Arc<SharedFrame>>,
+    ends: Vec<u32>,
+}
+
+/// Small packets for one client that take a single place in its queue.
+#[derive(Default)]
+pub(super) struct PacketList {
+    data: Vec<u8>,
+    ends: Vec<u32>,
+}
+
+impl PacketList {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+
+    /// The memory it takes in the queue.
+    pub(super) const fn len(&self) -> usize {
+        self.data.len() + size_of::<u32>() * self.ends.len()
+    }
+
+    /// Empties it. The next packets probably need as much room.
+    pub(super) fn take(&mut self) -> Self {
+        let next = Self {
+            data: Vec::with_capacity(self.data.len()),
+            ends: Vec::with_capacity(self.ends.len()),
+        };
+        std::mem::replace(self, next)
+    }
+
+    pub(super) fn push(&mut self, packet: &[u8]) {
+        self.data.extend_from_slice(packet);
+        self.ends.push(self.data.len() as u32);
+    }
+
+    pub(super) fn packets(&self) -> impl Iterator<Item = &[u8]> {
+        split_packets(&self.data, &self.ends)
+    }
+}
+
+fn split_packets<'a>(data: &'a [u8], ends: &'a [u32]) -> impl Iterator<Item = &'a [u8]> {
+    let mut start = 0;
+    ends.iter().map(move |end| {
+        let end = *end as usize;
+        &data[std::mem::replace(&mut start, end)..end]
+    })
 }
 
 impl FramePacket {
+    /// Usually only one.
+    fn packets(&self) -> impl Iterator<Item = &[u8]> {
+        let single = self.ends.is_empty().then_some(self.data.as_ref());
+        single
+            .into_iter()
+            .chain(split_packets(&self.data, &self.ends))
+    }
+
     fn discard(self, ctx: &WriterCtx) {
         if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
             batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
@@ -190,6 +245,16 @@ impl FramePacket {
 }
 
 impl OutgoingPacket {
+    pub(super) fn list(packets: PacketList) -> Self {
+        let len = packets.len();
+        let mut packet = Self::normal(packets.data.into());
+        if let Self::Data { ends, reserved, .. } = &mut packet {
+            *ends = packets.ends;
+            *reserved = len;
+        }
+        packet
+    }
+
     pub fn normal(data: Bytes) -> Self {
         Self::Data {
             reserved: data.len(),
@@ -199,6 +264,7 @@ impl OutgoingPacket {
             completion: None,
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         }
     }
 
@@ -211,6 +277,7 @@ impl OutgoingPacket {
             completion: Some(Completion::Framed(completion)),
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         }
     }
 
@@ -223,6 +290,7 @@ impl OutgoingPacket {
             completion: Some(Completion::Flushed(completion)),
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         }
     }
 
@@ -263,6 +331,7 @@ impl OutgoingPacket {
                 completion,
                 chunk_batch,
                 frame,
+                ends,
             } => {
                 *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
                 packets.push_back(FramePacket {
@@ -273,6 +342,7 @@ impl OutgoingPacket {
                     completion,
                     chunk_batch,
                     frame,
+                    ends,
                 });
             }
         }
@@ -372,6 +442,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             completion: None,
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         }));
         return Some(());
     }
@@ -404,6 +475,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             completion: None,
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         });
     }
     Some(())
@@ -466,7 +538,9 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     for packet in batch {
         let framed = match &packet.frame {
             Some(shared) => writer.frame_shared_packet(&packet.data, shared, &mut frame),
-            None => writer.frame_packet(&packet.data, &mut frame),
+            None => packet
+                .packets()
+                .try_for_each(|data| writer.frame_packet(data, &mut frame)),
         };
         if let Err(err) = framed {
             frame_err = Some(err);
@@ -490,7 +564,9 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     tokio::task::JoinError,
 > {
     let needs_offload = packet_batch.iter().any(|packet| {
-        writer.is_compressing_packet(&packet.data)
+        packet
+            .packets()
+            .any(|data| writer.is_compressing_packet(data))
             && !packet.frame.as_ref().is_some_and(|frame| frame.is_ready())
     });
 
@@ -1292,6 +1368,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_packet_list_arrives_like_single_packets() {
+        let packets: [&[u8]; 4] = [&[1, 2], &[3; 300], &[4], &[5; 20]];
+        let mut written = Vec::new();
+        for as_list in [false, true] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pending = Arc::new(AtomicUsize::new(packets.concat().len()));
+            if as_list {
+                let mut list = PacketList::default();
+                for packet in packets {
+                    list.push(packet);
+                }
+                assert!(list.packets().eq(packets));
+                pending.store(list.len(), Ordering::SeqCst);
+                tx.send(OutgoingPacket::list(list)).unwrap();
+            } else {
+                for packet in packets {
+                    tx.send(OutgoingPacket::normal(Bytes::from_static(packet)))
+                        .unwrap();
+                }
+            }
+            drop(tx);
+            let mut writer = TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            });
+            writer.set_compression((256, 1));
+            run_outgoing_packet_writer(
+                rx,
+                writer,
+                CancellationToken::new(),
+                Arc::new(AtomicBool::new(false)),
+                pending.clone(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+            assert_eq!(pending.load(Ordering::SeqCst), 0);
+            written.push(std::mem::take(&mut *writes.lock().unwrap()));
+        }
+        assert_eq!(written[0], written[1]);
+    }
+
+    #[tokio::test]
     async fn a_packet_changed_by_a_plugin_leaves_the_shared_frame() {
         const CHANGED: &[u8] = &[9; 64];
 
@@ -1444,6 +1564,7 @@ mod tests {
             completion: None,
             chunk_batch: None,
             frame: None,
+            ends: Vec::new(),
         })
         .map_err(|_| "writer stopped")?;
         drop(tx);

@@ -75,8 +75,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
-    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup,
+    PacketList, Transform, Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -169,6 +169,9 @@ fn finish_outgoing_event(
     Transformed { packet, extras }
 }
 
+/// More than that doesn't wait for the end of the tick.
+const MAX_COLLECTED_BYTES: usize = 64 * 1024;
+
 #[repr(C)]
 pub struct JavaClient {
     pub id: u64,
@@ -248,6 +251,9 @@ pub struct JavaClient {
     pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
+    /// What the tick sends about entities. It goes into the queue at the end of the tick or with
+    /// the next other packet, so the order stays.
+    collected: std::sync::Mutex<PacketList>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
     suggesting: std::sync::Mutex<play::command_suggestion::Suggesting>,
@@ -329,6 +335,7 @@ impl JavaClient {
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
+            collected: std::sync::Mutex::default(),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
             suggesting: std::sync::Mutex::default(),
         }
@@ -350,12 +357,18 @@ impl JavaClient {
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
     pub fn resume_flushing(&self) {
-        self.flush_channel();
+        let mut collected = self.lock_collected();
+        self.queue_flush(&mut collected);
         self.suspend_flushing.store(false, Ordering::Release);
     }
 
     /// Flushes Channel even while suspended.
     pub fn flush_channel(&self) {
+        self.queue_flush(&mut self.lock_collected());
+    }
+
+    fn queue_flush(&self, collected: &mut PacketList) {
+        self.queue_collected(collected);
         if self
             .outgoing_packet_queue_send
             .send(OutgoingPacket::Flush)
@@ -824,6 +837,7 @@ impl JavaClient {
                 completion: None,
                 chunk_batch: None,
                 frame: None,
+                ends: Vec::new(),
             },
             reserved,
         );
@@ -988,8 +1002,52 @@ impl JavaClient {
         self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len)
     }
 
+    /// Like [`Self::try_enqueue_packet_data`] for the many small packets of a tick: they take a
+    /// single place in the queue.
+    pub(crate) fn collect_packet(&self, packet_data: &[u8]) {
+        let mut collected = self.lock_collected();
+        collected.push(packet_data);
+        if collected.len() >= MAX_COLLECTED_BYTES || !self.suspend_flushing.load(Ordering::Acquire)
+        {
+            self.queue_collected(&mut collected);
+        }
+    }
+
+    fn lock_collected(&self) -> std::sync::MutexGuard<'_, PacketList> {
+        self.collected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn queue_collected(&self, collected: &mut PacketList) {
+        if collected.is_empty() {
+            return;
+        }
+        let packets = collected.take();
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        if self.outgoing_event(true).is_some() {
+            // Plugins get to see each packet.
+            for packet in packets.packets() {
+                let data = Bytes::copy_from_slice(packet);
+                if let Some((data, len, transform)) = self.reserve_pending_bytes(data, true) {
+                    self.queue_now(OutgoingPacket::normal(data).with_transform(transform), len);
+                }
+            }
+        } else if let Some(len) = self.reserve_bytes(packets.len()) {
+            self.queue_now(OutgoingPacket::list(packets), len);
+        }
+    }
+
     /// `false` once the writer is gone. Then the connection is closed.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        let mut collected = self.lock_collected();
+        self.queue_collected(&mut collected);
+        self.queue_now(packet, packet_len)
+    }
+
+    fn queue_now(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
         if self.outgoing_packet_queue_send.send(packet).is_ok() {
             return true;
         }
@@ -2005,6 +2063,68 @@ mod tests {
         handler.cancel_chunk.store(false, Ordering::Relaxed);
         timeout(deadline, world.send_center_chunk(&player)).await?;
         assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct CountPackets(AtomicUsize);
+
+    impl EventRwHandler<PacketSentEvent> for CountPackets {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collected_packets_keep_their_order() -> Result<(), Box<dyn std::error::Error>> {
+        async fn next_ids<const N: usize>(
+            decoder: &mut TCPNetworkDecoder<&mut tokio::io::DuplexStream>,
+        ) -> Result<[i64; N], Box<dyn std::error::Error>> {
+            let mut ids = [0; N];
+            for id in &mut ids {
+                let packet = timeout(Duration::from_secs(3), decoder.get_raw_packet()).await??;
+                *id = i64::from_be_bytes(packet.payload.as_ref().try_into()?);
+            }
+            Ok(ids)
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = java_sound_recipient(&server, &world, "CollectedTest")?;
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        let client = player.client.java().ok_or("Expected Java client")?;
+        let packet = |id| JavaClient::encode_packet(&CKeepAlive::new(id));
+
+        // Outside of a tick nothing would send it later.
+        client.collect_packet(&packet(1)?);
+        assert_eq!(next_ids(&mut decoder).await?, [1]);
+
+        let seen = Arc::new(CountPackets::default());
+        for handlers in [0, 5] {
+            if handlers > 0 {
+                server
+                    .plugin_manager
+                    .register_blocking(seen.clone(), EventPriority::Normal, None);
+            }
+            client.suspend_flushing();
+            client.collect_packet(&packet(2)?);
+            client.collect_packet(&packet(3)?);
+            client.try_enqueue_packet(packet(4)?);
+            client.collect_packet(&packet(5)?);
+            client.collect_packet(&packet(6)?);
+            client.resume_flushing();
+            assert_eq!(next_ids(&mut decoder).await?, [2, 3, 4, 5, 6]);
+            assert_eq!(seen.0.load(Ordering::Relaxed), handlers);
+            assert_eq!(client.pending_bytes.load(Ordering::Relaxed), 0);
+        }
         server.shutdown().await;
         Ok(())
     }
