@@ -261,34 +261,6 @@ impl EntityBase for FireworkRocketEntity {
         Some(&self.entity.owner)
     }
 
-    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_int("Life", self.life.load(Ordering::Relaxed) as i32);
-        nbt.put_int("LifeTime", self.life_time.load(Ordering::Relaxed) as i32);
-        let item = self
-            .item_stack
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .to_nbt();
-        if let Some(item) = item {
-            nbt.put_compound("FireworksItem", item);
-        }
-        nbt.put_bool("ShotAtAngle", self.shot_at_angle.load(Ordering::Relaxed));
-    }
-
-    fn read_custom_nbt(&self, nbt: &NbtCompound) {
-        let number = |key| nbt.get_int(key).unwrap_or(0).max(0) as u32;
-        self.life.store(number("Life"), Ordering::Relaxed);
-        self.life_time.store(number("LifeTime"), Ordering::Relaxed);
-        *self
-            .item_stack
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
-            .get_compound("FireworksItem")
-            .and_then(ItemStack::read_item_stack)
-            .unwrap_or_else(|| ItemStack::new(1, &Item::FIREWORK_ROCKET));
-        self.set_shot_at_angle(nbt.get_bool("ShotAtAngle").unwrap_or(false));
-    }
-
     fn init_data_tracker(&self) {
         let entity = self.get_entity();
         let stack = self

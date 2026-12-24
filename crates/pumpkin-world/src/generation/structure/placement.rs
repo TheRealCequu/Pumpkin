@@ -814,6 +814,7 @@ mod tests {
     fn no_thread_begins_a_search_inside_of_another() {
         use rayon::prelude::*;
         use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         thread_local!(static SEARCHES: Cell<usize> = const { Cell::new(0) });
         let pool = ring_pool().unwrap();
@@ -825,13 +826,15 @@ mod tests {
             SEARCHES.set(around);
             around
         };
-        let around: usize = std::thread::scope(|scope| {
-            let worlds: Vec<_> = (0..32)
-                .map(|_| scope.spawn(|| search_in_pool(&pool, search)))
-                .collect();
-            worlds.into_iter().map(|world| world.join().unwrap()).sum()
+        let around = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..32 {
+                scope.spawn(|| {
+                    around.fetch_add(search_in_pool(&pool, search), Ordering::Relaxed);
+                });
+            }
         });
-        assert_eq!(around, 0);
+        assert_eq!(around.into_inner(), 0);
     }
 
     #[test]

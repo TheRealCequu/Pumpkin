@@ -488,6 +488,16 @@ pub fn change_entity(request: entity::ChangeEntityRequest) -> CallResult<()> {
     change(&target, request, false)
 }
 
+/// Does nothing to an entity that is no dropped item.
+fn change_item_count(target: &dyn EntityBase, count: i32) -> CallResult<()> {
+    let count = u8::try_from(count).map_err(|_| format!("{count} items are too many"))?;
+    if let Some(item) = target.cast_any().downcast_ref::<ItemEntity>() {
+        lock(item.get_item_stack()).item_count = count;
+        init_loaded_data_tracker(target);
+    }
+    Ok(())
+}
+
 fn change(
     target: &Arc<dyn EntityBase>,
     request: entity::ChangeEntityRequest,
@@ -500,12 +510,8 @@ fn change(
     if !changed.is_empty() || !request.removed_nbt.is_empty() {
         change_nbt(target, changed, request.removed_nbt, new)?;
     }
-    if let Some(count) = request.item_count
-        && let Some(item) = target.cast_any().downcast_ref::<ItemEntity>()
-    {
-        let count = u8::try_from(count).map_err(|_| format!("{count} items are too many"))?;
-        lock(item.get_item_stack()).item_count = count;
-        init_loaded_data_tracker(target.as_ref());
+    if let Some(count) = request.item_count {
+        change_item_count(target.as_ref(), count)?;
     }
     let base = target.get_entity();
     if let Some(yaw) = request.yaw {
