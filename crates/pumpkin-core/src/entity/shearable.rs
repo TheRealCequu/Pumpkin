@@ -18,7 +18,10 @@ pub trait Shearable: Mob {
     ///
     /// Player interactions run in parallel, so two shears can pass [`Self::ready_for_shearing`] at once.
     /// Implementations claim their shear state with one atomic swap so only one of them drops loot.
-    fn shear(&self, sound_category: SoundCategory, tool: &ItemStack) -> bool;
+    fn shear(&self, sound_category: SoundCategory, drops: Vec<ItemStack>) -> bool;
+
+    /// Vanilla `generateDefaultDrops`: what [`Self::shear`] drops if no plugin changes it.
+    fn shearing_drops(&self, tool: &ItemStack) -> Vec<ItemStack>;
 
     fn ready_for_shearing(&self) -> bool;
 }
@@ -51,21 +54,23 @@ fn shear_with_player(
 ) -> bool {
     let entity = &shearable.get_mob_entity().living_entity.entity;
     let world = entity.world.load();
-    if let Some(server) = world.server.upgrade() {
-        let event = PlayerShearEntityEvent {
-            player: player.clone(),
-            entity_id: entity.entity_id,
-            hand: hand.map_or(0, Hand::packet_id),
-            cancelled: false,
-        };
-        let event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
+    let mut drops = shearable.shearing_drops(tool);
+    if let Some(event) = world.plugin_event(|| PlayerShearEntityEvent {
+        player: player.clone(),
+        entity_id: entity.entity_id,
+        hand: hand.unwrap_or_else(|| player.hand_with(tool)).packet_id(),
+        item: tool.clone(),
+        drops: drops.clone(),
+        cancelled: false,
+    }) {
+        if event.cancelled || entity.is_removed() {
             return false;
         }
+        drops = event.drops;
     }
 
     let pos = entity.pos.load();
-    if !shearable.shear(SoundCategory::Players, tool) {
+    if !shearable.shear(SoundCategory::Players, drops) {
         return false;
     }
     world.emit_game_event_with_context(

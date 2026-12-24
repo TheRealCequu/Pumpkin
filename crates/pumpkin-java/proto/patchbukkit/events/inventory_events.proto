@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
 import "patchbukkit/inventory.proto";
 import "patchbukkit/itemstack.proto";
 
@@ -9,17 +10,17 @@ option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
 message BrewEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  uint32 fuel_level = 4;
+  patchbukkit.inventory.BlockPlace block = 1;
+  uint32 fuel_level = 2;
+  // Of the three bottles.
+  repeated patchbukkit.itemstack.ItemStack results = 3;
 }
 
 message BrewingStandFuelEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  uint32 fuel_power = 4;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.itemstack.ItemStack fuel = 2;
+  uint32 fuel_power = 3;
+  bool consumes_fuel = 4;
 }
 
 message CraftItemEvent {
@@ -28,37 +29,32 @@ message CraftItemEvent {
 }
 
 message FurnaceBurnEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string fuel_item = 4;
-  uint32 burn_time = 5;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.itemstack.ItemStack fuel = 2;
+  uint32 burn_time = 3;
+  bool is_burning = 4;
+  bool consumes_fuel = 5;
 }
 
 message FurnaceExtractEvent {
-  patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string item_id = 5;
-  uint32 item_amount = 6;
-  float exp_gained = 7;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.common.UUID player_uuid = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  int32 experience = 4;
 }
 
 message FurnaceSmeltEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string source_item = 4;
-  string result_item = 5;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.itemstack.ItemStack source = 2;
+  patchbukkit.itemstack.ItemStack result = 3;
+  string recipe = 4;
 }
 
 message FurnaceStartSmeltEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string source_item = 4;
-  uint32 cooking_time = 5;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.itemstack.ItemStack source = 2;
+  string recipe = 3;
+  uint32 cooking_time = 4;
 }
 
 message HopperInventorySearchEvent {
@@ -102,15 +98,17 @@ message InventoryInteractEvent {
   patchbukkit.common.UUID player_uuid = 1;
 }
 
+// The entity is there if the inventory is not that of the block.
+message Container {
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.entity.EntityState entity = 2;
+}
+
 message InventoryMoveItemEvent {
-  int32 source_pos_x = 1;
-  int32 source_pos_y = 2;
-  int32 source_pos_z = 3;
-  int32 target_pos_x = 4;
-  int32 target_pos_y = 5;
-  int32 target_pos_z = 6;
-  string item_id = 7;
-  uint32 item_amount = 8;
+  Container source = 1;
+  Container destination = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  bool is_pushed = 4;
 }
 
 message InventoryOpenEvent {
@@ -121,11 +119,18 @@ message InventoryOpenEvent {
 }
 
 message InventoryPickupItemEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  int32 item_entity_id = 4;
-  string item_id = 5;
+  Container container = 1;
+  patchbukkit.entity.EntityState item = 2;
+}
+
+// A crafting grid, an anvil, a grindstone or a smithing table has worked out what the player gets.
+message MenuResultEvent {
+  patchbukkit.common.UUID player_uuid = 1;
+  Window window = 2;
+  patchbukkit.itemstack.ItemStack result = 3;
+  // These two are only for an anvil.
+  int32 repair_cost = 4;
+  optional string item_name = 5;
 }
 
 message PrepareAnvilEvent {

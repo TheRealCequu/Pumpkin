@@ -1,4 +1,6 @@
+use crate::entity::EntityBase;
 use pumpkin_macros::{Event, cancellable};
+use std::sync::Arc;
 
 /// An event that occurs when a pig is struck by lightning and transforms.
 #[cancellable]
@@ -10,6 +12,8 @@ pub struct PigZapEvent {
     pub lightning_id: i32,
     /// Resulting pig zombie entity ID.
     pub pig_zombie_id: i32,
+    /// The entity the pig turns into, which isn't in the world yet.
+    pub pig_zombie: Option<Arc<dyn EntityBase>>,
 }
 
 impl PigZapEvent {
@@ -19,6 +23,7 @@ impl PigZapEvent {
             entity_id,
             lightning_id,
             pig_zombie_id,
+            pig_zombie: None,
             cancelled: false,
         }
     }

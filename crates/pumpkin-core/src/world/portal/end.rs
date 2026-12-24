@@ -9,7 +9,10 @@ use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use rand::RngExt;
 
 use crate::entity::Entity;
-use crate::world::World;
+use crate::plugin::api::events::world::portal_create::{
+    PortalCreateEvent, PortalCreateReason, PortalType,
+};
+use crate::world::{World, initial_spawn::SPAWN_HEIGHT};
 
 type EndPortalFrameProperties = pumpkin_data::block_properties::EndPortalFrameLikeProperties;
 
@@ -133,11 +136,9 @@ impl EndPortal {
             && world.no_entity_collision(None, bounds)
     }
 
-    fn level_respawn_pos(world: &World, x: i32, z: i32) -> Option<BlockPos> {
-        // ChunkGenerator.getSpawnHeight for ceiling dimensions.
-        const DEFAULT_SPAWN_HEIGHT: i32 = 64;
+    pub(crate) fn level_respawn_pos(world: &World, x: i32, z: i32) -> Option<BlockPos> {
         let top = if world.dimension.has_ceiling {
-            DEFAULT_SPAWN_HEIGHT
+            SPAWN_HEIGHT
         } else {
             world.get_heightmap_height(ChunkHeightmapType::MotionBlocking, x, z)
         };
@@ -176,9 +177,9 @@ impl EndPortal {
     }
 
     /// Call it with [`Self::platform_chunks`] loaded.
-    pub(crate) fn create_platform(world: &Arc<World>) -> bool {
-        let mut complete = true;
+    pub(crate) fn create_platform(world: &Arc<World>, entity_id: i32) -> bool {
         let origin = Self::END_SPAWN_POINT.add(0, -1, 0);
+        let mut blocks = Vec::new();
         for z in -2..=2 {
             for x in -2..=2 {
                 for y in -1..=2 {
@@ -189,10 +190,26 @@ impl EndPortal {
                         &Block::AIR
                     };
                     if world.get_block(&pos) != block {
-                        complete &= Self::replace(world, pos, block, BlockFlags::NOTIFY_ALL);
+                        blocks.push((pos, block.default_state.id));
                     }
                 }
             }
+        }
+        if world.cancelled_by_plugin(|| {
+            PortalCreateEvent::new(
+                world.clone(),
+                Self::END_SPAWN_POINT,
+                PortalType::End,
+                PortalCreateReason::EndPlatform,
+                Some(entity_id),
+                blocks.clone(),
+            )
+        }) {
+            return false;
+        }
+        let mut complete = true;
+        for (pos, state) in blocks {
+            complete &= Self::replace(world, pos, state.to_block(), BlockFlags::NOTIFY_ALL);
         }
         complete
     }

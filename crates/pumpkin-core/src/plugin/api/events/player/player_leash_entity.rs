@@ -1,4 +1,5 @@
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::Hand;
 use std::sync::Arc;
 
 use super::PlayerEvent;
@@ -16,6 +17,9 @@ pub struct PlayerLeashEntityEvent {
 
     /// The ID of the holder entity or fence.
     pub holder_id: i32,
+
+    /// The hand it is done with.
+    pub hand: Hand,
 }
 
 impl PlayerEvent for PlayerLeashEntityEvent {

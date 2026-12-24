@@ -31,7 +31,7 @@ use super::while_loaded;
 use crate::host::{
     access::{Access, claim_block, claim_chunk, claim_entity, claim_player, claim_world},
     ffi::{CallError, CallResult, error_length, error_text, serve_number},
-    lock,
+    lock_chunk,
 };
 
 const SECTION_BLOCKS: usize = BlockPalette::SIZE * BlockPalette::SIZE * BlockPalette::SIZE;
@@ -341,7 +341,7 @@ extern "C" fn read_section_light(
 ) -> c_int {
     serve_number("NativeFastPathFfi.readSectionLight", || {
         let found = read_chunk(uuid(high, low), x, z, |chunk| {
-            let all = lock(&chunk.light_engine);
+            let all = lock_chunk(&chunk.light_engine);
             let layer = if sky == 0 {
                 &all.block_light
             } else {
@@ -433,7 +433,7 @@ extern "C" fn get_height(high: i64, low: i64, kind: c_int, x: c_int, z: c_int) -
         };
         read_chunk(uuid(high, low), x >> 4, z >> 4, |chunk| {
             let bottom = chunk.section.min_y;
-            let mut top = lock(&chunk.heightmap).get(kind, x, z, bottom);
+            let mut top = lock_chunk(&chunk.heightmap).get(kind, x, z, bottom);
             while only_solid && top >= bottom {
                 let state = chunk
                     .section

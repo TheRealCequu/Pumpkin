@@ -5,6 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, is_block_entity_of};
 use crate::containment::IgnorePoison;
+use crate::plugin::api::events::vehicle::vehicle_create::VehicleCreateEvent;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -32,6 +33,8 @@ use std::sync::{Arc, RwLock, Weak};
 use std::{
     cell::RefCell,
     collections::HashMap,
+    num::NonZero,
+    path::Path,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tracing::{debug, error, info, trace, warn};
@@ -45,9 +48,13 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+pub(crate) mod entity_consent;
+mod initial_spawn;
+mod limits;
 pub mod load;
 pub mod loot;
 pub mod map;
+pub(crate) mod plugin_consent;
 pub mod poi;
 pub use poi::poi_scan;
 pub mod portal;
@@ -73,7 +80,10 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::{Player, Respawning},
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{
+            init_loaded_data_tracker, load_entity_from_nbt, load_static_entity_from_nbt,
+            self_and_passengers,
+        },
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -196,7 +206,10 @@ use pumpkin_world::{
     level::{ChunkSaveHook, Level, LoadedChunkChange, UnloadHoldArea},
     tick::{TickPriority, order},
 };
-pub use pumpkin_world::{world::BlockFlags, world_info::LevelData};
+pub use pumpkin_world::{
+    world::BlockFlags,
+    world_info::{LevelData, WorldRules},
+};
 use rand::seq::{IndexedRandom, SliceRandom};
 use rand::{RngExt, rng};
 use scoreboard::SharedScoreboard;
@@ -216,7 +229,6 @@ pub mod scoreboard;
 pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, weather};
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
-use crate::plugin::api::events::block::block_fade::BlockFadeEvent;
 use crate::plugin::api::events::entity::{
     creature_spawn::CreatureSpawnReason, entity_spawn::EntitySpawnEvent,
 };
@@ -425,7 +437,11 @@ pub struct World {
     pub uuid: Uuid,
     /// The underlying level, responsible for chunk management and terrain generation.
     pub level: Arc<Level>,
-    pub level_info: Arc<ArcSwap<LevelData>>,
+    /// The game rules and the difficulty of this world. Change them with `update_rules`.
+    pub level_info: ArcSwap<WorldRules>,
+    /// The `level.dat` of the folder, which all dimensions in it share.
+    pub folder_info: Arc<ArcSwap<LevelData>>,
+    limits: limits::WorldLimits,
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
@@ -553,6 +569,8 @@ pub(crate) struct RecordedChanges {
     pub blocks: Vec<ChangedBlock>,
     /// The items that would lie there. Nothing has spawned them yet.
     pub drops: Vec<(Vector3<f64>, ItemStack)>,
+    /// Plugins were against a part of it.
+    pub refused: bool,
 }
 
 /// Puts back what was recorded outside, after a panic too.
@@ -618,7 +636,7 @@ impl World {
         if self.dimension.minecraft_name == overworld_id {
             return matches!(self.level.world_gen().as_ref(), WorldGenerator::Flat(_));
         }
-        self.level_info
+        self.folder_info
             .load()
             .world_gen_settings
             .dimensions
@@ -679,9 +697,26 @@ impl World {
     }
 
     #[must_use]
+    fn read_rules(
+        info: &LevelData,
+        dimension: &Dimension,
+        folder: &Path,
+        server: &Weak<Server>,
+    ) -> WorldRules {
+        let mut rules = WorldRules::read(info, dimension.minecraft_name, folder);
+        if server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.hardcore)
+        {
+            rules.difficulty = Difficulty::Hard;
+            rules.difficulty_locked = true;
+        }
+        rules
+    }
+
     pub fn load(
         level: Arc<Level>,
-        level_info: Arc<ArcSwap<LevelData>>,
+        folder_info: Arc<ArcSwap<LevelData>>,
         dimension: Dimension,
         block_registry: Arc<BlockRegistry>,
         server: Weak<Server>,
@@ -693,7 +728,7 @@ impl World {
         } else {
             generation_settings.sea_level
         };
-        let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
+        let level_time = LevelTime::for_dimension(&dimension, &folder_info.load());
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
@@ -707,6 +742,7 @@ impl World {
         });
 
         let dimension_folder = &folder.dim_folder;
+        let rules = Self::read_rules(&folder_info.load(), &dimension, dimension_folder, &server);
         let dragon_fight = dragon_fight::DragonFight::for_dimension(&level, &dimension);
         let forced_chunks: FxHashSet<_> =
             read_forced_chunks(dimension_folder).into_iter().collect();
@@ -714,7 +750,7 @@ impl World {
         let worldborder =
             take_saved_data(dimension_folder, border::SAVE_FILE, Worldborder::from_nbt)
                 .unwrap_or_else(|| {
-                    let level = level_info.load();
+                    let level = folder_info.load();
                     Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
                 });
         let mut chunk_loading = level
@@ -734,7 +770,9 @@ impl World {
         Self {
             uuid,
             level,
-            level_info,
+            level_info: ArcSwap::from_pointee(rules),
+            folder_info,
+            limits: limits::WorldLimits::default(),
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
@@ -1120,7 +1158,7 @@ impl World {
 
     /// Moves the spawn point of the server into this world.
     pub fn set_spawn_location(self: &Arc<Self>, position: BlockPos, yaw: f32, pitch: f32) {
-        let previous = self.level_info.rcu(|current| {
+        let previous = self.folder_info.rcu(|current| {
             let mut info = (**current).clone();
             info.spawn_dimension = self.dimension.minecraft_name.to_string();
             info.spawn_x = position.0.x;
@@ -1166,9 +1204,7 @@ impl World {
         reason = "active chunk tracking combines players and force tickets"
     )]
     fn update_tickets(self: &Arc<Self>) {
-        let sim_dist = self.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        }) as i32;
+        let sim_dist = NonZero::<i32>::from(self.simulation_distance()).get();
         let players = self.players.load();
         let mut forced_chunks = self
             .forced_chunks
@@ -1596,13 +1632,13 @@ impl World {
     pub(crate) fn is_in_main_folder(&self) -> bool {
         self.server
             .upgrade()
-            .is_some_and(|server| Arc::ptr_eq(&self.level_info, &server.level_info))
+            .is_some_and(|server| Arc::ptr_eq(&self.folder_info, &server.level_info))
     }
 
     /// Returns the configured shared world spawn block position and rotation.
     #[must_use]
     pub fn get_spawn_location(&self) -> (BlockPos, f32, f32) {
-        let level_info = self.level_info.load();
+        let level_info = self.folder_info.load();
         (
             BlockPos::new(level_info.spawn_x, level_info.spawn_y, level_info.spawn_z),
             level_info.spawn_yaw,
@@ -1612,7 +1648,7 @@ impl World {
 
     #[must_use]
     pub fn is_in_spawn_protection(&self, player: &Player, position: &BlockPos) -> bool {
-        let level_info = self.level_info.load();
+        let level_info = self.folder_info.load();
         if level_info.spawn_dimension != self.dimension.minecraft_name {
             return false;
         }
@@ -1892,8 +1928,13 @@ impl World {
                 }
                 portal::ArrivalSite::NetherPortal(entry, portal) => {
                     // Somebody may have built one since the search, or something else in its place.
-                    let exit = portal::NetherPortal::closest_portal(self, entry.target)
-                        .or_else(|| portal.has_room(self).then(|| portal.build(self)));
+                    let mut exit = portal::NetherPortal::closest_portal(self, entry.target);
+                    if exit.is_none() && portal.has_room(self) {
+                        exit = portal.build(self, entity_id);
+                        if exit.is_none() {
+                            continue;
+                        }
+                    }
                     let Some(exit) = exit else {
                         let portal = portal::NetherPortal::find_safe_location(
                             self,
@@ -2052,6 +2093,7 @@ impl World {
         for (entity, pos) in saved {
             // It can leave the world while a save writes the ones before it.
             if entity.get_entity().removal_reason.load() == expected
+                && entity.get_entity().is_persistent.load(Relaxed)
                 && saving_vehicle(entity.as_ref()).is_none()
             {
                 let mut nbt = NbtCompound::new();
@@ -2443,12 +2485,51 @@ impl World {
             .is_tracked_by_any_player(entity.entity_id)
     }
 
-    pub fn set_difficulty(&self, difficulty: Difficulty) {
-        self.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty = difficulty;
-            new_info
+    fn update_rules(&self, change: impl Fn(&mut WorldRules)) {
+        self.level_info.rcu(|current| {
+            let mut rules = (**current).clone();
+            change(&mut rules);
+            rules
         });
+        if self.dimension != Dimension::OVERWORLD {
+            return;
+        }
+        // `level.dat` has those of the overworld.
+        self.folder_info.rcu(|current| {
+            let rules = self.level_info.load();
+            let mut info = (**current).clone();
+            info.game_rules.clone_from(&rules.game_rules);
+            info.difficulty = rules.difficulty;
+            info.difficulty_locked = rules.difficulty_locked;
+            info
+        });
+    }
+
+    /// Changes the difficulty, also a locked one, and tells the players here.
+    pub fn set_difficulty(&self, difficulty: Difficulty) {
+        let hardcore = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.basic_config.hardcore);
+        self.update_rules(|rules| {
+            rules.difficulty = if hardcore {
+                Difficulty::Hard
+            } else {
+                difficulty
+            };
+        });
+        self.broadcast_difficulty();
+    }
+
+    pub(crate) fn set_difficulty_locked(&self, locked: bool) {
+        self.update_rules(|rules| rules.difficulty_locked = locked);
+        self.broadcast_difficulty();
+    }
+
+    fn broadcast_difficulty(&self) {
+        for player in self.players.load().iter() {
+            player.send_difficulty_update();
+        }
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -2473,23 +2554,27 @@ impl World {
             warn!("Game rule {rule} value {val} is out of range");
             return false;
         }
-        let mut applied = false;
-        self.level_info.rcu(|current_info| {
-            applied = current_info.is_game_rule_enabled(rule);
-            if !applied {
-                return current_info.clone();
-            }
-            let mut new_info = (**current_info).clone();
-            match (new_info.game_rules.get_mut(rule), &value) {
-                (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
-                (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
-                _ => applied = false,
-            }
-            Arc::new(new_info)
-        });
+        let applied = self.folder_info.load().is_game_rule_enabled(rule)
+            && matches!(
+                (self.level_info.load().game_rules.get(rule), &value),
+                (GameRuleValue::Int(_), GameRuleValue::Int(_))
+                    | (GameRuleValue::Bool(_), GameRuleValue::Bool(_))
+            );
         if !applied {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
+        }
+        self.update_rules(|rules| match (rules.game_rules.get_mut(rule), &value) {
+            (GameRuleValue::Int(target), GameRuleValue::Int(val)) => *target = *val,
+            (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => *target = *val,
+            _ => {}
+        });
+        if *rule == GameRule::SpectatorsGenerateChunks {
+            for player in self.players.load().iter() {
+                if player.is_spectator() {
+                    player.update_chunk_tickets_for_gamemode();
+                }
+            }
         }
         if *rule == GameRule::AdvanceTime {
             let level_time = self
@@ -3627,13 +3712,19 @@ impl World {
         let jobs = RegionJobs::new(self, server, region);
         self.flush_block_updates_of(region);
         self.process_packets(&jobs);
-        jobs.batches(&self.players_of(region), 1, 4, |players| {
+        let players = self.players_of(region);
+        jobs.batches(&players, 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
                 }
             }
         });
+        for player in players.iter() {
+            player.send_velocity_changes();
+        }
+        self.entity_tracker
+            .update_region(self, &jobs, &self.entities_of(region), &players);
     }
 
     /// Handles the packets that waited for this tick.
@@ -3748,7 +3839,6 @@ impl World {
                 }
             }
         });
-        region.encoded_chunks.clear();
         // A player can teleport into another region at any time.
         let still_here = |player: &Player| {
             let entity = player.get_entity();
@@ -5738,7 +5828,7 @@ impl World {
                 .gamemode
                 .into(),
             hardcore: base_config.hardcore,
-            difficulty: VarInt(level_info.difficulty as i32),
+            difficulty: VarInt(self.level_info.load().difficulty as i32),
             spawn_position: BlockPos::new(
                 level_info.spawn_x,
                 level_info.spawn_y,
@@ -6172,10 +6262,7 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         // The settings can change at any time, `chunker::follow_settings` tells the client then.
-        let distances = (
-            server.advanced_config.networking.java.view_distance,
-            server.advanced_config.networking.java.simulation_distance,
-        );
+        let distances = (self.view_distances().0, self.simulation_distance());
         player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
@@ -6260,7 +6347,7 @@ impl World {
 
             (position, yaw, pitch)
         } else {
-            let info = &self.level_info.load();
+            let info = &self.folder_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
             self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
@@ -6413,7 +6500,7 @@ impl World {
         server.initialize_scoreboard(player);
 
         let (spawn_block_pos, yaw, pitch, spawn_dimension) = {
-            let level_info_lock = self.level_info.load();
+            let level_info_lock = self.folder_info.load();
             (
                 BlockPos::new(
                     level_info_lock.spawn_x,
@@ -6584,16 +6671,18 @@ impl World {
         self.run_explosion(&explosion);
     }
 
-    /// Explodes at `position` with `source` as the entity that exploded.
+    /// Explodes at `position` with `source` as the entity that exploded, see
+    /// [`Entity::may_explode`] for the power and the fire.
     pub fn explode_from(
         self: &Arc<Self>,
         source: &dyn EntityBase,
         position: Vector3<f64>,
-        power: f32,
+        (power, fire): (f32, bool),
         interaction: ExplosionInteraction,
     ) {
         let explosion = Explosion::new(power, position, self.get_block_interaction(interaction))
-            .with_source(source);
+            .with_source(source)
+            .with_fire(fire);
         self.run_explosion(&explosion);
     }
 
@@ -6746,17 +6835,17 @@ impl World {
             .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
         // Copy spawn info from default world level_info to avoid holding lock across await
-        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch, keep_inventory) = {
-            let info = default_world.level_info.load();
+        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch) = {
+            let info = default_world.folder_info.load();
             (
                 info.spawn_x,
                 info.spawn_y,
                 info.spawn_z,
                 info.spawn_yaw,
                 info.spawn_pitch,
-                info.game_rules.keep_inventory,
             )
         };
+        let keep_inventory = self.level_info.load().game_rules.keep_inventory;
 
         // Get respawn position and dimension
         let mut place = RespawnPlace::WorldSpawn;
@@ -6960,6 +7049,8 @@ impl World {
                 data_kept,
             ))
             .await;
+        let rules = target_world.level_info.load_full();
+        player.send_difficulty(rules.difficulty, rules.difficulty_locked);
 
         // Inform the client of the default spawn position so the client doesn't
         // fall back to (0, 2, 0) while the world reloads (fixes rubberbanding).
@@ -6992,10 +7083,14 @@ impl World {
         player.set_client_loaded(false);
         match player.after_death.take() {
             Some(after) if !after.keep_level => {
+                player.total_experience.store(0, Ordering::Relaxed);
                 player.set_experience(after.level, 0.0, 0);
                 player.add_experience_points(after.exp);
             }
-            None if !keep_inventory => player.set_experience(0, 0.0, 0),
+            None if !keep_inventory => {
+                player.total_experience.store(0, Ordering::Relaxed);
+                player.set_experience(0, 0.0, 0);
+            }
             _ => {}
         }
 
@@ -7321,10 +7416,7 @@ impl World {
                 continue;
             };
             for entity in self_and_passengers(&root) {
-                match entity.get_mob() {
-                    Some(mob) => mob.mob_init_data_tracker(),
-                    None => entity.init_data_tracker(),
-                }
+                init_loaded_data_tracker(entity.as_ref());
 
                 entity.clear_motion_on_chunk_load();
                 let is_restored_raider = entity
@@ -7846,7 +7938,7 @@ impl World {
         };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        let Some(payload) = java_client.encode_chunk(&server, &world, chunk).await else {
+        let Some(encoded) = java_client.encode_chunk(&server, &world, chunk).await else {
             return true;
         };
         let commit = {
@@ -7859,7 +7951,7 @@ impl World {
             if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
                 return true;
             }
-            sender.commit_out_of_band(center_chunk, payload, java_client)
+            sender.commit_out_of_band(&encoded, java_client)
         };
         player.settle_when_written(&world, commit);
         true
@@ -8252,21 +8344,20 @@ impl World {
                 .map(|vehicle| vehicle.get_mob_entity().take_pending_riders())
                 .unwrap_or_default();
             // A jockey can mount a mob that is already in the world.
-            if self
+            let in_world = self
                 .get_entity_by_id(own_vehicle.get_entity().entity_id)
-                .is_none()
-                && !Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount)
-            {
-                return;
-            }
-            own_vehicle
-                .get_entity()
-                .add_passenger(own_vehicle.clone(), vehicle.clone());
-            for rider in riders {
-                if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
-                    own_vehicle
-                        .get_entity()
-                        .add_passenger(own_vehicle.clone(), rider);
+                .is_some()
+                || Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount);
+            if in_world {
+                own_vehicle
+                    .get_entity()
+                    .add_passenger(own_vehicle.clone(), vehicle.clone());
+                for rider in riders {
+                    if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
+                        own_vehicle
+                            .get_entity()
+                            .add_passenger(own_vehicle.clone(), rider);
+                    }
                 }
             }
         }
@@ -8321,7 +8412,17 @@ impl World {
         }
         // Before the event, because it gives a mob the equipment that plugins change.
         entity.init_data_tracker();
-        self.approves_spawn(&entity, reason) && self.add_entity_with(entity, before_spawn)
+        if !self.approves_spawn(&entity, reason)
+            || (crate::entity::vehicle::vehicle::is_vehicle(entity.get_entity().entity_type)
+                && self.cancelled_by_plugin(|| VehicleCreateEvent {
+                    vehicle_id: entity.get_entity().entity_id,
+                    vehicle: Some(entity.clone()),
+                    cancelled: false,
+                }))
+        {
+            return false;
+        }
+        self.add_entity_with(entity, before_spawn)
     }
 
     /// Fires [`EntitySpawnEvent`] and returns whether no plugin cancelled it.
@@ -8457,7 +8558,11 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for passenger in passengers {
-            base_entity.remove_passenger(passenger.get_entity().entity_id);
+            let passenger_id = passenger.get_entity().entity_id;
+            // A plugin may cancel the dismount, but nobody rides what is gone.
+            if !base_entity.remove_passenger(passenger_id) {
+                base_entity.remove_passenger_on_disconnect(passenger_id);
+            }
         }
 
         self.spawn_state_of(base_entity).remove_entity(self, entity);
@@ -8938,22 +9043,44 @@ impl World {
         (result, CHANGES.take().unwrap_or_default())
     }
 
+    /// Adds changes to an outer [`Self::recording_changes`], if there is one.
+    pub(crate) fn record_changes(changes: Vec<ChangedBlock>) {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.blocks.extend(changes);
+            }
+        });
+    }
+
+    /// Lets an outer [`Self::recording_changes`] know that plugins were against a part of it.
+    pub(crate) fn record_refusal() {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.refused = true;
+            }
+        });
+    }
+
     /// Undoes changes, except where there is another block by now, and tells nobody.
     pub(crate) fn take_changes_back(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes.iter().rev() {
             self.set_block_state_if(&change.position, change.old, SILENT_PLACEMENT, |current| {
                 current == change.new
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Does the changes again that [`Self::take_changes_back`] has undone, and tells nobody.
     pub(crate) fn make_changes_again(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes {
             self.set_block_state_if(&change.position, change.new, SILENT_PLACEMENT, |current| {
                 current == change.old
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Tells the clients that changes are undone.
@@ -10386,13 +10513,6 @@ impl World {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
-    }
-
-    /// Whether the plugins let the block at `position` fade into `new_state`.
-    pub fn may_fade(self: &Arc<Self>, position: &BlockPos, new_state: BlockStateId) -> bool {
-        let block = self.get_block(position);
-        let event = BlockFadeEvent::new(self.clone(), *position, block, new_state);
-        self.fire_block_event(position, block, event).is_some()
     }
 
     fn active_block_entities(
@@ -12214,6 +12334,7 @@ fn spawn_list_for_tick(
     let spawn_passives = spawn_persistent(world) && spawn_mobs;
     natural_spawner::get_filtered_spawning_categories(
         spawn_state,
+        world,
         spawn_mobs,
         spawn_enemies,
         spawn_passives,

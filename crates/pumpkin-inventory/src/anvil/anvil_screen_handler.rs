@@ -18,6 +18,9 @@ use crate::{
     window_property::{Anvil, WindowProperty},
 };
 
+/// The price where nothing can be made. Something free costs 0.
+const DENIED_COST: i32 = -1;
+
 pub struct AnvilResultSlot {
     pub inventory: Arc<dyn Inventory>,
     pub index: usize,
@@ -66,7 +69,14 @@ impl Slot for AnvilResultSlot {
 
     fn can_take_items(&self, player: &dyn InventoryPlayer) -> bool {
         let cost = self.cost.load(Ordering::Relaxed);
-        (player.has_infinite_materials() || player.experience_level() >= cost) && cost > 0
+        (player.has_infinite_materials() || player.experience_level() >= cost)
+            && cost > DENIED_COST
+            && self.has_stack()
+    }
+
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
@@ -88,7 +98,7 @@ impl Slot for AnvilResultSlot {
             self.inventory.set_stack(1, ItemStack::EMPTY.clone());
         }
 
-        self.cost.store(0, Ordering::Relaxed);
+        self.cost.store(DENIED_COST, Ordering::Relaxed);
         self.inventory.set_stack(0, ItemStack::EMPTY.clone());
         player.use_anvil();
         self.mark_dirty();
@@ -271,6 +281,11 @@ impl AnvilScreenHandler {
     }
 
     #[must_use]
+    pub fn item_name(&self) -> Option<&str> {
+        self.item_name.as_deref()
+    }
+
+    #[must_use]
     pub fn get_cost(&self) -> i32 {
         self.repair_cost.load(Ordering::Relaxed)
     }
@@ -278,6 +293,11 @@ impl AnvilScreenHandler {
     #[allow(clippy::too_many_lines)]
     pub fn create_result(&mut self, has_infinite_materials: bool) {
         let input = self.inventory.get_stack(0);
+        let inputs = vec![input.clone(), self.inventory.get_stack(1)];
+        let settings = format!("{has_infinite_materials} {:?}", self.item_name);
+        if !self.behaviour.result.is_outdated(inputs, settings) {
+            return;
+        }
         self.only_renaming.store(false, Ordering::Relaxed);
         self.set_repair_cost(1);
         let mut price: i32 = 0;
@@ -302,7 +322,7 @@ impl AnvilScreenHandler {
                     let mut repair_amount = result.get_damage().min(max_damage / 4);
                     if repair_amount <= 0 {
                         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
-                        self.set_repair_cost(0);
+                        self.set_repair_cost(DENIED_COST);
                         return;
                     }
 
@@ -319,7 +339,7 @@ impl AnvilScreenHandler {
                 } else {
                     if !using_book && (result.item != addition.item || !result.is_damageable()) {
                         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
-                        self.set_repair_cost(0);
+                        self.set_repair_cost(DENIED_COST);
                         return;
                     }
 
@@ -400,7 +420,7 @@ impl AnvilScreenHandler {
 
                     if is_any_enchantment_not_compatible && !is_any_enchantment_compatible {
                         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
-                        self.set_repair_cost(0);
+                        self.set_repair_cost(DENIED_COST);
                         return;
                     }
                 }
@@ -460,7 +480,7 @@ impl AnvilScreenHandler {
             self.send_content_updates();
         } else {
             self.inventory.set_stack(2, ItemStack::EMPTY.clone());
-            self.set_repair_cost(0);
+            self.set_repair_cost(DENIED_COST);
         }
     }
 }
@@ -493,6 +513,14 @@ impl ScreenHandler for AnvilScreenHandler {
             }
         }
         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(2)
+    }
+
+    fn inputs_changed(&mut self, player: &dyn InventoryPlayer) {
+        self.create_result(player.has_infinite_materials());
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

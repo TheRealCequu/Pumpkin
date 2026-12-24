@@ -118,9 +118,35 @@ pub(crate) struct Lent {
 }
 
 impl Lent {
+    /// The lender keeps its own, because only who set it may take it back.
+    pub(crate) fn of_this_thread() -> Self {
+        Self {
+            contained: CONTAINED.get(),
+            noted: None,
+        }
+    }
+
+    /// For the thread that does the work, before and after it.
     pub(crate) fn swap(&mut self) {
         self.contained = CONTAINED.replace(self.contained);
         self.noted = NOTED.replace(self.noted.take());
+    }
+
+    pub(crate) fn give_back(mut self) {
+        if CONTAINED.get()
+            && let Some(noted) = self.noted.take()
+        {
+            NOTED.set(Some(noted));
+        }
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        // The lender is gone.
+        if let Some(noted) = self.noted.take() {
+            log(&"a client", noted);
+        }
     }
 }
 

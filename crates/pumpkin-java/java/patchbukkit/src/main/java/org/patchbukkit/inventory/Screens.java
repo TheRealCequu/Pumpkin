@@ -47,6 +47,7 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.inventory.SmithingMenu;
 import net.minecraft.world.inventory.StonecutterMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -344,10 +345,7 @@ public final class Screens {
     public static boolean click(ServerPlayer player, Window window, int slot, int button, int mode) {
         AbstractContainerMenu menu = current(player, window);
         if (slot == 0 && menu.slots.size() > 1 && menu.getSlot(1).container instanceof CraftingContainer grid) {
-            ServerLevel level = player.level();
-            grid.setCurrentRecipe(level.getServer().getRecipeManager()
-                .getRecipeFor(RecipeType.CRAFTING, grid.asCraftInput(), level)
-                .orElse(null));
+            findRecipe(player.level(), grid);
         }
         GlobalConfiguration.get().unsupportedSettings.updateEquipmentOnPlayerActions = false;
         boolean before = clicked;
@@ -366,6 +364,15 @@ public final class Screens {
         } finally {
             clicked = before;
         }
+    }
+
+    /** Tells the grid its recipe, because plugins ask for it. */
+    public static CraftingRecipe findRecipe(ServerLevel level, CraftingContainer grid) {
+        var recipe = level.getServer().getRecipeManager()
+            .getRecipeFor(RecipeType.CRAFTING, grid.asCraftInput(), level)
+            .orElse(null);
+        grid.setCurrentRecipe(recipe);
+        return recipe == null ? null : recipe.value();
     }
 
     /** The plugins were asked, and none was against the click. */

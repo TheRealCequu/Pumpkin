@@ -1,6 +1,8 @@
 //! Events of blocks, and of what players and explosions do with them. `BlockEvents.java` is the
 //! other half.
 
+use std::collections::HashSet;
+
 use pumpkin_core::{
     entity::EntityBase,
     plugin::{
@@ -9,6 +11,7 @@ use pumpkin_core::{
             block_burn::BlockBurnEvent,
             block_damage::BlockDamageEvent,
             block_dispense::BlockDispenseEvent,
+            block_dispense_armor::BlockDispenseArmorEvent,
             block_exp::BlockExpEvent,
             block_explode::BlockExplodeEvent,
             block_fade::BlockFadeEvent,
@@ -41,7 +44,7 @@ use pumpkin_util::{
 
 use super::{Connection, JavaEvent, listen};
 use crate::{
-    calls::{itemstack, message},
+    calls::{entity::state, itemstack, message},
     proto::patchbukkit::{
         common,
         events::{self, BlockAt, EntityAt, Event, ExplosionResult, event::Data},
@@ -61,10 +64,16 @@ pub const EVENTS: &[Connection] = &[
         "org.bukkit.event.block.BlockDamageEvent",
         listen::<BlockDamageEvent>,
     ),
+    // Whoever hears of what a dispenser throws also hears of what it puts on somebody.
+    ("org.bukkit.event.block.BlockDispenseEvent", || {
+        listen::<BlockDispenseEvent>();
+        listen::<BlockDispenseArmorEvent>();
+    }),
     (
-        "org.bukkit.event.block.BlockDispenseEvent",
-        listen::<BlockDispenseEvent>,
+        "org.bukkit.event.block.BlockDispenseArmorEvent",
+        listen::<BlockDispenseArmorEvent>,
     ),
+    // A break is also an event about experience.
     ("org.bukkit.event.block.BlockExpEvent", || {
         listen::<BlockExpEvent>();
         listen::<BlockBreakEvent>();
@@ -151,7 +160,7 @@ pub const EVENTS: &[Connection] = &[
     ),
 ];
 
-fn at(world: &World, pos: BlockPos) -> BlockAt {
+pub(super) fn at(world: &World, pos: BlockPos) -> BlockAt {
     BlockAt {
         world: Some(world.uuid.into()),
         x: pos.0.x,
@@ -180,6 +189,18 @@ fn exploding(world: &World, blocks: &[BlockPos]) -> Vec<BlockAt> {
         .collect()
 }
 
+/// The blocks that the plugins left, and the air they weren't asked about: fire comes there, too.
+fn exploded(world: &World, before: &[BlockPos], left: &[BlockAt]) -> Vec<BlockPos> {
+    let air = before
+        .iter()
+        .filter(|pos| world.get_block_state(pos).is_air())
+        .copied();
+    let mut blocks = positions(left);
+    let known: HashSet<_> = blocks.iter().copied().collect();
+    blocks.extend(air.filter(|pos| !known.contains(pos)));
+    blocks
+}
+
 fn entity_at(entity: &dyn EntityBase) -> EntityAt {
     let entity = entity.get_entity();
     EntityAt {
@@ -191,7 +212,7 @@ fn entity_at(entity: &dyn EntityBase) -> EntityAt {
     }
 }
 
-const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
+pub(super) const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
     common::Vec3 {
         x: vector.x,
         y: vector.y,
@@ -199,7 +220,7 @@ const fn vec3(vector: Vector3<f64>) -> common::Vec3 {
     }
 }
 
-fn state_id(id: i32) -> Option<BlockStateId> {
+pub(super) fn state_id(id: i32) -> Option<BlockStateId> {
     u16::try_from(id).ok().and_then(BlockStateId::new)
 }
 
@@ -326,6 +347,28 @@ impl JavaEvent for BlockDispenseEvent {
     }
 }
 
+impl JavaEvent for BlockDispenseArmorEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockDispenseArmor(events::BlockDispenseArmorEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                item: Some(itemstack::to_java(&self.item)),
+                target: Some(state(self.target.as_ref())),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::BlockDispenseArmor(data) = data
+            && let Some(Ok(item)) = data.item.as_ref().map(itemstack::from_java)
+        {
+            self.item = item;
+        }
+    }
+}
+
 impl JavaEvent for BlockExpEvent {
     fn to_java(&self) -> Option<Event> {
         // Java's event of a break is one about experience, too.
@@ -369,7 +412,7 @@ impl JavaEvent for BlockExplodeEvent {
     fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
         if let Data::BlockExplode(data) = data {
-            self.affected_blocks = positions(&data.blocks);
+            self.affected_blocks = exploded(&self.world, &self.affected_blocks, &data.blocks);
             self.yield_rate = data.yield_rate;
         }
     }
@@ -386,6 +429,10 @@ impl JavaEvent for EntityExplodeEvent {
                 entity_id: self.entity_id,
                 entity_uuid: Some(self.entity_uuid.into()),
                 entity_type: self.entity_type.resource_name.to_owned(),
+                entity: self
+                    .world
+                    .get_entity_by_id(self.entity_id)
+                    .map(|entity| state(entity.as_ref())),
                 world_uuid: Some(self.world.uuid.into()),
                 position: Some(vec3(self.position)),
                 blocks: exploding(&self.world, &self.affected_blocks),
@@ -398,7 +445,7 @@ impl JavaEvent for EntityExplodeEvent {
     fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
         if let Data::EntityExplode(data) = data {
-            self.affected_blocks = positions(&data.blocks);
+            self.affected_blocks = exploded(&self.world, &self.affected_blocks, &data.blocks);
             self.yield_rate = data.yield_rate;
         }
     }
@@ -431,7 +478,7 @@ impl JavaEvent for EntityBlockFormEvent {
             cancelled: self.cancelled,
             data: Some(Data::EntityBlockForm(events::EntityBlockFormEvent {
                 block: Some(at(&self.world, self.block_pos)),
-                entity: Some(entity_at(self.entity.as_ref())),
+                entity: Some(state(self.entity.as_ref())),
                 new_state: self.new_state_id.as_u16().into(),
             })),
         })
@@ -595,7 +642,7 @@ impl JavaEvent for CauldronLevelChangeEvent {
             data: Some(Data::CauldronLevelChange(
                 events::CauldronLevelChangeEvent {
                     block: Some(at(&self.world, self.block_pos)),
-                    entity: self.entity.as_deref().map(entity_at),
+                    entity: self.entity.as_ref().map(|entity| state(entity.as_ref())),
                     reason: reason.to_owned(),
                     new_state: self.new_state_id.as_u16().into(),
                 },

@@ -106,14 +106,20 @@ impl ToFromWasmEvent for ChunkSave {
         let world = consume_world(state, &data.target_world);
         let chunk_data = pumpkin_world::chunk::ChunkData {
             section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
+            heightmap: pumpkin_world::chunk::TrackedMutex::new(
+                pumpkin_world::chunk::ChunkHeightmaps::default(),
+            ),
             x: data.chunk_x,
             z: data.chunk_z,
             block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
             fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
             block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
+            pending_block_entities: pumpkin_world::chunk::TrackedMutex::new(
+                std::collections::HashMap::default(),
+            ),
+            light_engine: pumpkin_world::chunk::TrackedMutex::new(
+                pumpkin_world::chunk::ChunkLight::default(),
+            ),
             light_populated: std::sync::atomic::AtomicBool::new(false),
             status: pumpkin_data::chunk::ChunkStatus::Empty,
             blending_data: None,
@@ -152,14 +158,20 @@ impl ToFromWasmEvent for ChunkSend {
         let world = consume_world(state, &data.target_world);
         let chunk_data = pumpkin_world::chunk::ChunkData {
             section: pumpkin_world::chunk::ChunkSections::new(24, -64),
-            heightmap: std::sync::Mutex::new(pumpkin_world::chunk::ChunkHeightmaps::default()),
+            heightmap: pumpkin_world::chunk::TrackedMutex::new(
+                pumpkin_world::chunk::ChunkHeightmaps::default(),
+            ),
             x: data.chunk_x,
             z: data.chunk_z,
             block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
             fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
             block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
-            pending_block_entities: std::sync::Mutex::new(std::collections::HashMap::default()),
-            light_engine: std::sync::Mutex::new(pumpkin_world::chunk::ChunkLight::default()),
+            pending_block_entities: pumpkin_world::chunk::TrackedMutex::new(
+                std::collections::HashMap::default(),
+            ),
+            light_engine: pumpkin_world::chunk::TrackedMutex::new(
+                pumpkin_world::chunk::ChunkLight::default(),
+            ),
             light_populated: std::sync::atomic::AtomicBool::new(false),
             status: pumpkin_data::chunk::ChunkStatus::Empty,
             blending_data: None,
@@ -518,6 +530,11 @@ impl ToFromWasmEvent
                 "End" => pumpkin_core::plugin::api::events::world::portal_create::PortalType::End,
                 _ => pumpkin_core::plugin::api::events::world::portal_create::PortalType::Custom,
             },
+            reason:
+                pumpkin_core::plugin::api::events::world::portal_create::PortalCreateReason::Fire,
+            world: None,
+            entity_id: None,
+            blocks: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -568,7 +585,11 @@ impl ToFromWasmEvent
                 }
                 _ => pumpkin_core::plugin::api::events::world::structure_grow::TreeType::Custom,
             },
+            feature: None,
             bone_meal: data.bone_meal,
+            world: None,
+            player: None,
+            blocks: Vec::new(),
             cancelled: data.cancelled,
         }
     }

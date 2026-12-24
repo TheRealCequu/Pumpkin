@@ -392,20 +392,17 @@ impl TridentEntity {
         }
     }
 
-    fn try_pickup(&self, player: &Player) -> bool {
+    fn try_pickup(&self, player: &Player, item: &ItemStack) -> bool {
         let owned = self.owner.matches(player.get_entity());
         let allowed = match self.pickup.load() {
             ArrowPickup::Disallowed => false,
             ArrowPickup::CreativeOnly => player.is_creative(),
-            ArrowPickup::Allowed => {
-                let mut stack = self.item();
-                player.inventory.insert_stack_anywhere(&mut stack)
-            }
+            ArrowPickup::Allowed => player.inventory.insert_stack_anywhere(&mut item.clone()),
         };
         allowed
             || (self.entity.no_physics.load(Ordering::Relaxed)
                 && owned
-                && player.inventory.insert_stack_anywhere(&mut self.item()))
+                && player.inventory.insert_stack_anywhere(&mut item.clone()))
     }
 }
 
@@ -632,21 +629,6 @@ impl EntityBase for TridentEntity {
     }
 
     fn on_hit(&self, hit: ProjectileHit) {
-        let (event_pos, hit_entity_id) = match &hit {
-            ProjectileHit::Block { hit_pos, .. } => (*hit_pos, None),
-            ProjectileHit::Entity {
-                entity, hit_pos, ..
-            } => (*hit_pos, Some(entity.get_entity().entity_id)),
-        };
-        let hit_event = crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent::new(
-            self.entity.entity_id,
-            event_pos,
-            hit_entity_id,
-        );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, hit_event);
-        }
-
         match hit {
             ProjectileHit::Block {
                 pos,
@@ -676,19 +658,21 @@ impl EntityBase for TridentEntity {
         {
             return;
         }
+        let mut stack = self.item();
         if let Some(server) = world.server.upgrade() {
             let mut event =
                 crate::plugin::api::events::player::player_pickup_arrow::PlayerPickupArrowEvent::new(
                     player.clone(),
                     self.entity.entity_id,
+                    stack,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if event.cancelled || self.entity.is_removed() {
                 return;
             }
+            stack = event.item;
         }
-        if self.try_pickup(player) {
-            let stack = self.item();
+        if self.try_pickup(player, &stack) {
             player.increment_stat(StatisticCategory::PickedUp, i32::from(stack.item.id), 1);
             player.living_entity.pickup(&self.entity, 1);
             player.sync_inventory_to_client();

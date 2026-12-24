@@ -144,11 +144,7 @@ impl Slots {
         };
         match self {
             // The next tick tells the client, also about armor and its attributes.
-            Self::Player(player) => {
-                let inventory = player.inventory();
-                let current = inventory.get_slot(slot);
-                same(&current, old) && inventory.replace_slot(slot, &current, new.clone())
-            }
+            Self::Player(player) => player.inventory().update_locked(slot, &mut swap),
             Self::Inventory(inventory) => {
                 let written = inventory.update_stack(slot, &mut swap);
                 if written {
@@ -176,7 +172,8 @@ impl Slots {
                 written
             }
             Self::Screen(player, screen, slots) => {
-                let _held = HeldCalls::start(player);
+                // The mirror is locked, and the listeners would need it.
+                let _held = HeldCalls::start_quietly(player);
                 let mut screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
                 let behaviour = screen.get_behaviour();
                 let written = match slots.get(slot) {
@@ -188,11 +185,35 @@ impl Slots {
                     None => false,
                 };
                 if written {
-                    // Works out what an anvil or a crafting grid makes of it.
                     screen.send_content_updates();
                 }
                 written
             }
+        }
+    }
+
+    /// The slot with what the screen makes out of the others, like the one of an anvil.
+    fn result(&self) -> Option<usize> {
+        let Self::Screen(_, screen, slots) = self else {
+            return None;
+        };
+        let result = screen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .result_slot()?;
+        slots
+            .iter()
+            .position(|slot| usize::try_from(*slot) == Ok(result))
+    }
+
+    /// Lets an anvil or a crafting grid work out its result.
+    fn work_out_result(&self) {
+        if let Self::Screen(player, screen, _) = self {
+            // The mirror is locked, and the listeners would need it.
+            let _held = HeldCalls::start_quietly(player);
+            let mut screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
+            screen.inputs_changed(player.as_ref());
+            screen.send_content_updates();
         }
     }
 }
@@ -395,37 +416,55 @@ impl Mirror {
     /// Returns the slots where the server did not take the item of Java.
     fn write(&mut self, slots: &Slots, changed: &[Slot]) -> Vec<usize> {
         let mut refused = Vec::new();
-        for change in changed {
-            let slot = change.slot as usize;
-            let Some(seen) = self.seen.get_mut(slot) else {
-                warn!("A Java plugin changed slot {slot}, which its inventory does not have");
-                continue;
-            };
-            let new = change
-                .item
-                .as_ref()
-                .map_or_else(|| Ok(ItemStack::EMPTY.clone()), itemstack::from_java);
-            match new {
-                Ok(new) if slots.replace(slot, seen, &new) => {
-                    *seen = new;
-                    continue;
-                }
-                Ok(new) => warn!(
-                    "A Java plugin changed {}x {} in slot {slot} to {}x {}, but there is {}x {} now. It stays",
-                    seen.item_count,
-                    seen.item.registry_key,
-                    new.item_count,
-                    new.item.registry_key,
-                    slots.get(slot).item_count,
-                    slots.get(slot).item.registry_key,
-                ),
-                Err(error) => {
-                    warn!("An item of a Java plugin was not put into slot {slot}: {error}");
-                }
+        let result = slots.result();
+        // The result comes last, so that the one of the plugin stays.
+        let (results, inputs): (Vec<_>, Vec<_>) = changed
+            .iter()
+            .partition(|change| Some(change.slot as usize) == result);
+        for change in inputs {
+            self.write_slot(slots, change, &mut refused);
+        }
+        if let Some(result) = result.filter(|_| results.len() < changed.len()) {
+            slots.work_out_result();
+            if let (false, Some(seen)) = (results.is_empty(), self.seen.get_mut(result)) {
+                *seen = slots.get(result);
             }
-            refused.push(slot);
+        }
+        for change in results {
+            self.write_slot(slots, change, &mut refused);
         }
         refused
+    }
+
+    fn write_slot(&mut self, slots: &Slots, change: &Slot, refused: &mut Vec<usize>) {
+        let slot = change.slot as usize;
+        let Some(seen) = self.seen.get_mut(slot) else {
+            warn!("A Java plugin changed slot {slot}, which its inventory does not have");
+            return;
+        };
+        let new = change
+            .item
+            .as_ref()
+            .map_or_else(|| Ok(ItemStack::EMPTY.clone()), itemstack::from_java);
+        match new {
+            Ok(new) if slots.replace(slot, seen, &new) => {
+                *seen = new;
+                return;
+            }
+            Ok(new) => warn!(
+                "A Java plugin changed {}x {} in slot {slot} to {}x {}, but there is {}x {} now. It stays",
+                seen.item_count,
+                seen.item.registry_key,
+                new.item_count,
+                new.item.registry_key,
+                slots.get(slot).item_count,
+                slots.get(slot).item.registry_key,
+            ),
+            Err(error) => {
+                warn!("An item of a Java plugin was not put into slot {slot}: {error}");
+            }
+        }
+        refused.push(slot);
     }
 
     /// The slots that are different in Java.
@@ -515,6 +554,18 @@ pub fn update_inventory(player: common::Uuid) -> CallResult<()> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .sync_state();
+    Ok(())
+}
+
+pub fn ask_about_result(player: common::Uuid) -> CallResult<()> {
+    let player = claim_player(calls::id(Some(&player))?, Access::Write)?;
+    let screen = lock(&player.current_screen_handler).clone();
+    // It asks when it is dropped.
+    let _held = HeldCalls::start(&player);
+    screen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .inputs_changed(player.as_ref());
     Ok(())
 }
 

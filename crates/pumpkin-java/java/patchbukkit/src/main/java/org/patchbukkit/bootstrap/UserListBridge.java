@@ -1,6 +1,8 @@
 package org.patchbukkit.bootstrap;
 
 import com.google.common.net.InetAddresses;
+import com.google.protobuf.ByteString;
+import java.io.File;
 import java.util.Date;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -8,6 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import net.bytebuddy.asm.Advice;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.players.BanListEntry;
@@ -22,7 +25,10 @@ import net.minecraft.server.players.UserBanList;
 import net.minecraft.server.players.UserBanListEntry;
 import net.minecraft.server.players.UserWhiteList;
 import net.minecraft.server.players.UserWhiteListEntry;
+import net.minecraft.world.level.storage.PlayerDataStorage;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.world.ShadowBlockEntities;
+import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ChangeUserListRequest;
 import patchbukkit.server.GetUserListRequest;
 import patchbukkit.server.Profile;
@@ -62,6 +68,10 @@ public final class UserListBridge {
         BridgePatcher.register(CachedUserNameToIdResolver.class, "UserListBridge", builder -> builder
             .visit(Advice.to(Find.class).on(named("get").and(isPublic()).and(returns(Optional.class))))
             .visit(Advice.to(FindCached.class).on(named("getIfCached")))
+        );
+        BridgePatcher.register(PlayerDataStorage.class, "UserListBridge", builder -> builder
+            .visit(Advice.to(LoadPlayer.class).on(named("load").and(takesArguments(NameAndId.class))))
+            .visit(Advice.to(PlayerFolder.class).on(named("getPlayerDir")))
         );
     }
 
@@ -166,6 +176,39 @@ public final class UserListBridge {
         }
         Profile found = ServerCalls.findProfile(request.build());
         return found.hasId() ? new NameAndId(BridgeUtils.convertUuid(found.getId()), found.getName()) : null;
+    }
+
+    /** The server has the file, it is only read here. */
+    public static final class LoadPlayer {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean onEnter() {
+            return true;
+        }
+
+        @Advice.OnMethodExit
+        public static void onExit(
+            @Advice.Argument(0) NameAndId player,
+            @Advice.Return(readOnly = false) Optional<CompoundTag> data
+        ) {
+            data = savedPlayer(player.id());
+        }
+    }
+
+    public static Optional<CompoundTag> savedPlayer(UUID id) {
+        ByteString nbt = ServerCalls.getSavedPlayer(BridgeUtils.convertUuid(id)).getNbt();
+        return nbt.isEmpty() ? Optional.empty() : Optional.of(ShadowBlockEntities.read(nbt));
+    }
+
+    /** That of the server, for those who look which players there are. */
+    public static final class PlayerFolder {
+        @Advice.OnMethodExit
+        public static void onExit(@Advice.Return(readOnly = false) File folder) {
+            folder = playerFolder();
+        }
+    }
+
+    public static File playerFolder() {
+        return new File(ServerCalls.getServerInfo(EmptyRequest.getDefaultInstance()).getPlayerDataFolder());
     }
 
     public static final class Read {

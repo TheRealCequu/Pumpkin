@@ -1,22 +1,18 @@
-use bytes::Bytes;
 use dashmap::DashMap;
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use tracing::warn;
 
-use crate::net::java::chunk_data::CChunkData;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
-use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
+use crate::net::chunk_cache::EncodedChunk;
 use crate::net::java::{Enqueued, JavaClient};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
@@ -120,24 +116,6 @@ pub struct PreparedBatch {
     pub epoch_snapshot: u32,
     /// Client protocol, only for batch flow -> chunks are always encoded as `CURRENT_MC_VERSION`.
     pub target_version: JavaMinecraftVersion,
-}
-
-#[derive(Clone)]
-pub struct EncodedChunk {
-    pub position: Vector2<i32>,
-    pub payload: Bytes,
-    pub chunk_ref: Weak<ChunkData>,
-}
-
-impl EncodedChunk {
-    #[must_use]
-    pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
-        let Some(held) = self.chunk_ref.upgrade() else {
-            return false;
-        };
-
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
-    }
 }
 
 /// A committed Bedrock dispatch whose packet is still being encoded.
@@ -498,87 +476,7 @@ impl ChunkSender {
         })
     }
 
-    pub fn encode_batch(
-        batch: &PreparedBatch,
-        cache: &mut FxHashMap<Vector2<i32>, EncodedChunk>,
-    ) -> Vec<EncodedChunk> {
-        let cached_map = &*cache;
-
-        let encoded_results: Vec<Option<EncodedChunk>> = batch
-            .chunks
-            .par_iter()
-            .map(|candidate| {
-                let pos = candidate.position;
-                if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.clone());
-                }
-
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                })
-            })
-            .collect();
-
-        let mut output = Vec::with_capacity(encoded_results.len());
-        for encoded in encoded_results.into_iter().flatten() {
-            cache.insert(encoded.position, encoded.clone());
-            output.push(encoded);
-        }
-
-        output
-    }
-
-    /// Encodes one chunk of `batch`, or takes it from the cache of the region.
-    #[must_use]
-    pub fn encode_shared(
-        batch: &PreparedBatch,
-        candidate: &PreparedChunk,
-        cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
-        cacheable: bool,
-    ) -> Option<EncodedChunk> {
-        let pos = candidate.position;
-        if cacheable
-            && let Some(cached) = cache.get(&pos)
-            && cached.is_fresh_for(candidate)
-        {
-            return Some(cached.value().clone());
-        }
-
-        let chunk = &candidate.chunk;
-        let mut chunk_buf = Vec::with_capacity(32 * 1024);
-        let biomes =
-            CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
-                .fill_sections();
-        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-        JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-        let encoded = EncodedChunk {
-            position: pos,
-            payload: Bytes::from(chunk_buf),
-            chunk_ref: Arc::downgrade(chunk),
-        };
-        if cacheable {
-            cache.insert(pos, encoded.clone());
-        }
-        Some(encoded)
-    }
-
-    /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.
+    /// Chunks that could not be encoded stay pending, retried a bounded number of times.
     fn settle_unencoded(&mut self, batch: &PreparedBatch, encoded_chunks: &[EncodedChunk]) {
         for candidate in &batch.chunks {
             let pos = candidate.position;
@@ -629,8 +527,9 @@ impl ChunkSender {
             }
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client
-                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
+                ClientPlatform::Java(java_client) => {
+                    java_client.try_enqueue_chunk(chunk, batch_start.as_ref())
+                }
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
@@ -657,8 +556,7 @@ impl ChunkSender {
     /// Queues a chunk ahead of the batches, as a batch of its own.
     pub fn commit_out_of_band(
         &mut self,
-        pos: Vector2<i32>,
-        payload: Bytes,
+        chunk: &EncodedChunk,
         client: &JavaClient,
     ) -> JavaCommit {
         let mut commit = JavaCommit::default();
@@ -670,9 +568,10 @@ impl ChunkSender {
         } else {
             None
         };
+        let pos = chunk.position;
         self.pending_chunks.remove(&pos);
         self.parked_chunks.remove(&pos);
-        let enqueued = client.try_enqueue_packet_data_tracked(payload, batch_start.as_ref());
+        let enqueued = client.try_enqueue_chunk(chunk, batch_start.as_ref());
         self.record_chunk(pos, enqueued, &mut commit);
         if let Some(start) = batch_start {
             let queued = commit.sent.len() + commit.awaiting.len();
@@ -797,6 +696,7 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_world::chunk::ChunkData;
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {

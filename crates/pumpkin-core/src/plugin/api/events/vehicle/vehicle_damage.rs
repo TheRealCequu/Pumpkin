@@ -9,7 +9,7 @@ pub struct VehicleDamageEvent {
     pub vehicle_id: i32,
     /// The damage amount.
     pub damage: f32,
-    /// ID of attacker if applicable.
+    /// What hit the vehicle, for example an arrow.
     pub attacker_id: Option<i32>,
     /// ID of the entity behind the attacker, such as the shooter of an arrow.
     pub cause_id: Option<i32>,

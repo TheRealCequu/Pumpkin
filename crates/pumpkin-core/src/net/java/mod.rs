@@ -5,7 +5,10 @@ use std::panic::Location;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    sync::{Arc, OnceLock},
+};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
@@ -34,7 +37,7 @@ use pumpkin_protocol::{
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
-        packet_encoder::TCPNetworkEncoder,
+        packet_encoder::{SharedFrame, TCPNetworkEncoder},
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
@@ -50,7 +53,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 
 /// The client-to-server half of a Java connection: a TCP socket, or an in-memory pipe when the
 /// server is embedded in a client.
@@ -93,6 +96,7 @@ use pending::PendingConnection;
 use crate::command::{commands::phynix, context::command_source::Origin};
 use crate::containment::{contain_job, contain_task};
 use crate::entity::player::Player;
+use crate::net::chunk_cache::EncodedChunk;
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
 };
@@ -185,9 +189,13 @@ pub struct JavaClient {
     pub brand: ArcSwap<Option<String>>,
     /// Associated player reference. Lock-free `ArcSwap`.
     pub player: ArcSwap<Option<Arc<Player>>>,
+    /// Set with the first player, so that a packet doesn't look for the server each time.
+    plugin_manager: OnceLock<Arc<crate::plugin::PluginManager>>,
     /// A collection of tasks associated with this client. The tasks await completion when removing the client.
     tasks: TaskTracker,
     rt_handle: tokio::runtime::Handle,
+    /// The last chat message. Each one waits for the one before, plugins may take long.
+    last_chat: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
     /// Per-connection FIFO of serialized packets (vanilla Netty eventLoop).
@@ -293,6 +301,7 @@ impl JavaClient {
             close_token: pending.close_token,
             tasks: TaskTracker::new(),
             rt_handle: tokio::runtime::Handle::current(),
+            last_chat: std::sync::Mutex::new(None),
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
@@ -301,6 +310,7 @@ impl JavaClient {
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
             player: ArcSwap::from_pointee(None),
+            plugin_manager: OnceLock::new(),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
             keep_alive_id: AtomicCell::new(0),
@@ -365,6 +375,10 @@ impl JavaClient {
     }
 
     pub fn set_player(&self, player: Arc<Player>) {
+        if let Some(server) = player.world().server.upgrade() {
+            self.plugin_manager
+                .get_or_init(|| server.plugin_manager.clone());
+        }
         self.player.store(Arc::new(Some(player)));
     }
 
@@ -484,6 +498,15 @@ impl JavaClient {
     }
 
     pub async fn await_tasks(&self) {
+        // What the player wrote before leaving is still theirs, but no plugin may keep them here.
+        let last_chat = self
+            .last_chat
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(last_chat) = last_chat {
+            let _ = tokio::time::timeout(Self::LAST_CHAT_TIMEOUT, last_chat).await;
+        }
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -519,24 +542,21 @@ impl JavaClient {
         server: &Arc<Server>,
         world: &Arc<crate::world::World>,
         chunk: SyncChunk,
-    ) -> Option<Bytes> {
+    ) -> Option<EncodedChunk> {
         let chunk = ChunkSend::filter(server, world, &[chunk]).await.pop()?;
-        let has_skylight = world.dimension.has_skylight;
-        let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
         let cause = format!("a chunk for {}", self.gameprofile.name);
+        let world = world.clone();
+        let cached = server.clone();
         server.compute_pool.spawn(contain_job(cause, move || {
-            let mut buf = Vec::with_capacity(32 * 1024);
-            let biomes = chunk_data::section_biomes(&chunk, &level);
-            let packet = CChunkData::new(&chunk, &biomes, has_skylight);
-            match Self::write_packet(&packet, &mut buf) {
-                Ok(()) => {
-                    let _ = tx.send(Bytes::from(buf));
-                }
-                Err(err) => error!("Failed to write chunk data: {err:?}"),
-            }
+            let _ = tx.send(cached.chunk_cache.get_or_encode(
+                &chunk,
+                &world.level.loaded_chunks,
+                world.level.biome_zoom_seed(),
+                world.dimension.has_skylight,
+            ));
         }));
-        rx.await.ok()
+        rx.await.ok()?
     }
 
     pub async fn enqueue_packet(&self, packet_data: Bytes) {
@@ -583,12 +603,12 @@ impl JavaClient {
         {
             return None;
         }
+        if !self.plugin_manager.get()?.has_handlers::<PacketSentEvent>() {
+            return None;
+        }
         let player = self.player.load_full();
         let player = player.as_ref().clone()?;
         let server = player.world().server.upgrade()?;
-        if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
-            return None;
-        }
 
         Some(OutgoingEvent {
             player,
@@ -709,6 +729,7 @@ impl JavaClient {
                 transform: Some(transform),
                 completion: None,
                 chunk_batch: None,
+                frame: None,
             },
             reserved,
         );
@@ -762,23 +783,38 @@ impl JavaClient {
         let Ok(end) = self.serialize_packet(&CChunkBatchEnd::new(queued)) else {
             return Enqueued::Dropped;
         };
-        self.try_enqueue_tracked(end, Some(ChunkBatchPacket::End(batch.clone(), queued)))
+        self.try_enqueue_tracked(
+            end,
+            Some(ChunkBatchPacket::End(batch.clone(), queued)),
+            None,
+        )
     }
 
     /// Tracks packets that can still be dropped by the writer. The result resolves to
     /// `true` once written and `false` when cancelled or skipped.
-    pub(super) fn try_enqueue_packet_data_tracked(
+    pub(super) fn try_enqueue_packet_data_tracked(&self, packet_data: Bytes) -> Enqueued {
+        self.try_enqueue_tracked(packet_data, None, None)
+    }
+
+    /// Queues a chunk of `batch`. The writers of all clients share its compression.
+    pub(super) fn try_enqueue_chunk(
         &self,
-        packet_data: Bytes,
+        chunk: &EncodedChunk,
         batch: Option<&Arc<ChunkBatch>>,
     ) -> Enqueued {
         self.try_enqueue_tracked(
-            packet_data,
+            chunk.payload.clone(),
             batch.map(|batch| ChunkBatchPacket::Chunk(batch.clone())),
+            Some(chunk.frame.clone()),
         )
     }
 
-    fn try_enqueue_tracked(&self, data: Bytes, batch: Option<ChunkBatchPacket>) -> Enqueued {
+    fn try_enqueue_tracked(
+        &self,
+        data: Bytes,
+        batch: Option<ChunkBatchPacket>,
+        frame: Option<Arc<SharedFrame>>,
+    ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) = self.reserve_pending_bytes(data, true)
         else {
             return Enqueued::Dropped;
@@ -793,6 +829,7 @@ impl JavaClient {
                     Enqueued::Tracked(rx),
                 )
             };
+        packet = packet.with_frame(frame);
         if let Some(batch) = batch {
             packet = packet.with_chunk_batch(batch);
         }
@@ -874,6 +911,8 @@ impl JavaClient {
         }
         false
     }
+
+    const LAST_CHAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
     pub async fn await_close_interrupt(&self) {
         self.close_token.cancelled().await;
@@ -1261,7 +1300,18 @@ impl JavaClient {
                 if is_command {
                     server.run_player_command(player, handle);
                 } else {
-                    server.spawn_task(player.contained("a chat message", handle));
+                    let handle = player.contained("a chat message", handle);
+                    let mut last_chat = self
+                        .last_chat
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let before = last_chat.take();
+                    *last_chat = Some(server.spawn_task(async move {
+                        if let Some(before) = before {
+                            let _ = before.await;
+                        }
+                        handle.await;
+                    }));
                 }
             }
             id if id == SClientInformationPlay::to_id(version) => {
@@ -1621,7 +1671,6 @@ impl JavaClient {
             }
             id if id == SChangeDifficulty::to_id(version) => {
                 self.handle_change_difficulty(
-                    server,
                     player,
                     &SChangeDifficulty::read(&mut payload, &version)?,
                 );

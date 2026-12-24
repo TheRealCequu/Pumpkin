@@ -369,6 +369,7 @@ impl PumpkinServer {
             plugin_loaders,
         )
         .await?;
+        server.finish_loading().await;
 
         let result = Self::setup(server.clone(), standalone).await;
         if result.is_err() {

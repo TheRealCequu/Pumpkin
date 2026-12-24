@@ -200,6 +200,7 @@ impl BlockBehaviour for SmallDripleafBlock {
                     block: below_block,
                     position: &below_pos,
                     state_id: below_state_id,
+                    player: None,
                 });
             }
         }

@@ -72,6 +72,7 @@ import org.bukkit.craftbukkit.CraftWorldBorder;
 import org.bukkit.craftbukkit.util.CraftBiomeSearchResult;
 import org.bukkit.craftbukkit.util.CraftDifficulty;
 import org.bukkit.craftbukkit.util.CraftStructureSearchResult;
+import org.bukkit.entity.SpawnCategory;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.event.weather.ThunderChangeEvent;
 import org.bukkit.event.weather.WeatherChangeEvent;
@@ -96,6 +97,7 @@ import patchbukkit.world.SaveWorldRequest;
 import patchbukkit.world.SetChunkForceLoadedRequest;
 import patchbukkit.world.SetWorldBorderRequest;
 import patchbukkit.world.SetWorldDifficultyRequest;
+import patchbukkit.world.SetWorldLimitsRequest;
 import patchbukkit.world.SetWorldGameruleRequest;
 import patchbukkit.world.SetWorldSpawnRequest;
 import patchbukkit.world.SetWorldTimeRequest;
@@ -172,17 +174,16 @@ public final class WorldSettings {
             .intercept(MethodDelegation.to(LocateStructure.class))
             .method(named("locateNearestBiome").and(takesArguments(5)))
             .intercept(MethodDelegation.to(LocateBiome.class))
+            .visit(Advice.to(IsAutoSave.class).on(named("isAutoSave")))
+            .visit(Advice.to(SetAutoSave.class).on(named("setAutoSave")))
+            .visit(Advice.to(SetSpawnLimit.class).on(named("setSpawnLimit").and(takesArgument(0, SpawnCategory.class))))
             .visit(Advice.to(GetSeed.class).on(named("getSeed")))
             .visit(Advice.to(GetSpawn.class).on(named("getSpawnLocation")))
             .visit(Advice.to(SetSpawn.class).on(named("setSpawnLocation").and(takesArguments(5))))
-            .visit(Advice.to(NotConnected.class).on(named("setAutoSave")
-                .or(named("setAllowMonsterSpawning"))
+            .visit(Advice.to(NotConnected.class).on(named("setAllowMonsterSpawning")
                 .or(named("setSpawnFlags"))
                 .or(named("setHardcore"))
                 .or(named("setTicksPerSpawns"))
-                .or(named("setSpawnLimit"))
-                .or(named("setViewDistance"))
-                .or(named("setSimulationDistance"))
                 .or(named("setSendViewDistance"))
                 .or(nameStartsWith("setVoidDamage"))))
             .method(named("save").and(takesArguments(boolean.class)))
@@ -203,12 +204,12 @@ public final class WorldSettings {
         syncBorder(level, level.getWorldBorder());
     }
 
-    /** The end of {@link #attach}, before the server unloads the world. */
-    public static void detach(ServerLevel level) {
+    /** The end of {@link #attach}, when the server has unloaded the world. */
+    public static void detach(ServerLevel level, GameRules rules) {
         if (!LIVE.remove(level)) return;
         saveValues(level);
         SAVED_VALUES.remove(level);
-        KNOWN_RULES.remove(level.getGameRules());
+        KNOWN_RULES.remove(rules);
         KNOWN_BORDERS.remove(level.getWorldBorder());
     }
 
@@ -466,7 +467,6 @@ public final class WorldSettings {
         KNOWN_RULES.values().forEach(known -> known.remove(rule.id()));
     }
 
-    /** The server has one difficulty for all worlds. */
     public static final class DifficultyChanged {
         @Advice.OnMethodExit
         public static void exit(
@@ -474,12 +474,13 @@ public final class WorldSettings {
             @Advice.Argument(1) Difficulty difficulty,
             @Advice.Argument(3) boolean ignoreLock
         ) {
-            if (isLive(level)) pushDifficulty(difficulty, ignoreLock);
+            if (isLive(level)) pushDifficulty(level, difficulty, ignoreLock);
         }
     }
 
-    public static void pushDifficulty(Difficulty difficulty, boolean ignoreLock) {
+    public static void pushDifficulty(ServerLevel level, Difficulty difficulty, boolean ignoreLock) {
         WorldCalls.setWorldDifficulty(SetWorldDifficultyRequest.newBuilder()
+            .setWorldUuid(id(level))
             .setDifficulty(difficulty.name())
             .setIgnoreLock(ignoreLock)
             .build());
@@ -569,6 +570,67 @@ public final class WorldSettings {
         GetWorldInfoResponse info = info(world.getHandle());
         if (!info.getHasSpawn()) return own;
         return new Location(world, info.getSpawnX(), info.getSpawnY(), info.getSpawnZ(), info.getSpawnAngle(), info.getSpawnPitch());
+    }
+
+    // Limits
+
+    private static SetWorldLimitsRequest.Builder limits(ServerLevel level) {
+        return SetWorldLimitsRequest.newBuilder().setWorldUuid(id(level));
+    }
+
+    public static int viewDistance(ServerLevel level) {
+        return isLive(level) ? info(level).getViewDistance() : level.getServer().getPlayerList().getViewDistance();
+    }
+
+    public static int simulationDistance(ServerLevel level) {
+        return isLive(level) ? info(level).getSimulationDistance() : level.getServer().getPlayerList().getSimulationDistance();
+    }
+
+    public static void setViewDistance(ServerLevel level, int distance) {
+        if (distance < 2 || distance > 32) {
+            throw new IllegalArgumentException("View distance " + distance + " is out of range of [2, 32]");
+        }
+        if (isLive(level)) WorldCalls.setWorldLimits(limits(level).setViewDistance(distance).build());
+    }
+
+    public static void setSimulationDistance(ServerLevel level, int distance) {
+        if (distance < 2 || distance > 32) {
+            throw new IllegalArgumentException("Simulation distance " + distance + " is out of range of [2, 32]");
+        }
+        if (isLive(level)) WorldCalls.setWorldLimits(limits(level).setSimulationDistance(distance).build());
+    }
+
+    public static final class IsAutoSave {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This CraftWorld world, @Advice.Return(readOnly = false) boolean enabled) {
+            if (isLive(world.getHandle())) enabled = info(world.getHandle()).getAutoSave();
+        }
+    }
+
+    public static final class SetAutoSave {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This CraftWorld world, @Advice.Argument(0) boolean enabled) {
+            pushAutoSave(world.getHandle(), enabled);
+        }
+    }
+
+    public static void pushAutoSave(ServerLevel level, boolean enabled) {
+        if (isLive(level)) WorldCalls.setWorldLimits(limits(level).setAutoSave(enabled).build());
+    }
+
+    public static final class SetSpawnLimit {
+        @Advice.OnMethodExit
+        public static void exit(
+            @Advice.This CraftWorld world,
+            @Advice.Argument(0) SpawnCategory category,
+            @Advice.Argument(1) int limit
+        ) {
+            pushSpawnLimit(world.getHandle(), category, limit);
+        }
+    }
+
+    public static void pushSpawnLimit(ServerLevel level, SpawnCategory category, int limit) {
+        if (isLive(level)) WorldCalls.setWorldLimits(limits(level).putSpawns(category.name(), limit).build());
     }
 
     /** Settings that the server has once for all worlds, or not at all. */
