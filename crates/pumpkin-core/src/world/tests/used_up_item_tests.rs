@@ -7,7 +7,7 @@ use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItem};
 use pumpkin_util::Hand;
 
 use super::client_input_tests::{TestResult, fixture};
-use crate::{entity::EntityBase, net::ClientPlatform};
+use crate::net::ClientPlatform;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_totem_saves_only_once() -> TestResult {
