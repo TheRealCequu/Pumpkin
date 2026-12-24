@@ -360,7 +360,7 @@ async fn a_page_and_new_boots_change_blocks_with_the_screen_unlocked() -> TestRe
             DataComponent::WritableBookContent,
             Some(
                 WritableBookContentImpl {
-                    pages: vec![String::new().into(); 2],
+                    pages: vec![String::new().into(); 2].into(),
                 }
                 .to_dyn(),
             ),

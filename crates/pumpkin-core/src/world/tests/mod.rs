@@ -1,5 +1,6 @@
 mod client_input_tests;
 mod entity_store_bench;
+mod inventory_race_tests;
 mod late_peaceful_tests;
 mod listener_lock_tests;
 mod menu_tests;
@@ -8,6 +9,7 @@ mod protection_tests;
 mod protection_world_tests;
 mod result_slot_tests;
 mod tnt_bench;
+mod used_up_item_tests;
 
 #[tokio::test]
 async fn gateway_result_only_completes_the_original_use() -> Result<(), Box<dyn std::error::Error>>

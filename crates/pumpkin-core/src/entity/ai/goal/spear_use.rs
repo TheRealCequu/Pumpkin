@@ -99,11 +99,12 @@ impl SpearUseGoal {
 
     fn kinetic_weapon_use_duration(mob: &dyn Mob) -> i32 {
         to_goal_ticks(Self::kinetic_weapon(mob).map_or(0, |weapon| {
-            weapon.delay_ticks
-                + weapon
+            weapon.delay_ticks.saturating_add(
+                weapon
                     .damage_conditions
                     .as_ref()
-                    .map_or(0, |condition| condition.max_duration_ticks)
+                    .map_or(0, |condition| condition.max_duration_ticks),
+            )
         }))
     }
 

@@ -3869,6 +3869,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.run_tick_work();
                 }
             }
         });
@@ -3988,6 +3989,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.run_tick_work();
                 }
             }
         });
