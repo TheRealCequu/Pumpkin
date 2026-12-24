@@ -229,7 +229,7 @@ impl Drop for LootEventDispatch {
 }
 
 /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
+pub fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
     // Fired before the loot lock -> a handler reading this chest would unpack it again.
     // A cancel still clears the key, the chest just stays empty.
     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
@@ -989,8 +989,44 @@ mod tests {
     use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
     use pumpkin_protocol::codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt};
     use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+    use crate::world::explosion::{BlockInteraction, Explosion};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::boundingbox::BoundingBox;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn an_unopened_loot_chest_drops_its_loot() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        for (x, explode) in [(8, false), (24, true)] {
+            let pos = BlockPos::new(x, 64, 8);
+            world.level.loaded_chunks.insert(
+                pos.chunk_position(),
+                ChunkData::empty_sync(pos.chunk_position().x, 0),
+            );
+            world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("LootTable", "minecraft:chests/simple_dungeon".into());
+            world.add_block_entity(Arc::new(ChestBlockEntity::from_nbt(&nbt, pos)));
+            if explode {
+                Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy)
+                    .explode(&world);
+            } else {
+                world.break_block(&pos, None, BlockFlags::NOTIFY_ALL);
+            }
+            assert!(world.get_block_state(&pos).is_air());
+            let around = BoundingBox::from_block(&pos).expand(4.0, 4.0, 4.0);
+            let drops = world.get_entities_at_box(&around);
+            let loot = drops.iter().filter_map(|drop| drop.get_item_entity());
+            let loot = loot.filter(|drop| {
+                drop.get_item_stack().lock().unwrap().item.id != Item::CHEST.id
+            });
+            assert!(loot.count() > 0, "explode: {explode}");
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_open_chest_stays_out_of_reach_after_a_teleport()
