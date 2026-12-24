@@ -151,6 +151,14 @@ fn report_resolved_profile_nbt(
     source.send_feedback(msg, false);
 }
 
+/// Without checked accounts the player with this name has another id, and commands must find that.
+fn remember_account(server: &Server, id: Uuid, name: &str) {
+    if server.has_account_ids() {
+        let mut users = server.data.user_cache.write().ignore_poison().unwrap();
+        users.upsert(id, name.to_owned());
+    }
+}
+
 async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<GameProfile> {
     if let Some(player) = server.get_player_by_name(name) {
         return Some(player.gameprofile.clone());
@@ -176,13 +184,7 @@ async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<Gam
         .flatten();
 
     if let Some((uuid, resolved_name)) = mojang_res {
-        server
-            .data
-            .user_cache
-            .write()
-            .ignore_poison()
-            .unwrap()
-            .upsert(uuid, resolved_name.clone());
+        remember_account(server, uuid, &resolved_name);
         let auth_config_clone = server
             .advanced_config
             .networking
@@ -246,13 +248,7 @@ async fn fetch_profile_by_id_helper(server: &Server, id: Uuid) -> Option<GamePro
     let mojang_res = fetch_profile_by_uuid(id, &auth_config).await.ok().flatten();
 
     if let Some(profile) = mojang_res {
-        server
-            .data
-            .user_cache
-            .write()
-            .ignore_poison()
-            .unwrap()
-            .upsert(profile.id, profile.name.clone());
+        remember_account(server, profile.id, &profile.name);
         return Some(profile);
     }
 
@@ -399,4 +395,53 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                 argument(ARG_ENTITY, EntityArgumentType::Entity).executes(PrintForEntityExecutor),
             )),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_does_not_take_the_name_of_an_offline_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let service = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/{{username}}", service.local_addr()?);
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.networking.java.online_mode = false;
+            let authentication = &mut config.networking.java.authentication;
+            authentication.profile_by_name_url = Some(url);
+            // Port 9 discards.
+            authentication.profile_by_uuid_url = Some("http://127.0.0.1:9/".to_owned());
+        })
+        .await?;
+        let player = offline_uuid("Bob");
+        let users = || server.data.user_cache.write().ignore_poison().unwrap();
+        users().upsert(player, "Bob".to_owned());
+
+        let account = Uuid::from_u128(1);
+        let answer = std::thread::spawn(move || -> std::io::Result<()> {
+            let (mut request, _) = service.accept()?;
+            let _ = request.read(&mut [0; 1024])?;
+            let body = format!(r#"{{"id":"{}","name":"Bob"}}"#, account.simple());
+            let length = body.len();
+            write!(
+                request,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
+            )
+        });
+        let found = fetch_profile_by_name_helper(&server, "Bob").await;
+        assert_eq!(found.map(|profile| profile.id), Some(account));
+        answer.join().map_err(|_| "the service")??;
+        let known = users().get_by_name("Bob").map(|entry| entry.uuid);
+        assert_eq!(known, Some(player));
+        server.shutdown().await;
+        Ok(())
+    }
 }
