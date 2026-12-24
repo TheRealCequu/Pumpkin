@@ -184,7 +184,7 @@ def commands_luckperms(t):
     completed = bot.complete("/lp ")
     t.check("/lp completes", "user and more", completed, "user" in completed)
     if not t.server.is_paper:
-        t.like("not /phynix", "nknown", bot.command("phynix", "nknown|Phynix"))
+        t.like("not /phynix", "[Uu]nknown", bot.command("phynix", "[Uu]nknown|Phynix"))
         t.equal("which the client does not know", [], bot.knows("phynix"))
     t.server.ask(f"lp user {bot.name} permission unset *", r"\[LP\].*nset")
     t.equal("the client forgets it", False, knows_soon(bot, "seed", False))
