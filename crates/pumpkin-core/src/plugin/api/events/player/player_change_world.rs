@@ -12,8 +12,7 @@ use super::PlayerEvent;
 /// cancelled the modified values are applied as-is to the transfer and the
 /// following [`PlayerRespawnEvent`](super::player_respawn::PlayerRespawnEvent).
 /// Cancelling drops the whole event: the world stays unchanged and any edits
-/// are dropped, with the respawn using the values resolved before the event
-/// fired. To keep the player in the current world at a chosen position, don't
+/// are dropped, with a respawn at the spawn of that world. To keep the player in the current world at a chosen position, don't
 /// cancel — set `new_world` to `previous_world` (matching UUID) and override
 /// the position/yaw/pitch fields; the transfer is skipped but those values
 /// take effect. When redirecting to a different world, set position/yaw/pitch

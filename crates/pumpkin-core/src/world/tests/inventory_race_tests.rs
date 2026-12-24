@@ -2,12 +2,12 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
 };
 
 use pumpkin_data::{
-    damage::DamageType, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
-    packet::CURRENT_MC_VERSION,
+    Block, damage::DamageType, data_component_impl::EquipmentSlot, dimension::Dimension,
+    item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::{Inventory, screen_handler::ScreenHandler};
 use pumpkin_protocol::{
@@ -16,8 +16,8 @@ use pumpkin_protocol::{
     java::server::play::{SClientCommand, SPlayerAction, SlotActionType, Status},
     packet::MultiVersionJavaPacket,
 };
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::chunk::ChunkData;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
 use super::{
     client_input_tests::{Fixture, TestResult, fixture},
@@ -27,8 +27,13 @@ use crate::{
     entity::{EntityBase, player::Player},
     net::ClientPlatform,
     plugin::api::events::{
-        entity::{entity_death::PlayerDeathEvent, entity_resurrect::EntityResurrectEvent},
-        player::player_drop_item::PlayerDropItemEvent,
+        entity::{
+            entity_death::{EntityDeathEvent, PlayerDeathEvent},
+            entity_resurrect::EntityResurrectEvent,
+        },
+        player::{
+            player_change_world::PlayerChangeWorldEvent, player_drop_item::PlayerDropItemEvent,
+        },
     },
 };
 
@@ -290,6 +295,10 @@ async fn one_totem_saves_from_two_hits_at_once() -> TestResult {
     player.living_entity.health.store(0.0);
     assert!(is_saved(player));
     assert_eq!(player.living_entity.health.load(), 1.0);
+    // Who saw the health before the totem worked, but looks for a totem after it.
+    assert!(is_saved(player));
+    player.living_entity.health.store(0.0);
+    assert!(!is_saved(player));
     Ok(())
 }
 
@@ -323,5 +332,87 @@ async fn a_bed_whose_chunk_cannot_load_now_is_kept() -> TestResult {
     player.living_entity.health.store(0.0);
     player.respawn().await;
     assert!(!is_kept());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_takes_nothing_from_who_it_respawns_alive() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(16, &Item::SNOWBALL));
+    player.set_experience(7, 0.5, 5);
+    player.living_entity.set_health(5.0);
+    player.get_entity().set_pos(Vector3::new(12.5, 250.0, 12.5));
+    player.respawn_by_plugin().await;
+    let spawn_x = fixture.world.folder_info.load().spawn_x;
+    assert_eq!(player.position().x, f64::from(spawn_x) + 0.5);
+    assert_eq!(player.living_entity.health.load(), 5.0);
+    assert_eq!(player.experience_level.load(Relaxed), 7);
+    assert_eq!(player.inventory().held_item().item_count, 16);
+    Ok(())
+}
+
+/// A listener keeps the player out of the world of the anchor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_respawn_kept_out_of_a_world_costs_no_charge() -> TestResult {
+    type Anchor = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let nether = fixture
+        .server
+        .create_world("Nether".into(), Dimension::THE_NETHER)?;
+    let anchor = BlockPos::new(100, 64, 8);
+    for x in 5..=7 {
+        for z in -1..=1 {
+            let empty = ChunkData::empty_sync(x, z);
+            nether.level.loaded_chunks.insert(Vector2::new(x, z), empty);
+        }
+    }
+    let charged = Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR);
+    nether.set_block_state(&anchor, charged, BlockFlags::empty());
+    let floor = Block::STONE.default_state.id;
+    nether.set_block_state(&anchor.add(0, -1, -1), floor, BlockFlags::empty());
+    player.set_respawn_point(&nether, anchor, 0.0, 0.0, false);
+    let calls = AtomicU32::new(0);
+    listen(
+        &fixture.server,
+        move |event: &mut PlayerChangeWorldEvent| match calls.fetch_add(1, Relaxed) {
+            0 => event.cancelled = true,
+            1 => event.new_world = event.previous_world.clone(),
+            _ => {}
+        },
+    );
+    let charges = || Anchor::from_state_id(nether.get_block_state_id(&anchor)).charges;
+
+    player.living_entity.health.store(0.0);
+    player.respawn().await;
+    let spawn_x = fixture.world.folder_info.load().spawn_x;
+    assert_eq!(player.position().x, f64::from(spawn_x) + 0.5);
+    player.living_entity.health.store(0.0);
+    player.respawn().await;
+    assert!(Arc::ptr_eq(&player.world(), &fixture.world));
+    assert_eq!(charges(), 1);
+
+    player.living_entity.health.store(0.0);
+    player.respawn().await;
+    assert!(Arc::ptr_eq(&player.world(), &nether));
+    assert_eq!(charges(), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_heal_in_the_event_of_the_death_revives_nobody() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let healed = player.clone();
+    listen(&fixture.server, move |_: &mut EntityDeathEvent| {
+        healed.set_health(20.0);
+    });
+    player.damage(player.as_ref(), 1000.0, DamageType::STARVE);
+    assert!(player.living_entity.dead.load(Relaxed));
+    assert_eq!(player.living_entity.health.load(), 0.0);
     Ok(())
 }

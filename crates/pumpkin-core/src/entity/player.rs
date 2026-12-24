@@ -381,7 +381,7 @@ use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::{Difficulty, GameMode, Hand};
 use pumpkin_world::biome;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
-use pumpkin_world::level::Level;
+use pumpkin_world::level::{ChunkHold, Level};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block;
@@ -3083,11 +3083,10 @@ impl Player {
         true
     }
 
-    /// Resolves the personal spawn, consuming an anchor charge only on death. An error if its chunks
+    /// Resolves the personal spawn. The charge of an anchor is still there. An error if its chunks
     /// can't load right now, so nobody knows whether the block is still there.
     pub async fn calculate_respawn_point(
         &self,
-        consume: bool,
     ) -> Result<Option<CalculatedRespawnPoint>, RespawnChunkUnavailable> {
         let point = self
             .respawn_point
@@ -3118,10 +3117,12 @@ impl Player {
                 }
             }
         }
-        let place = Self::find_respawn_place(world, &point, consume);
-        drop(held);
+        let mut place = Self::find_respawn_place(world, &point);
         if place.is_none() && !is_complete {
             return Err(RespawnChunkUnavailable);
+        }
+        if let Some(anchor) = place.as_mut().and_then(|place| place.anchor.as_mut()) {
+            anchor.held = held;
         }
         Ok(place)
     }
@@ -3129,27 +3130,25 @@ impl Player {
     fn find_respawn_place(
         world: Arc<World>,
         respawn_point: &RespawnPoint,
-        consume: bool,
     ) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
         let pos = &respawn_point.position;
         let (block, state_id) = world.get_block_and_state_id(pos);
+        let mut anchor = None;
 
         let (position, yaw, pitch, place) = if block == &Block::RESPAWN_ANCHOR
             && world.dimension.respawn_anchor_works
             && (respawn_point.force || AnchorProperties::from_state_id(state_id).charges > 0)
         {
             let position = Self::find_anchor_spawn_position(&world, pos)?;
-            if consume && !respawn_point.force {
-                let mut anchor = AnchorProperties::from_state_id(state_id);
-                anchor.charges -= 1;
-                world.set_block_state(
-                    pos,
-                    anchor.to_state_id(block),
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
+            if !respawn_point.force {
+                anchor = Some(ChargedAnchor {
+                    world: world.clone(),
+                    position: *pos,
+                    held: Vec::new(),
+                });
             }
             let yaw = super::dismount_helper::look_at_yaw(position, pos);
             (position, yaw, 0.0, RespawnPlace::Anchor)
@@ -3197,6 +3196,7 @@ impl Player {
             pitch,
             world,
             place,
+            anchor,
         })
     }
 
@@ -7812,27 +7812,6 @@ impl Player {
             if hardcore {
                 player.set_gamemode(GameMode::Spectator);
             }
-
-            {
-                let screen_handler = player
-                    .current_screen_handler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut screen_handler = screen_handler
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                screen_handler.sync_state();
-            };
-
-            // Restore abilities based on gamemode after respawn
-            {
-                let mut abilities = player
-                    .abilities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                abilities.set_for_gamemode(player.gamemode.load());
-            };
-            player.send_abilities_update();
         });
     }
 
@@ -8082,6 +8061,27 @@ impl Player {
         self.respawn_moves.store(true, Ordering::Release);
         let _moves = RespawnMoves(self);
         self.world().respawn_player(self, false, respawning).await;
+
+        {
+            let screen_handler = self
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut screen_handler = screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            screen_handler.sync_state();
+        };
+
+        // Restore abilities based on gamemode after respawn
+        {
+            let mut abilities = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            abilities.set_for_gamemode(self.gamemode.load());
+        };
+        self.send_abilities_update();
     }
 
     /// [`EntityBase::teleport_with_cause`]. With `seated` the player stays in their vehicle, because
@@ -8197,12 +8197,36 @@ impl Player {
 
     /// [`Self::respawn`] for a plugin, which may ask for it in an event of the death or before that.
     /// The rest of the death would hit the respawned player, so the next tick does it then.
+    /// Who is alive is only taken to the respawn point, which costs an anchor no charge.
     pub async fn respawn_by_plugin(self: &Arc<Self>) {
-        if self.living_entity.is_dead_or_dying() && self.may_be_dying() {
+        if !self.living_entity.is_dead_or_dying() {
+            self.teleport_to_respawn_point().await;
+        } else if self.may_be_dying() {
             self.respawn_requested.store(true, Ordering::Relaxed);
-            return;
+        } else {
+            self.respawn().await;
         }
-        self.respawn().await;
+    }
+
+    async fn teleport_to_respawn_point(self: &Arc<Self>) {
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let (world, position, yaw, pitch) = match self.calculate_respawn_point().await {
+            Ok(Some(point)) => (point.world, point.position, point.yaw, point.pitch),
+            _ => {
+                let world = server.find_respawn_dimension();
+                let (position, yaw, pitch) = world.spawn_place().await;
+                (world, position, yaw, pitch)
+            }
+        };
+        let (yaw, pitch, cause) = (Some(yaw), Some(pitch), TeleportCause::Plugin);
+        if Arc::ptr_eq(&world, &self.world()) {
+            self.teleport_with_cause(position, yaw, pitch, world, cause);
+        } else {
+            self.teleport_world_with_cause(world, position, yaw, pitch, cause)
+                .await;
+        }
     }
 
     pub async fn respawn(self: &Arc<Self>) {
@@ -11940,6 +11964,33 @@ pub struct RespawnPoint {
 /// The world, the position, yaw and pitch.
 type TeleportTarget = (Arc<World>, Vector3<f64>, Option<f32>, Option<f32>);
 
+/// A respawn anchor that has to pay for the respawn.
+pub struct ChargedAnchor {
+    world: Arc<World>,
+    position: BlockPos,
+    /// Keeps the chunk of the anchor loaded.
+    held: Vec<ChunkHold>,
+}
+
+impl ChargedAnchor {
+    pub(crate) fn use_charge(self) {
+        type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+
+        let (block, state_id) = self.world.get_block_and_state_id(&self.position);
+        if block != &Block::RESPAWN_ANCHOR {
+            return;
+        }
+        let mut anchor = AnchorProperties::from_state_id(state_id);
+        anchor.charges = anchor.charges.saturating_sub(1);
+        self.world.set_block_state(
+            &self.position,
+            anchor.to_state_id(block),
+            pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+        );
+        drop(self.held);
+    }
+}
+
 /// The chunk of a bed or a respawn anchor can't load right now.
 #[derive(Debug)]
 pub struct RespawnChunkUnavailable;
@@ -11954,6 +12005,8 @@ pub struct CalculatedRespawnPoint {
     /// The world to spawn in.
     pub world: Arc<World>,
     pub place: RespawnPlace,
+    /// The anchor, unless the point is forced.
+    pub anchor: Option<ChargedAnchor>,
 }
 
 /// Represents the player's chat mode settings.
