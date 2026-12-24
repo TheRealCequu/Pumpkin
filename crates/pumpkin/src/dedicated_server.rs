@@ -52,18 +52,31 @@ pub async fn run(options: DedicatedServerOptions) {
     if let Some(port) = options.port {
         let networking = &mut config.advanced.networking;
         // Panels publish one port, so a query service that shares it moves along.
+        let port_option = if options.host.is_some() {
+            "--host and --port"
+        } else {
+            "--port (only the port)"
+        };
         if networking.query.address.port() == networking.java.address.port() {
             networking.query.address.set_port(port);
-            start_options.push(("networking.query.address", "--port"));
+            start_options.push(("networking.query.address", port_option));
         }
         networking.java.address.set_port(port);
-        start_options.push(("networking.java.address", "--port"));
+        start_options.push(("networking.java.address", port_option));
     }
     if let Some(host) = options.host {
         let networking = &mut config.advanced.networking;
         networking.java.address.set_ip(host);
         networking.query.address.set_ip(host);
         networking.bedrock.nethernet.address.set_ip(host);
+        // The first entry for a setting counts, so these don't replace the ones above.
+        for path in [
+            "networking.java.address",
+            "networking.query.address",
+            "networking.bedrock.nethernet.address",
+        ] {
+            start_options.push((path, "--host (only the IP)"));
+        }
     }
 
     // Converting and upgrading change the world before the server opens and locks it itself. And the
@@ -156,6 +169,15 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     say(text("Report issues on ").add_child(value(ISSUES_URL)));
 
+    // The upgrades below would change the chunks before the server finds out.
+    if !world_dir.join("level.dat").exists() && holds_a_world(&world_dir) {
+        fail(format!(
+            "{} has parts of a world, but no level.dat. Put it back from a copy, or move the \
+             folder aside to start a new world",
+            world_dir.display()
+        ));
+    }
+
     if options.force_upgrade {
         let anvil_cfg = match &config.advanced.world.chunk {
             pumpkin_config::chunk::ChunkConfig::Anvil(cfg) => cfg.clone(),
@@ -169,15 +191,6 @@ pub async fn run(options: DedicatedServerOptions) {
         match tokio::task::spawn_blocking(move || {
             pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
         })
-    // The upgrades below would change the chunks before the server finds out.
-    if !world_dir.join("level.dat").exists() && holds_a_world(&world_dir) {
-        fail(format!(
-            "{} has parts of a world, but no level.dat. Put it back from a copy, or move the \
-             folder aside to start a new world",
-            world_dir.display()
-        ));
-    }
-
         .await
         {
             Ok(Ok(stats)) => {

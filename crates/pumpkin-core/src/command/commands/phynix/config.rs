@@ -569,7 +569,7 @@ fn report(changed: &[Changed]) -> Vec<TextComponent> {
             }
             let notes = changed.start_option.map_or_else(
                 || format!("  (was {}, {})", short(&changed.old), changed.effect),
-                |option| format!("  (not used, the start option {option} counts)"),
+                |option| format!("  (in the file, but the start option comes first: {option})"),
             );
             line.add_child(quiet(notes))
         })
