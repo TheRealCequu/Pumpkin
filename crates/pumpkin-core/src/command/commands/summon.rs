@@ -14,6 +14,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::Entity;
 use crate::entity::mob::spawn::finalize_spawn;
 use crate::entity::r#type::{
     from_type, init_loaded_data_tracker, load_entity, self_and_passengers,
@@ -72,7 +73,9 @@ impl CommandExecutor for SummonExecutor {
         let entity = nbt.map_or_else(
             || from_type(entity_type, pos, world, Uuid::new_v4()),
             |nbt| {
-                let entity = load_entity(entity_type, pos, nbt, world);
+                let mut nbt = nbt.clone();
+                nbt.put_bool(Entity::DATA_IS_SORTED, true);
+                let entity = load_entity(entity_type, pos, &nbt, world);
                 entity.get_entity().set_pos(pos);
                 entity
             },

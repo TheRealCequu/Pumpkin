@@ -80,6 +80,7 @@ use pumpkin_protocol::{
     },
 };
 use pumpkin_util::Hand;
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
@@ -8062,6 +8063,9 @@ impl Entity {
 }
 
 impl Entity {
+    /// Marks NBT whose `data` holds nothing of Bukkit plugins, however its keys look.
+    pub const DATA_IS_SORTED: &'static str = "phynix:data_is_sorted";
+
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let position = self.pos.load();
         nbt.put_string(
@@ -8144,6 +8148,11 @@ impl Entity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !custom_data.is_empty() {
             nbt.put_compound("data", custom_data.clone());
+            let mut keys = custom_data.child_tags.keys();
+            if self.entity_type != &EntityType::PLAYER && keys.any(|key| Self::is_bukkit_value(key))
+            {
+                nbt.put_bool(Self::DATA_IS_SORTED, true);
+            }
         }
         drop(custom_data);
 
@@ -8181,6 +8190,13 @@ impl Entity {
             || ["Bukkit.", "Paper.", "Spigot."]
                 .iter()
                 .any(|prefix| key.starts_with(prefix))
+    }
+
+    /// Whether `key` is one that a Bukkit plugin gave a value, with the name of the plugin in front.
+    fn is_bukkit_value(key: &str) -> bool {
+        key.split_once(':').is_some_and(|(plugin, name)| {
+            Identifier::is_valid_namespace(plugin) && Identifier::is_valid_path(name)
+        })
     }
 
     fn read_placement_nbt(&self, nbt: &NbtCompound) {
@@ -8235,6 +8251,63 @@ impl Entity {
         self.read_nbt_with_max_air_supply(nbt, breath::MAX_AIR);
     }
 
+    fn read_plugin_nbt(&self, nbt: &NbtCompound) {
+        let mut custom_data = nbt
+            .get_compound("data")
+            .or_else(|| nbt.get_compound("PumpkinCustomData"))
+            .cloned()
+            .unwrap_or_default();
+        // Plugins of all kinds share the data of a player. A Bukkit server kept it here.
+        let is_player = self.entity_type == &EntityType::PLAYER;
+        let mut moved = Vec::new();
+        if !is_player && !nbt.child_tags.contains_key(Self::DATA_IS_SORTED) {
+            // Older versions of this server moved the values of Bukkit plugins to the others.
+            custom_data.child_tags.retain(|key, value| {
+                let is_bukkit = Self::is_bukkit_value(key);
+                if is_bukkit {
+                    moved.push((key.clone(), value.clone()));
+                }
+                !is_bukkit
+            });
+        }
+        if is_player && let Some(saved) = nbt.get_compound("BukkitValues") {
+            for (key, value) in &saved.child_tags {
+                if !custom_data.child_tags.contains_key(key) {
+                    custom_data.put(key, value.clone());
+                }
+            }
+        }
+        *self
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
+        self.bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags = nbt
+            .child_tags
+            .iter()
+            .filter(|(key, _)| {
+                Self::is_bukkit_key(key) && !(is_player && key.as_ref() == "BukkitValues")
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !moved.is_empty() {
+            let mut data = self
+                .bukkit_data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut values = data
+                .get_compound("BukkitValues")
+                .cloned()
+                .unwrap_or_default();
+            for (key, value) in moved {
+                values.child_tags.entry(key).or_insert(value);
+            }
+            data.put_compound("BukkitValues", values);
+        }
+    }
+
     fn read_nbt_with_max_air_supply(&self, nbt: &NbtCompound, max_air_supply: i32) {
         self.read_placement_nbt(nbt);
         self.fire_ticks.store(
@@ -8277,35 +8350,7 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let mut custom_data = nbt
-            .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"))
-            .cloned()
-            .unwrap_or_default();
-        // Plugins of all kinds share the data of a player. A Bukkit server kept it here.
-        let is_player = self.entity_type == &EntityType::PLAYER;
-        if is_player && let Some(saved) = nbt.get_compound("BukkitValues") {
-            for (key, value) in &saved.child_tags {
-                if !custom_data.child_tags.contains_key(key) {
-                    custom_data.put(key, value.clone());
-                }
-            }
-        }
-        *self
-            .custom_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
-        self.bukkit_data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .child_tags = nbt
-            .child_tags
-            .iter()
-            .filter(|(key, _)| {
-                Self::is_bukkit_key(key) && !(is_player && key.as_ref() == "BukkitValues")
-            })
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
+        self.read_plugin_nbt(nbt);
         self.apply_bukkit_data();
 
         {
@@ -8715,6 +8760,8 @@ mod tests {
     #[tokio::test]
     async fn players_keep_what_plugins_of_a_bukkit_server_stored()
     -> Result<(), Box<dyn std::error::Error>> {
+        use crate::command::commands::data::{DataAccessor, EntityDataAccessor};
+
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let mut values = NbtCompound::new();
@@ -8733,7 +8780,41 @@ mod tests {
             save_again(&EntityType::PLAYER),
             [None, Some(values.clone())]
         );
-        assert_eq!(save_again(&EntityType::COW), [Some(values), None]);
+        assert_eq!(save_again(&EntityType::COW), [Some(values.clone()), None]);
+
+        // Older versions of this server had all of it in one place.
+        let mut other_plugins = NbtCompound::new();
+        other_plugins.put_compound("wasm", NbtCompound::new());
+        let mut data = values.clone();
+        data.put_int("shop:old", 1);
+        data.merge(&other_plugins);
+        data.put_int("shop:coins", 40);
+        saved.put_compound("data", data);
+        values.put_int("shop:old", 1);
+        let entity = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        );
+        entity.read_nbt_non_mut(&saved);
+        let mut nbt = NbtCompound::new();
+        entity.write_nbt(&mut nbt);
+        assert_eq!(nbt.get_compound("BukkitValues"), Some(&values));
+        assert_eq!(nbt.get_compound("data"), Some(&other_plugins));
+
+        // A key of a data pack can look the same.
+        let mut data = NbtCompound::new();
+        data.put_int("pack:id", 1);
+        nbt.put_compound("data", data.clone());
+        let entity: Arc<dyn EntityBase> = Arc::new(entity);
+        let accessor = EntityDataAccessor::new(entity.clone());
+        accessor.set_data(&nbt).unwrap();
+        let saved = accessor.get_data().unwrap();
+        entity.read_nbt_non_mut(&saved);
+        assert_eq!(
+            accessor.get_data().unwrap().get_compound("data"),
+            Some(&data)
+        );
         world.level.shutdown().await;
         Ok(())
     }

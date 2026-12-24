@@ -16,7 +16,7 @@ mod clear;
 mod clone;
 mod compute;
 mod damage;
-mod data;
+pub(crate) mod data;
 pub(crate) use data::{
     DataAccessor, EntityDataAccessor, StorageDataAccessor, snbt_colorful_display,
 };
