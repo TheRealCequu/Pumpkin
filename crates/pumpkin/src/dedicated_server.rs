@@ -23,7 +23,7 @@ use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION,
-    world_info::directory_lock::DirectoryLock,
+    world_info::{data_files::holds_a_world, directory_lock::DirectoryLock},
 };
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -53,18 +53,31 @@ pub async fn run(options: DedicatedServerOptions) {
     if let Some(port) = options.port {
         let networking = &mut config.advanced.networking;
         // Panels publish one port, so a query service that shares it moves along.
+        let port_option = if options.host.is_some() {
+            "--host and --port"
+        } else {
+            "--port (only the port)"
+        };
         if networking.query.address.port() == networking.java.address.port() {
             networking.query.address.set_port(port);
-            start_options.push(("networking.query.address", "--port"));
+            start_options.push(("networking.query.address", port_option));
         }
         networking.java.address.set_port(port);
-        start_options.push(("networking.java.address", "--port"));
+        start_options.push(("networking.java.address", port_option));
     }
     if let Some(host) = options.host {
         let networking = &mut config.advanced.networking;
         networking.java.address.set_ip(host);
         networking.query.address.set_ip(host);
         networking.bedrock.nethernet.address.set_ip(host);
+        // The first entry for a setting counts, so these don't replace the ones above.
+        for path in [
+            "networking.java.address",
+            "networking.query.address",
+            "networking.bedrock.nethernet.address",
+        ] {
+            start_options.push((path, "--host (only the IP)"));
+        }
     }
 
     // Converting and upgrading change the world before the server opens and locks it itself. And the
@@ -156,6 +169,15 @@ pub async fn run(options: DedicatedServerOptions) {
         warn!("{}", warning.flame().to_pretty_console());
     }
     say(text("Report issues on ").add_child(value(ISSUES_URL)));
+
+    // The upgrades below would change the chunks before the server finds out.
+    if !world_dir.join("level.dat").exists() && holds_a_world(&world_dir) {
+        fail(format!(
+            "{} has parts of a world, but no level.dat. Put it back from a copy, or move the \
+             folder aside to start a new world",
+            world_dir.display()
+        ));
+    }
 
     if options.force_upgrade {
         let anvil_cfg = match &config.advanced.world.chunk {

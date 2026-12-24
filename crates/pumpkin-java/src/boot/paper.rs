@@ -49,7 +49,10 @@ pub async fn install(
         if installed == describe(&jars)? {
             return Ok(jars);
         }
-        warn!("Paper in {} is damaged", folder.display());
+        warn!(
+            "Paper in {} is damaged or belongs to another version of Phynix",
+            folder.display()
+        );
     }
     ensure!(
         download,

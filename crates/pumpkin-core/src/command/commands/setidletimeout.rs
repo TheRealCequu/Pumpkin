@@ -24,10 +24,9 @@ impl CommandExecutor for SetIdleTimeoutExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let minutes: i32 = IntegerArgumentType::get(context, ARG_MINUTES)?;
 
-        context
-            .server()
-            .player_idle_timeout
-            .store(minutes, Ordering::Relaxed);
+        let server = context.server();
+        server.player_idle_timeout.store(minutes, Ordering::Relaxed);
+        server.keep_setting("player_idle_timeout", minutes.to_string());
 
         if minutes == 0 {
             context.source.send_feedback(

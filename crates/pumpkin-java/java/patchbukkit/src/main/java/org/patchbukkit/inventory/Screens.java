@@ -166,6 +166,8 @@ public final class Screens {
 
     private static boolean open(ServerPlayer player, AbstractContainerMenu menu, Component title) {
         if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Asynchronous opening of an inventory");
+        // Plugins open one a tick later without looking who is still there.
+        if (player.hasDisconnected()) return false;
         OpenScreenRequest.Builder request = OpenScreenRequest.newBuilder()
             .setPlayer(BridgeUtils.convertUuid(player.getUUID()))
             .setTitle(Convert.json(title));

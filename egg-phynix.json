@@ -14,7 +14,7 @@
         "Debian (no Java plugins)": "ghcr.io\/pelican-eggs\/yolks:debian"
     },
     "file_denylist": [],
-    "startup": ".\/phynix --port {{SERVER_PORT}}",
+    "startup": ".\/phynix-server --port {{SERVER_PORT}}",
     "config": {
         "files": "{}",
         "startup": "{\r\n    \"done\": \"Server is now running.\"\r\n}",
@@ -23,7 +23,7 @@
     },
     "scripts": {
         "installation": {
-            "script": "#!\/bin\/bash\r\nset -eux\r\n\r\napt-get update\r\napt-get install -y --no-install-recommends curl ca-certificates\r\nmkdir -p \/mnt\/server\r\ncd \/mnt\/server\r\n\r\nARCH=$(uname -m)\r\ncase \"$ARCH\" in\r\n    x86_64|amd64)\r\n        if \/lib64\/ld-linux-x86-64.so.2 --help 2>\/dev\/null | grep -q \"x86-64-v3 (supported\"; then\r\n            PHYNIX_ARCH=\"X64-v3\"\r\n        else\r\n            PHYNIX_ARCH=\"X64\"\r\n        fi\r\n        ;;\r\n    aarch64|arm64)\r\n        PHYNIX_ARCH=\"ARM64\"\r\n        ;;\r\n    *)\r\n        echo \"Unsupported architecture: $ARCH\"\r\n        exit 1\r\n        ;;\r\nesac\r\n\r\nBINARY_NAME=\"phynix-${PHYNIX_ARCH}-Linux\"\r\n\r\nif [ -n \"${DOWNLOAD_URL:-}\" ]; then\r\n    URL=\"$DOWNLOAD_URL\"\r\nelif [ \"${VERSION:-latest}\" = \"latest\" ]; then\r\n    URL=\"https:\/\/github.com\/${GITHUB_PACKAGE:-TheRealCequu\/PhynixMC}\/releases\/latest\/download\/${BINARY_NAME}\"\r\nelse\r\n    URL=\"https:\/\/github.com\/${GITHUB_PACKAGE:-TheRealCequu\/PhynixMC}\/releases\/download\/${VERSION:-latest}\/${BINARY_NAME}\"\r\nfi\r\n\r\necho \"Downloading Phynix from: $URL\"\r\ncurl -fsSL \"$URL\" -o \/mnt\/server\/phynix.part\r\nchmod +x \/mnt\/server\/phynix.part\r\nmv \/mnt\/server\/phynix.part \/mnt\/server\/phynix\r\n\r\n# Generate initial configuration if not present. The first start does it too, so a failure is no problem.\r\nif [ ! -f \/mnt\/server\/phynix.toml ]; then\r\n    .\/phynix --init-settings || true\r\nfi",
+            "script": "#!\/bin\/bash\r\nset -eux\r\n\r\napt-get update\r\napt-get install -y --no-install-recommends curl ca-certificates\r\nmkdir -p \/mnt\/server\r\ncd \/mnt\/server\r\n\r\nARCH=$(uname -m)\r\ncase \"$ARCH\" in\r\n    x86_64|amd64)\r\n        if \/lib64\/ld-linux-x86-64.so.2 --help 2>\/dev\/null | grep -q \"x86-64-v3 (supported\"; then\r\n            PHYNIX_ARCH=\"X64-v3\"\r\n        else\r\n            PHYNIX_ARCH=\"X64\"\r\n        fi\r\n        ;;\r\n    aarch64|arm64)\r\n        PHYNIX_ARCH=\"ARM64\"\r\n        ;;\r\n    *)\r\n        echo \"Unsupported architecture: $ARCH\"\r\n        exit 1\r\n        ;;\r\nesac\r\n\r\nBINARY_NAME=\"phynix-${PHYNIX_ARCH}-Linux\"\r\n\r\nif [ -n \"${DOWNLOAD_URL:-}\" ]; then\r\n    URL=\"$DOWNLOAD_URL\"\r\nelif [ \"${VERSION:-latest}\" = \"latest\" ]; then\r\n    URL=\"https:\/\/github.com\/${GITHUB_PACKAGE:-TheRealCequu\/PhynixMC}\/releases\/latest\/download\/${BINARY_NAME}\"\r\nelse\r\n    URL=\"https:\/\/github.com\/${GITHUB_PACKAGE:-TheRealCequu\/PhynixMC}\/releases\/download\/${VERSION:-latest}\/${BINARY_NAME}\"\r\nfi\r\n\r\necho \"Downloading Phynix from: $URL\"\r\ncurl -fsSL \"$URL\" -o \/mnt\/server\/phynix-server.part\r\nchmod +x \/mnt\/server\/phynix-server.part\r\nmv \/mnt\/server\/phynix-server.part \/mnt\/server\/phynix-server\r\n\r\n# Servers made with an older egg still start .\/phynix.\r\nif [ -f phynix ]; then\r\n    ln -sf phynix-server phynix\r\nfi\r\n\r\n# Generate initial configuration if not present. The first start does it too, so a failure is no problem.\r\nif [ ! -f \/mnt\/server\/phynix.toml ]; then\r\n    .\/phynix-server --init-settings || true\r\nfi",
             "container": "ghcr.io\/pelican-eggs\/installers:debian",
             "entrypoint": "bash"
         }
@@ -31,7 +31,7 @@
     "variables": [
         {
             "name": "Rust backtrace",
-            "description": "\"0\" -> No backtrace is generated. This is the default behavior.\r\n\"1\" -> Generates a minimal backtrace showing only relevant information about where the panic occurred.\r\n\"full\" -> Generates a detailed backtrace, showing all frames leading to the panic, including functions in the Rust standard library and dependencies.",
+            "description": "\"0\" -> No backtrace is generated.\r\n\"1\" -> Generates a minimal backtrace showing only relevant information about where the panic occurred. This is the default.\r\n\"full\" -> Generates a detailed backtrace, showing all frames leading to the panic, including functions in the Rust standard library and dependencies.",
             "env_variable": "RUST_BACKTRACE",
             "default_value": "1",
             "user_viewable": true,
@@ -41,7 +41,7 @@
         },
         {
             "name": "Phynix Version",
-            "description": "The version of Phynix to install. Options: 'latest' or a specific release tag (e.g. 'v0.1.0').\r\nScope: installation",
+            "description": "The version of Phynix to install. Options: 'latest' or the tag of a release, exactly as it is written on the page of the releases.\r\nScope: installation",
             "env_variable": "VERSION",
             "default_value": "latest",
             "user_viewable": true,

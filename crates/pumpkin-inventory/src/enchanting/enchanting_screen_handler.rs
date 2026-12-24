@@ -19,6 +19,30 @@ use crate::{
     window_property::{EnchantmentTable, WindowProperty},
 };
 
+struct ItemSlot(NormalSlot);
+
+impl Slot for ItemSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+
+    fn get_max_item_count(&self) -> u8 {
+        1
+    }
+}
+
 struct LapisSlot(NormalSlot);
 
 fn is_lapis(stack: &ItemStack) -> bool {
@@ -95,7 +119,7 @@ impl EnchantingTableScreenHandler {
         };
 
         // Enchanting slots: 0 is item, 1 is lapis
-        handler.add_slot(Arc::new(NormalSlot::new(inventory.clone(), 0)));
+        handler.add_slot(Arc::new(ItemSlot(NormalSlot::new(inventory.clone(), 0))));
         handler.add_slot(Arc::new(LapisSlot::new(inventory.clone())));
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
@@ -135,7 +159,8 @@ impl EnchantingTableScreenHandler {
 
                 for i in 0..3 {
                     let level = self.calculate_level_requirement(&mut random, i);
-                    self.level_requirements[i] = level;
+                    // Cheaper than what the button takes away.
+                    self.level_requirements[i] = if level > i as i32 { level } else { 0 };
                 }
 
                 for i in 0..3 {
@@ -293,8 +318,8 @@ impl EnchantingTableScreenHandler {
 
         match slot {
             0 => (level / 3).max(1),
-            1 => (level * 2 / 3 + 7).max(1),
-            2 => level.max(b * 2).max(1),
+            1 => level * 2 / 3 + 1,
+            2 => level.max(b * 2),
             _ => 0,
         }
     }
@@ -319,10 +344,11 @@ impl EnchantingTableScreenHandler {
         enchant_level = (enchant_level as f32 * (1.0 + bonus)).round() as i32;
         enchant_level = enchant_level.max(1);
 
+        let is_book = item.item == &Item::BOOK;
         let mut available = Vec::new();
         for enchant in Enchantment::all() {
             if enchant.has_tag(&EnchantmentTag::MINECRAFT_IN_ENCHANTING_TABLE)
-                && enchant.can_enchant(item.item)
+                && (is_book || enchant.is_primary_item(item.item))
             {
                 for l in (1..=enchant.max_level).rev() {
                     if enchant_level >= enchant.min_cost.calculate(l)
@@ -360,7 +386,7 @@ impl EnchantingTableScreenHandler {
 
             // Add more?
             let mut current_level = enchant_level;
-            while random.next_bounded_i32(50) <= (current_level + 1) / 2 {
+            while random.next_bounded_i32(50) <= current_level {
                 available.retain(|(e, _)| {
                     for (se, _) in &result {
                         if !e.are_compatible(se) {
@@ -385,6 +411,10 @@ impl EnchantingTableScreenHandler {
                 }
                 current_level /= 2;
             }
+        }
+
+        if is_book && result.len() > 1 {
+            result.remove(random.next_bounded_i32(result.len() as i32) as usize);
         }
 
         result
@@ -525,6 +555,24 @@ impl ScreenHandler for EnchantingTableScreenHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_enchants_books_and_nothing_that_only_an_anvil_can() {
+        for seed in 0..200 {
+            let list = |item: &'static Item| {
+                let mut random = LegacyRand::from_seed(seed);
+                let stack = ItemStack::new(1, item);
+                EnchantingTableScreenHandler::get_enchantment_list(&mut random, &stack, 5)
+            };
+            assert!(!list(&Item::BOOK).is_empty());
+            // Unlike an anvil, which puts them on every axe.
+            assert!(
+                list(&Item::GOLDEN_AXE)
+                    .iter()
+                    .all(|(enchantment, _)| *enchantment != &Enchantment::SHARPNESS)
+            );
+        }
+    }
 
     #[test]
     fn lapis_slot_only_accepts_lapis_lazuli() {

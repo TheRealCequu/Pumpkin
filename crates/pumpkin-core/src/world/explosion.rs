@@ -731,7 +731,6 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         // Explosion is too small
         if self.power < 1.0e-5 {

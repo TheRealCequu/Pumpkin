@@ -415,7 +415,7 @@ public final class ShadowEntities {
     // ---- Reading ----
 
     /** Brings the object up to date before a plugin reads it. */
-    static void refresh(Entity entity, boolean data) {
+    public static void refresh(Entity entity, boolean data) {
         if (LOADING.get() > 0) return;
         Shadow shadow = existing(entity);
         if (shadow == null || entity.getRemovalReason() != null || isChanging(shadow)) return;
@@ -447,6 +447,7 @@ public final class ShadowEntities {
             // What the main thread has read in the meantime is newer.
             if (shadow.edits != edits || isChanging(shadow) || !known && shadow.state == NativeCall.version()) return;
             apply(shadow, state);
+            if (!known && shadow.entity instanceof ServerPlayer player) ShadowPlayers.forget(player);
             if (loaded == null) return;
             // It resets what is in the state, which comes from there again.
             if (load(shadow, loaded)) apply(shadow, state);
@@ -587,11 +588,13 @@ public final class ShadowEntities {
             entity.setXRot(state.getPitch());
             entity.setYHeadRot(state.getHeadYaw());
             entity.setDeltaMovement(vector(state.getVelocity()));
-            entity.setOnGround(state.getOnGround());
+            // Its setter looks for the block below.
+            entity.onGround = state.getOnGround();
             set(entity, POSE, Pose.values()[state.getPose()]);
             entity.setSharedFlag(1, state.getSneaking());
             entity.setSharedFlag(4, state.getSwimming());
             entity.setSharedFlag(5, state.getInvisible());
+            entity.setSharedFlag(7, state.getGliding());
             entity.totalEntityAge = state.getTicksLived();
             TRACKERS.set((EntityFluidInteraction) FLUIDS.get(entity), state.getInWater(), state.getInLava());
             applyRiders(entity, state);

@@ -149,19 +149,25 @@ pub(super) fn region_line(server: &Server, region: &RegionReport, target: f64) -
         return name.add_child(numbers);
     }
     let (x, z) = ((region.center.x << 4) | 7, (region.center.y << 4) | 7);
+    let line = name
+        .add_child(TextComponent::text(" at "))
+        .add_child(value(format!("{x}, {z}"), SPARK))
+        .add_child(numbers);
+    // `/execute in` only finds the first world of a dimension.
+    let found = server.get_loaded_world(&world.dimension);
+    if found.is_none_or(|found| !Arc::ptr_eq(&found, world)) {
+        return line;
+    }
     let teleport = format!(
         "/execute in {} run tp @s {x} {TELEPORT_Y} {z}",
         world.dimension.minecraft_name
     );
-    name.add_child(TextComponent::text(" at "))
-        .add_child(value(format!("{x}, {z}"), SPARK))
-        .add_child(numbers)
-        .hover_event(HoverEvent::show_text(TextComponent::text(
-            "Click to teleport",
-        )))
-        .click_event(ClickEvent::RunCommand {
-            command: teleport.into(),
-        })
+    line.hover_event(HoverEvent::show_text(TextComponent::text(
+        "Click to teleport",
+    )))
+    .click_event(ClickEvent::RunCommand {
+        command: teleport.into(),
+    })
 }
 
 pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {

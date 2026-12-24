@@ -439,7 +439,8 @@ fn tree(tree: CommandTree) -> PluginTree {
 }
 
 /// Lets the permissions of the plugins open the commands of the server, and close those that
-/// everybody has. They can't close a command to an operator who has the level for it.
+/// everybody has. They can't close a command to an operator who has the level for it, except the
+/// protected ones, which they can't open either.
 struct Permissions;
 
 impl EventRwHandler<PlayerPermissionCheckEvent> for Permissions {
@@ -459,13 +460,17 @@ impl EventRwHandler<PlayerPermissionCheckEvent> for Permissions {
                         )
                     })
             };
-            if event.result && !is_for_everybody() {
+            let dispatcher = server.command_dispatcher.load_full();
+            let is_protected = belongs_to(&event.permission, |name| dispatcher.is_protected(name));
+            let counts = if event.result {
+                is_protected || is_for_everybody()
+            } else {
+                !is_protected
+            };
+            if !counts {
                 return;
             }
-            let dispatcher = server.command_dispatcher.load_full();
-            let Some(permission) =
-                bukkit_permission(&event.permission, |name| dispatcher.is_protected(name))
-            else {
+            let Some(permission) = bukkit_permission(&event.permission) else {
                 return;
             };
             let Ok(bridge) = crate::bridge() else {
@@ -492,7 +497,7 @@ impl EventRwHandler<PlayerPermissionCheckEvent> for Permissions {
                 })
                 .await;
             match decision {
-                Ok(1) => event.result = true,
+                Ok(1) if !is_protected => event.result = true,
                 Ok(-1) => event.result = false,
                 _ => {}
             }
@@ -500,14 +505,16 @@ impl EventRwHandler<PlayerPermissionCheckEvent> for Permissions {
     }
 }
 
-/// The name of a permission for Bukkit, like `minecraft.command.give`. `None` for those of a
-/// protected command: no plugin can give them to anybody.
-fn bukkit_permission(node: &str, is_protected: impl Fn(&str) -> bool) -> Option<String> {
+/// Whether a permission is the one of a command that `is_command` knows, or of a part of it.
+fn belongs_to(node: &str, is_command: impl Fn(&str) -> bool) -> bool {
+    node.split_once(":command.")
+        .and_then(|(_, command)| command.split('.').next())
+        .is_some_and(is_command)
+}
+
+/// The name of a permission for Bukkit, like `minecraft.command.give`.
+fn bukkit_permission(node: &str) -> Option<String> {
     let (namespace, name) = node.split_once(':')?;
-    let command = name.strip_prefix("command.").unwrap_or_default();
-    if is_protected(command.split('.').next()?) {
-        return None;
-    }
     let namespace = if namespace == "pumpkin" {
         "phynix"
     } else {
@@ -541,18 +548,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protected_commands_have_no_permission() {
-        let ask = |node| bukkit_permission(node, |name| name == "phynix");
-        assert_eq!(
-            ask("minecraft:command.give").as_deref(),
-            Some("minecraft.command.give")
-        );
-        assert_eq!(
-            ask("pumpkin:command.tps").as_deref(),
-            Some("phynix.command.tps")
-        );
-        assert_eq!(ask("pumpkin:command.phynix"), None);
-        assert_eq!(ask("pumpkin:command.phynix.reload"), None);
+    fn permissions_have_names_for_plugins() {
+        for (node, name, is_protected) in [
+            ("minecraft:command.give", "minecraft.command.give", false),
+            ("pumpkin:command.tps", "phynix.command.tps", false),
+            ("pumpkin:command.phynix", "phynix.command.phynix", true),
+            (
+                "pumpkin:command.phynix.reload",
+                "phynix.command.phynix.reload",
+                true,
+            ),
+        ] {
+            assert_eq!(bukkit_permission(node).as_deref(), Some(name));
+            assert_eq!(belongs_to(node, |name| name == "phynix"), is_protected);
+        }
     }
 
     #[test]
