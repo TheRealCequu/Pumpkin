@@ -31,6 +31,9 @@ fn level(version: i32) -> Vec<u8> {
     let mut settings = NbtCompound::new();
     settings.put_long("seed", 42);
     data.put_compound("WorldGenSettings", settings);
+    let mut values = NbtCompound::new();
+    values.put_int("shop:owner", 1);
+    data.put_compound("BukkitValues", values);
     let mut root = NbtCompound::new();
     root.put_compound("Data", data);
     write_gzip_compound_tag_to_bytes(root).unwrap()
@@ -251,6 +254,13 @@ fn copies_the_world_and_leaves_the_old_one() {
         ),
     ] {
         assert_eq!(read(folder.path(), file), content);
+    }
+    for dimension in ["overworld", "the_nether"] {
+        let folder = folder.path().join("phynix/lobby/dimensions/minecraft");
+        let values = folder
+            .join(dimension)
+            .join("data/paper/persistent_data_container.dat");
+        assert!(values.exists(), "what plugins stored on {dimension}");
     }
     assert!(
         report

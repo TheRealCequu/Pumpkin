@@ -98,7 +98,7 @@ impl BlockBehaviour for ButtonBlock {
                     30,
                     TickPriority::Normal,
                 );
-            } else {
+            } else if super::may_switch(args.world, args.position, state.id, false) {
                 props.powered = false;
                 args.world.set_block_state(
                     args.position,
@@ -189,6 +189,10 @@ impl ButtonBlock {
         let mut button_props = ButtonLikeProperties::from_state_id(state);
         if button_props.powered {
             return false;
+        }
+        // The click is spent although nothing happens.
+        if !super::may_switch(world, block_pos, state, true) {
+            return true;
         }
 
         button_props.powered = true;

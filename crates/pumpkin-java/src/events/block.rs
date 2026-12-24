@@ -12,6 +12,7 @@ use pumpkin_core::{
             block_damage::BlockDamageEvent,
             block_dispense::BlockDispenseEvent,
             block_dispense_armor::BlockDispenseArmorEvent,
+            block_drop_item::BlockDropItemEvent,
             block_exp::BlockExpEvent,
             block_explode::BlockExplodeEvent,
             block_fade::BlockFadeEvent,
@@ -22,6 +23,7 @@ use pumpkin_core::{
             block_physics::BlockPhysicsEvent,
             block_piston::{BlockPistonExtendEvent, BlockPistonRetractEvent},
             block_place::BlockPlaceEvent,
+            block_redstone::BlockRedstoneEvent,
             block_spread::BlockSpreadEvent,
             cauldron_level_change::{CauldronChangeReason, CauldronLevelChangeEvent},
             entity_block_form::EntityBlockFormEvent,
@@ -36,15 +38,16 @@ use pumpkin_core::{
     },
     world::{BlockInteraction, World},
 };
-use pumpkin_data::{BlockDirection, BlockStateId};
+use pumpkin_data::{BlockDirection, BlockId, BlockStateId, item_stack::ItemStack};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
+use tracing::warn;
 
 use super::{Connection, JavaEvent, listen};
 use crate::{
-    calls::{entity::state, itemstack, message},
+    calls::{entity::state, itemstack, message, world},
     proto::patchbukkit::{
         common,
         events::{self, BlockAt, EntityAt, Event, ExplosionResult, event::Data},
@@ -72,6 +75,14 @@ pub const EVENTS: &[Connection] = &[
     (
         "org.bukkit.event.block.BlockDispenseArmorEvent",
         listen::<BlockDispenseArmorEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockDropItemEvent",
+        listen::<BlockDropItemEvent>,
+    ),
+    (
+        "org.bukkit.event.block.BlockRedstoneEvent",
+        listen::<BlockRedstoneEvent>,
     ),
     // A break is also an event about experience.
     ("org.bukkit.event.block.BlockExpEvent", || {
@@ -365,6 +376,70 @@ impl JavaEvent for BlockDispenseArmorEvent {
             && let Some(Ok(item)) = data.item.as_ref().map(itemstack::from_java)
         {
             self.item = item;
+        }
+    }
+}
+
+impl JavaEvent for BlockDropItemEvent {
+    fn to_java(&self) -> Option<Event> {
+        // In Bukkit it is about what players get out of blocks.
+        let player = self.player.as_ref()?;
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::BlockDropItem(events::BlockDropItemEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                broken_state: self.broken_state?.as_u16().into(),
+                player_uuid: Some(player.gameprofile.id.into()),
+                items: self.items.iter().map(itemstack::to_java).collect(),
+                positions: self.positions.iter().copied().map(vec3).collect(),
+                broken_entity: self.broken_entity.clone().map(world::block_entity_to_java),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::BlockDropItem(data) = data {
+            self.items = data
+                .items
+                .iter()
+                .map(|item| {
+                    itemstack::from_java(item).unwrap_or_else(|error| {
+                        warn!("A drop is lost: {error}");
+                        ItemStack::EMPTY.clone()
+                    })
+                })
+                .collect();
+        }
+    }
+}
+
+/// Bukkit calls the event for none of these.
+const WITHOUT_CURRENT: [BlockId; 4] = [
+    BlockId::CRAFTER,
+    BlockId::DISPENSER,
+    BlockId::DROPPER,
+    BlockId::HOPPER,
+];
+
+impl JavaEvent for BlockRedstoneEvent {
+    fn to_java(&self) -> Option<Event> {
+        if WITHOUT_CURRENT.contains(&self.block_state_id.to_block().id) {
+            return None;
+        }
+        Some(Event {
+            cancelled: false,
+            data: Some(Data::BlockRedstone(events::BlockRedstoneEvent {
+                block: Some(at(&self.world, self.block_pos)),
+                old_current: self.old_current,
+                new_current: self.new_current,
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, data: Data) {
+        if let Data::BlockRedstone(data) = data {
+            self.new_current = data.new_current;
         }
     }
 }

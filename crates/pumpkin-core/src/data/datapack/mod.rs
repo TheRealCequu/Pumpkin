@@ -1385,6 +1385,51 @@ impl DatapackManager {
         names
     }
 
+    /// The functions with a line that can't be parsed, and what is wrong with the first one.
+    /// Nothing else tells it, because functions run without feedback.
+    fn broken_functions(&self, server: &Arc<Server>) -> Vec<String> {
+        let source = crate::command::CommandSender::Console
+            .into_source(server)
+            .with_origin(crate::command::context::command_source::Origin::Function);
+        let dispatcher = server.command_dispatcher.load();
+        let functions = self
+            .functions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut broken: Vec<String> = functions
+            .iter()
+            .filter_map(|(name, lines)| {
+                lines.iter().find_map(|line| {
+                    let reason = if line.starts_with('$') {
+                        "macros are not supported".to_owned()
+                    } else {
+                        let parsed = dispatcher.parse_input(line, &source);
+                        if parsed.reader.peek().is_none() && parsed.context.is_executable() {
+                            return None;
+                        }
+                        parsed.errors.into_values().next().map_or_else(
+                            || "unknown command or argument".to_owned(),
+                            |error| error.message.get_text(),
+                        )
+                    };
+                    Some(format!("Function {name} can't run '{line}': {reason}"))
+                })
+            })
+            .collect();
+        broken.sort_unstable();
+        broken
+    }
+
+    pub fn warn_about_broken_functions(&self, server: &Arc<Server>) {
+        for message in self.broken_functions(server) {
+            warn!("{message}");
+        }
+    }
+
+    pub fn has_function(&self, name: &str) -> bool {
+        self.find_functions(name).is_ok()
+    }
+
     /// Whether the function or function tag exists and has any command.
     pub fn has_commands(&self, name: &str) -> bool {
         self.find_functions(name)
@@ -1402,10 +1447,11 @@ impl DatapackManager {
             return Err(FunctionRunError::ChainLimitExceeded);
         };
 
-        // Whoever started the function did not write its lines.
+        // Whoever started the function did not write its lines, and vanilla shows no feedback.
         let source = source
             .clone()
-            .with_origin(crate::command::context::command_source::Origin::Function);
+            .with_origin(crate::command::context::command_source::Origin::Function)
+            .with_silent();
         self.visit_function_lines(name, |line| {
             server
                 .command_dispatcher
@@ -1822,7 +1868,34 @@ impl DatapackManager {
         Ok(())
     }
 
+    /// Vanilla `ReloadCommand.discoverNewPacks`: packs in the folder that nobody disabled.
+    fn discover_new_packs(world_path: &Path, level: &LevelData) -> Vec<String> {
+        let packs = &level.data_packs;
+        available_packs(world_path, true)
+            .into_iter()
+            .filter(|pack| {
+                !packs.disabled.contains(&pack.id)
+                    && !packs.enabled.contains(&pack.id)
+                    && missing_flags(&pack.requested_features, &level.enabled_features).is_empty()
+            })
+            .map(|pack| pack.id)
+            .collect()
+    }
+
     pub fn reload(server: &Arc<Server>) -> Result<(), String> {
+        let world_path = server.basic_config.get_world_path();
+        let new_packs = Self::discover_new_packs(&world_path, &server.level_info.load());
+        if !new_packs.is_empty() {
+            info!("Found new data packs: {}", new_packs.join(", "));
+            server.level_info.rcu(|level_info| {
+                let mut new_info = (**level_info).clone();
+                new_info.data_packs.enabled.extend(new_packs.clone());
+                new_info
+            });
+            if let Err(err) = server.save_world_info() {
+                tracing::error!("Failed to save world info: {err}");
+            }
+        }
         server.reload_datapacks(server);
         Ok(())
     }
@@ -3160,6 +3233,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn functions_with_unreadable_lines_are_named() {
+        let world_dir = tempfile::tempdir().expect("tempdir");
+        let server = test_server(world_dir.path()).await;
+        let mut functions = server.datapack_manager.functions.write().unwrap();
+        functions.clear();
+        for (name, line) in [
+            ("test:fine", "execute as @a at @s run setblock ~ ~ ~ stone"),
+            ("test:incomplete", "execute as @a"),
+            ("test:macro", "$say $(name)"),
+            ("test:typo", "sai hi"),
+            ("test:value", "give @a no_such_item"),
+        ] {
+            let lines = vec!["say hi".to_owned(), line.to_owned()];
+            functions.insert(name.to_owned(), lines.into());
+        }
+        drop(functions);
+
+        assert_eq!(
+            server.datapack_manager.broken_functions(&server),
+            [
+                "Function test:incomplete can't run 'execute as @a': unknown command or argument",
+                "Function test:macro can't run '$say $(name)': macros are not supported",
+                "Function test:typo can't run 'sai hi': unknown command or argument",
+                "Function test:value can't run 'give @a no_such_item': \
+                 Unknown item 'minecraft:no_such_item'",
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn recurse_through_dispatcher_and_hit_the_depth_limit() {
         let world_dir = tempfile::tempdir().expect("tempdir");
         let server = test_server(world_dir.path()).await;
@@ -3323,6 +3426,18 @@ mod tests {
                 .enabled
                 .contains(&pack("pumpkin-unit-test"))
         );
+
+        // Packs that came later are found, but not those that somebody disabled.
+        write_pack("late", "");
+        write_pack("off", "");
+        created.data_packs.disabled.push(pack("file/off"));
+        assert_eq!(
+            DatapackManager::discover_new_packs(world.path(), &created),
+            ["file/late"]
+        );
+        for name in ["late", "off"] {
+            std::fs::remove_dir_all(world.path().join("datapacks").join(name)).unwrap();
+        }
 
         // A world saved without the flag disables a pack that needs it, and keeps a zip pack
         // Pumpkin can't read.

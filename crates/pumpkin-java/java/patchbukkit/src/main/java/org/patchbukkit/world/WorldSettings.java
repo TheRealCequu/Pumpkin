@@ -1,5 +1,15 @@
 package org.patchbukkit.world;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.WeakHashMap;
+import net.minecraft.core.RegistryAccess;
+import org.bukkit.craftbukkit.CraftServer;
+import patchbukkit.common.EmptyRequest;
 import static net.bytebuddy.matcher.ElementMatchers.isMethod;
 import static net.bytebuddy.matcher.ElementMatchers.isPublic;
 import static net.bytebuddy.matcher.ElementMatchers.isStatic;
@@ -25,6 +35,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.MethodDelegation;
 import net.bytebuddy.implementation.bind.annotation.Argument;
@@ -80,7 +91,9 @@ import org.bukkit.generator.structure.Structure;
 import org.bukkit.util.BiomeSearchResult;
 import org.bukkit.util.StructureSearchResult;
 import org.patchbukkit.bootstrap.BridgePatcher;
+import org.patchbukkit.bootstrap.ServerBridge;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.slf4j.Logger;
 import patchbukkit.world.BroadcastPacketRequest;
 import patchbukkit.world.ChunkCoordProto;
 import patchbukkit.world.ChunkRequest;
@@ -113,6 +126,7 @@ import patchbukkit.world.WorldCalls;
  */
 public final class WorldSettings {
 
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final String SOURCE = "WorldSettings";
     /** The levels that the server knows. Before that, Java builds them from its own values. */
     private static final Set<ServerLevel> LIVE = ConcurrentHashMap.newKeySet();
@@ -120,6 +134,27 @@ public final class WorldSettings {
     private static final Map<WorldBorder, WorldBorderData> KNOWN_BORDERS = new ConcurrentHashMap<>();
     /** What plugins had stored on a world when it was written last. */
     private static final Map<ServerLevel, Map<String, Tag>> SAVED_VALUES = new ConcurrentHashMap<>();
+    /** A plugin may still ask for the folder of a world that is unloaded. */
+    private static final Map<ServerLevel, Place> PLACES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static volatile Path mainFolder;
+
+    /**
+     * @param dimension what belongs to this world alone
+     * @param level where its level.dat is, which other dimensions can share
+     */
+    private record Place(Path dimension, Path level) {
+        static Place of(GetWorldInfoResponse info) {
+            return new Place(Path.of(info.getFolder()), Path.of(info.getLevelFolder()));
+        }
+
+        boolean isShared() {
+            Path dimensions = level.resolve("dimensions/minecraft");
+            return Stream.of(
+                level.resolve("region"), level.resolve("DIM-1"), level.resolve("DIM1"),
+                dimensions.resolve("overworld"), dimensions.resolve("the_nether"), dimensions.resolve("the_end")
+            ).anyMatch(other -> Files.exists(other) && !other.startsWith(dimension));
+        }
+    }
     private static final int SAVE_EVERY = 6000;
     private static int ticks;
     private static final Set<String> NOT_CONNECTED = ConcurrentHashMap.newKeySet();
@@ -167,6 +202,7 @@ public final class WorldSettings {
         BridgePatcher.register(CraftWorld.class, SOURCE, builder -> builder
             .visit(Advice.to(GameTime.class).on(named("getGameTime")))
             .visit(Advice.to(GetDifficulty.class).on(named("getDifficulty")))
+            .visit(Advice.to(WorldPath.class).on(named("getWorldPath")))
             .visit(Advice.to(NotConnected.class).on(named("vanillaBiomeProvider")
                 .or(named("getStructures").and(takesArguments(2)))
                 .or(named("getStructures").and(takesArguments(3)).and(isPublic()))))
@@ -189,6 +225,10 @@ public final class WorldSettings {
             .method(named("save").and(takesArguments(boolean.class)))
             .intercept(MethodDelegation.to(Save.class))
         );
+        BridgePatcher.register(CraftServer.class, SOURCE, builder -> builder
+            .visit(Advice.to(LevelDirectory.class).on(named("getLevelDirectory")))
+            .visit(Advice.to(WorldContainer.class).on(named("getWorldContainer")))
+        );
         BridgePatcher.register(CraftWorldBorder.class, SOURCE, builder -> builder
             .visit(Advice.to(BorderUsed.class).on(isMethod().and(isPublic()).and(not(isStatic()))
                 .and(not(named("getWorld"))).and(not(named("isVirtual")))
@@ -201,15 +241,27 @@ public final class WorldSettings {
         level.getWorldBorder().addListener(new BorderPusher(level));
         SAVED_VALUES.put(level, level.persistentDataContainer.getTagsCloned());
         LIVE.add(level);
+        PLACES.put(level, Place.of(info(level)));
         syncBorder(level, level.getWorldBorder());
     }
 
     /** The end of {@link #attach}, when the server has unloaded the world. */
-    public static void detach(ServerLevel level, GameRules rules) {
-        if (!LIVE.remove(level)) return;
+    public static void detach(ServerLevel level) {
+        if (!LIVE.contains(level)) return;
         saveValues(level);
+        // Java saves them there too when it unloads a level. A new world would get them.
+        try {
+            Files.deleteIfExists(cachedValues(level.getServer(), level.dimension()));
+        } catch (IOException e) {
+            LOGGER.warn("Can't delete the old data of plugins for {}", level.getWorld().getName(), e);
+        }
+        forget(level);
+    }
+
+    private static void forget(ServerLevel level) {
+        LIVE.remove(level);
         SAVED_VALUES.remove(level);
-        KNOWN_RULES.remove(rules);
+        KNOWN_RULES.remove(level.getGameRules());
         KNOWN_BORDERS.remove(level.getWorldBorder());
     }
 
@@ -217,7 +269,17 @@ public final class WorldSettings {
     public static void tick() {
         if (++ticks % SAVE_EVERY == 0) LIVE.forEach(WorldSettings::saveValues);
         for (ServerLevel level : LIVE) {
-            GetWorldInfoResponse info = info(level);
+            GetWorldInfoResponse info;
+            try {
+                info = info(level);
+            } catch (RuntimeException e) {
+                if (isInServer(level)) throw e;
+                // The server has unloaded it by itself.
+                if (Files.exists(PLACES.get(level).dimension())) saveValues(level);
+                forget(level);
+                ServerBridge.remove(level.getWorld());
+                continue;
+            }
             level.serverLevelData.setGameTime(info.getGameTime());
             level.serverLevelData.setDifficulty(difficulty(info));
             level.environmentAttributes().invalidateTickCache();
@@ -225,17 +287,93 @@ public final class WorldSettings {
         }
     }
 
+    /** The files next to those of the server that hold what plugins have stored on a world. */
+    private static SavedDataStorage values(Path folder, RegistryAccess registries) {
+        return new SavedDataStorage(
+            folder.resolve(LevelResource.DATA.id()), DataFixers.getDataFixer(), registries);
+    }
+
+    private static Path valuesFile() {
+        return PaperWorldPDC.TYPE.id().withSuffix(".dat").resolveAgainst(Path.of(LevelResource.DATA.id()));
+    }
+
+    private static Path cachedValues(MinecraftServer server, ResourceKey<Level> key) {
+        return server.storageSource.getDimensionPath(key).resolve(valuesFile());
+    }
+
+    /** What plugins have stored on a world, or {@code null}. */
+    public static PaperWorldPDC loadValues(MinecraftServer server, ResourceKey<Level> key, GetWorldInfoResponse info) {
+        Path folder = Path.of(info.getFolder());
+        Path target = folder.resolve(valuesFile());
+        // Where it was at first.
+        Path old = cachedValues(server, key);
+        if (Files.exists(old) && !Files.exists(target)) {
+            try {
+                Files.createDirectories(target.getParent());
+                Files.move(old, target);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Can't move " + old + " to " + target, e);
+            }
+        }
+        try (SavedDataStorage storage = values(folder, server.registryAccess())) {
+            return storage.get(PaperWorldPDC.TYPE);
+        }
+    }
+
+    /** Where a world is. One that is alone with its level.dat is all of that folder. */
+    public static Path folder(ServerLevel level) {
+        Place place = PLACES.computeIfAbsent(level, key -> Place.of(info(key)));
+        return place.level().equals(mainFolder()) || place.isShared() ? place.dimension() : place.level();
+    }
+
+    public static Path mainFolder() {
+        if (mainFolder == null) {
+            patchbukkit.common.UUID first = WorldCalls.getWorlds(EmptyRequest.getDefaultInstance()).getWorldUuids(0);
+            mainFolder = Path.of(WorldCalls.getWorldInfo(
+                GetWorldInfoRequest.newBuilder().setWorldUuid(first).build()).getLevelFolder());
+        }
+        return mainFolder;
+    }
+
+    public static final class WorldPath {
+        @Advice.OnMethodExit(onThrowable = Throwable.class)
+        public static void exit(@Advice.FieldValue("world") ServerLevel level, @Advice.Return(readOnly = false) Path value) {
+            value = folder(level);
+        }
+    }
+
+    public static final class LevelDirectory {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Return(readOnly = false) Path value) {
+            value = mainFolder();
+        }
+    }
+
+    public static final class WorldContainer {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Return(readOnly = false) File value) {
+            Path parent = mainFolder().getParent();
+            value = parent == null ? new File(".") : parent.toFile();
+        }
+    }
+
     /** Writes what plugins have stored on a world. The server knows nothing about it. */
     private static void saveValues(ServerLevel level) {
+        try {
+            writeValues(level);
+        } catch (RuntimeException e) {
+            // The other worlds still have to be saved.
+            LOGGER.error("Can't save what plugins stored on {}", level.getWorld().getName(), e);
+        }
+    }
+
+    private static void writeValues(ServerLevel level) {
         Map<String, Tag> values = level.persistentDataContainer.getTagsCloned();
         if (values.equals(SAVED_VALUES.getOrDefault(level, Map.of()))) return;
         PaperWorldPDC data = PaperWorldPDC.TYPE.constructor().get();
         data.persistentData().putAll(values);
         // Not with the storage of the level: it would write files that belong to the server.
-        try (SavedDataStorage storage = new SavedDataStorage(
-            level.getServer().storageSource.getDimensionPath(level.dimension()).resolve(LevelResource.DATA.id()),
-            DataFixers.getDataFixer(), level.registryAccess()
-        )) {
+        try (SavedDataStorage storage = values(PLACES.get(level).dimension(), level.registryAccess())) {
             storage.set(PaperWorldPDC.TYPE, data);
         }
         SAVED_VALUES.put(level, values);
@@ -244,6 +382,10 @@ public final class WorldSettings {
     /** When the plugins are gone. */
     public static void saveValues() {
         LIVE.forEach(WorldSettings::saveValues);
+    }
+
+    private static boolean isInServer(ServerLevel level) {
+        return WorldCalls.getWorlds(EmptyRequest.getDefaultInstance()).getWorldUuidsList().contains(id(level));
     }
 
     public static boolean isLive(ServerLevel level) {

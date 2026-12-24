@@ -516,6 +516,7 @@ def stop_plugin_data(t):
         node = f"phynix.{how.lower()}"
         if not t.broken_by("nothing is set"):
             t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        time.sleep(1)  # LuckPerms answers before it has written it down.
         t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
         t.need(t.equal("the server starts again", True, t.server.start()))
         t.rejoin(bot)

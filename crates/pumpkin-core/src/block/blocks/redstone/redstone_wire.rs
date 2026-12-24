@@ -278,7 +278,10 @@ pub fn update_power_strength(world: &Arc<World>, pos: &BlockPos) {
     }
 
     let mut wire = RedstoneWireProperties::from_state_id(state.id);
-    let target_strength = calculate_target_strength(world, pos);
+    let mut target_strength = calculate_target_strength(world, pos);
+    if wire.power != target_strength {
+        target_strength = super::redstone_change(world, pos, state.id, wire.power, target_strength);
+    }
 
     if wire.power != target_strength {
         wire.power = target_strength;

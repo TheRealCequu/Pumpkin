@@ -9,6 +9,7 @@ use crate::plugin::api::events::entity::entity_regain_health::{
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::scoreboard::{Criterion, ScoreChange};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3474,7 +3475,11 @@ impl LivingEntity {
                     && !message.clone().get_text().is_empty()
                     && let Some(server) = world.server.upgrade()
                 {
-                    World::announce(&message, &original, server.player_list().iter());
+                    let players = server.player_list();
+                    let players = players
+                        .iter()
+                        .filter(|other| player.may_see_death_message(other));
+                    World::announce(&message, &original, players);
                 }
             } else {
                 self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
@@ -3724,7 +3729,28 @@ impl LivingEntity {
         }
     }
 
-    fn broadcast_death_message(
+    /// The part of vanilla `LivingEntity.baseTick` for players outside of the world border.
+    pub(crate) fn hurt_outside_border(&self, caller: &dyn EntityBase) {
+        let position = self.entity.pos.load();
+        let damage = {
+            let world = self.entity.world.load();
+            let border = world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if border.is_within_bounds_aabb(&self.entity.bounding_box.load()) {
+                return;
+            }
+            let distance = border.get_distance_to_border(position.x, position.z) + border.buffer;
+            if distance >= 0.0 || border.damage_per_block <= 0.0 {
+                return;
+            }
+            (-distance * border.damage_per_block).floor().max(1.0)
+        };
+        caller.damage(caller, damage as f32, DamageType::OUTSIDE_BORDER);
+    }
+
+    pub(crate) fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
         damage_type: DamageType,
@@ -3758,7 +3784,7 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(
+    pub(crate) fn update_death_stats(
         &self,
         dyn_self: &dyn EntityBase,
         cause: Option<&dyn EntityBase>,
@@ -3768,6 +3794,7 @@ impl LivingEntity {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
 
         if let Some(victim_player) = dyn_self.get_player() {
+            victim_player.score(Criterion::DeathCount, ScoreChange::Add(1));
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
                 StatisticCategory::Custom,
@@ -3788,6 +3815,10 @@ impl LivingEntity {
             }
         }
 
+        if let Some(killer) = cause.and_then(|cause| cause.get_player()) {
+            self.score_kill(killer, dyn_self);
+        }
+
         // Admit the entire kill before statistic listeners can remove the player.
         if let Some(killer_player) = cause.and_then(|c| c.get_player())
             && let Some(pending) = killer_player.begin_kill_credit()
@@ -3797,7 +3828,10 @@ impl LivingEntity {
                 self.entity.entity_type.id as i32,
                 1,
             );
-            if dyn_self.get_player().is_some() {
+            if let Some(victim) = dyn_self.get_player() {
+                if victim.gameprofile.id == killer_player.gameprofile.id {
+                    return;
+                }
                 killer_player.increment_stat(
                     StatisticCategory::Custom,
                     CustomStatistic::PlayerKills as i32,
@@ -3830,6 +3864,41 @@ impl LivingEntity {
                 });
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
+        }
+    }
+
+    /// The scores in vanilla `ServerPlayer.awardKillScore`.
+    fn score_kill(&self, killer: &super::player::Player, victim: &dyn EntityBase) {
+        const ONE: ScoreChange = ScoreChange::Add(1);
+        let victim_player = victim.get_player();
+        let killer_name = &killer.gameprofile.name;
+        if victim_player.is_some_and(|victim| victim.gameprofile.id == killer.gameprofile.id) {
+            return;
+        }
+        killer.score(Criterion::AllKills, ONE);
+        if victim_player.is_some() {
+            killer.score(Criterion::PlayerKills, ONE);
+        }
+
+        let world = self.entity.world.load();
+        let uuid = self.entity.entity_uuid;
+        let (victim_name, victim_team) = victim_player.map_or_else(
+            || (uuid.to_string(), world.scoreboard.entity_team(uuid)),
+            |victim| {
+                let name = victim.gameprofile.name.clone();
+                let team = world.scoreboard.player_team(&name);
+                (name, team)
+            },
+        );
+        if let Some(color) = victim_team.and_then(|team| team.color) {
+            killer.score(Criterion::TeamKill(color), ONE);
+        }
+        let killer_team = world.scoreboard.player_team(killer_name);
+        if let Some(color) = killer_team.and_then(|team| team.color) {
+            let criterion = Criterion::KilledByTeam(color);
+            world
+                .scoreboard
+                .score(&**world, criterion, &victim_name, ONE);
         }
     }
 
@@ -5583,6 +5652,8 @@ impl EntityBase for LivingEntity {
                     .is_some_and(super::player::Player::is_sleeping)
             {
                 caller.damage(caller, 1.0, DamageType::IN_WALL);
+            } else if caller.get_player().is_some() {
+                self.hurt_outside_border(caller);
             }
 
             // Players push from `World::tick` once all players ticked

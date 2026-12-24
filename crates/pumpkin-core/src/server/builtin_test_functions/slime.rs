@@ -11,7 +11,7 @@ use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
-    text::{TextComponent, color::NamedColor},
+    text::TextComponent,
 };
 
 use super::TestEventHandlers;
@@ -95,8 +95,9 @@ fn team(name: &str) -> Team {
         display_name: TextComponent::text(name.to_string()),
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
+        death_message_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
+        color: None,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: Vec::new(),
