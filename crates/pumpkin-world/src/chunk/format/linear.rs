@@ -625,7 +625,8 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
-        write_file_atomically(&self.path, &out, sync)?;
+        // Without the sync, a power loss could leave an empty file.
+        write_file_atomically(&self.path, &out, true)?;
         self.staged = false;
         self.unsynced = !sync;
         Ok(())

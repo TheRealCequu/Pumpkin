@@ -1,5 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,9 +14,7 @@ use xxhash_rust::xxh64::xxh64;
 use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
-        anvil::{
-            CHUNK_COUNT, HeldSectors, MAX_HELD_BYTES, SectorBitmap, SingleChunkDataSerializer,
-        },
+        anvil::{CHUNK_COUNT, HeldSectors, SectorBitmap, SingleChunkDataSerializer},
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
@@ -50,11 +49,10 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// A `.pump` region file.
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
-/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
-/// is updated at offset 0, so a server killed at any point leaves every chunk readable in either
-/// its old or its new version. The disk may write the header before the data, so after a power
-/// loss that only holds for what was synced. The chunks as of the last sync stay where they are
-/// until the next one.
+/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors and synced before
+/// the header is updated at offset 0. Until the next sync, the old sectors stay as they are, because
+/// the disk may still have the old header. So a crash or a power loss at any point leaves every
+/// chunk readable in either its old or its new version.
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -86,7 +84,6 @@ impl PumpFile {
             }
             return Ok(());
         }
-        let sync = sync || self.held.bytes(SECTOR_BYTES) > MAX_HELD_BYTES;
 
         let mut used_sectors = self.used_sectors.clone();
         let mut free_runs = self.used_sectors.free_runs();
@@ -143,10 +140,8 @@ impl PumpFile {
         if !run.is_empty() {
             write_all_at(file, &run, run_start)?;
         }
-        if sync {
-            // The new header must not reach the disk before the data it points at.
-            sync_file(file)?;
-        }
+        // The new header must not reach the disk before the data it points at.
+        sync_file(file)?;
 
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
@@ -157,6 +152,8 @@ impl PumpFile {
             self.lengths = old_lengths;
             return Err(err);
         }
+        // The sync above also covered the header before this one.
+        self.held.release(&mut used_sectors);
         self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
@@ -165,6 +162,8 @@ impl PumpFile {
             sync_file(file)?;
             self.unsynced = false;
             self.release_held();
+        } else {
+            self.truncate_unused_tail();
         }
         self.staged.clear();
         Ok(())
@@ -431,7 +430,20 @@ impl RegionFile for PumpFile {
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
-        self.flush_with_sync(sync, File::sync_data)
+        match self.flush_with_sync(sync, File::sync_data) {
+            // A full disk may still have room in the sectors that are held.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+                ) && !self.held.is_empty() =>
+            {
+                self.file()?.sync_data()?;
+                self.release_held();
+                self.flush_with_sync(sync, File::sync_data)
+            }
+            result => result,
+        }
     }
 }
 
@@ -552,6 +564,8 @@ mod tests {
         region.stage_chunk(0, PumpFile::encode_chunk(expected.clone(), &()).unwrap());
 
         let written = std::fs::read(&path).unwrap()[..HEADER_BYTES].to_vec();
+        let unsynced = region.flush_with_sync(false, |_| Err(std::io::Error::other("sync failed")));
+        assert!(unsynced.is_err());
         let headers = std::cell::RefCell::new(vec![written]);
         let sync = |file: &File| {
             let mut header = vec![0; HEADER_BYTES];

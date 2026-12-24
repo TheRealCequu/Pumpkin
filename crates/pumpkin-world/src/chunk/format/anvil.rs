@@ -6,6 +6,7 @@ use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxHashMap;
 use std::{
     fs::{File, OpenOptions},
+    io::ErrorKind,
     io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -366,9 +367,6 @@ impl SectorBitmap {
     }
 }
 
-/// Above this, a flush syncs the file to get its held sectors back.
-pub(super) const MAX_HELD_BYTES: usize = 4 * 1024 * 1024;
-
 /// Sectors of replaced chunks as `(offset, count)`. The header on the disk may point at them
 /// until the file is synced, so nothing else is written there before.
 #[derive(Default)]
@@ -379,11 +377,8 @@ impl HeldSectors {
         self.0.extend(runs);
     }
 
-    pub(super) fn bytes(&self, sector_bytes: usize) -> usize {
-        self.0
-            .iter()
-            .map(|(_, count)| *count as usize * sector_bytes)
-            .sum()
+    pub(super) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub(super) fn release(&mut self, used_sectors: &mut SectorBitmap) {
@@ -441,10 +436,9 @@ fn epoch_seconds() -> u32 {
 /// An Anvil (`.mca`) region file.
 ///
 /// Only the header is kept in memory. A flush writes each staged chunk into free sectors, then
-/// the header, so a server killed at any point leaves every chunk readable in either its old or
-/// its new version. The disk may write the header before the data, so after a power loss that
-/// only holds for what was synced. The chunks as of the last sync stay where they are until the
-/// next one.
+/// syncs them, then writes the header. Until the next sync, the old sectors stay as they are,
+/// because the disk may still have the old header. So a crash or a power loss at any point leaves
+/// every chunk readable in either its old or its new version.
 pub struct AnvilRegion {
     path: PathBuf,
     region: Vector2<i32>,
@@ -477,7 +471,6 @@ impl AnvilRegion {
             }
             return Ok(());
         }
-        let sync = sync || self.held.bytes(SECTOR_BYTES) > MAX_HELD_BYTES;
 
         // Plan on copies so a failed write leaves the region as it was, staged chunks included.
         let mut used_sectors = self.used_sectors.clone();
@@ -548,10 +541,8 @@ impl AnvilRegion {
         if !run.is_empty() {
             write_all_at(file, &run, run_start)?;
         }
-        if sync {
-            // The new header must not reach the disk before the data it points at.
-            sync_file(file)?;
-        }
+        // The new header must not reach the disk before the data it points at.
+        sync_file(file)?;
 
         let old_locations = std::mem::replace(&mut self.locations, locations);
         let old_timestamps = std::mem::replace(&mut self.timestamps, timestamps);
@@ -562,6 +553,8 @@ impl AnvilRegion {
             self.timestamps = old_timestamps;
             return Err(err);
         }
+        // The sync above also covered the header before this one.
+        self.held.release(&mut used_sectors);
         self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
@@ -571,6 +564,8 @@ impl AnvilRegion {
             sync_file(file)?;
             self.unsynced = false;
             self.release_held();
+        } else {
+            self.truncate_unused_tail();
         }
         self.staged.clear();
         Ok(())
@@ -866,7 +861,20 @@ impl RegionFile for AnvilRegion {
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
-        self.flush_with_sync(sync, File::sync_data)
+        match self.flush_with_sync(sync, File::sync_data) {
+            // A full disk may still have room in the sectors that are held.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+                ) && !self.held.is_empty() =>
+            {
+                self.file()?.sync_data()?;
+                self.release_held();
+                self.flush_with_sync(sync, File::sync_data)
+            }
+            result => result,
+        }
     }
 }
 
@@ -1008,6 +1016,8 @@ mod tests {
         );
 
         let written = std::fs::read(&path).unwrap()[..HEADER_BYTES].to_vec();
+        let unsynced = region.flush_with_sync(false, |_| Err(std::io::Error::other("sync failed")));
+        assert!(unsynced.is_err());
         let headers = std::cell::RefCell::new(vec![written]);
         let sync = |file: &File| {
             let mut header = vec![0; HEADER_BYTES];
