@@ -8,12 +8,16 @@ use pumpkin_nbt::tag::NbtTag;
 use super::ItemStack;
 use crate::data_component::DataComponent;
 use crate::data_component_impl::{CustomDataImpl, DataComponentImpl, get, read_data};
+use crate::item::Item;
 
 type Patch = Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>;
 
 /// Where the custom data of an item holds the components that this server can't read, so that they
 /// are copied, compared and sent around with everything else.
 const UNREAD_COMPONENTS: &str = "phynix:unread_components";
+
+/// Where [`UNREAD_COMPONENTS`] holds the whole item if nobody here knows its kind.
+const UNREAD_ITEM: &str = "phynix:item";
 
 /// More names than this are not logged.
 const MAX_LOGGED: usize = 100;
@@ -79,6 +83,44 @@ impl ItemStack {
             .iter()
             .any(|id| unread.has(id.to_name()))
         })
+    }
+
+    /// Holds the place of an item that nobody here knows, such as one of a newer version. It does
+    /// nothing in the hands of players, and is saved as the item it was.
+    pub(super) fn stand_in(unknown: &NbtCompound) -> Self {
+        let mut item = unknown.clone();
+        item.child_tags.remove("Slot");
+        let name = item.get_string("id").unwrap_or_default().to_owned();
+        log_once(
+            &name,
+            "an item this version doesn't have. A debug stick holds its place",
+        );
+        let mut unread = NbtCompound::new();
+        unread.put_compound(UNREAD_ITEM, item);
+        let mut data = NbtCompound::new();
+        data.put_compound(UNREAD_COMPONENTS, unread);
+        let mut components = NbtCompound::new();
+        components.put_string(DataComponent::ItemName.to_name(), name);
+        components.put_compound(DataComponent::CustomData.to_name(), data);
+        let mut stack = Self::new(1, &Item::DEBUG_STICK);
+        stack.patch = read_components(&components);
+        stack
+    }
+
+    /// Whether this only holds the place of an item that this server doesn't know.
+    #[must_use]
+    pub fn is_stand_in(&self) -> bool {
+        self.unread_item().is_some()
+    }
+
+    /// The item to save if this one only holds its place.
+    pub(super) fn item_to_save(&self) -> Option<&NbtCompound> {
+        self.unread_item().filter(|_| !KEEP_ASIDE.get())
+    }
+
+    /// The item that this one holds the place of.
+    pub(super) fn unread_item(&self) -> Option<&NbtCompound> {
+        self.unread_components()?.get_compound(UNREAD_ITEM)
     }
 
     /// The custom data without what [`read_components`] put aside.
@@ -271,10 +313,20 @@ pub fn write_components(
 }
 
 fn log_unread(name: &str) {
+    // `stand_in` has named the item.
+    if name != UNREAD_ITEM {
+        log_once(
+            name,
+            "which can't be read. They keep it, but it does nothing",
+        );
+    }
+}
+
+fn log_once(name: &str, problem: &str) {
     static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
     let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
     if logged.len() < MAX_LOGGED && logged.insert(name.to_owned()) {
-        tracing::warn!("Items have {name}, which can't be read. They keep it, but it does nothing");
+        tracing::warn!("Items have {name}, {problem}");
     }
 }
 
@@ -346,6 +398,28 @@ mod tests {
         assert_ne!(aside, saved);
         let back = ItemStack::read_item_stack(&aside).unwrap();
         assert_eq!(back.to_nbt().unwrap(), saved);
+    }
+
+    #[test]
+    fn an_item_that_nobody_knows_is_saved_as_it_was() {
+        let mut item = NbtCompound::new();
+        item.put_string("id", "mymod:gem".to_owned());
+        item.put_int("count", 42);
+        item.put_compound("components", sword());
+
+        let stack = ItemStack::read_item_stack(&item).unwrap();
+        assert_eq!(stack.item_count, 1);
+        assert_eq!(stack.to_nbt().as_ref(), Some(&item));
+        assert_eq!(
+            stack.write_item_stack_template(),
+            NbtTag::Compound(item.clone())
+        );
+        assert!(stack.raw_custom_data().is_none());
+
+        let sent = stack.to_nbt_without_unread().unwrap();
+        assert_eq!(sent.get_string("id"), Some("minecraft:debug_stick"));
+        let back = ItemStack::read_item_stack(&sent).unwrap();
+        assert_eq!(back.to_nbt(), Some(item));
     }
 
     #[test]

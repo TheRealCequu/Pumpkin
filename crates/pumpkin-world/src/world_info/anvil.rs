@@ -606,6 +606,7 @@ fn write_day_time(
         .entry("minecraft:overworld".to_string())
         .or_insert(crate::world_info::data_files::DimensionClock {
             total_ticks: day_time,
+            ..Default::default()
         })
         .total_ticks = day_time;
     write_world_clocks(level_folder, &clocks)
@@ -1125,10 +1126,7 @@ mod test {
         let game_rules_path = minecraft_data_dir(temp_dir.path()).join("game_rules.dat");
         let game_rules = read_gzip_compound_tag(File::open(game_rules_path).unwrap()).unwrap();
         assert_eq!(
-            game_rules
-                .get_compound("data")
-                .unwrap()
-                .get_int("DataVersion"),
+            game_rules.get_int("DataVersion"),
             Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
         );
     }
@@ -1162,6 +1160,7 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
+        original.game_time = 7_654_321;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1180,6 +1179,9 @@ mod test {
             data.get_int("version"),
             Some(MAXIMUM_SUPPORTED_LEVEL_VERSION)
         );
+        assert_eq!(data.get_long("Time"), Some(7_654_321));
+        let loaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
+        assert_eq!(loaded.game_time, 7_654_321);
         assert_eq!(data.get_string("LevelName"), Some("Round Trip"));
         assert_eq!(data.get_byte("Difficulty"), Some(Difficulty::Easy as i8));
         assert_eq!(data.get_bool("DifficultyLocked"), Some(true));
@@ -1234,7 +1236,6 @@ mod test {
             border_size_lerp_time: 0,
             border_warning_blocks: 5.0,
             border_warning_time: 15.0,
-            game_time: 0,
             wandering_trader_spawn_delay: 24_000,
             wandering_trader_spawn_chance: 25,
             data_packs: DataPacks {
@@ -1249,6 +1250,7 @@ mod test {
             enabled_features_missing: false,
             data_version: 4189,
             day_time: 1727,
+            game_time: 1727,
             difficulty: Difficulty::Normal,
             difficulty_locked: false,
             game_rules: GameRuleRegistry {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use pumpkin_data::{Block, BlockState, BlockStateId, Property};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -61,30 +61,40 @@ impl BlockStateCodec {
         block_properties.to_state_id(block)
     }
 
-    /// Writes `Name`, plus `Properties` when the state has any.
+    /// The name alone for the default state of a block, else `id` and `properties`.
     #[must_use]
-    pub fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
+    pub fn state_to_nbt(state_id: BlockStateId) -> NbtTag {
         let block = Block::from_state_id(state_id);
-        let mut nbt = NbtCompound::new();
-        nbt.put_string("Name", format!("minecraft:{}", block.name));
-        if let Some(properties) = block.properties(state_id) {
-            let properties = properties.to_props();
-            if !properties.is_empty() {
-                let mut properties_nbt = NbtCompound::new();
-                for property in properties {
-                    properties_nbt.put_string(property.key_str(), property.value_str().to_string());
-                }
-                nbt.put_compound("Properties", properties_nbt);
-            }
+        let name = NbtTag::String(format!("minecraft:{}", block.name).into());
+        if block.default_state.id == state_id {
+            return name;
         }
-        nbt
+        let mut nbt = NbtCompound::new();
+        nbt.put("id", name);
+        if let Some(properties) = block.properties(state_id) {
+            let mut properties_nbt = NbtCompound::new();
+            for property in properties.to_props() {
+                properties_nbt.put_string(property.key_str(), property.value_str().to_string());
+            }
+            nbt.put_compound("properties", properties_nbt);
+        }
+        NbtTag::Compound(nbt)
     }
 
-    /// Reads a state written by [`Self::state_to_nbt`]. Unknown blocks give `None`.
+    /// Reads a state written by [`Self::state_to_nbt`], or as `Name` and `Properties` like
+    /// versions before 26.3 wrote it. Unknown blocks give `None`.
     #[must_use]
-    pub fn state_from_nbt(nbt: &NbtCompound) -> Option<BlockStateId> {
-        let block = Block::from_name(nbt.get_string("Name")?)?;
-        let Some(properties) = nbt.get_compound("Properties") else {
+    pub fn state_from_nbt(nbt: &NbtTag) -> Option<BlockStateId> {
+        if let Some(name) = nbt.extract_string() {
+            return Some(Block::from_name(name)?.default_state.id);
+        }
+        let nbt = nbt.extract_compound()?;
+        let name = nbt.get_string("id").or_else(|| nbt.get_string("Name"))?;
+        let block = Block::from_name(name)?;
+        let Some(properties) = nbt
+            .get_compound("properties")
+            .or_else(|| nbt.get_compound("Properties"))
+        else {
             return Some(block.default_state.id);
         };
         let properties = properties
@@ -105,20 +115,31 @@ mod test {
     #[test]
     fn block_state_nbt_matches_vanilla_layout() {
         use super::BlockStateCodec;
-        use pumpkin_data::Block;
+        use pumpkin_data::{Block, Property};
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 
-        let state = Block::GRASS_BLOCK.default_state.id;
-        let nbt = BlockStateCodec::state_to_nbt(state);
-        assert_eq!(nbt.get_string("Name"), Some("minecraft:grass_block"));
-        assert_eq!(
-            nbt.get_compound("Properties")
-                .and_then(|properties| properties.get_string("snowy")),
-            Some("false")
-        );
-        assert_eq!(BlockStateCodec::state_from_nbt(&nbt), Some(state));
+        let grass = Block::GRASS_BLOCK.default_state.id;
+        let snowy = Block::GRASS_BLOCK
+            .from_properties(&[Property::from_str_pair("snowy", "true").unwrap()])
+            .to_state_id(&Block::GRASS_BLOCK);
+        let state = |id: &str, properties: &str| {
+            let mut snowy = NbtCompound::new();
+            snowy.put_string("snowy", "true".to_string());
+            let mut nbt = NbtCompound::new();
+            nbt.put_string(id, "minecraft:grass_block".to_string());
+            nbt.put_compound(properties, snowy);
+            NbtTag::Compound(nbt)
+        };
 
-        let stone = BlockStateCodec::state_to_nbt(Block::STONE.default_state.id);
-        assert!(stone.get_compound("Properties").is_none());
+        let name = NbtTag::String("minecraft:grass_block".into());
+        assert_eq!(BlockStateCodec::state_to_nbt(grass), name);
+        assert_eq!(BlockStateCodec::state_from_nbt(&name), Some(grass));
+
+        let written = state("id", "properties");
+        assert_eq!(BlockStateCodec::state_to_nbt(snowy), written);
+        assert_eq!(BlockStateCodec::state_from_nbt(&written), Some(snowy));
+        let before = state("Name", "Properties");
+        assert_eq!(BlockStateCodec::state_from_nbt(&before), Some(snowy));
     }
 
     #[test]

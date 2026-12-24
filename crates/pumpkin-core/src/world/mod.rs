@@ -258,6 +258,10 @@ use weather::Weather;
 
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
+/// How long a tick waits when the chunk next to its block is still being loaded.
+const NEIGHBOR_RETRY_TICKS: i32 = 5;
+/// The farthest that a flowing fluid looks for a hole.
+const FLUID_REACH: i32 = 5;
 /// Java: `FlatLevelSource.getSeaLevel`.
 const FLAT_SEA_LEVEL: i32 = -63;
 
@@ -439,9 +443,9 @@ impl BlockTicksThisTick {
         self.next = 0;
     }
 
-    fn next(&mut self) -> Option<(BlockPos, &'static Block)> {
+    fn next(&mut self) -> Option<(BlockPos, &'static Block, TickPriority)> {
         let tick = self.ticks.get(self.next)?;
-        let entry = (tick.position, tick.value);
+        let entry = (tick.position, tick.value, tick.priority);
         self.next += 1;
         if !self.set.is_empty() {
             self.set.remove(&(entry.0, entry.1.id));
@@ -4619,6 +4623,18 @@ impl World {
         self.tick_chunks_of(&RegionJobs::without_server(self));
     }
 
+    /// Vanilla ticks blocks only in chunks with loaded neighbors. A block that is not loaded reads
+    /// as air here, and leaves or sugar cane next to it would break. Neighbors that nobody loads,
+    /// such as those of a forced chunk, or that can't be loaded are not waited for.
+    fn waits_for_neighbor(&self, pos: &BlockPos, reach: i32) -> bool {
+        let chunk = pos.chunk_position();
+        let steps = [-reach, 0, reach];
+        steps
+            .iter()
+            .flat_map(|x| steps.map(|z| pos.add(*x, 0, z).chunk_position()))
+            .any(|neighbor| neighbor != chunk && self.level.is_chunk_on_its_way(&neighbor))
+    }
+
     #[expect(clippy::too_many_lines)]
     fn tick_chunks_of(self: &Arc<Self>, jobs: &RegionJobs<'_>) {
         let region = jobs.region;
@@ -4666,11 +4682,21 @@ impl World {
         loop {
             // The lock must be released before the tick runs.
             let next = region.lock_block_ticks().next();
-            let Some((pos, scheduled_block)) = next else {
+            let Some((pos, scheduled_block, priority)) = next else {
                 break;
             };
             let (block, state_id) = self.get_block_and_state_id(&pos);
             if block.id != scheduled_block.id {
+                continue;
+            }
+            if self.waits_for_neighbor(&pos, 1) {
+                // An autosave can come while the chunk doesn't have the tick.
+                self.level.schedule_persistent_block_tick(
+                    block,
+                    pos,
+                    NEIGHBOR_RETRY_TICKS,
+                    priority,
+                );
                 continue;
             }
             if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
@@ -4695,6 +4721,14 @@ impl World {
             // Vanilla `tickFluid`: a stale tick must not run on a replacement fluid.
             // TODO: Pumpkin has no flowing fluid types, so flowing and source still match.
             if fluid.id != scheduled_tick.value.id {
+                continue;
+            }
+            if self.waits_for_neighbor(&pos, FLUID_REACH) {
+                let priority = scheduled_tick.priority;
+                self.schedule_fluid_tick(fluid, pos, NEIGHBOR_RETRY_TICKS, priority);
+                self.level.read_chunk_sync(&pos.chunk_position(), |chunk| {
+                    chunk.mark_dirty(true);
+                });
                 continue;
             }
             if let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id) {
@@ -10193,7 +10227,7 @@ impl World {
     }
 
     fn effective_sky_brightness_from(&self, sky_light: u8) -> i32 {
-        i32::from(sky_light) - self.get_sky_darken()
+        (i32::from(sky_light) - self.get_sky_darken()).max(0)
     }
 
     #[must_use]

@@ -1,8 +1,12 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_world::world_info::data_files::take_saved_data;
+
+pub const SAVE_FILE: &str = "stopwatches.dat";
 
 /// A single named stopwatch tracking elapsed time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,12 @@ impl Stopwatches {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64
+    }
+
+    #[must_use]
+    pub fn load(world_folder: &Path) -> Self {
+        take_saved_data(world_folder, SAVE_FILE, |data| Some(Self::from_nbt(data)))
+            .unwrap_or_default()
     }
 
     #[must_use]

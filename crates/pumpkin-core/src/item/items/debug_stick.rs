@@ -32,6 +32,9 @@ impl DebugStickItem {
         state_id: BlockStateId,
         cycle: bool,
     ) -> bool {
+        if item.is_stand_in() {
+            return false;
+        }
         let block_key = format!("minecraft:{}", block.name);
         let Some(props) = block.properties(state_id) else {
             player.send_system_message_raw(

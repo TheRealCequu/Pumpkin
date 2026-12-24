@@ -937,6 +937,7 @@ mod test {
             "sign",
             "hanging_sign",
             "piston",
+            "vault",
         ];
         let pos = BlockPos::new(0, 64, 0);
         for &name in SERVER_TICKED {

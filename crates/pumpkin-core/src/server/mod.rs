@@ -19,13 +19,15 @@ use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
+use crate::server::scheduler::ScheduledFunctionQueue;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::command_storage::CommandStorage;
-use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::custom_bossbar::{self, CustomBossbars};
 use crate::world::entities::entity_limits::ExemptionScope;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
 use crate::world::scoreboard::SharedScoreboard;
+use crate::world::stopwatches::{self, Stopwatches};
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -46,6 +48,7 @@ use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::{
     adopt_dimension_rules, has_world_gen_settings, holds_a_world, read_world_gen_settings,
+    write_saved_data,
 };
 use tracing::{debug, error, info, warn};
 
@@ -294,7 +297,7 @@ pub struct Server {
     /// Command storage for `/data` command
     pub command_storage: CommandStorage,
     /// Global server stopwatches
-    pub stopwatches: std::sync::Mutex<crate::world::stopwatches::Stopwatches>,
+    pub stopwatches: std::sync::Mutex<Stopwatches>,
     /// Global server random sequences
     pub random_sequences: std::sync::Mutex<crate::world::random_sequences::RandomSequences>,
     // Manages player advancement
@@ -319,7 +322,7 @@ pub struct Server {
     pub player_idle_timeout: AtomicI32,
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
-    pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
+    pub scheduled_functions: Arc<ScheduledFunctionQueue>,
     command_queue: command_queue::CommandQueue,
     /// Whether a tick that doesn't end holds up the functions of datapacks.
     functions_wait: AtomicBool,
@@ -554,7 +557,7 @@ impl Server {
             bedrock_oidc_keys: Arc::new(OnceCell::new()),
             listing,
             branding: CachedBranding::new(),
-            bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            bossbars: std::sync::Mutex::new(CustomBossbars::load(&world_path)),
             scoreboard: Arc::new(SharedScoreboard::load(&world_path)),
             players: ArcSwap::default(),
             sessions: watch::Sender::default(),
@@ -565,7 +568,7 @@ impl Server {
             defaultgamemode,
             player_data_storage,
             command_storage: CommandStorage::load(&world_path),
-            stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
+            stopwatches: std::sync::Mutex::new(Stopwatches::load(&world_path)),
             random_sequences: std::sync::Mutex::new(
                 crate::world::random_sequences::RandomSequences::new(),
             ),
@@ -591,7 +594,7 @@ impl Server {
             status_bars: status::StatusBars::default(),
             autosaving: AtomicBool::new(false),
             compute_pool,
-            scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
+            scheduled_functions: Arc::new(ScheduledFunctionQueue::load(&world_path)),
             command_queue: command_queue::CommandQueue::default(),
             functions_wait: AtomicBool::new(false),
             last_profile_command: std::sync::Mutex::default(),
@@ -1128,7 +1131,7 @@ impl Server {
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
-        self.keep_game_time(&l_info);
+        self.note_times(&l_info);
         let mut world = World::load(level, l_info, dimension, registry, weak);
         world.keep_id_apart(&self.worlds.load());
         if let Some(sibling) = self
@@ -1459,6 +1462,7 @@ impl Server {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;
+        self.note_times(&world.folder_info);
         // A plugin can still read chunks and open regions again.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
@@ -1502,10 +1506,10 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.keep_game_time(&world.folder_info);
+        let day_time = self.note_times(&world.folder_info);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
-            self.day_time_of_folder(&world.folder_info),
+            day_time,
             &world.level.level_folder.root_folder,
         )
     }
@@ -1525,6 +1529,32 @@ impl Server {
         )
     }
 
+    /// What `/bossbar`, `/schedule` and `/stopwatch` have made
+    fn save_command_data(&self, world_path: &Path) -> Result<(), WorldInfoError> {
+        let bars = self
+            .bossbars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
+        let functions = self.scheduled_functions.to_nbt();
+        let watches = self
+            .stopwatches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
+        write_saved_data(world_path, custom_bossbar::SAVE_FILE, bars)
+            .and(write_saved_data(
+                world_path,
+                scheduler::SAVE_FILE,
+                functions,
+            ))
+            .and(write_saved_data(
+                world_path,
+                stopwatches::SAVE_FILE,
+                watches,
+            ))
+    }
+
     fn save_all_world_info(&self) -> Result<(), WorldInfoError> {
         let mut result = self.save_world_info();
         let mut saved = std::collections::HashSet::new();
@@ -1539,33 +1569,28 @@ impl Server {
         result
             .and(self.scoreboard.save(&world_path))
             .and(self.command_storage.save(&world_path))
+            .and(self.save_command_data(&world_path))
     }
 
-    /// The time in the loaded Overworld of a world folder.
-    fn day_time_of_folder(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
-        self.worlds
-            .load()
-            .iter()
-            .find(|world| {
-                world.dimension == Dimension::OVERWORLD && Arc::ptr_eq(&world.folder_info, folder)
-            })
-            .map(|world| world.get_time_of_day())
-    }
-
-    /// Notes how old the worlds of a folder are, for the file and for a world that joins them.
-    fn keep_game_time(&self, folder: &Arc<ArcSwap<LevelData>>) {
+    /// Takes the times of the loaded worlds of a folder over into its level data. Returns the time
+    /// of the day if the Overworld is one of them.
+    fn note_times(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
         let worlds = self.worlds.load();
-        let game_time = worlds
-            .iter()
-            .filter(|world| Arc::ptr_eq(&world.folder_info, folder))
-            .map(|world| world.shared_world_age())
-            .max();
-        if let Some(game_time) = game_time {
-            folder.rcu(|info| LevelData {
-                game_time,
-                ..(**info).clone()
-            });
-        }
+        let of_folder = || {
+            let worlds = worlds.iter();
+            worlds.filter(|world| Arc::ptr_eq(&world.folder_info, folder))
+        };
+        let game_time = of_folder().map(|world| world.shared_world_age()).max();
+        let day_time = of_folder()
+            .find(|world| world.dimension == Dimension::OVERWORLD)
+            .map(|world| world.get_time_of_day());
+        folder.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_time = game_time.unwrap_or(info.game_time);
+            info.day_time = day_time.unwrap_or(info.day_time);
+            info
+        });
+        day_time
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
@@ -1573,13 +1598,9 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.keep_game_time(&self.level_info);
-        let mut level_data = (**self.level_info.load()).clone();
-        if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
-            level_data.day_time = day_time;
-        }
+        self.note_times(&self.level_info);
         self.world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
+            .write_world_info(&self.level_info.load(), &self.basic_config.get_world_path())
     }
 
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
@@ -2939,10 +2960,8 @@ impl Server {
         }
 
         self.plugin_manager.tick_loaders(self);
-        self.scheduled_functions.tick(
-            self,
-            self.tick_count.load(std::sync::atomic::Ordering::Relaxed) as u64,
-        );
+        // Vanilla raises the time before these functions run, the worlds here do so after.
+        self.scheduled_functions.tick(self, self.game_time() + 1);
 
         self.sync_game_time();
 
@@ -2959,6 +2978,16 @@ impl Server {
 
         // Global tasks
         self.player_data_storage.tick(self);
+    }
+
+    /// Vanilla `ServerLevel.getGameTime` of the Overworld, saved with the world.
+    #[must_use]
+    pub fn game_time(&self) -> u64 {
+        let worlds = self.worlds.load();
+        let overworld = worlds
+            .iter()
+            .find(|world| world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name);
+        overworld.map_or(0, |world| world.shared_world_age()).max(0) as u64
     }
 
     /// Vanilla `tickChildren` "timeSync": every 20 ticks, also while frozen.
