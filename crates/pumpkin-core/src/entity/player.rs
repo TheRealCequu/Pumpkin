@@ -9287,7 +9287,7 @@ impl Player {
         }
     }
 
-    fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
+    pub(crate) fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
         Arc::ptr_eq(
             screen_handler,
             &self
@@ -10010,7 +10010,8 @@ impl Player {
                 mode == SlotActionType::QuickMove || mode == SlotActionType::Throw && button == 1
             })
             .map(|slot| screen_handler.get_behaviour().slots[slot].get_cloned_stack());
-        screen_handler.get_behaviour_mut().asks_for_results = result_slot.is_some();
+        screen_handler.get_behaviour_mut().asks_for_results =
+            result_slot.is_some_and(|result| usize::try_from(slot) == Ok(result));
         let version = screen_handler.get_behaviour().result.version();
 
         screen_handler.disable_sync();
@@ -10077,7 +10078,7 @@ impl Player {
         }
     }
 
-    fn has_result_listeners(&self) -> bool {
+    pub(crate) fn has_result_listeners(&self) -> bool {
         self.world()
             .server
             .upgrade()

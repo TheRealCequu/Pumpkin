@@ -94,7 +94,7 @@ impl Slot for GrindstoneResultSlot {
         false
     }
 
-    /// Like vanilla, a result can only be taken as a whole.
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
     fn take_stack(&self, _amount: u8) -> ItemStack {
         self.inventory.remove_stack(self.index)
     }

@@ -385,7 +385,7 @@ impl Slot for StonecutterOutputSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
-    /// Like vanilla, a result can only be taken as a whole.
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
     fn take_stack(&self, _amount: u8) -> ItemStack {
         self.inventory.remove_stack(self.index)
     }
