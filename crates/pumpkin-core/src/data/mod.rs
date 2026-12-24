@@ -1,5 +1,7 @@
 use std::{
+    collections::HashSet,
     env, fs,
+    hash::Hash,
     path::Path,
     sync::{
         RwLock,
@@ -69,7 +71,7 @@ pub trait LoadJSONConfiguration {
         }
         let path = data_dir.join(Self::get_path());
 
-        let config = if path.symlink_metadata().is_ok() {
+        let mut config = if path.symlink_metadata().is_ok() {
             fs::read_to_string(&path)
                 .map_err(|err| err.to_string())
                 .and_then(|content| serde_json::from_str(&content).map_err(|err| err.to_string()))
@@ -90,7 +92,17 @@ pub trait LoadJSONConfiguration {
 
     fn get_path() -> &'static Path;
 
-    fn validate(&self);
+    /// Warns about mistakes in a list that was just loaded and takes double entries out.
+    fn validate(&mut self);
+}
+
+/// Like the official server, which keeps the last of several entries with the same `key`. Another
+/// one would stay when somebody is taken off the list.
+fn keep_last_of_each<T, K: Eq + Hash>(entries: &mut Vec<T>, key: impl Fn(&T) -> K) {
+    let mut seen = HashSet::new();
+    entries.reverse();
+    entries.retain(|entry| seen.insert(key(entry)));
+    entries.reverse();
 }
 
 pub trait SaveJSONConfiguration: LoadJSONConfiguration {

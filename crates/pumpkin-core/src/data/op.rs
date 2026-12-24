@@ -4,7 +4,7 @@ use pumpkin_config::op;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{LoadJSONConfiguration, SaveJSONConfiguration};
+use super::{LoadJSONConfiguration, SaveJSONConfiguration, keep_last_of_each};
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(transparent)]
@@ -23,7 +23,7 @@ impl LoadJSONConfiguration for OperatorConfig {
     fn get_path() -> &'static Path {
         Path::new("ops.json")
     }
-    fn validate(&self) {
+    fn validate(&mut self) {
         use std::collections::HashSet;
 
         let mut seen_uuids = HashSet::new();
@@ -50,6 +50,7 @@ impl LoadJSONConfiguration for OperatorConfig {
                 );
             }
         }
+        keep_last_of_each(&mut self.ops, |op| op.uuid);
     }
 }
 
@@ -80,6 +81,21 @@ mod tests {
             assert_eq!(config.ops[0].level, PermissionLvl::Four);
             assert!(config.ops[0].bypasses_player_limit);
         }
+    }
+
+    #[test]
+    fn only_the_last_entry_of_somebody_counts() {
+        let mut config: OperatorConfig = serde_json::from_str(&format!(
+            r#"[
+                {{"uuid":"{TEST_UUID}","name":"Operator","level":4}},
+                {{"uuid":"{SECOND_TEST_UUID}","name":"Second","level":3}},
+                {{"uuid":"{TEST_UUID}","name":"Operator","level":2}}
+            ]"#
+        ))
+        .unwrap();
+        config.validate();
+        let levels: Vec<_> = config.ops.iter().map(|op| op.level).collect();
+        assert_eq!(levels, [PermissionLvl::Three, PermissionLvl::Two]);
     }
 
     #[test]
