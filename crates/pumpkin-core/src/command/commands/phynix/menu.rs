@@ -68,6 +68,6 @@ pub fn clicked(server: &Arc<Server>, player: &Arc<Player>, payload: Option<&[u8]
 }
 
 fn read(payload: &[u8]) -> Option<NbtCompound> {
-    let mut reader = NbtReadHelperJava::new(Cursor::new(payload));
+    let mut reader = NbtReadHelperJava::from_network(Cursor::new(payload));
     Nbt::read_unnamed(&mut reader).ok().map(|nbt| nbt.root_tag)
 }
