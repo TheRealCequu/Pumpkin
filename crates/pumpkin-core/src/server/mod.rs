@@ -1456,6 +1456,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
+            self.day_time_of_folder(&world.folder_info),
             &world.level.level_folder.root_folder,
         )
     }
@@ -1488,17 +1489,25 @@ impl Server {
         result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
 
+    /// The time in the loaded Overworld of a world folder.
+    fn day_time_of_folder(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| {
+                world.dimension == Dimension::OVERWORLD && Arc::ptr_eq(&world.folder_info, folder)
+            })
+            .map(|world| world.get_time_of_day())
+    }
+
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let _save = self
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut level_data = (**self.level_info.load()).clone();
-        if let Some(world) = self.worlds.load().iter().find(|world| {
-            world.dimension == Dimension::OVERWORLD
-                && Arc::ptr_eq(&world.folder_info, &self.level_info)
-        }) {
-            level_data.day_time = world.get_time_of_day();
+        if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
+            level_data.day_time = day_time;
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())

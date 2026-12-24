@@ -262,6 +262,7 @@ mod tests {
         server.load_extra_worlds();
         assert_eq!(server.worlds.load().len(), 2);
 
+        spawn.set_time_of_day(18_000);
         drop(spawn);
         let gone = || server.worlds.load().len() == 1;
         command(&server, "phynix worlds unload Spawn", gone).await?;
@@ -273,6 +274,7 @@ mod tests {
         let make = || server.create_world("Spawn".into(), Dimension::OVERWORLD);
         assert!(make().is_err());
         std::fs::rename(&away, &beside)?;
+        assert_eq!(make()?.get_time_of_day(), 18_000);
         command(&server, "phynix worlds forget Spawn", || names().is_empty()).await?;
         Ok(())
     }
