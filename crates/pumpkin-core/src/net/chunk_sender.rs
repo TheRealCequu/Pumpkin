@@ -13,7 +13,7 @@ use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
 use crate::net::chunk_cache::EncodedChunk;
-use crate::net::java::Enqueued;
+use crate::net::java::{Enqueued, JavaClient};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -330,15 +330,6 @@ impl ChunkSender {
             .saturating_sub(self.awaiting_delivery.len())
     }
 
-    /// Records a chunk sent outside the batch path as held.
-    pub fn mark_sent_out_of_band(&mut self, pos: Vector2<i32>) {
-        self.pending_chunks.remove(&pos);
-        self.parked_chunks.remove(&pos);
-        self.awaiting_delivery.remove(&pos);
-        self.encode_failures.remove(&pos);
-        self.sent_chunks.insert(pos);
-    }
-
     pub const fn on_batch_acknowledged(&mut self, client_requested_rate: f32) -> bool {
         if self.in_flight_batches == 0 {
             return false;
@@ -545,25 +536,7 @@ impl ChunkSender {
                 }
                 ClientPlatform::SimulatedPlayer(_) => Enqueued::Queued,
             };
-            match enqueued {
-                Enqueued::Queued => {
-                    self.encode_failures.remove(&chunk.position);
-                    // This copy reaches the client, whatever an earlier tracked one does.
-                    self.awaiting_delivery.remove(&chunk.position);
-                    self.sent_chunks.insert(chunk.position);
-                    commit.sent.push(chunk.position);
-                }
-                Enqueued::Tracked(written) => {
-                    let delivery_token = self.begin_delivery(chunk.position);
-                    commit.awaiting.push(JavaDelivery {
-                        position: chunk.position,
-                        delivery_token,
-                        written,
-                    });
-                }
-                // Not queued (closed, buffer full) -> offered again later
-                Enqueued::Dropped => self.park(chunk.position),
-            }
+            self.record_chunk(chunk.position, enqueued, &mut commit);
         }
 
         let queued_count = commit.sent.len() + commit.awaiting.len();
@@ -578,6 +551,59 @@ impl ChunkSender {
         self.send_quota -= queued_count as f32;
 
         commit
+    }
+
+    /// Queues a chunk ahead of the batches, as a batch of its own.
+    pub fn commit_out_of_band(&mut self, chunk: &EncodedChunk, client: &JavaClient) -> JavaCommit {
+        let mut commit = JavaCommit::default();
+        let batch_start = if client.version.load() >= JavaMinecraftVersion::V_1_20_2 {
+            let Some(start) = client.try_enqueue_chunk_batch_start() else {
+                return commit;
+            };
+            Some(start)
+        } else {
+            None
+        };
+        let pos = chunk.position;
+        self.pending_chunks.remove(&pos);
+        self.parked_chunks.remove(&pos);
+        let enqueued = client.try_enqueue_chunk(chunk, batch_start.as_ref());
+        self.record_chunk(pos, enqueued, &mut commit);
+        if let Some(start) = batch_start {
+            let queued = commit.sent.len() + commit.awaiting.len();
+            // Not counted as in flight, or the first real batch would wait for the client.
+            client.try_enqueue_chunk_batch_end(&start, queued as u16);
+        }
+        commit
+    }
+
+    fn record_chunk(&mut self, pos: Vector2<i32>, enqueued: Enqueued, commit: &mut JavaCommit) {
+        match enqueued {
+            Enqueued::Queued => {
+                // This copy reaches the client, whatever an earlier tracked one does.
+                self.mark_sent(pos);
+                commit.sent.push(pos);
+            }
+            Enqueued::Tracked(written) => {
+                let delivery_token = self.begin_delivery(pos);
+                commit.awaiting.push(JavaDelivery {
+                    position: pos,
+                    delivery_token,
+                    written,
+                });
+            }
+            // Not queued (closed, buffer full) -> offered again later
+            Enqueued::Dropped => self.park(pos),
+        }
+    }
+
+    /// Records a chunk that surely reaches the client as held.
+    pub(crate) fn mark_sent(&mut self, pos: Vector2<i32>) {
+        self.pending_chunks.remove(&pos);
+        self.parked_chunks.remove(&pos);
+        self.awaiting_delivery.remove(&pos);
+        self.encode_failures.remove(&pos);
+        self.sent_chunks.insert(pos);
     }
 
     fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
@@ -1048,7 +1074,7 @@ mod tests {
         sender.enqueue_chunk(position);
         sender.cancel_pending(&batch_for(position, 0), 0, &[position]);
 
-        sender.mark_sent_out_of_band(position);
+        sender.mark_sent(position);
         sender.batch_tick += CANCELLED_RETRY_TICKS;
         sender.release_parked();
 

@@ -33,7 +33,7 @@ pub mod loader;
 /// host features.
 pub mod permissions;
 mod reloading;
-mod unload;
+pub(crate) mod unload;
 
 use unload::{UnloadGuard, release_library};
 
@@ -377,6 +377,9 @@ fn is_plugin_file(path: &Path) -> bool {
 
 /// Server permission namespaces, never a plugin name.
 const RESERVED_NAMESPACES: [&str; 2] = ["minecraft", "pumpkin"];
+
+/// How long a server that stops waits for a plugin to unload.
+const UNLOAD_PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long an unload waits for events still running the plugin's handlers.
 const HANDLER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);

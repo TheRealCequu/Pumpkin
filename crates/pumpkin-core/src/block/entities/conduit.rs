@@ -59,7 +59,7 @@ impl ConduitBlockEntity {
         self.pending_chunk.store(Some(pos.chunk_position()));
         if let Some(server) = world.server.upgrade() {
             let world = Arc::clone(world);
-            server.spawn_task(async move {
+            server.spawn_expendable("the chunk next to a conduit", async move {
                 world.get_block_state_id_async(&pos).await;
             });
         }

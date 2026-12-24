@@ -96,9 +96,10 @@ impl ManagementServer {
 
         // Spawn status heartbeat task
         let heartbeat_server = server.clone();
-        tokio::spawn(async move {
-            run_heartbeat_loop(heartbeat_server).await;
-        });
+        server.spawn_expendable(
+            "the management heartbeat",
+            run_heartbeat_loop(heartbeat_server),
+        );
 
         let app = Router::new()
             .route("/", get(ws_handler))

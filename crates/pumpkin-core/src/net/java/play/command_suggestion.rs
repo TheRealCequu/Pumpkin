@@ -45,9 +45,10 @@ impl JavaClient {
         if !lock(&self.suggesting).starts(request) {
             return;
         }
+        let contained_by = player.clone();
         let player = player.clone();
         let task_server = server.clone();
-        server.spawn_task(async move {
+        let suggestions = async move {
             let ClientPlatform::Java(client) = player.client.as_ref() else {
                 return;
             };
@@ -58,7 +59,8 @@ impl JavaClient {
                 };
                 suggest(&player, &task_server, id, buffer).await;
             }
-        });
+        };
+        server.spawn_task(contained_by.contained("a command suggestion", suggestions));
     }
 }
 

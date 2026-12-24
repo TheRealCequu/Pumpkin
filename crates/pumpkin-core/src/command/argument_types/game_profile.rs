@@ -346,21 +346,23 @@ impl GameProfileArgumentType {
         };
         let input = context.input.clone();
         let server_c = server.clone();
-        *last = Some(server.spawn_task(async move {
-            let profiles = match resolved {
-                Ok(profiles) => Ok(profiles),
-                Err(name) => GameProfileResult::look_up(&server_c, &name)
-                    .await
-                    .map(|profile| vec![profile])
-                    .ok_or_else(GameProfileResult::unknown_player_syntax_error),
-            };
-            if let Some(before) = before {
-                let _ = before.await;
-            }
-            if let Err(error) = profiles.and_then(|profiles| run(&source, &profiles)) {
-                CommandDispatcher::send_error_to_source(source.as_ref(), error, &input);
-            }
-        }));
+        *last = Some(
+            server.spawn_expendable("the lookup of a player", async move {
+                let profiles = match resolved {
+                    Ok(profiles) => Ok(profiles),
+                    Err(name) => GameProfileResult::look_up(&server_c, &name)
+                        .await
+                        .map(|profile| vec![profile])
+                        .ok_or_else(GameProfileResult::unknown_player_syntax_error),
+                };
+                if let Some(before) = before {
+                    let _ = before.await;
+                }
+                if let Err(error) = profiles.and_then(|profiles| run(&source, &profiles)) {
+                    CommandDispatcher::send_error_to_source(source.as_ref(), error, &input);
+                }
+            }),
+        );
         drop(last);
         Ok(0)
     }

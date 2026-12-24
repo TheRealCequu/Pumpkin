@@ -1,7 +1,7 @@
 use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
-use crate::containment::{self, contain_job, uncontained};
+use crate::containment::{self, contain_future, contain_job, uncontained};
 use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
@@ -612,7 +612,7 @@ impl Server {
 
         if server.basic_config.allow_chat_reports {
             let server_clone = server.clone();
-            server.spawn_task(async move {
+            server.spawn_expendable("the request for the chat keys", async move {
                 let auth_config = server_clone
                     .advanced_config
                     .networking
@@ -632,7 +632,7 @@ impl Server {
         let bedrock = &server.advanced_config.networking.bedrock;
         if bedrock.enabled && bedrock.online_mode && bedrock.authentication.enabled {
             let server_clone = server.clone();
-            server.spawn_task(async move {
+            server.spawn_expendable("the request for the login keys", async move {
                 let auth = server_clone
                     .advanced_config
                     .networking
@@ -770,6 +770,18 @@ impl Server {
         F::Output: Send + 'static,
     {
         self.tasks.spawn_on(task, &self.runtime)
+    }
+
+    /// Like [`Self::spawn_task`], for work that the server can do without. A panic ends only it.
+    /// Not for a save or a change of the world, which nobody would finish then.
+    pub(crate) fn spawn_expendable(
+        &self,
+        what: &'static str,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> JoinHandle<()> {
+        self.spawn_task(async move {
+            let _ = contain_future(what, work).await;
+        })
     }
 
     /// Runs the command of a player in the tick that handles the packet, as vanilla does.

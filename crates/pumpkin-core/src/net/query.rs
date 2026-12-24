@@ -34,7 +34,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     let shown_plugins = plugins.clone();
     // All challenge tokens ever created are expired every 30 seconds
     let expiry_server = server.clone();
-    tokio::spawn(async move {
+    server.spawn_expendable("the end of the query challenges", async move {
         let mut interval = time::interval(Duration::from_secs(30));
 
         loop {
@@ -44,7 +44,12 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
             }
             valid_challenge_tokens_clone.write().await.clear();
             let server = expiry_server.clone();
-            if let Ok(active) = tokio::task::spawn_blocking(move || server.active_plugins()).await {
+            // A plugin that hangs must not keep the server from stopping.
+            let active = tokio::select! {
+                active = tokio::task::spawn_blocking(move || server.active_plugins()) => active,
+                () = expiry_server.stop_token.cancelled() => break,
+            };
+            if let Ok(active) = active {
                 let names = active.into_iter().map(|plugin| plugin.name).collect();
                 shown_plugins.store(Arc::new(names));
             }
