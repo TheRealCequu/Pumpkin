@@ -7946,6 +7946,8 @@ impl World {
             // so the chunk of the old world is not recorded in the new world's sender
             if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
                 sender.mark_sent_out_of_band(center_chunk);
+                // Block changes made while the chunk was on its way are missing in it.
+                sender.enqueue_chunk(center_chunk);
             }
         }
         true
