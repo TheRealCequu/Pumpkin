@@ -1,22 +1,28 @@
-//! `/phynix worlds`: the loaded worlds.
-//!
-//! `region_threading.whole_worlds`, which worlds run as one region, gets its place here.
+//! `/phynix worlds`: the loaded worlds, and the settings that name worlds.
 
 use std::sync::Arc;
 
+use pumpkin_config::settings::{Change, To};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::TextComponent;
 
+use super::config::actor;
 use super::page::{Page, fail, tell, value};
 use super::regions::{busiest, go};
 use super::{named, part};
 use crate::command::argument_builder::{ArgumentBuilder, LiteralArgumentBuilder};
 use crate::command::context::command_context::CommandContext;
+use crate::command::context::command_source::CommandSource;
 use crate::server::Server;
+use crate::server::extra_worlds::EXTRA_WORLDS;
 use crate::world::World;
+use crate::world::region::threads::{is_called, plain_name};
 
 pub const PART: &str = "worlds";
+
+const SPAWN_WORLD: &str = "world.spawn_world";
+const WHOLE_WORLDS: &str = "region_threading.whole_worlds";
 
 pub fn build() -> LiteralArgumentBuilder {
     part(PART, show)
@@ -54,19 +60,31 @@ pub fn build() -> LiteralArgumentBuilder {
             let name = name.to_string();
             context.server().spawn_task(async move {
                 match server.unload(world.clone()).await {
-                    Ok(()) if server.wait_until_gone(&world).await => {
-                        tell(&source, done("Saved and unloaded", &name), PART);
-                    }
-                    Ok(()) => fail(&source, format!("{name} isn't unloaded yet."), PART),
-                    Err(error) => fail(&source, format!("{error}."), PART),
+                    Ok(()) if server.wait_until_gone(&world).await => {}
+                    Ok(()) => return fail(&source, format!("{name} isn't unloaded yet."), PART),
+                    Err(error) => return fail(&source, format!("{error}."), PART),
                 }
+                let text = done("Saved and unloaded", &name);
+                let Some(entry) = server.extra_world_entry(&world) else {
+                    return tell(&source, text, PART);
+                };
+                Page::new("Unloaded")
+                    .line(text)
+                    .text("It comes back at the next start.")
+                    .button(
+                        "Don't load it any more",
+                        "Takes it out of the settings. Its files stay",
+                        format!("worlds forget {entry}"),
+                    )
+                    .back(PART)
+                    .show(&source);
             });
             Ok(1)
         }))
         .then(named(
             PART,
             "load",
-            |_| Vec::new(),
+            Server::worlds_to_load,
             |context, name| Ok(open(context, name, false)),
         ))
         .then(named(
@@ -75,6 +93,37 @@ pub fn build() -> LiteralArgumentBuilder {
             |_| Vec::new(),
             |context, name| Ok(open(context, name, true)),
         ))
+        .then(named(
+            PART,
+            "forget",
+            |server| server.list_in_file(EXTRA_WORLDS),
+            |context, name| {
+                Ok(apart(context, name, |source, name| {
+                    keep(source, EXTRA_WORLDS, To::Without(name.to_string()))?;
+                    Ok(value(name).add_child(TextComponent::text(
+                        " isn't loaded at the next start any more. Its files stay.",
+                    )))
+                }))
+            },
+        ))
+        .then(named(PART, "whole", names, |context, name| {
+            Ok(set_whole(context, name, true))
+        }))
+        .then(named(PART, "split", names, |context, name| {
+            Ok(set_whole(context, name, false))
+        }))
+        .then(named(PART, "spawn", names, |context, name| {
+            let Some(world) = find(context, name) else {
+                return Ok(0);
+            };
+            Ok(apart(context, name, move |source, name| {
+                let world = source.server().name_of_world(&world);
+                keep(source, SPAWN_WORLD, To::Value(world))?;
+                Ok(value(name).add_child(TextComponent::text(
+                    " is where new players start now, and dead ones without a bed. /setworldspawn sets the place in it.",
+                )))
+            }))
+        }))
 }
 
 fn done(what: &str, world: &str) -> TextComponent {
@@ -82,7 +131,16 @@ fn done(what: &str, world: &str) -> TextComponent {
 }
 
 fn show(context: &CommandContext) -> i32 {
-    let server = context.server();
+    let source = context.source.clone();
+    context
+        .server()
+        .spawn_task(blocking(move || show_worlds(&source)));
+    context.server().worlds.load().len() as i32
+}
+
+/// Looks for the files of worlds, which can take a while.
+fn show_worlds(source: &CommandSource) {
+    let server = source.server();
     let regions = busiest(server);
     let target = f64::from(server.tick_rate_manager.tickrate());
     let worlds = server.worlds.load();
@@ -100,12 +158,37 @@ fn show(context: &CommandContext) -> i32 {
         page = page.fact(
             &server.name_of_world(world),
             format!(
-                "{lowest:.1} TPS, {} players, {} entities, {} regions",
+                "{lowest:.1} TPS, {} players, {} entities, {}",
                 world.players.load().len(),
                 world.entities.load().len(),
-                own.len()
+                if world.regions.is_whole() {
+                    "in one piece".to_string()
+                } else {
+                    format!("{} regions", own.len())
+                }
             ),
         );
+    }
+    let waiting = server.worlds_to_load();
+    for name in &waiting {
+        page = page.fact(name, "not loaded").button(
+            format!("Load {name}"),
+            "Now and at every start",
+            format!("worlds load {name}"),
+        );
+    }
+    let loaded: Vec<_> = worlds
+        .iter()
+        .filter_map(|world| server.extra_world_entry(world))
+        .collect();
+    for name in server.list_in_file(EXTRA_WORLDS) {
+        if !loaded.contains(&name) && !waiting.iter().any(|other| other == name.trim()) {
+            page = page.fact(&name, "its files are missing").button(
+                format!("Forget {name}"),
+                "Takes it out of the settings",
+                format!("worlds forget {name}"),
+            );
+        }
     }
     for (number, world) in worlds.iter().enumerate() {
         let name = server.name_of_world(world);
@@ -115,7 +198,25 @@ fn show(context: &CommandContext) -> i32 {
                 "",
                 format!("worlds teleport {name}"),
             )
-            .button(format!("Save {name}"), "", format!("worlds save {name}"));
+            .button(format!("Save {name}"), "", format!("worlds save {name}"))
+            .button(
+                format!("Spawn in {name}"),
+                "New players start there, and dead ones without a bed",
+                format!("worlds spawn {name}"),
+            );
+        page = if world.regions.is_whole() {
+            page.button(
+                format!("Split {name}"),
+                "Lets its regions run on their own again, after a restart",
+                format!("worlds split {name}"),
+            )
+        } else {
+            page.button(
+                format!("Keep {name} whole"),
+                "Runs it in one piece on a thread of its own, after a restart",
+                format!("worlds whole {name}"),
+            )
+        };
         if number > 0 {
             page = page.button(
                 format!("Unload {name}"),
@@ -132,8 +233,7 @@ fn show(context: &CommandContext) -> i32 {
             "worlds create",
         )
         .back("")
-        .show(&context.source);
-    worlds.len() as i32
+        .show(source);
 }
 
 fn names(server: &Server) -> Vec<String> {
@@ -145,14 +245,18 @@ fn names(server: &Server) -> Vec<String> {
         .collect()
 }
 
-fn find(context: &CommandContext, name: &str) -> Option<Arc<World>> {
-    let server = context.server();
-    let worlds = server.worlds.load();
-    let world = worlds
+fn named_world(server: &Server, name: &str) -> Option<Arc<World>> {
+    server
+        .worlds
+        .load()
         .iter()
         .find(|world| !world.is_unloading() && server.name_of_world(world) == name)
         .cloned()
-        .or_else(|| server.get_world_by_name(name));
+        .or_else(|| server.get_world_by_name(name))
+}
+
+fn find(context: &CommandContext, name: &str) -> Option<Arc<World>> {
+    let world = named_world(context.server(), name);
     if world.is_none() {
         fail(
             &context.source,
@@ -163,68 +267,104 @@ fn find(context: &CommandContext, name: &str) -> Option<Arc<World>> {
     world
 }
 
-const DIMENSIONS: [Dimension; 3] = [
-    Dimension::OVERWORLD,
-    Dimension::THE_NETHER,
-    Dimension::THE_END,
-];
-
-/// Splits the name of a world and the dimension after it. The dimensions of the main world are
-/// called by the dimension alone.
-fn name_and_dimension(server: &Server, text: &str) -> (String, Option<Dimension>) {
-    for dimension in DIMENSIONS {
-        let full = dimension.minecraft_name;
-        let short = full.trim_start_matches("minecraft:");
-        if text == full || text == short {
-            return (
-                server.basic_config.default_level_name.clone(),
-                Some(dimension),
-            );
+/// Loads a world, or makes a new one, and has it loaded at every start. `text` is its name and
+/// maybe the dimension.
+fn open(context: &CommandContext, text: &str, new: bool) -> i32 {
+    apart(context, text, move |source, text| {
+        let server = source.server();
+        let world = if new {
+            create(server, text)?
+        } else {
+            server.load_saved_world(text)?
+        };
+        let name = server.name_of_world(&world);
+        if world.is_in_main_folder() {
+            return Ok(done("Loaded", &name));
         }
-        let name = text.strip_suffix(full).or_else(|| text.strip_suffix(short));
-        if let Some(name) = name.filter(|name| name.ends_with(' ')) {
-            return (name.trim_end().to_string(), Some(dimension));
-        }
-    }
-    (text.to_string(), None)
+        let kept = if server.extra_world_entry(&world).is_some() {
+            Ok(())
+        } else {
+            keep(source, EXTRA_WORLDS, To::With(text.to_string()))
+        };
+        Ok(
+            done("Loaded", &name).add_child(TextComponent::text(match kept {
+                Ok(()) => "\nIt is loaded at every start now.".to_string(),
+                Err(error) => format!("\nIt won't be loaded at the next start: {error}"),
+            })),
+        )
+    })
 }
 
-/// Loads a world, or makes a new one. `text` is its name and maybe the dimension.
-fn open(context: &CommandContext, text: &str, new: bool) -> i32 {
-    let server = context.server().clone();
+fn create(server: &Arc<Server>, text: &str) -> Result<Arc<World>, String> {
+    let (name, dimension) = server.world_and_dimension(text);
+    let dimension = dimension.unwrap_or(Dimension::OVERWORLD);
+    if server.saved_dimensions(&name)?.contains(&dimension) {
+        return Err(format!("There is a world called {name} already."));
+    }
+    server
+        .create_world(name.clone(), dimension)
+        .map_err(|error| format!("{name} isn't loaded: {error}."))
+}
+
+/// Has a world run as one region, or split again.
+fn set_whole(context: &CommandContext, name: &str, whole: bool) -> i32 {
+    let Some(world) = find(context, name) else {
+        return 0;
+    };
+    apart(context, name, move |source, name| {
+        let to = if whole {
+            To::With(world.own_name().to_string())
+        } else {
+            // It can be spelled in another way there.
+            let entry = source
+                .server()
+                .list_in_file(WHOLE_WORLDS)
+                .into_iter()
+                .find(|entry| is_called(&world, &plain_name(entry)))
+                .ok_or_else(|| format!("{WHOLE_WORLDS} doesn't have {name} in it."))?;
+            To::Without(entry)
+        };
+        keep(source, WHOLE_WORLDS, to)?;
+        // The setting counts for all dimensions of an extra world.
+        Ok(
+            value(world.own_name()).add_child(TextComponent::text(if whole {
+                " runs in one piece on a thread of its own after the next restart."
+            } else {
+                " is split into regions after the next restart."
+            })),
+        )
+    })
+}
+
+/// Changes a setting for a world.
+fn keep(source: &CommandSource, setting: &str, to: To) -> Result<(), String> {
+    source
+        .server()
+        .change_settings(&actor(source), &[Change::new(setting, to)])
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// Does what reads or writes files away from the ticks, and tells the source how it went.
+fn apart(
+    context: &CommandContext,
+    name: &str,
+    work: impl FnOnce(&CommandSource, &str) -> Result<TextComponent, String> + Send + 'static,
+) -> i32 {
     let source = context.source.clone();
-    let (name, wanted) = name_and_dimension(&server, text);
-    let text = text.to_string();
+    let name = name.to_string();
     context.server().spawn_task(async move {
-        let creating = tokio::task::spawn_blocking({
-            let (server, name) = (server.clone(), name.clone());
-            move || {
-                let saved = server.saved_dimensions(&name)?;
-                let dimension = if new {
-                    let dimension = wanted.unwrap_or(Dimension::OVERWORLD);
-                    if saved.contains(&dimension) {
-                        return Err(format!("There is a world called {name} already."));
-                    }
-                    dimension
-                } else {
-                    saved
-                        .into_iter()
-                        .find(|dimension| wanted.as_ref().is_none_or(|wanted| wanted == dimension))
-                        .ok_or_else(|| format!("There are no files of a world called {text}."))?
-                };
-                server
-                    .create_world(name.clone(), dimension)
-                    .map_err(|error| format!("{name} isn't loaded: {error}."))
-            }
-        });
-        match creating.await {
-            Ok(Ok(world)) => tell(&source, done("Loaded", &server.name_of_world(&world)), PART),
-            Ok(Err(problem)) => fail(&source, problem, PART),
-            Err(error) => {
-                tracing::error!("Loading the world {name} failed: {error}");
-                fail(&source, format!("{name} isn't loaded, see the log."), PART);
-            }
-        }
+        blocking(move || match work(&source, &name) {
+            Ok(text) => tell(&source, text, PART),
+            Err(problem) => fail(&source, problem, PART),
+        })
+        .await;
     });
     1
+}
+
+async fn blocking(work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = tokio::task::spawn_blocking(work).await {
+        tracing::error!("Changing a world failed: {error}");
+    }
 }

@@ -629,6 +629,47 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
     Ok(())
 }
 
+#[tokio::test]
+async fn a_teleported_player_leaves_the_boat_and_a_teleported_boat_keeps_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        command::CommandSender,
+        entity::{EntityBase, ai::test_support, r#type::from_type},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    let position = Vector3::new(8.5, 194.0, 8.5);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Notch")?;
+    player.get_entity().set_pos(position);
+    let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    let run = |command: &str| {
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, command);
+        player.get_entity().has_vehicle()
+    };
+    assert!(run("rotate Notch 90 0"));
+    assert!(run("tp @e[type=oak_boat] 5 194 5"));
+    server.tick();
+    assert!(player.position().x < 6.0, "the player follows the boat");
+    assert!(!run("tp Notch 12 194 12"));
+    server.tick();
+    assert!(player.position().x > 11.0);
+
+    server.shutdown().await;
+    Ok(())
+}
+
 fn record(uuid: Option<Uuid>, id: &str) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     nbt.put_string("id", id.to_string());
@@ -4289,6 +4330,15 @@ async fn a_gift_waits_for_the_tick_of_the_player() -> Result<(), Box<dyn std::er
         drop(tick);
     });
     assert_eq!(gold(), 0);
+
+    // No tick comes any more, but the player isn't saved yet.
+    player.end_ticks().await;
+    std::thread::scope(|scope| {
+        scope.spawn(give);
+    });
+    assert_eq!(gold(), 0);
+    player.remove().await;
+    assert_eq!(gold(), 3);
     server.shutdown().await;
     Ok(())
 }

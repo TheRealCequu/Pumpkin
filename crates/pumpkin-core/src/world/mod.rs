@@ -1827,11 +1827,10 @@ impl World {
     /// The name that `Server::create_world` takes, if this is not a dimension of the main world.
     pub(crate) fn extra_world_name(&self) -> Option<String> {
         let main = self.server.upgrade()?.basic_config.get_world_path();
-        let name = self
-            .level
-            .level_folder
-            .root_folder
-            .strip_prefix(main)
+        let folder = &self.level.level_folder.root_folder;
+        let name = folder
+            .strip_prefix(&main)
+            .or_else(|_| folder.strip_prefix(main.parent().unwrap_or(&main)))
             .ok()?;
         (!name.as_os_str().is_empty()).then(|| name.to_string_lossy().into_owned())
     }
@@ -5931,7 +5930,7 @@ impl World {
         static DATA_DRIVEN_BLOCKS: std::sync::OnceLock<Vec<BlockProperty>> =
             std::sync::OnceLock::new();
 
-        let level_info = server.level_info.load();
+        let level_info = self.folder_info.load();
         let (rain_level, lightning_level) = {
             let weather = self
                 .weather
@@ -6993,20 +6992,16 @@ impl World {
                 info.spawn_pitch,
             )
         };
+        // The world of the death decided whether the items dropped.
         let keep_inventory = self.level_info.load().game_rules.keep_inventory;
 
-        // Get respawn position and dimension
         let mut place = RespawnPlace::WorldSpawn;
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
+        // Several worlds can have the same dimension.
+        let (position, yaw, pitch, respawn_world) = if let Some(respawn) =
             player.calculate_respawn_point(true).await
         {
             place = respawn.place;
-            (
-                respawn.position,
-                respawn.yaw,
-                respawn.pitch,
-                respawn.dimension,
-            )
+            (respawn.position, respawn.yaw, respawn.pitch, respawn.world)
         } else {
             // No valid respawn point - send notification if player had one set
             if player
@@ -7025,6 +7020,9 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(point) = guard.as_ref()
                     && !point.force
+                    && server
+                        .as_ref()
+                        .is_some_and(|server| server.world_of_respawn_point(point).is_some())
                 {
                     *guard = None;
                 }
@@ -7048,7 +7046,7 @@ impl World {
                 ),
                 spawn_yaw,
                 spawn_pitch,
-                default_world.dimension.clone(),
+                default_world.clone(),
             )
         };
 
@@ -7061,24 +7059,7 @@ impl World {
         }
         let position = spawn_loc_event.spawn_pos;
 
-        // Candidate destination world for a cross-dimension respawn.
-        let candidate_world = if respawn_dimension == self.dimension {
-            None
-        } else {
-            server.as_ref().map_or_else(
-                || {
-                    warn!("Could not get server for cross-dimension respawn");
-                    None
-                },
-                |s| {
-                    let worlds = s.worlds.load();
-                    worlds
-                        .iter()
-                        .find(|w| w.dimension == respawn_dimension && !w.is_unloading())
-                        .cloned()
-                },
-            )
-        };
+        let candidate_world = (!Arc::ptr_eq(&respawn_world, self)).then_some(respawn_world);
 
         // Fire PlayerChangeWorldEvent (cancellable) before the transfer; it runs before
         // the non-cancellable PlayerRespawnEvent, which observes the resolved world.
@@ -7110,8 +7091,9 @@ impl World {
                             return;
                         };
                         debug!(
-                            "Cross-dimension respawn: {} -> {}",
-                            self.dimension.minecraft_name, destination.dimension.minecraft_name
+                            "Respawn in another world: {} -> {}",
+                            self.own_name(),
+                            destination.own_name()
                         );
 
                         if !Self::move_respawning_player(player, self, &destination).await {
@@ -7126,12 +7108,6 @@ impl World {
                 (None, position, yaw, pitch)
             }
         } else {
-            if respawn_dimension != self.dimension {
-                warn!(
-                    "Target world {:?} not found, using world spawn in {:?}",
-                    respawn_dimension, self.dimension
-                );
-            }
             (None, position, yaw, pitch)
         };
 
@@ -7167,6 +7143,7 @@ impl World {
         }
         let (position, yaw, pitch) = (respawn.position, respawn.yaw, respawn.pitch);
         let respawn_world = respawn.respawned_world;
+        player.respawn_decided.store(true, Ordering::Release);
         let target_world = if Arc::ptr_eq(&respawn_world, &target_world) {
             target_world
         } else {
@@ -7245,6 +7222,7 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
+        player.left_respawn_place.store(false, Ordering::Release);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
         // What follows can wait for other clients, and the player can die again meanwhile.
@@ -8019,6 +7997,7 @@ impl World {
 
     /// Starts tracking a player whose tab entry remains present during a dimension change.
     pub fn add_arriving_player(&self, player: &Arc<Player>) {
+        player.forget_place_left_in(self);
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
     }
