@@ -11,6 +11,7 @@ use Kind::{
 };
 
 pub const ITEM_NAME: i32 = DataComponent::ItemName.to_id() as i32;
+pub const POTION_CONTENTS: i32 = DataComponent::PotionContents.to_id() as i32;
 pub const CUSTOM_DATA: i32 = DataComponent::CustomData.to_id() as i32;
 
 pub const BOOL: Kind = Bytes(1);

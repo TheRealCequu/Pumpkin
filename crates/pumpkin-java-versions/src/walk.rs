@@ -4,6 +4,7 @@ use pumpkin_data::{
     Block,
     item::Item,
     particle::{Particle, ParticleField},
+    potion::Potion,
 };
 use pumpkin_util::translation::{Locale, get_translation};
 
@@ -15,8 +16,12 @@ const MAX_DEPTH: u32 = 64;
 const MAX_CLIENT_DEPTH: u32 = 24;
 /// Nested tags, as many as vanilla reads.
 const MAX_TAG_DEPTH: u32 = 512;
+/// The components of an item in a packet of a client, as many as the server itself takes.
+const MAX_CLIENT_COMPONENTS: usize = 256;
 /// The replaced item in the custom data of its replacement.
 const MARKER: &str = "phynix:item";
+/// The same for the potion in an item.
+const POTION_MARKER: &str = "phynix:potion";
 /// Before the item in the [`MARKER`] when the replacement was named after it.
 const NAMED: &str = "+";
 /// The sound of 26.3 that is none.
@@ -525,9 +530,18 @@ impl<'a> Walk<'a> {
     fn item(&mut self, item: i32, long: bool) -> Read<(i32, Vec<u8>)> {
         let mut changed = self.change_id(&ids::ITEM, item)?;
         let (added, removed) = (self.count()?, self.count()?);
+        if !self.old && added.max(removed) > MAX_CLIENT_COMPONENTS {
+            return None;
+        }
         let mut components = Vec::new();
+        let mut potion = None;
         for _ in 0..added {
-            components.extend(self.component(long)?);
+            let before = self.input;
+            let component = self.component(long)?;
+            if self.old && matches!(component, Some((layout::POTION_CONTENTS, _))) {
+                potion = later_potion(before);
+            }
+            components.extend(component);
         }
         let mut gone = Vec::new();
         for _ in 0..removed {
@@ -540,6 +554,9 @@ impl<'a> Walk<'a> {
             && let Some(original) = unmark(&mut components)?
         {
             changed = original;
+        }
+        if let Some(potion) = potion {
+            put_note(&mut components, POTION_MARKER, potion);
         }
 
         let before = std::mem::take(&mut self.out);
@@ -727,25 +744,55 @@ fn put_text_field(out: &mut Vec<u8>, key: &str, text: &str) {
     put_nbt_str(out, text);
 }
 
-/// Names the replacement after the item and notes the item in it.
-fn mark(item: i32, components: &mut Vec<(i32, Vec<u8>)>) -> Read {
-    let name = Item::from_id(u16::try_from(item).ok()?)?.registry_key;
-    let has_name = components.iter().any(|(id, _)| *id == layout::ITEM_NAME);
-    let mut marker = Vec::new();
-    let start = if has_name { "" } else { NAMED };
-    put_text_field(&mut marker, MARKER, &format!("{start}{name}"));
+/// The name of the potion in a component of the current version if 26.3 lacks it.
+fn later_potion(component: &[u8]) -> Option<&'static str> {
+    let mut walk = Walk::new(component, true);
+    walk.var()?;
+    if !walk.flag()? {
+        return None;
+    }
+    let id = walk.var()?;
+    if ids::POTION.exact(id).is_some() {
+        return None;
+    }
+    Some(Potion::from_id(u8::try_from(id).ok()?)?.name)
+}
 
+/// Puts the potion back whose replacement is in `component`.
+fn restore_potion(component: &mut Vec<u8>, name: &str) -> Read {
+    let id = Potion::from_name(name)?.id.into();
+    let mut walk = Walk::new(component, false);
+    if walk.flag()? && walk.var()? == ids::POTION.current(ids::POTION.old(id)?)? {
+        walk.out.push(1);
+        walk.put_var(id);
+        *component = walk.finish();
+    }
+    Some(())
+}
+
+/// Writes a text into the custom data of an item.
+fn put_note(components: &mut Vec<(i32, Vec<u8>)>, key: &str, text: &str) {
+    let mut note = Vec::new();
+    put_text_field(&mut note, key, text);
     if let Some((_, data)) = components
         .iter_mut()
         .find(|(id, _)| *id == layout::CUSTOM_DATA)
     {
-        data.splice(1..1, marker);
+        data.splice(1..1, note);
     } else {
         let mut data = vec![nbt::COMPOUND];
-        data.append(&mut marker);
+        data.append(&mut note);
         data.push(nbt::END);
         components.push((layout::CUSTOM_DATA, data));
     }
+}
+
+/// Names the replacement after the item and notes the item in it.
+fn mark(item: i32, components: &mut Vec<(i32, Vec<u8>)>) -> Read {
+    let name = Item::from_id(u16::try_from(item).ok()?)?.registry_key;
+    let has_name = components.iter().any(|(id, _)| *id == layout::ITEM_NAME);
+    let start = if has_name { "" } else { NAMED };
+    put_note(components, MARKER, &format!("{start}{name}"));
     if !has_name {
         let kind = if Block::from_registry_key(name).is_some() {
             "block"
@@ -764,7 +811,7 @@ fn mark(item: i32, components: &mut Vec<(i32, Vec<u8>)>) -> Read {
     Some(())
 }
 
-/// Takes the note of [`mark`] out again and returns its item.
+/// Takes the notes out again, puts the potion back and returns the item.
 fn unmark(components: &mut Vec<(i32, Vec<u8>)>) -> Read<Option<i32>> {
     let Some(at) = components
         .iter()
@@ -776,7 +823,7 @@ fn unmark(components: &mut Vec<(i32, Vec<u8>)>) -> Read<Option<i32>> {
     if walk.array()? != [nbt::COMPOUND] {
         return Some(None);
     }
-    let mut note = None;
+    let (mut note, mut potion) = (None, None);
     let mut rest = vec![nbt::COMPOUND];
     loop {
         walk.out.clear();
@@ -789,20 +836,23 @@ fn unmark(components: &mut Vec<(i32, Vec<u8>)>) -> Read<Option<i32>> {
             note = str::from_utf8(walk.nbt_bytes()?).ok();
             continue;
         }
+        if key == POTION_MARKER.as_bytes() && kind == nbt::STRING {
+            potion = str::from_utf8(walk.nbt_bytes()?).ok().map(str::to_owned);
+            continue;
+        }
         walk.tag(kind, "")?;
         rest.push(kind);
         put_nbt_bytes(&mut rest, key);
         rest.extend_from_slice(&walk.out);
     }
-    let Some(note) = note else {
+    let (item, named) = note.map_or((None, false), |note| {
+        let name = note.strip_prefix(NAMED);
+        let item = Item::from_registry_key(name.unwrap_or(note));
+        (item, item.is_some() && name.is_some())
+    });
+    if item.is_none() && potion.is_none() {
         return Some(None);
-    };
-    let (name, named) = note
-        .strip_prefix(NAMED)
-        .map_or((note, false), |name| (name, true));
-    let Some(item) = Item::from_registry_key(name) else {
-        return Some(None);
-    };
+    }
     if rest.len() == 1 {
         components.remove(at);
     } else {
@@ -812,5 +862,13 @@ fn unmark(components: &mut Vec<(i32, Vec<u8>)>) -> Read<Option<i32>> {
     if named {
         components.retain(|(id, _)| *id != layout::ITEM_NAME);
     }
-    Some(Some(item.id.into()))
+    if let Some(potion) = potion
+        && let Some((_, value)) = components
+            .iter_mut()
+            .find(|(id, _)| *id == layout::POTION_CONTENTS)
+    {
+        // Somebody can have written any name.
+        let _ = restore_potion(value, &potion);
+    }
+    Some(item.map(|item| item.id.into()))
 }
