@@ -1,5 +1,6 @@
 """What plugins need to protect an area: each thing works, does nothing when a plugin is against it, and says who did it."""
 
+import re
 import time
 
 from testing import test
@@ -36,8 +37,13 @@ def check(t, what, event, prepare, act, happened, untouched):
 
 
 def fast_ticks(t, seconds=3):
+    """At least that long, and at least 40 ticks, because this much work can slow the server down."""
+    clock = lambda: int(re.search(r"time is (\d+)", t.query("time query gametime", r"time is \d+"))[1])
     t.console("gamerule minecraft:random_tick_speed 1000")
+    start, deadline = clock(), time.monotonic() + 30
     time.sleep(seconds)
+    while clock() < start + 40 and time.monotonic() < deadline:
+        time.sleep(0.2)
     t.console("gamerule minecraft:random_tick_speed 0")
     time.sleep(0.3)
 
