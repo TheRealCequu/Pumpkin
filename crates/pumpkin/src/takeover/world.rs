@@ -28,7 +28,8 @@ use pumpkin_world::{
     },
     world_info::{
         MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION,
-        data_files::holds_a_world, directory_lock::LOCK_FILE_NAME,
+        data_files::{LOST_AND_FOUND, holds_a_world},
+        directory_lock::LOCK_FILE_NAME,
     },
 };
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
@@ -448,6 +449,9 @@ fn list_files(from: &Path, to: &Path, files: &mut Vec<OldFile>) -> Result<(), St
     let entries = fs::read_dir(from).map_err(|error| failed("read", from, &error))?;
     for entry in entries {
         let entry = entry.map_err(|error| failed("read", from, &error))?;
+        if entry.file_name() == LOST_AND_FOUND {
+            continue;
+        }
         let path = entry.path();
         let to = to.join(entry.file_name());
         let metadata = fs::metadata(&path).map_err(|error| failed("read", &path, &error))?;

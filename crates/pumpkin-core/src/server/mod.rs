@@ -3225,6 +3225,7 @@ mod worldgen_tests {
             ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
             ("dimensions/pack/deep/world/region/r.0.0.mca", true),
             ("datapacks/pack/pack.mcmeta", false),
+            ("region/lost+found/x", false),
         ] {
             let folder = tempfile::tempdir()?;
             let path = folder.path().join(file);
