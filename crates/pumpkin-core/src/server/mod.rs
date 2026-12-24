@@ -1409,14 +1409,15 @@ impl Server {
 
     /// Saves and closes a world that does not tick any more.
     async fn finish_unload(&self, world: &Arc<World>) {
+        // What plugins change now is saved too.
+        world.unload().await;
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.
         if let Err(err) = world.save_for_shutdown().await {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;
-        world.unload().await;
-        // Unload handlers can reopen regions after shutdown flushed them.
+        // A plugin can still read chunks and open regions again.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
             if Arc::ptr_eq(&world.folder_info, &self.level_info) {
@@ -3422,11 +3423,18 @@ mod tests {
     };
     use crate::plugin::{
         BoxFuture, EventRoHandler,
-        api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+        api::events::{
+            EventPriority,
+            world::{weather_change::WeatherCause, world_load::WorldUnloadEvent},
+        },
     };
+    use crate::world::environment::weather;
     use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+    use pumpkin_world::{
+        chunk::{ChunkData, io::Dirtiable},
+        world_info::data_files::take_saved_data,
+    };
     use std::{
         fs,
         path::Path,
@@ -3479,11 +3487,9 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 let level = &event.world.level;
-                let root = &level.level_folder.root_folder;
-                assert_eq!(open_regions(root), 0);
-                assert!(!level.is_chunk_loaded(&self.pos));
                 assert!(level.is_chunk_generated(self.pos).await);
-                assert_eq!(open_regions(root), 1);
+                assert_ne!(open_regions(&level.level_folder.root_folder), 0);
+                assert!(event.world.change_rain(true, WeatherCause::Plugin));
                 self.ran.store(true, Ordering::Relaxed);
             })
         }
@@ -3500,7 +3506,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn unloading_world_closes_anvil_regions() {
+    async fn unloading_world_saves_and_closes_everything() {
         let folder = tempfile::tempdir().unwrap();
         let basic = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -3535,6 +3541,7 @@ mod tests {
             let world = server
                 .create_world("arena".to_owned(), Dimension::OVERWORLD)
                 .unwrap();
+            let files = world.level.level_folder.dim_folder.clone();
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
@@ -3550,6 +3557,10 @@ mod tests {
             server.unload_world("arena").await.unwrap();
 
             assert!(reopen.ran.swap(false, Ordering::Relaxed));
+            // What a plugin changes in the event is saved.
+            let raining =
+                take_saved_data(&files, weather::SAVE_FILE, |data| data.get_bool("raining"));
+            assert_eq!(raining, Some(true));
             assert_eq!(open_regions(&root), 0);
             drop(retained);
             assert!(weak.upgrade().is_none());
