@@ -235,12 +235,19 @@ impl PistonBlock {
             world.clone(),
             *pos,
             format!("{dir:?}"),
-            pulled_blocks,
+            pulled_blocks.clone(),
         );
-        if world.fire_block_event(pos, block, event).is_none()
-            || world.get_block_state_id(pos) != state.id
-        {
+        let may_pull = world.fire_block_event(pos, block, event).is_some();
+        if (!may_pull && pulled_blocks.is_empty()) || world.get_block_state_id(pos) != state.id {
             return false;
+        }
+        if !may_pull {
+            // The clients pull the blocks by themselves.
+            for moved in &pulled_blocks {
+                for place in [*moved, moved.offset(dir.opposite().to_offset())] {
+                    world.resend_block(&place);
+                }
+            }
         }
 
         let extended_pos = pos.offset(dir.to_offset());
@@ -296,6 +303,7 @@ impl PistonBlock {
             if !dropped {
                 let (block, state) = world.get_block_and_state(&pull_pos);
                 if r#type == 1
+                    && may_pull
                     && !state.is_air()
                     && Self::is_movable(block, state, dir.opposite(), false, dir)
                     && (block.piston_behavior == PistonBehavior::Normal

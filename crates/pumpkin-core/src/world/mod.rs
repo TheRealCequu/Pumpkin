@@ -4174,6 +4174,13 @@ impl World {
         }
     }
 
+    /// For clients that have changed a block by themselves.
+    pub(crate) fn resend_block(&self, position: &BlockPos) {
+        if let Some(state) = self.get_block_state_id_if_loaded(position) {
+            self.register_block_change(*position, state);
+        }
+    }
+
     fn send_block_updated(
         &self,
         position: &BlockPos,
