@@ -108,13 +108,14 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             EnvFilter::new(level_str)
         });
 
+        let mut file_problem = None;
         let file_logger: Option<GzipRollingLogger> = if advanced_config.logging.file.is_empty() {
             None
         } else {
             match GzipRollingLogger::new(level, advanced_config.logging.file.clone()) {
                 Ok(logger) => Some(logger),
                 Err(err) => {
-                    error!("Failed to initialize file logger: {err}");
+                    file_problem = Some(err);
                     None
                 }
             }
@@ -190,6 +191,14 @@ pub fn init_logger(advanced_config: &AdvancedConfiguration) {
             } else {
                 registry.init();
             }
+        }
+
+        // Nothing could show it before.
+        if let Some(problem) = file_problem {
+            error!(
+                "The log file {} can't be written, so this run has none: {problem}",
+                advanced_config.logging.file
+            );
         }
 
         let logging_config = LoggingConfig {
@@ -404,6 +413,21 @@ impl PumpkinServer {
         if uses_bungeecord && proxy.bungeecord.secret.is_empty() {
             warn!(
                 "networking.proxy.bungeecord has no secret, so whoever reaches the port of this server directly can join as anybody, also as an operator. Only the proxy may reach it"
+            );
+        }
+
+        // The login only asks the first of them.
+        let without_secret = if !networking.java.enabled || !proxy.enabled {
+            None
+        } else if proxy.vine.enabled {
+            (proxy.vine.public_key.trim().is_empty() && proxy.vine.secret.trim().is_empty())
+                .then_some("vine")
+        } else {
+            (proxy.velocity.enabled && proxy.velocity.secret.is_empty()).then_some("velocity")
+        };
+        if let Some(name) = without_secret {
+            error!(
+                "networking.proxy.{name} has no secret, so nobody can join. Set networking.proxy.{name}.secret to the one of the proxy"
             );
         }
 

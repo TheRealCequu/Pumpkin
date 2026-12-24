@@ -1,7 +1,10 @@
 use std::{
     net::SocketAddr,
     num::NonZero,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -78,6 +81,9 @@ const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How long a client may take to receive one packet.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often one run says that a proxy needs a setting.
+const MAX_PROXY_HINTS: u8 = 3;
 
 /// No client needs larger packets before play. Until then nobody knows who sends them.
 const MAX_PENDING_PACKET_SIZE: u64 = 1 << 17;
@@ -583,6 +589,15 @@ impl PendingConnection {
                     );
                     self.kick(TextComponent::text(text)).await;
                 }
+            }
+        }
+        // Both are taken by the answer. A client can also give up here, so it is said only a few times.
+        if self.session_key_exchange.is_some() || self.verify_token.is_some() {
+            static HINTS: AtomicU8 = AtomicU8::new(0);
+            if HINTS.fetch_add(1, Ordering::Relaxed) < MAX_PROXY_HINTS {
+                warn!(
+                    "A client left when it was asked for encryption. If it was your proxy, turn on networking.proxy, see \"Behind a proxy\" in the README"
+                );
             }
         }
         PacketHandlerResult::Stop
