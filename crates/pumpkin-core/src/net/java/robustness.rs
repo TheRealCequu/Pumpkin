@@ -32,7 +32,7 @@ use pumpkin_protocol::{
         server::{
             config::{SAcknowledgeFinishConfig, SKnownPacks},
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SChatCommand, SPlayPingRequest},
+            play::{SChatCommand, SCommandSuggestion, SPlayPingRequest},
         },
     },
     packet::MultiVersionJavaPacket,
@@ -57,7 +57,8 @@ use crate::{
     entity::{ai::test_support, player::Player},
     net::PacketRateLimiter,
     plugin::{
-        BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{player_login::PlayerLoginEvent, player_tab_complete::PlayerTabCompleteEvent},
         server::packet::PacketReceivedEvent,
     },
     serve_java_connection,
@@ -268,6 +269,18 @@ impl EventRwHandler<PacketReceivedEvent> for PanicOnPing {
     }
 }
 
+struct PanicOnSuggestion;
+
+impl EventRwHandler<PlayerTabCompleteEvent> for PanicOnSuggestion {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerTabCompleteEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { assert_ne!(event.buffer, "/x", "broken suggestion") })
+    }
+}
+
 struct PanicCommand;
 
 impl CommandExecutor for PanicCommand {
@@ -363,6 +376,11 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
     server
         .plugin_manager
         .register_blocking(Arc::new(PanicOnPing), EventPriority::Normal, None);
+    server.plugin_manager.register_blocking(
+        Arc::new(PanicOnSuggestion),
+        EventPriority::Normal,
+        None,
+    );
     server.command_dispatcher.rcu(|dispatcher| {
         let mut dispatcher = (**dispatcher).clone();
         dispatcher.register(command("broken", "Panics").executes(PanicCommand));
@@ -380,11 +398,15 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
         .set_stack(3, ItemStack::new(7, &Item::DIAMOND));
     let mut session = Some((client, player));
 
-    for marker in ["broken packet", "broken command"] {
+    for marker in ["broken packet", "broken command", "broken suggestion"] {
         let (mut client, player) = session.take().ok_or("no session")?;
         assert_eq!(diamonds(&player), Some(7));
         if marker == "broken packet" {
             client.send(&SPlayPingRequest { payload: 1 }).await?;
+        } else if marker == "broken suggestion" {
+            // Request 1 for the text `/x`.
+            let id = SCommandSuggestion::to_id(CURRENT_MC_VERSION);
+            client.send_raw(id, b"\x01\x02/x").await?;
         } else {
             client.send(&SChatCommand { command: "broken" }).await?;
         }

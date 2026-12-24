@@ -417,7 +417,7 @@ impl PumpkinServer {
 
         if management.enabled {
             let management_server = server.clone();
-            server.spawn_task(async move {
+            server.spawn_expendable("the management server", async move {
                 ManagementServer::run(&management, management_server).await;
             });
         }
@@ -430,10 +430,13 @@ impl PumpkinServer {
 
             if server.advanced_config.networking.query.enabled {
                 info!("Query protocol is enabled. Starting...");
-                server.spawn_task(query::start_query_handler(
-                    server.clone(),
-                    server.advanced_config.networking.query.address,
-                ));
+                server.spawn_expendable(
+                    "the query protocol",
+                    query::start_query_handler(
+                        server.clone(),
+                        server.advanced_config.networking.query.address,
+                    ),
+                );
             }
 
             if server.advanced_config.networking.lan_broadcast.enabled {
@@ -441,7 +444,10 @@ impl PumpkinServer {
 
                 let lan_broadcast =
                     LANBroadcast::new(&server.advanced_config.networking.lan_broadcast);
-                server.spawn_task(lan_broadcast.start(server.clone(), addr));
+                server.spawn_expendable(
+                    "the LAN broadcast",
+                    lan_broadcast.start(server.clone(), addr),
+                );
             }
         }
 

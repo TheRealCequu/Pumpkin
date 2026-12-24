@@ -30,7 +30,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     let valid_challenge_tokens_clone = valid_challenge_tokens.clone();
     // All challenge tokens ever created are expired every 30 seconds
     let expiry_stop = server.stop_token.clone();
-    tokio::spawn(async move {
+    server.spawn_expendable("the end of the query challenges", async move {
         let mut interval = time::interval(Duration::from_secs(30));
 
         loop {

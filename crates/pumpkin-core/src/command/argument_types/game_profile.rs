@@ -318,26 +318,28 @@ impl GameProfileArgumentType {
         };
         let input = context.input.clone();
         let server_c = server.clone();
-        *last = Some(server.spawn_task(async move {
-            let auth_config = &server_c.advanced_config.networking.java.authentication;
-            let profiles = match resolved {
-                Ok(profiles) => Ok(profiles),
-                Err(name) => match lookup_profile_by_name(&name, auth_config).await {
-                    Ok(Some((uuid, name))) => {
-                        let profile = GameProfileResult::profile_from_uuid_name(uuid, name);
-                        GameProfileResult::remember(&server_c, &profile);
-                        Ok(vec![profile])
-                    }
-                    _ => Err(GameProfileResult::unknown_player_syntax_error()),
-                },
-            };
-            if let Some(before) = before {
-                let _ = before.await;
-            }
-            if let Err(error) = profiles.and_then(|profiles| run(&source, &profiles)) {
-                CommandDispatcher::send_error_to_source(source.as_ref(), error, &input);
-            }
-        }));
+        *last = Some(
+            server.spawn_expendable("the lookup of a player", async move {
+                let auth_config = &server_c.advanced_config.networking.java.authentication;
+                let profiles = match resolved {
+                    Ok(profiles) => Ok(profiles),
+                    Err(name) => match lookup_profile_by_name(&name, auth_config).await {
+                        Ok(Some((uuid, name))) => {
+                            let profile = GameProfileResult::profile_from_uuid_name(uuid, name);
+                            GameProfileResult::remember(&server_c, &profile);
+                            Ok(vec![profile])
+                        }
+                        _ => Err(GameProfileResult::unknown_player_syntax_error()),
+                    },
+                };
+                if let Some(before) = before {
+                    let _ = before.await;
+                }
+                if let Err(error) = profiles.and_then(|profiles| run(&source, &profiles)) {
+                    CommandDispatcher::send_error_to_source(source.as_ref(), error, &input);
+                }
+            }),
+        );
         drop(last);
         Ok(0)
     }
