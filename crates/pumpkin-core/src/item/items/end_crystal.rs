@@ -30,7 +30,7 @@ impl ItemBehaviour for EndCrystalItem {
         item: &mut ItemStack,
         player: &Player,
         location: BlockPos,
-        _face: BlockDirection,
+        face: BlockDirection,
         _cursor_pos: Vector3<f32>,
         _block: &Block,
         _server: &Server,
@@ -63,7 +63,14 @@ impl ItemBehaviour for EndCrystalItem {
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::END_CRYSTAL);
         let end_crystal = Arc::new(EndCrystalEntity::new(entity));
         end_crystal.set_show_bottom(false);
-        if !world.spawn_entity(end_crystal) {
+        if !world.may_place_entity(
+            end_crystal.clone(),
+            player,
+            location.down(),
+            face,
+            player.hand_with(item),
+        ) || !world.spawn_entity(end_crystal)
+        {
             return BlockActionResult::Fail;
         }
         world.emit_game_event_with_context(

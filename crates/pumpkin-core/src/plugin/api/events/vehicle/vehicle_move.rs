@@ -11,6 +11,10 @@ pub struct VehicleMoveEvent {
     pub from: Vector3<f64>,
     /// Target position.
     pub to: Vector3<f64>,
+    /// Yaw and pitch at the start.
+    pub from_rotation: (f32, f32),
+    /// Yaw and pitch at the target.
+    pub to_rotation: (f32, f32),
 }
 
 impl VehicleMoveEvent {
@@ -20,6 +24,8 @@ impl VehicleMoveEvent {
             vehicle_id,
             from,
             to,
+            from_rotation: (0.0, 0.0),
+            to_rotation: (0.0, 0.0),
             cancelled: false,
         }
     }

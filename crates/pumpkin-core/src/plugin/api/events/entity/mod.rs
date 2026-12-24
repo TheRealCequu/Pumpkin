@@ -49,6 +49,7 @@ pub mod entity_toggle_sit;
 pub mod entity_toggle_swim;
 pub mod entity_transform;
 pub mod entity_unleash;
+pub mod entity_zap;
 pub mod exp_bottle;
 pub mod explosion_prime;
 pub mod firework_explode;

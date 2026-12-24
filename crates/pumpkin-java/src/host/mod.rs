@@ -41,6 +41,8 @@ const LOCAL_REFERENCES: usize = 32;
 /// Runs `work` with the JNI environment of this thread. Every reference it creates is gone
 /// afterwards, and an exception or a panic becomes an error.
 fn with_env<T>(work: impl FnOnce(&mut Env<'_>) -> Result<T, JobError>) -> Result<T, JobError> {
+    // Notes where the stack begins.
+    let _ = ffi::has_stack(usize::MAX);
     JavaVM::singleton()?.attach_current_thread(|env| {
         env.with_local_frame(LOCAL_REFERENCES, |env| {
             let result =

@@ -5,6 +5,7 @@ use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{ProjectileHit, ThrownItemEntity};
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::exp_bottle::ExpBottleEvent;
 use crate::server::Server;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -85,18 +86,34 @@ impl EntityBase for ExperienceBottleEntity {
         let hit_pos = hit.hit_pos();
         let block_pos = BlockPos::floored(hit_pos.x, hit_pos.y, hit_pos.z);
 
-        world.sync_world_event(
-            WorldEvent::ParticlesSpellPotionSplash,
-            block_pos,
-            WATER_COLOR,
-        );
-        if !entity.silent.load(Ordering::Relaxed) {
-            world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
+        let mut rng = rand::rng();
+        let mut xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
+        let event = world.plugin_event(|| {
+            let mut event = ExpBottleEvent::new(entity.entity_id, xp_count, block_pos, true);
+            match &hit {
+                ProjectileHit::Entity { entity, .. } => event.hit_entity = Some(entity.clone()),
+                ProjectileHit::Block { pos, face, .. } => event.hit_block = Some((*pos, *face)),
+            }
+            event
+        });
+        let show_effect = event.as_ref().is_none_or(|event| event.show_effect);
+        if let Some(event) = event {
+            xp_count = if event.cancelled { 0 } else { event.experience };
+        }
+        if xp_count > 0 {
+            ExperienceOrbEntity::spawn(&world, hit_pos, xp_count as u32);
         }
 
-        let mut rng = rand::rng();
-        let xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
-        ExperienceOrbEntity::spawn(&world, hit_pos, xp_count);
+        if show_effect {
+            world.sync_world_event(
+                WorldEvent::ParticlesSpellPotionSplash,
+                block_pos,
+                WATER_COLOR,
+            );
+            if !entity.silent.load(Ordering::Relaxed) {
+                world.sync_world_event(WorldEvent::SoundSpellPotionSplash, block_pos, 0);
+            }
+        }
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

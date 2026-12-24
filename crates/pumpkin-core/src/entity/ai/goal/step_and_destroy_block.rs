@@ -171,6 +171,10 @@ impl<S: Stepping + Send + Sync, M: MoveToTargetPos + Send + Sync> Goal
         }
 
         if counter > 60 {
+            if !world.entity_may_use_block(mob_entity.living_entity.entity.entity_id, &tweak_pos) {
+                self.counter += 1;
+                return;
+            }
             // Replace with air, no drops.
             world.set_block_state(&tweak_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
             world.spawn_particle(

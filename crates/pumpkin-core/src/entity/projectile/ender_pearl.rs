@@ -178,91 +178,102 @@ impl PearlLanding {
         {
             return;
         }
-        let world = &self.world;
-        if owner.get_player().is_some() {
-            let should_spawn_endermite = rand::random::<f32>() < ENDERMITE_SPAWN_CHANCE;
-            if world.should_spawn_monsters() && should_spawn_endermite {
-                let entity = Entity::new(
-                    world.clone(),
-                    owner_entity.pos.load(),
-                    &EntityType::ENDERMITE,
-                );
-                entity.set_rotation(owner_entity.yaw.load(), owner_entity.pitch.load());
-                let endermite = EndermiteEntity::new(entity);
-                finalize_spawn(
-                    &(endermite.clone() as std::sync::Arc<dyn EntityBase>),
-                    world,
-                    EntitySpawnReason::Triggered,
-                    None,
-                );
-                world.spawn_entity_for(endermite, CreatureSpawnReason::EnderPearl);
-            }
-            // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
-            if self.on_portal_cooldown {
-                owner_entity
-                    .portal_cooldown
-                    .store(owner_entity.default_portal_cooldown(), Ordering::Relaxed);
-            }
+        if owner.get_player().is_none() {
+            self.teleport_mob(owner);
+            return;
         }
+        let start = owner_entity.pos.load();
+        let rotation = (owner_entity.yaw.load(), owner_entity.pitch.load());
+        // A player moves to another world in a task, so the effects wait for it.
+        if let Some(player) = player_changing_world(owner.as_ref(), &self.world) {
+            let teleport = player.teleport_world_with_cause(
+                self.world.clone(),
+                self.position,
+                None,
+                None,
+                TeleportCause::EnderPearl,
+            );
+            player.clone().spawn_task(async move {
+                if teleport.await {
+                    self.after_player_teleport(player.as_ref(), start, rotation, false);
+                }
+            });
+        // Vanilla `Relative.ROTATION` with no turn: the player keeps looking where it looks.
+        } else if owner
+            .teleport_with_cause(
+                self.position,
+                None,
+                None,
+                self.world.clone(),
+                TeleportCause::EnderPearl,
+            )
+            .is_some()
+        {
+            self.after_player_teleport(owner.as_ref(), start, rotation, true);
+        }
+    }
 
-        teleport_owner(owner, world, self.position);
+    fn after_player_teleport(
+        &self,
+        owner: &dyn EntityBase,
+        start: Vector3<f64>,
+        (yaw, pitch): (f32, f32),
+        in_tick: bool,
+    ) {
+        let world = &self.world;
+        let should_spawn_endermite = rand::random::<f32>() < ENDERMITE_SPAWN_CHANCE;
+        if world.should_spawn_monsters() && should_spawn_endermite {
+            let entity = Entity::new(world.clone(), start, &EntityType::ENDERMITE);
+            entity.set_rotation(yaw, pitch);
+            let endermite = EndermiteEntity::new(entity);
+            finalize_spawn(
+                &(endermite.clone() as std::sync::Arc<dyn EntityBase>),
+                world,
+                EntitySpawnReason::Triggered,
+                None,
+            );
+            world.spawn_entity_for(endermite, CreatureSpawnReason::EnderPearl);
+        }
+        // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
+        if self.on_portal_cooldown {
+            let entity = owner.get_entity();
+            entity
+                .portal_cooldown
+                .store(entity.default_portal_cooldown(), Ordering::Relaxed);
+        }
+        after_owner_teleport(owner);
+        hurt_owner(owner, in_tick);
+        self.play_sound();
+    }
 
-        world.play_sound(
+    fn play_sound(&self) {
+        self.world.play_sound(
             Sound::EntityPlayerTeleport,
             SoundCategory::Players,
             &self.position,
         );
     }
-}
 
-/// Teleports the pearl's owner and applies vanilla's effects if that succeeded.
-fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos: Vector3<f64>) {
-    // A player moves to another world in a task, so the effects wait for it.
-    if let Some(player) = player_changing_world(owner.as_ref(), world) {
-        let teleport = player.teleport_world_with_cause(
-            world.clone(),
-            teleport_pos,
-            None,
-            None,
-            TeleportCause::EnderPearl,
-        );
-        player.clone().spawn_task(async move {
-            if teleport.await {
-                after_owner_teleport(player.as_ref());
-                hurt_owner(player.as_ref(), false);
-            }
-        });
-    } else if owner.get_player().is_some() {
-        // Vanilla `Relative.ROTATION` with no turn: the player keeps looking where it looks.
-        if owner
-            .teleport_with_cause(
-                teleport_pos,
-                None,
-                None,
-                world.clone(),
-                TeleportCause::EnderPearl,
-            )
-            .is_some()
-        {
-            after_owner_teleport(owner.as_ref());
-            hurt_owner(owner.as_ref(), true);
-        }
-    } else if let Some(teleport_pos) = owner.get_entity().fire_teleport_event(teleport_pos) {
-        // Vanilla teleports it with its own rotation and no velocity. A non-player
-        // changing world is replaced by a copy there, which gets the effects.
+    /// Vanilla teleports it with its own rotation and no velocity. A non-player changing world is
+    /// replaced by a copy there, which gets the effects.
+    fn teleport_mob(&self, owner: &Arc<dyn EntityBase>) {
         let entity = owner.get_entity();
+        let Some(position) = entity.fire_teleport_event(self.position) else {
+            return;
+        };
         entity.velocity.store(Vector3::default());
         match entity.teleport_and_return(
-            teleport_pos,
+            position,
             Some(entity.yaw.load()),
             Some(entity.pitch.load()),
-            world,
+            &self.world,
             TeleportCause::EnderPearl,
         ) {
             Some(Teleported::WithinWorld) => after_owner_teleport(owner.as_ref()),
             Some(Teleported::ToWorld(owner_after)) => after_owner_teleport(owner_after.as_ref()),
             None => {}
         }
+        self.play_sound();
     }
 }
 

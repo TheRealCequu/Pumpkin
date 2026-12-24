@@ -50,7 +50,7 @@ impl BlockBehaviour for ComposterBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let props = ComposterLikeProperties::from_state_id(state_id);
         if props.level == 8 {
-            Self::extract_produce(None, state_id, args.world, args.position);
+            Self::extract_produce(args.player.as_ref(), state_id, args.world, args.position);
             return BlockActionResult::Success;
         }
 
@@ -65,8 +65,16 @@ impl BlockBehaviour for ComposterBlock {
         if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
             if level < 7 {
                 let count = item_stack.item_count;
-                let new_state_id =
-                    Self::insert_item(None, state_id, args.world, item_stack, args.position);
+                let Some(new_state_id) = Self::insert_item(
+                    Some(args.player.as_ref()),
+                    state_id,
+                    args.world,
+                    item_stack,
+                    args.position,
+                ) else {
+                    args.player.resync_container();
+                    return BlockActionResult::Pass;
+                };
                 if args.player.has_infinite_materials() {
                     item_stack.set_count(count);
                 }
@@ -109,32 +117,53 @@ impl BlockBehaviour for ComposterBlock {
 }
 
 impl ComposterBlock {
+    /// The new state, `None` if a plugin is against it. Then the stack is as before.
     pub fn insert_item(
         source: Option<&dyn EntityBase>,
         state_id: BlockStateId,
         world: &Arc<World>,
         stack: &mut ItemStack,
         pos: &BlockPos,
-    ) -> BlockStateId {
+    ) -> Option<BlockStateId> {
         let level = ComposterLikeProperties::from_state_id(state_id).level;
         let Some(chance) = stack
             .get_data_component::<CompostableImpl>()
             .map(|compostable| compostable.chance)
         else {
-            return state_id;
+            return Some(state_id);
         };
         if level >= 7 {
-            return state_id;
+            return Some(state_id);
         }
 
         let increased = level == 0 || rand::rng().random_bool(f64::from(chance));
-        stack.decrement(1);
         if !increased {
-            return state_id;
+            stack.decrement(1);
+            return Some(state_id);
+        }
+        if source.is_some_and(|source| {
+            let raised = Self::with_level(state_id, level + 1);
+            !world.entity_may_change_block(source.get_entity(), pos, raised)
+        }) {
+            return None;
         }
 
+        stack.decrement(1);
         let block = Block::from_state_id(state_id);
-        Self::set_level_with_source(source, world, pos, state_id, block, level + 1)
+        Some(Self::set_level_with_source(
+            source,
+            world,
+            pos,
+            state_id,
+            block,
+            level + 1,
+        ))
+    }
+
+    fn with_level(state_id: BlockStateId, level: u8) -> BlockStateId {
+        let mut props = ComposterLikeProperties::from_state_id(state_id);
+        props.level = level;
+        props.to_state_id(Block::from_state_id(state_id))
     }
 
     fn set_level_with_source(
@@ -145,9 +174,7 @@ impl ComposterBlock {
         block: &Block,
         level: u8,
     ) -> BlockStateId {
-        let mut props = ComposterLikeProperties::from_state_id(state_id);
-        props.level = level;
-        let new_state_id = props.to_state_id(block);
+        let new_state_id = Self::with_level(state_id, level);
         world.set_block_state(location, new_state_id, BlockFlags::NOTIFY_ALL);
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
@@ -161,11 +188,20 @@ impl ComposterBlock {
     }
 
     pub fn extract_produce(
-        source: Option<&dyn EntityBase>,
+        source: &dyn EntityBase,
         state_id: BlockStateId,
         world: &Arc<World>,
         location: &BlockPos,
     ) -> BlockStateId {
+        if source.get_player().is_none()
+            && !world.entity_may_change_block(
+                source.get_entity(),
+                location,
+                Self::with_level(state_id, 0),
+            )
+        {
+            return state_id;
+        }
         let block = Block::from_state_id(state_id);
         let item_position = {
             let mut rng = rand::rng();
@@ -186,7 +222,7 @@ impl ComposterBlock {
             world.spawn_entity(Arc::new(item_entity))
         };
         let empty_state_id =
-            Self::set_level_with_source(source, world, location, state_id, block, 0);
+            Self::set_level_with_source(Some(source), world, location, state_id, block, 0);
         world.play_sound_fine(
             Sound::BlockComposterEmpty,
             SoundCategory::Blocks,
@@ -427,7 +463,8 @@ impl Inventory for ComposterInputContainer {
                 &self.world,
                 &mut contents,
                 &self.pos,
-            );
+            )
+            .unwrap_or(self.state_id);
             self.world.sync_world_event(
                 WorldEvent::ComposterFill,
                 self.pos,

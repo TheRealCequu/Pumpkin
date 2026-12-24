@@ -39,6 +39,20 @@ pub(super) fn seconds_now() -> u64 {
         .as_secs()
 }
 
+/// The data of a file, brought to the current version.
+fn decode(bytes: Vec<u8>) -> Result<NbtCompound, pumpkin_nbt::Error> {
+    let mut nbt = read_gzip_compound_tag(io::Cursor::new(bytes))?;
+    if let Some(version) = nbt.get_int("DataVersion") {
+        update_to_current(
+            DataFixType::Player,
+            &mut nbt,
+            version,
+            &FixContext::default(),
+        );
+    }
+    Ok(nbt)
+}
+
 impl PlayerDataStorage {
     /// Creates a new `PlayerDataStorage` with the specified data path and cache expiration time.
     pub fn new(data_path: impl Into<PathBuf>, enabled: bool) -> Self {
@@ -79,12 +93,6 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
-    /// Loads the data of a player. Damaged data is kept under another name, and the save before it
-    /// is used. Returns `false` with empty data for a player who has none.
-    ///
-    /// # Errors
-    /// If the disk doesn't give the data. The player must not join then, or their next save would
-    /// replace it.
     /// The statistics alone, which a player keeps when the rest of the data is gone.
     pub fn load_statistics(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         if !self.is_save_enabled() {
@@ -100,6 +108,12 @@ impl PlayerDataStorage {
             .join(format!("{uuid}.json"))
     }
 
+    /// Loads the data of a player. Damaged data is kept under another name, and the save before it
+    /// is used. Returns `false` with empty data for a player who has none.
+    ///
+    /// # Errors
+    /// If the disk doesn't give the data. The player must not join then, or their next save would
+    /// replace it.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
@@ -115,18 +129,10 @@ impl PlayerDataStorage {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(PlayerDataError::Io(e)),
             };
-            match read_gzip_compound_tag(io::Cursor::new(bytes)) {
+            match decode(bytes) {
                 Ok(mut nbt) => {
                     if was_damaged {
                         warn!("Using the previous save of player {uuid}");
-                    }
-                    if let Some(version) = nbt.get_int("DataVersion") {
-                        update_to_current(
-                            DataFixType::Player,
-                            &mut nbt,
-                            version,
-                            &FixContext::default(),
-                        );
                     }
                     let mut statistics = nbt
                         .get_compound(PLAYER_STATISTICS)
@@ -163,6 +169,25 @@ impl PlayerDataStorage {
             error!("There is no other save of player {uuid}, so they start anew");
         }
         Ok((false, NbtCompound::new()))
+    }
+
+    /// Like [`Self::load_player_data`], but only looks: it changes no file, also not a damaged one.
+    ///
+    /// # Errors
+    /// If the disk doesn't give the data.
+    pub fn peek_player_data(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        for end in ["dat", "dat_old"] {
+            let path = self.get_player_data_path(uuid).with_extension(end);
+            match fs::read(&path) {
+                Ok(bytes) => match decode(bytes) {
+                    Ok(nbt) => return Ok(Some(nbt)),
+                    Err(e) => warn!("The data of player {uuid} is damaged: {e}"),
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(PlayerDataError::Io(e)),
+            }
+        }
+        Ok(None)
     }
 
     /// Saves player data to NBT file and updates cache.

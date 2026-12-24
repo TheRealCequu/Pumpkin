@@ -13,7 +13,10 @@ use crate::{
     block::{blocks::chests, entities::piston},
     containment::Lent,
     data::datapack::FunctionChain,
-    entity::player::held_calls::{self, Held},
+    entity::{
+        player::held_calls::{self, Held},
+        replace_thread_number, thread_number,
+    },
     world::{block_update::Cascade, entities::entity_limits, loot},
 };
 
@@ -71,6 +74,8 @@ pub struct ThreadContext {
     predicates: HashSet<String>,
     containment: Lent,
     held_calls: Option<Held>,
+    /// The number of a thread that ticks. A copy, both are in the same turn.
+    thread_number: Option<u64>,
 }
 
 impl ThreadContext {
@@ -79,26 +84,38 @@ impl ThreadContext {
     pub fn capture() -> Self {
         let mut context = Self::default();
         context.swap();
+        context.containment = Lent::of_this_thread();
+        // Without a tick, other tasks go on under this number while the thread waits.
+        if context.origin() != ThreadOrigin::Loose {
+            context.thread_number = Some(thread_number());
+        }
         context
     }
 
     /// Runs `work` on this thread as if it was the thread the context comes from.
     pub fn enter<R>(&mut self, work: impl FnOnce() -> R) -> R {
-        struct Entered<'a>(&'a mut ThreadContext);
+        struct Entered<'a>(&'a mut ThreadContext, Option<u64>);
         impl Drop for Entered<'_> {
             fn drop(&mut self) {
                 self.0.swap();
+                self.0.containment.swap();
+                if let Some(own) = self.1 {
+                    replace_thread_number(own);
+                }
             }
         }
 
         self.swap();
-        let _entered = Entered(self);
+        self.containment.swap();
+        let own = self.thread_number.map(replace_thread_number);
+        let _entered = Entered(self, own);
         work()
     }
 
     /// Puts the context on this thread.
     pub fn restore(mut self) {
         self.swap();
+        std::mem::take(&mut self.containment).give_back();
     }
 
     #[must_use]
@@ -118,7 +135,6 @@ impl ThreadContext {
         set_entity_order(self.entity_order);
         self.entity_order = order;
         loot::swap_active_predicates(&mut self.predicates);
-        self.containment.swap();
         held_calls::swap(&mut self.held_calls);
     }
 }
@@ -148,6 +164,10 @@ mod tests {
         };
         assert!(!on_helper()?);
         assert!(matches!(contain("a client", on_helper), Ok(Ok(true))));
+
+        let context = contain("a client", ThreadContext::capture);
+        context.map(ThreadContext::restore).ok();
+        assert!(!is_contained(), "the client is gone, its thread goes on");
         Ok(())
     }
 
@@ -157,12 +177,14 @@ mod tests {
         set_entity_order(Some(7));
         let exemption = ExemptionScope::enter(Exemption::Items);
 
+        let number = thread_number();
         let mut context = ThreadContext::capture();
         assert_eq!(context.origin(), ThreadOrigin::ServerTick);
         assert_eq!(next_entity_order(), None, "the work left this thread");
 
         let context = std::thread::spawn(move || {
             let order = context.enter(|| {
+                assert_eq!(thread_number(), number, "it is the same turn");
                 let mut exemptions = (0, 0);
                 entity_limits::swap_exemptions(&mut exemptions);
                 assert_eq!(exemptions, (1, 0));
@@ -171,6 +193,7 @@ mod tests {
             });
             assert_eq!(order, Some(7));
             assert_eq!(next_entity_order(), None, "the helper is free again");
+            assert_ne!(thread_number(), number);
             assert_eq!(ThreadContext::capture().origin(), ThreadOrigin::Loose);
             context
         })

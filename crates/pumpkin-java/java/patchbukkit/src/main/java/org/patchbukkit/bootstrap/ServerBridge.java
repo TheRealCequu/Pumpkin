@@ -10,8 +10,10 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionLevel;
+import net.minecraft.world.level.gamerules.GameRules;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.World;
@@ -224,8 +226,10 @@ public final class ServerBridge {
                 world.getName()
             );
         }
-        WorldSettings.detach(((CraftWorld) world).getHandle());
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        GameRules rules = level.getGameRules();
         ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
+        WorldSettings.detach(level, rules);
     }
 
     public static final class Get {

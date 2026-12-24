@@ -914,7 +914,10 @@ const fn to_wasm_interact_action(action: &InteractAction) -> WasmInteractAction 
         InteractAction::LeftClickBlock => WasmInteractAction::LeftClickBlock,
         InteractAction::LeftClickAir => WasmInteractAction::LeftClickAir,
         InteractAction::RightClickAir => WasmInteractAction::RightClickAir,
-        InteractAction::RightClickBlock => WasmInteractAction::RightClickBlock,
+        // `Physical` never gets here, see `handle_dyn`.
+        InteractAction::RightClickBlock | InteractAction::Physical => {
+            WasmInteractAction::RightClickBlock
+        }
     }
 }
 
@@ -1510,6 +1513,10 @@ impl ToFromWasmEvent for PlayerArmorStandManipulateEvent {
             player: consume_player(state, &data.player),
             armor_stand_id: data.armor_stand_id,
             slot: data.slot,
+            equipment_slot: pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+            hand: pumpkin_util::Hand::Right,
+            player_item: ItemStack::EMPTY.clone(),
+            armor_stand_item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
     }
@@ -1540,6 +1547,9 @@ impl ToFromWasmEvent for PlayerBucketEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             bucket_item: data.bucket_item,
+            original_bucket: ItemStack::EMPTY.clone(),
+            entity_bucket: ItemStack::EMPTY.clone(),
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1907,6 +1917,7 @@ impl ToFromWasmEvent for PlayerLeashEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             holder_id: data.holder_id,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1992,6 +2003,7 @@ impl ToFromWasmEvent for PlayerNameEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             name: consume_text_component(state, &data.name),
+            persistent: true,
             cancelled: data.cancelled,
         }
     }
@@ -2055,6 +2067,9 @@ impl ToFromWasmEvent for PlayerPortalEvent {
             player: consume_player(state, &data.player),
             from_pos: from_wasm_block_position(data.from_pos),
             to_pos: data.to_pos.map(from_wasm_block_position),
+            to_world: None,
+            cause:
+                pumpkin_core::plugin::api::events::player::player_teleport::TeleportCause::Unknown,
             cancelled: data.cancelled,
         }
     }
@@ -2148,6 +2163,8 @@ impl ToFromWasmEvent for PlayerShearEntityEvent {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
             hand: data.hand,
+            item: ItemStack::EMPTY.clone(),
+            drops: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -2322,6 +2339,8 @@ impl ToFromWasmEvent for PlayerUnleashEntityEvent {
         Self {
             player: consume_player(state, &data.player),
             entity_id: data.entity_id,
+            hand: pumpkin_util::Hand::Right,
+            drop_leash: true,
             cancelled: data.cancelled,
         }
     }

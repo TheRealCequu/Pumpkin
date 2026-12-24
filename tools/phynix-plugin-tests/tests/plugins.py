@@ -45,13 +45,13 @@ def luckperms_permission(t):
         )
 
     permission("true" if t.broken_by("the permission is given at once") else "false")
-    bot.command("gamemode creative")
+    bot.command(t.server.vanilla("gamemode creative"))
     time.sleep(1)
     t.equal("refused while the permission is false", SURVIVAL, bot.state()["game_mode"])
     permission("false" if t.broken_by("the permission stays false") else "true")
     deadline = time.monotonic() + 8
     while bot.state()["game_mode"] != CREATIVE and time.monotonic() < deadline:
-        bot.command("gamemode creative")
+        bot.command(t.server.vanilla("gamemode creative"))
         time.sleep(0.5)
     t.equal("works when the permission is true", CREATIVE, bot.state()["game_mode"])
     answer = t.server.probe(f"permission {bot.name} minecraft.command.gamemode")
@@ -155,6 +155,32 @@ def essentials_invsee(t):
     guest.sync()
     t.equal("the item is with the admin", {5: 10}, admin.marks())
     t.equal("the item is gone from the other one", {}, guest.marks())
+
+
+@test(plugins=["EssentialsX"], broken={"the player asks for nothing": "the kit"})
+def essentials_kit_and_trash(t):
+    """A kit arrives once, and only what lies in the window of /trash is gone when it closes."""
+    bot = t.bot("Tidy", op=True)
+    slots = lambda: sorted(t.server.probe(f"slots player:{bot.name}").values())
+    bot.sync()
+    if not t.broken_by("the player asks for nothing"):
+        bot.command("kit tools", "tools|kit")
+    bot.sync()
+    kit = slots()
+    t.check("the kit", "a pickaxe and more", kit, any("pickaxe" in item for item in kit) and len(kit) > 1)
+    t.equal("the client has it, too", len(kit), sum(item is not None for item in bot.state()["inventory"]))
+    mark = bot.mark()
+    bot.command("trash")
+    t.need(t.check("the window opens", "a window", bot.window(), bot.wait("window_opened", since=mark) is not None))
+    window = bot.window()["slots"]
+    mine = [slot for slot in range(len(window) - 36, len(window)) if window[slot]]
+    bot.click(mine[0], mode=SHIFT_CLICK)
+    bot.sync()
+    t.equal("one item lies in the window", len(kit) - 1, len(slots()))
+    bot.close()
+    bot.sync()
+    t.equal("only that one is gone", (len(kit) - 1, len(kit) - 1),
+            (len(slots()), sum(item is not None for item in bot.state()["inventory"])))
 
 
 @test(plugins=ESSENTIALS, files=ESSENTIALS_FILES, broken={"another sum": "/balance shows the money"})
@@ -313,7 +339,7 @@ def worldguard_region(t):
 
         def health():
             said = t.query(f"data get entity @e[tag={tag},limit=1] Health", r"entity data|No entity")
-            return "10.0f" not in said
+            return not re.search(r" 10(\.0)?f", said)  # Paper writes 10.0f.
 
         act("attack", lambda: guest.do("attack", entity=near[0]["id"]), health)
         t.console(f"kill @e[tag={tag}]")

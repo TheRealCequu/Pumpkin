@@ -14,7 +14,7 @@ use pumpkin_world::data::PLAYER_STATISTICS;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
@@ -173,6 +173,16 @@ impl ServerPlayerData {
         self.storage
             .load_player_data(uuid)
             .map(|(is_there, data)| is_there.then_some(data))
+    }
+
+    /// The saved data of a player who may be offline. Changes no file.
+    pub fn peek_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        self.storage.peek_player_data(uuid)
+    }
+
+    #[must_use]
+    pub fn data_path(&self) -> &Path {
+        self.storage.get_data_path()
     }
 
     /// Extracts and saves data from a player.

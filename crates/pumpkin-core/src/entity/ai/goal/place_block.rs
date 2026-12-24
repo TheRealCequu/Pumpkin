@@ -80,7 +80,8 @@ impl Goal for PlaceBlockGoal {
             target_state_id,
             below_block,
             below_state,
-        ) {
+        ) || !world.entity_may_change_block(entity, &target_pos, carried)
+        {
             return;
         }
 

@@ -1,18 +1,24 @@
 use crate::block::blocks::bubble_column;
 use crate::block::entities::piston;
 use crate::containment::IgnorePoison;
+use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
+use crate::plugin::api::events::player::player_portal::PlayerPortalEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::{
     entity::{
-        entity_combust::EntityCombustEvent,
         entity_dismount::EntityDismountEvent,
         entity_mount::EntityMountEvent,
         entity_unleash::{EntityUnleashEvent, UnleashReason},
     },
+    player::{
+        player_leash_entity::PlayerLeashEntityEvent,
+        player_unleash_entity::PlayerUnleashEntityEvent,
+    },
     vehicle::{vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent},
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Combuster;
 use crate::{
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
@@ -73,6 +79,7 @@ use pumpkin_protocol::{
         CSpawnEntity, Metadata, MetadataSerializer,
     },
 };
+use pumpkin_util::Hand;
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
@@ -85,7 +92,9 @@ use pumpkin_util::math::{
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
+use std::marker::PhantomData;
 use std::sync::{
     Arc, Weak,
     atomic::{
@@ -150,6 +159,7 @@ struct SavedLeashHolder {
 }
 
 const LEASH_RESTORE_TIMEOUT: i32 = 100;
+const LAVA_BURN_SECONDS: f32 = 15.0;
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
@@ -364,9 +374,6 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
         other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
 }
-
-/// How long lava sets on fire.
-const LAVA_FIRE_SECONDS: f32 = 15.0;
 
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -620,6 +627,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         PistonBehavior::Normal
     }
 
+    /// Whether the attack of a player ends here, before it costs anything.
+    fn skip_attack_interaction(&self, _player: &Player) -> bool {
+        false
+    }
+
     /// Extra metadata to accompany this entity when spawned for Bedrock clients (e.g. falling block variant, TNT fuse).
     fn entity_bedrock_spawn_metadata(&self) -> Option<SyncedActorDataList> {
         None
@@ -731,7 +743,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         lightning: &lightning::LightningBoltEntity,
     ) {
         // Vanilla `Entity.thunderHit` hits entities with 5 damage and sets them on fire for 8 seconds.
-        self.set_on_fire_for(8.0);
+        self.set_on_fire_by(8.0, Combuster::Entity(lightning.get_entity()));
         // Nobody is to blame for the damage, not even who threw a trident with Channeling.
         self.damage_with_context(
             caller,
@@ -1250,29 +1262,43 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         interact_with_shears(self, player, item_stack, hand)
     }
 
+    /// Like [`Self::interact_with_hand`]. `location` is where the player clicked, relative to the
+    /// position of the entity.
+    fn interact_at(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: pumpkin_util::Hand,
+        _location: Vector3<f64>,
+    ) -> Option<bool> {
+        self.interact_with_hand(player, item_stack, hand)
+    }
+
     fn set_on_fire_for(&self, seconds: f32) {
+        self.set_on_fire_by(seconds, Combuster::Unknown);
+    }
+
+    /// Returns whether the entity burns now.
+    fn set_on_fire_by(&self, seconds: f32, by: Combuster<'_>) -> bool {
         let entity = self.get_entity();
         // Exclude fire-immune entities (ex. certain items) from burn damage
         if entity.is_fire_immune() {
-            return;
+            return false;
         }
-        let mut event = EntityCombustEvent::new(entity.entity_id, seconds);
-        if let Some(server) = entity.world.load().server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
-        self.set_on_fire_for_ticks((event.duration_secs * 20.0).floor() as u32);
+        let Some(seconds) = entity.may_burn(seconds, by) else {
+            return false;
+        };
+        self.set_on_fire_for_ticks((seconds * 20.0).floor() as u32);
+        true
     }
 
-    /// Vanilla `Entity.lavaIgnite`. Like Bukkit, only asks the plugins if nothing burns yet.
-    fn lava_ignite(&self) {
+    /// Vanilla `Entity.lavaIgnite`.
+    fn lava_ignite(&self, pos: BlockPos) {
         let entity = self.get_entity();
-        if self.get_living_entity().is_some() && entity.fire_ticks.load(Ordering::Relaxed) <= 0 {
-            self.set_on_fire_for(LAVA_FIRE_SECONDS);
+        if entity.fire_ticks.load(Ordering::Relaxed) <= 0 && self.get_living_entity().is_some() {
+            self.set_on_fire_by(LAVA_BURN_SECONDS, Combuster::Block(pos));
         } else if !entity.is_fire_immune() {
-            self.set_on_fire_for_ticks((LAVA_FIRE_SECONDS * 20.0) as u32);
+            self.set_on_fire_for_ticks((LAVA_BURN_SECONDS * 20.0) as u32);
         }
     }
 
@@ -1445,6 +1471,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                     .push_impulse
                     .store(entity.push_impulse.load() + impulse);
             }
+        }
+    }
+
+    /// Like [`Self::push_by`] for a push that `pusher` deals on purpose.
+    fn push_by_entity(&self, impulse: Vector3<f64>, pusher: &Entity) {
+        if self.accepts_push_impulses()
+            && let Some(impulse) = self.get_entity().may_be_pushed(impulse, pusher)
+        {
+            self.push_by(impulse);
         }
     }
 
@@ -1656,13 +1691,22 @@ pub(crate) struct TickClaim<'a>(&'a AtomicU64);
 /// No thread has this number.
 const NOBODY: u64 = 0;
 
+thread_local! {
+    static THREAD_NUMBER: Cell<u64> = {
+        static NEXT: AtomicU64 = AtomicU64::new(NOBODY + 1);
+        Cell::new(NEXT.fetch_add(1, Ordering::Relaxed))
+    };
+}
+
 /// A number for the current thread, for [`Entity::claim_tick`].
-fn thread_number() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(NOBODY + 1);
-    thread_local! {
-        static NUMBER: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
-    }
-    NUMBER.with(|number| *number)
+pub(crate) fn thread_number() -> u64 {
+    THREAD_NUMBER.get()
+}
+
+/// Lets this thread count as the one with this number, and returns its own. Only while the other
+/// one waits for it.
+pub(crate) fn replace_thread_number(number: u64) -> u64 {
+    THREAD_NUMBER.replace(number)
 }
 
 impl Drop for TickClaim<'_> {
@@ -1897,10 +1941,47 @@ pub enum LeashTick {
     CloseRange(Arc<dyn EntityBase>),
 }
 
+thread_local! {
+    static DEPARTED: RefCell<Vec<Arc<dyn EntityBase>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Until this is dropped, events of this thread find an entity that has left its world but still
+/// does something.
+#[must_use]
+pub(crate) struct DepartedScope {
+    _not_send: PhantomData<*const ()>,
+}
+
+impl DepartedScope {
+    pub fn enter(entity: Arc<dyn EntityBase>) -> Self {
+        DEPARTED.with_borrow_mut(|departed| departed.push(entity));
+        Self {
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for DepartedScope {
+    fn drop(&mut self) {
+        DEPARTED.with_borrow_mut(Vec::pop);
+    }
+}
+
 /// The entity as an event can keep it. The world has the owner of a borrowed one.
 pub(crate) fn event_entity(entity: Option<&dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
     let entity = entity?.get_entity();
-    let found = entity.world.load().get_entity_or_part(entity.entity_id);
+    let found = entity
+        .world
+        .load()
+        .get_entity_or_part(entity.entity_id)
+        .or_else(|| {
+            DEPARTED.with_borrow(|departed| {
+                departed
+                    .iter()
+                    .find(|departed| departed.get_entity().entity_id == entity.entity_id)
+                    .cloned()
+            })
+        });
     if found.is_none() {
         tracing::warn!(
             "Plugins can't see what a {} did, because it was removed before",
@@ -2045,6 +2126,14 @@ pub struct Entity {
     pub fire_immune: AtomicBool,
     pub fire_ticks: AtomicI32,
     pub has_visual_fire: AtomicBool,
+    /// What a plugin wants [`Self::has_visual_fire`] to be, whether it burns or not.
+    pub fire_override: AtomicCell<Option<bool>>,
+    /// Cleared by plugins for a mob that shall do nothing on its own.
+    pub is_aware: AtomicBool,
+    /// Cleared by plugins for an entity that must not be saved.
+    pub is_persistent: AtomicBool,
+    /// A plugin cancelled the last damage.
+    pub last_damage_cancelled: AtomicBool,
     /// The number of ticks the entity has been frozen (in powder snow)
     /// Max is 140 ticks (7 seconds). Increases by 1/tick in powder snow, decreases by 2/tick outside.
     pub frozen_ticks: AtomicI32,
@@ -2477,6 +2566,10 @@ impl Entity {
             fire_immune: AtomicBool::new(false),
             fire_ticks: AtomicI32::new(-1),
             has_visual_fire: AtomicBool::new(false),
+            fire_override: AtomicCell::new(None),
+            is_aware: AtomicBool::new(true),
+            is_persistent: AtomicBool::new(true),
+            last_damage_cancelled: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
@@ -3513,10 +3606,15 @@ impl Entity {
     /// `combat::knockback_after_resistance` first; callers modelling vanilla's raw
     /// `Entity.push` (such as the ender dragon) pass `strength` unscaled.
     pub fn apply_knockback(&self, strength: f64, mut x: f64, mut z: f64, attacker: Option<&Self>) {
+        let cause = if attacker.is_some() {
+            KnockbackCause::EntityAttack
+        } else {
+            KnockbackCause::Damage
+        };
         if strength <= 0.0 {
             // No vanilla knockback, but plugins can still add one
             if let Some(knockback) =
-                self.fire_knockback_events(strength, Vector3::default(), attacker)
+                self.fire_knockback_events(strength, Vector3::default(), attacker, cause)
                 && knockback != Vector3::default()
             {
                 self.velocity_dirty.store(true, Ordering::SeqCst);
@@ -3545,7 +3643,8 @@ impl Entity {
             },
             velocity.z / 2.0 - var8.z,
         );
-        let Some(knockback) = self.fire_knockback_events(strength, target - velocity, attacker)
+        let Some(knockback) =
+            self.fire_knockback_events(strength, target - velocity, attacker, cause)
         else {
             return;
         };
@@ -3560,6 +3659,7 @@ impl Entity {
         strength: f64,
         knockback: Vector3<f64>,
         attacker: Option<&Self>,
+        cause: KnockbackCause,
     ) -> Option<Vector3<f64>> {
         let Some(server) = self.world.load().server.upgrade() else {
             return Some(knockback);
@@ -3569,6 +3669,8 @@ impl Entity {
                 entity_id: self.entity_id,
                 hit_by_id: attacker.map(|attacker| attacker.entity_id),
                 knockback,
+                force: strength,
+                cause,
                 cancelled: false,
             };
         event = server.plugin_manager.fire_blocking(&server, event);
@@ -3583,12 +3685,27 @@ impl Entity {
                 knockback.y,
                 knockback.z,
             );
+            event.cause = cause;
             event.cancelled = cancelled;
             event = server.plugin_manager.fire_blocking(&server, event);
             knockback = Vector3::new(event.x, event.y, event.z);
             cancelled = event.cancelled;
         }
         (!cancelled).then_some(knockback)
+    }
+
+    /// The push that the plugins let `pusher` give the entity, `None` if they are against it.
+    pub(crate) fn may_be_pushed(
+        &self,
+        impulse: Vector3<f64>,
+        pusher: &Self,
+    ) -> Option<Vector3<f64>> {
+        self.fire_knockback_events(
+            impulse.length(),
+            impulse,
+            Some(pusher),
+            KnockbackCause::Push,
+        )
     }
 
     // Part of LivingEntity.tickMovement() in yarn
@@ -4450,12 +4567,34 @@ impl Entity {
                     portal_processor
                         .gateway_request
                         .clone_from(&gateway_request);
+                    let cause = match portal_type {
+                        PortalType::Nether => TeleportCause::NetherPortal,
+                        PortalType::End => TeleportCause::EndPortal,
+                        PortalType::EndGateway => TeleportCause::EndGateway,
+                    };
+                    let plugins = server.clone();
                     server.spawn_task(async move {
-                        let entity = world_clone.get_entity_by_id(entity_id);
-                        let Some(entity_arc) = entity.filter(|entity| {
+                        let usable = |entity: &Arc<dyn EntityBase>| {
                             entity.can_use_portal()
                                 && Arc::ptr_eq(&entity.get_entity().world.load(), &world_clone)
-                        }) else {
+                        };
+                        let mut entity = world_clone.get_entity_by_id(entity_id).filter(usable);
+                        // Asked before a portal is built on the other side.
+                        if plugins.plugin_manager.has_handlers::<PlayerPortalEvent>()
+                            && let Some(player) = world_clone.get_player_by_id(entity_id)
+                        {
+                            let event = PlayerPortalEvent {
+                                player,
+                                from_pos: entry_pos,
+                                to_pos: None,
+                                to_world: Some(dest_world_opt.clone()),
+                                cause,
+                                cancelled: false,
+                            };
+                            let event = plugins.plugin_manager.fire(&plugins, event).await;
+                            entity = entity.filter(|entity| !event.cancelled && usable(entity));
+                        }
+                        let Some(entity_arc) = entity else {
                             // A suspended pearl also needs completion on an aborted lookup.
                             if let Some(request) = gateway_request {
                                 world_clone.queue_portal_teleport(
@@ -4478,11 +4617,6 @@ impl Entity {
                             .await;
 
                         if let Some(transition) = transition {
-                            let cause = match portal_type {
-                                PortalType::Nether => TeleportCause::NetherPortal,
-                                PortalType::End => TeleportCause::EndPortal,
-                                PortalType::EndGateway => TeleportCause::EndGateway,
-                            };
                             world_clone.queue_portal_teleport(entity_id, cause, transition);
                         }
                     });
@@ -4497,8 +4631,8 @@ impl Entity {
     }
 
     pub(crate) fn prepare_end_platform(&self, world: &Arc<World>, position: Vector3<f64>) -> bool {
-        // A plugin can protect part of the platform without blocking the landing.
-        EndPortal::create_platform(world)
+        // A plugin can protect the platform or part of it without blocking the landing.
+        EndPortal::create_platform(world, self.entity_id)
             || world.no_block_collision(
                 self.current_bounding_box(position, &self.entity_dimension.load()),
             )
@@ -4697,6 +4831,7 @@ impl Entity {
                 self.entity_id,
                 pos,
             );
+        portal_event.to_world = Some(portal_world.clone());
         if let Some(server) = self.world.load().server.upgrade() {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }
@@ -5989,10 +6124,7 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
-        match new_entity.get_mob() {
-            Some(mob) => mob.mob_init_data_tracker(),
-            None => new_entity.init_data_tracker(),
-        }
+        crate::entity::r#type::init_loaded_data_tracker(new_entity.as_ref());
 
         let old_passengers = self
             .passengers
@@ -6071,7 +6203,7 @@ impl Entity {
     /// Takes the old instance out of `source_world` once its copy is in another one.
     fn leave_world_after_transfer(&self, source_world: &Arc<World>, old_arc: &Arc<dyn EntityBase>) {
         // Release leashes in `source_world`, dropping the lead item when allowed.
-        if !self.drop_leash() {
+        if !self.drop_leash(UnleashReason::Unknown) {
             self.remove_leash();
         }
         *self
@@ -6083,7 +6215,7 @@ impl Entity {
             if leashee_entity
                 .get_leash_holder()
                 .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id)
-                && !leashee_entity.drop_leash()
+                && !leashee_entity.drop_leash(UnleashReason::Unknown)
             {
                 leashee_entity.remove_leash();
             }
@@ -6245,16 +6377,21 @@ impl Entity {
     )]
     /// Returns false if a plugin cancelled the leash event.
     pub fn leash_to(&self, holder: Arc<dyn EntityBase>) -> bool {
-        self.fire_leash_event(&holder) && self.attach_leash(&holder)
+        holder
+            .get_player()
+            .is_none_or(|player| self.may_be_leashed(&holder, player, Hand::Right))
+            && self.attach_leash(&holder)
     }
 
-    /// Moves the leash to `holder` only while `expected_holder_id` still holds it. The check and
+    /// Lets `player` move the leash to `holder` while `expected_holder_id` still holds it. The check and
     /// the swap happen under one lock, so concurrent transfers (players' packets are handled in
     /// parallel) cannot both win. Returns whether the leash moved.
     pub fn leash_to_if_held_by(
         &self,
         expected_holder_id: i32,
         holder: &Arc<dyn EntityBase>,
+        player: &Player,
+        hand: Hand,
     ) -> bool {
         let held_by = |leashed_to: &Option<Weak<dyn EntityBase>>| {
             leashed_to
@@ -6270,7 +6407,7 @@ impl Entity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        if !held || !self.fire_leash_event(holder) || !self.leave_vehicle_for_leash() {
+        if !held || !self.may_be_leashed(holder, player, hand) || !self.leave_vehicle_for_leash() {
             return false;
         }
         let mut leashed_to = self
@@ -6306,25 +6443,24 @@ impl Entity {
         true
     }
 
-    /// Fires `PlayerLeashEntityEvent` when a player becomes the holder. Returns false if a plugin
-    /// cancelled it.
-    pub(crate) fn fire_leash_event(&self, holder: &Arc<dyn EntityBase>) -> bool {
+    /// Whether the plugins let `player` leash this entity to `holder`.
+    pub(crate) fn may_be_leashed(
+        &self,
+        holder: &Arc<dyn EntityBase>,
+        player: &Player,
+        hand: Hand,
+    ) -> bool {
         let world = self.world.load();
-        if let Some(server) = world.server.upgrade()
-            && let Some(player) = holder.get_player()
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_leash_entity::PlayerLeashEntityEvent {
-                    player: player_arc,
-                    entity_id: self.entity_id,
-                    holder_id: holder.get_entity().entity_id,
-                    cancelled: false,
-                };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            return !event.cancelled;
-        }
-        true
+        let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
+            return true;
+        };
+        !world.cancelled_by_plugin(|| PlayerLeashEntityEvent {
+            player,
+            entity_id: self.entity_id,
+            holder_id: holder.get_entity().entity_id,
+            hand,
+            cancelled: false,
+        })
     }
 
     pub fn attach_leash(&self, holder: &Arc<dyn EntityBase>) -> bool {
@@ -6421,84 +6557,80 @@ impl Entity {
         );
     }
 
-    /// Removes the leash unless plugins cancel, returning whether this call removed it.
-    /// Whether the lead is to be dropped, `None` if the entity stays on its leash.
-    pub fn unleash(&self, reason: UnleashReason, drop_lead: bool) -> Option<bool> {
-        self.unleash_held_by(None, reason, drop_lead)
-    }
-
-    fn unleash_held_by(
+    /// Asks the plugins before the leash comes off. Whether the lead drops, `None` if it stays on.
+    fn may_be_unleashed(
         &self,
-        held_by: Option<i32>,
         reason: UnleashReason,
-        drop_lead: bool,
-    ) -> Option<bool> {
-        let holder = self.get_leash_holder()?;
-        let holder_id = holder.get_entity().entity_id;
-        if held_by.is_some_and(|expected| expected != holder_id) {
-            return None;
-        }
-        let holder_player = self.leash_player(&holder);
-        let player = holder_player
-            .clone()
-            .filter(|_| reason == UnleashReason::PlayerUnleash);
-        let drop_lead = self.fire_unleash_events(holder_player, player, reason, drop_lead)?;
-        self.take_leash(Some(holder_id)).then_some(drop_lead)
-    }
-
-    fn leash_player(&self, holder: &Arc<dyn EntityBase>) -> Option<Arc<Player>> {
-        let player = holder.get_player()?;
-        self.world.load().get_player_by_uuid(player.gameprofile.id)
-    }
-
-    /// Whether the lead is to be dropped, `None` if a plugin keeps the entity on its leash.
-    ///
-    /// `holder` is a player that holds the leash, `player` the one that takes it off.
-    fn fire_unleash_events(
-        &self,
-        holder: Option<Arc<Player>>,
-        player: Option<Arc<Player>>,
-        reason: UnleashReason,
-        drop_lead: bool,
+        by: Option<(&Arc<Player>, Hand)>,
+        drop_leash: bool,
     ) -> Option<bool> {
         let world = self.world.load();
-        let Some(server) = world.server.upgrade() else {
-            return Some(drop_lead);
-        };
-        let event = EntityUnleashEvent::new(self.entity_id, reason, player, drop_lead);
-        let event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
-            return None;
-        }
-        if let Some(player) = holder {
-            let event = crate::plugin::api::events::player::player_unleash_entity::PlayerUnleashEntityEvent {
-                player,
-                entity_id: self.entity_id,
-                cancelled: false,
-            };
-            if server
-                .plugin_manager
-                .fire_blocking(&server, event)
-                .cancelled
-            {
+        let mut drop_leash = drop_leash;
+        if let Some(event) = world.plugin_event(|| {
+            let player = by.map(|(player, _)| player.clone());
+            let mut event = EntityUnleashEvent::new(self.entity_id, reason, player, drop_leash);
+            event.hand = by.map_or(Hand::Right, |(_, hand)| hand);
+            event
+        }) {
+            if event.cancelled {
                 return None;
             }
+            drop_leash = event.drop_leash;
         }
-        Some(event.drop_leash)
+        if let Some((player, hand)) = by
+            && let Some(event) = world.plugin_event(|| PlayerUnleashEntityEvent {
+                player: player.clone(),
+                entity_id: self.entity_id,
+                hand,
+                drop_leash,
+                cancelled: false,
+            })
+        {
+            if event.cancelled {
+                return None;
+            }
+            drop_leash = event.drop_leash;
+        }
+        Some(drop_leash)
+    }
+
+    fn drop_lead(&self) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+    }
+
+    /// Lets `player` take the leash off, returning whether this call removed it.
+    pub fn unleash_by(&self, player: &Arc<Player>, hand: Hand, drop_leash: bool) -> bool {
+        let Some(holder) = self.get_leash_holder() else {
+            return false;
+        };
+        let Some(drop_leash) = self.may_be_unleashed(
+            UnleashReason::PlayerUnleash,
+            Some((player, hand)),
+            drop_leash,
+        ) else {
+            player.send_leash_of(self);
+            return false;
+        };
+        if !self.take_leash(Some(holder.get_entity().entity_id)) {
+            return false;
+        }
+        if drop_leash {
+            self.drop_lead();
+        }
+        true
     }
 
     fn release_leash_on_tick(
         &self,
         holder: Option<&Arc<dyn EntityBase>>,
         reason: UnleashReason,
-        drop_lead: bool,
+        drop_leash: bool,
     ) {
         if self.leash_release_cancelled.load(Ordering::Relaxed) {
             return;
         }
-        let holder_player = holder.and_then(|holder| self.leash_player(holder));
-        let Some(drop_lead) = self.fire_unleash_events(holder_player, None, reason, drop_lead)
-        else {
+        let Some(drop_leash) = self.may_be_unleashed(reason, None, drop_leash) else {
             self.leash_release_cancelled.store(true, Ordering::Relaxed);
             return;
         };
@@ -6506,9 +6638,8 @@ impl Entity {
             || self.take_expired_leash(),
             |holder| self.take_leash(Some(holder.get_entity().entity_id)),
         );
-        if released && drop_lead {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        if released && drop_leash {
+            self.drop_lead();
         }
     }
 
@@ -6517,8 +6648,9 @@ impl Entity {
     pub fn shear_off_all_leash_connections(
         &self,
         caller: &(impl EntityBase + ?Sized),
-        player: Option<&Arc<Player>>,
+        by: Option<(&Arc<Player>, Hand)>,
     ) -> Option<bool> {
+        let player = by.map(|(player, _)| player);
         let world = self.world.load();
         let area = BoundingBox::of_size(self.bounding_box.load().get_center(), 32.0, 32.0, 32.0);
         let connections = world
@@ -6534,11 +6666,11 @@ impl Entity {
         if self.get_leash_holder().is_none() && connections.is_empty() {
             return None;
         }
-        let mut dropped = self.drop_leash_from_shearing(player, None);
+        let mut dropped = self.drop_leash_from_shearing(by, None);
         for entity in connections {
             dropped |= entity
                 .get_entity()
-                .drop_leash_from_shearing(player, Some(self.entity_id));
+                .drop_leash_from_shearing(by, Some(self.entity_id));
         }
         if dropped {
             world.emit_game_event_with_context(
@@ -6558,29 +6690,33 @@ impl Entity {
         Some(dropped)
     }
 
-    fn drop_leash_from_shearing(&self, player: Option<&Arc<Player>>, held_by: Option<i32>) -> bool {
+    fn drop_leash_from_shearing(
+        &self,
+        by: Option<(&Arc<Player>, Hand)>,
+        held_by: Option<i32>,
+    ) -> bool {
         let Some(holder) = self.get_leash_holder() else {
             return false;
         };
         if held_by.is_some_and(|holder_id| holder.get_entity().entity_id != holder_id) {
             return false;
         }
-        let reason = if player.is_some() {
+        let reason = if by.is_some() {
             UnleashReason::PlayerUnleash
         } else {
             UnleashReason::Unknown
         };
-        let Some(drop_lead) =
-            self.fire_unleash_events(player.cloned(), player.cloned(), reason, true)
-        else {
+        let Some(drop_leash) = self.may_be_unleashed(reason, by, true) else {
+            if let Some((player, _)) = by {
+                player.send_leash_of(self);
+            }
             return false;
         };
         if !self.take_leash(held_by) {
             return false;
         }
-        if drop_lead {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        if drop_leash {
+            self.drop_lead();
         }
         true
     }
@@ -6615,28 +6751,23 @@ impl Entity {
         old_holder.is_some()
     }
 
-    pub fn drop_leash(&self) -> bool {
-        self.drop_leash_for(UnleashReason::Unknown)
-    }
-
-    pub(crate) fn drop_leash_for(&self, reason: UnleashReason) -> bool {
+    /// Takes the leash off and drops the lead, unless the plugins are against it.
+    pub fn drop_leash(&self, reason: UnleashReason) -> bool {
         if !self.has_leash_data() {
             return false;
         }
-        let drop_lead = if self.is_leashed() {
-            self.unleash(reason, true)
-        } else {
-            self.fire_unleash_events(None, None, reason, true)
-                .filter(|_| self.take_expired_leash())
-        };
-        let Some(drop_lead) = drop_lead else {
+        let holder = self.get_leash_holder();
+        let Some(drop_leash) = self.may_be_unleashed(reason, None, true) else {
             return false;
         };
-        if drop_lead {
-            let _exempt = ExemptionScope::enter(Exemption::Items);
-            self.spawn_at_location(ItemStack::new(1, &pumpkin_data::item::Item::LEAD));
+        let removed = holder.map_or_else(
+            || self.take_expired_leash(),
+            |holder| self.take_leash(Some(holder.get_entity().entity_id)),
+        );
+        if removed && drop_leash {
+            self.drop_lead();
         }
-        true
+        removed
     }
 
     fn take_expired_leash(&self) -> bool {
@@ -6676,14 +6807,14 @@ impl Entity {
 
     pub fn drop_all_leash_connections(&self) -> bool {
         let world = self.world.load();
-        let mut dropped = self.drop_leash();
+        let mut dropped = self.drop_leash(UnleashReason::Unknown);
         for other in self.leashable_leashed_to() {
             let other = other.get_entity();
             // Another player may have moved this leash since the scan.
             let still_held = other
                 .get_leash_holder()
                 .is_some_and(|holder| holder.get_entity().entity_id == self.entity_id);
-            if still_held && other.drop_leash() {
+            if still_held && other.drop_leash(UnleashReason::Unknown) {
                 dropped = true;
             }
         }
@@ -6856,7 +6987,7 @@ impl Entity {
                 .load()
                 .play_sound(Sound::ItemLeadBreak, SoundCategory::Neutral, &holder_pos);
             // Vanilla `leashTooFarBehaviour`
-            self.drop_leash_for(UnleashReason::Distance);
+            self.drop_leash(UnleashReason::Distance);
             return LeashTick::Snapped;
         }
         let elastic_threshold = caller.leash_elastic_distance()
@@ -7323,7 +7454,7 @@ impl Entity {
 
         if passenger.get_mob().is_some()
             && passenger_entity.has_leash_data()
-            && !passenger_entity.drop_leash()
+            && !passenger_entity.drop_leash(UnleashReason::Unknown)
         {
             return false;
         }
@@ -7495,7 +7626,10 @@ impl Entity {
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
-                passenger.get_player().is_none() && passenger.get_entity().is_saved_with(self)
+                let entity = passenger.get_entity();
+                passenger.get_player().is_none()
+                    && entity.is_saved_with(self)
+                    && entity.is_persistent.load(Relaxed)
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();
@@ -7986,6 +8120,24 @@ impl Entity {
         }
     }
 
+    /// Takes over what changed in [`Self::bukkit_data`] and also means something to the server.
+    pub fn apply_bukkit_data(&self) {
+        let data = self
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.fire_override
+            .store(match data.get_string("Paper.FireOverride") {
+                Some("TRUE") => Some(true),
+                Some("FALSE") => Some(false),
+                _ => None,
+            });
+        self.is_aware
+            .store(data.get_bool("Bukkit.Aware").unwrap_or(true), Relaxed);
+        self.is_persistent
+            .store(data.get_bool("Bukkit.persist").unwrap_or(true), Relaxed);
+    }
+
     /// Whether the entity NBT key `key` is one that only Bukkit servers have.
     #[must_use]
     pub fn is_bukkit_key(key: &str) -> bool {
@@ -8089,23 +8241,36 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let custom_data = nbt
+        let mut custom_data = nbt
             .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"));
+            .or_else(|| nbt.get_compound("PumpkinCustomData"))
+            .cloned()
+            .unwrap_or_default();
+        // Plugins of all kinds share the data of a player. A Bukkit server kept it here.
+        let is_player = self.entity_type == &EntityType::PLAYER;
+        if is_player && let Some(saved) = nbt.get_compound("BukkitValues") {
+            for (key, value) in &saved.child_tags {
+                if !custom_data.child_tags.contains_key(key) {
+                    custom_data.put(key, value.clone());
+                }
+            }
+        }
         *self
             .custom_data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            custom_data.cloned().unwrap_or_default();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
         self.bukkit_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .child_tags = nbt
             .child_tags
             .iter()
-            .filter(|(key, _)| Self::is_bukkit_key(key))
+            .filter(|(key, _)| {
+                Self::is_bukkit_key(key) && !(is_player && key.as_ref() == "BukkitValues")
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        self.apply_bukkit_data();
 
         {
             let mut tags = self
@@ -8186,7 +8351,7 @@ impl Entity {
                 .behavior
                 .as_ref()
                 .is_none_or(|behavior| behavior.renders_fire());
-        self.set_on_fire(should_render_fire);
+        self.set_on_fire(self.fire_override.load().unwrap_or(should_render_fire));
 
         let riding_cooldown = self.riding_cooldown.load(Ordering::Relaxed);
         if riding_cooldown > 0 {
@@ -8293,7 +8458,7 @@ fn interact_with_shears(
     }
     if let Some(sheared) = target
         .get_entity()
-        .shear_off_all_leash_connections(target, Some(player))
+        .shear_off_all_leash_connections(target, Some((player, hand)))
     {
         if sheared {
             let _ = player.damage_held_stack(stack, 1, hand);
@@ -8472,8 +8637,34 @@ mod tests {
         )));
         cow.attach_leash(&knot);
         drop(knot);
-        assert!(cow.drop_leash());
+        assert!(cow.drop_leash(UnleashReason::Unknown));
         assert!(!cow.has_leash_data());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn players_keep_what_plugins_of_a_bukkit_server_stored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut values = NbtCompound::new();
+        values.put_int("shop:coins", 41);
+        let mut saved = NbtCompound::new();
+        saved.put_compound("BukkitValues", values.clone());
+        let save_again = |kind| {
+            let entity = Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), kind);
+            entity.read_nbt_non_mut(&saved);
+            let mut nbt = NbtCompound::new();
+            entity.write_nbt(&mut nbt);
+            ["BukkitValues", "data"].map(|key| nbt.get_compound(key).cloned())
+        };
+        // Plugins of all kinds share that of a player.
+        assert_eq!(
+            save_again(&EntityType::PLAYER),
+            [None, Some(values.clone())]
+        );
+        assert_eq!(save_again(&EntityType::COW), [Some(values), None]);
         world.level.shutdown().await;
         Ok(())
     }
@@ -8573,14 +8764,7 @@ mod tests {
         let cow = Entity::new(world.clone(), pos, &EntityType::COW);
         cow.attach_leash(&old_knot);
         cow.attach_leash(&new_holder);
-        assert_eq!(
-            cow.unleash_held_by(
-                Some(old_knot.get_entity().entity_id),
-                UnleashReason::Unknown,
-                true,
-            ),
-            None
-        );
+        assert!(!cow.take_leash(Some(old_knot.get_entity().entity_id)));
         assert_eq!(
             cow.get_leash_holder()
                 .map(|holder| holder.get_entity().entity_id),
