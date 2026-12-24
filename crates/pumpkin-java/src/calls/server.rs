@@ -56,8 +56,11 @@ pub fn get_server_info(_: common::EmptyRequest) -> CallResult<server::ServerInfo
         max_players: server.max_players().cast_signed(),
         view_distance: java.view_distance.get().into(),
         simulation_distance: java.simulation_distance.get().into(),
-        // Phynix kicks nobody for flying.
-        allow_flight: true,
+        allow_flight: server
+            .management_hub
+            .settings
+            .allow_flight
+            .load(Ordering::Relaxed),
         allow_nether: basic.allow_nether,
         allow_end: basic.allow_end,
         online_mode: java.online_mode,
