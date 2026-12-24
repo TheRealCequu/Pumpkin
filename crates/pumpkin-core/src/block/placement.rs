@@ -7,7 +7,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId, translation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
@@ -43,6 +43,21 @@ pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) ->
     }
     // Sculk veins allow replacement by another block despite their state flag.
     block == &Block::SCULK_VEIN || state.replaceable()
+}
+
+/// Vanilla `GameMasterBlock`: only operators in creative mode place and break these.
+pub(crate) fn is_game_master_block(block: &Block) -> bool {
+    // TODO: Extractor game_master flag, replace this list
+    matches!(
+        block.id,
+        BlockId::COMMAND_BLOCK
+            | BlockId::CHAIN_COMMAND_BLOCK
+            | BlockId::REPEATING_COMMAND_BLOCK
+            | BlockId::STRUCTURE_BLOCK
+            | BlockId::JIGSAW
+            | BlockId::TEST_BLOCK
+            | BlockId::TEST_INSTANCE_BLOCK
+    )
 }
 
 /// Vanilla `BlockEntityType.onlyOpCanSetNbt`.
@@ -249,6 +264,10 @@ impl BlockRegistry {
                 translation::java::BUILD_SPAWN_PROTECTION,
                 [TextComponent::text(player.gameprofile.name.clone())],
             ));
+            return Ok(None);
+        }
+
+        if is_game_master_block(placed_block) && !player.can_use_game_master_blocks() {
             return Ok(None);
         }
 

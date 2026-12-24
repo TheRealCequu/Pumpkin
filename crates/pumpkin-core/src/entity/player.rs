@@ -322,9 +322,7 @@ use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{
-    Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
-};
+use pumpkin_data::{Block, BlockState, BlockStateId, screen::WindowType, tag, translation};
 use pumpkin_inventory::anvil::AnvilScreenHandler;
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::enchanting::enchanting_screen_handler::{
@@ -7174,19 +7172,8 @@ impl Player {
         {
             return None;
         }
-        // GameMasterBlock
-        // TODO: Extractor game_master flag, replace this list
-        let game_master = matches!(
-            block.id,
-            BlockId::COMMAND_BLOCK
-                | BlockId::CHAIN_COMMAND_BLOCK
-                | BlockId::REPEATING_COMMAND_BLOCK
-                | BlockId::STRUCTURE_BLOCK
-                | BlockId::JIGSAW
-                | BlockId::TEST_BLOCK
-                | BlockId::TEST_INSTANCE_BLOCK
-        );
-        if (game_master && !self.can_use_game_master_blocks())
+        if (crate::block::placement::is_game_master_block(block)
+            && !self.can_use_game_master_blocks())
             || self.block_action_restricted(block)
         {
             return None;

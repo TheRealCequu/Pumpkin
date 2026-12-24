@@ -554,11 +554,7 @@ impl ChunkSender {
     }
 
     /// Queues a chunk ahead of the batches, as a batch of its own.
-    pub fn commit_out_of_band(
-        &mut self,
-        chunk: &EncodedChunk,
-        client: &JavaClient,
-    ) -> JavaCommit {
+    pub fn commit_out_of_band(&mut self, chunk: &EncodedChunk, client: &JavaClient) -> JavaCommit {
         let mut commit = JavaCommit::default();
         let batch_start = if client.version.load() >= JavaMinecraftVersion::V_1_20_2 {
             let Some(start) = client.try_enqueue_chunk_batch_start() else {
