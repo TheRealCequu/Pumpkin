@@ -204,7 +204,7 @@ impl BeaconBlockEntity {
                         // An unloaded neighbour must not look like a missing pyramid block.
                         if let Some(server) = world.server.upgrade() {
                             let world = world.clone();
-                            server.spawn_task(async move {
+                            server.spawn_expendable("the chunk next to a beacon", async move {
                                 world.get_block_state_id_async(&at).await;
                             });
                         }

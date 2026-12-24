@@ -192,7 +192,7 @@ pub fn start_update_checker(server: &Arc<Server>) {
     let notify_ops = config.notify_ops_on_join;
     let server_task = server.clone();
 
-    server.spawn_task(async move {
+    server.spawn_expendable("the search for updates", async move {
         let result = tokio::select! {
             res = check_for_updates_from_url(
                 GITHUB_LATEST_RELEASE_URL,

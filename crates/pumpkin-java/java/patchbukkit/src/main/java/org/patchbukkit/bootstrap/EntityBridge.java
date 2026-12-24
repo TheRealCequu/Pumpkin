@@ -56,6 +56,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.network.ShadowPlayers;
 import patchbukkit.entity.AddPotionEffectRequest;
 import patchbukkit.entity.AnimateEntityRequest;
 import patchbukkit.entity.AttackEntityRequest;
@@ -105,10 +106,16 @@ public final class EntityBridge {
     );
 
     private static final Set<String> STATE = Set.of(
-        "getBodyYaw", "getBoundingBox", "getEntityId", "getFacing", "getLocation", "getPassenger", "getPassengers", "getPitch", "getPose",
-        "getRemovalReason", "getTicksLived", "getVehicle", "getVelocity", "getWorld", "getX", "getY", "getYaw",
-        "getZ", "isDead", "isEmpty", "isInLava", "isInWater", "isInWorld", "isInsideVehicle", "isOnGround",
+        "getBodyYaw", "getBoundingBox", "getEntityId", "getFacing", "getKiller", "getLocation", "getPassenger", "getPassengers", "getPitch",
+        "getPose", "getRemovalReason", "getTicksLived", "getVehicle", "getVelocity", "getWorld", "getX", "getY", "getYaw", "getZ",
+        "isDead", "isEmpty", "isGliding", "isInLava", "isInWater", "isInWorld", "isInsideVehicle", "isOnGround",
         "isSneaking", "isSwimming", "isTicking", "isValid", "getNearbyEntities"
+    );
+
+    /** What {@link ShadowPlayers} keeps up to date, the rest of a player's state is only here. */
+    private static final Set<String> STATE_OF_PLAYERS = Set.of(
+        "getLocation", "getPitch", "getVelocity", "getWorld", "getX", "getY", "getYaw", "getZ", "isGliding",
+        "isOnGround", "isSneaking", "isSwimming"
     );
 
     /** They only change something the server does not have. */
@@ -236,10 +243,13 @@ public final class EntityBridge {
             .visit(Advice.to(SwingOffHandAdvice.class).on(ElementMatchers.named("swingOffHand")))
             .visit(Advice.to(GetAttributeAdvice.class).on(ElementMatchers.named("getAttribute")))
         );
-        BridgePatcher.register(LivingEntity.class, "EntityBridge", builder -> builder
-            .visit(Advice.to(DieAdvice.class).on(
-                ElementMatchers.named("die").and(ElementMatchers.takesArguments(DamageSource.class))))
-        );
+        // A player dies without asking the class of all living things.
+        for (Class<?> type : List.of(LivingEntity.class, ServerPlayer.class)) {
+            BridgePatcher.register(type, "EntityBridge", builder -> builder
+                .visit(Advice.to(DieAdvice.class).on(
+                    ElementMatchers.named("die").and(ElementMatchers.takesArguments(DamageSource.class))))
+            );
+        }
     }
 
     private static void patchLookup() {
@@ -318,6 +328,14 @@ public final class EntityBridge {
     public static void read(Object object, boolean data) {
         Entity entity = owner(object);
         if (entity != null) ShadowEntities.refresh(entity, data);
+    }
+
+    public static void readState(Object object, String method) {
+        if (object instanceof CraftPlayer player && STATE_OF_PLAYERS.contains(method)) {
+            ShadowPlayers.refresh(player.getHandle());
+        } else {
+            read(object, false);
+        }
     }
 
     public static void lend(Object object, Object given) {
@@ -501,8 +519,8 @@ public final class EntityBridge {
 
     public static final class StateAdvice {
         @Advice.OnMethodEnter
-        public static void enter(@Advice.This Object entity) {
-            EntityBridge.read(entity, false);
+        public static void enter(@Advice.This Object entity, @Advice.Origin("#m") String method) {
+            EntityBridge.readState(entity, method);
         }
     }
 

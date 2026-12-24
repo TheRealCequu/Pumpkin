@@ -24,9 +24,10 @@ Compare with the same load: the entity limits refuse a part of the villagers, so
 ## The built-in benchmark
 
 How many players keep 20 TPS, found by `phynix --benchmark` ([how it works](benchmark.md)) with
-default settings, so with view and simulation distance 16, of which the players see 12. 4 cores of
-a Xeon at 2.3 GHz with 16 GB for the server and the players, a release build. The players walk,
-build, fight and chat in a clear night with monsters, on land that is generated already.
+view and simulation distance 16, of which the players see 12. The default is 10 for both by now,
+which is a lighter load. 4 cores of a Xeon at 2.3 GHz with 16 GB for the server and the players, a
+release build. The players walk, build, fight and chat in a clear night with monsters, on land that
+is generated already.
 
 | `--regions` | Groups of 5 all over the map | In one place |
 | --- | --- | --- |

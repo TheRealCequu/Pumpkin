@@ -132,6 +132,17 @@ impl PlayerInventory {
         }
     }
 
+    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: &ItemStack) -> bool {
+        self.update_locked(slot, &mut |current| {
+            let is_unchanged = current.are_equal(expected);
+            if is_unchanged {
+                current.clone_from(stack);
+            }
+            is_unchanged
+        })
+    }
+
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
     pub fn replace_stack_in_hand(
         &self,

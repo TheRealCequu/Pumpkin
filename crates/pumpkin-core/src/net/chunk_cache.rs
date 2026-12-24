@@ -9,13 +9,17 @@ use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 use pumpkin_world::chunk::palette::SectionBiomePalette;
 use pumpkin_world::chunk::{ChunkData, Version};
 use pumpkin_world::level::SyncChunk;
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::java::JavaClient;
 use super::java::chunk_data::CChunkData;
+use crate::containment::contain_job;
 
 /// Most memory all kept chunk packets take together.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A chunk at the edge of the loaded ones may never get all neighbours.
+const MAX_WAITS_FOR_NEIGHBOURS: u8 = 4;
 
 type LoadedChunks = DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>;
 
@@ -72,6 +76,14 @@ struct Entry {
     bytes: usize,
     /// Tells the place in `Entries::oldest` that belongs to this entry from older ones.
     number: u64,
+    /// Whether a client got it, or at least its biomes.
+    used: bool,
+}
+
+impl Entry {
+    const fn unused_bytes(&self) -> usize {
+        if self.used { 0 } else { self.bytes }
+    }
 }
 
 /// Worlds are told apart by the address of their chunk map. That only spreads the entries: a
@@ -83,7 +95,10 @@ struct Entries {
     chunks: FxHashMap<Key, Entry>,
     oldest: VecDeque<(Key, u64)>,
     bytes: usize,
+    unused_bytes: usize,
     next_number: u64,
+    /// Chunks whose packet is being made outside of the tick.
+    in_progress: FxHashSet<Key>,
 }
 
 impl Entries {
@@ -96,8 +111,9 @@ impl Entries {
         self.next_number += 1;
         self.oldest.push_back((key, entry.number));
         self.bytes += entry.bytes;
+        self.unused_bytes += entry.unused_bytes();
         if let Some(replaced) = self.chunks.insert(key, entry) {
-            self.bytes -= replaced.bytes;
+            self.forget(&replaced);
         }
         if self.oldest.len() > 2 * self.chunks.len() {
             let chunks = &self.chunks;
@@ -110,9 +126,31 @@ impl Entries {
             if Self::is_kept(&self.chunks, &oldest)
                 && let Some(removed) = self.chunks.remove(&oldest.0)
             {
-                self.bytes -= removed.bytes;
+                self.forget(&removed);
             }
         }
+    }
+
+    const fn forget(&mut self, entry: &Entry) {
+        self.bytes -= entry.bytes;
+        self.unused_bytes -= entry.unused_bytes();
+    }
+
+    fn mark_used(&mut self, key: &Key) {
+        if let Some(entry) = self.chunks.get_mut(key) {
+            self.unused_bytes -= entry.unused_bytes();
+            entry.used = true;
+        }
+    }
+}
+
+/// Takes the chunk out of `Entries::in_progress` at the end, also after a panic.
+struct InProgress<'a>(&'a ChunkCache, Key);
+
+impl Drop for InProgress<'_> {
+    fn drop(&mut self) {
+        let mut entries = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.in_progress.remove(&self.1);
     }
 }
 
@@ -121,6 +159,45 @@ impl Entries {
 pub struct ChunkCache(Mutex<Entries>);
 
 impl ChunkCache {
+    /// Whether making the packet of `chunk` takes little time by now. If not, a thread of `pool`
+    /// starts with it. `waited` tells how often the answer was no before.
+    pub fn is_ready(
+        self: &Arc<Self>,
+        chunk: &SyncChunk,
+        loaded: &Arc<LoadedChunks>,
+        biome_zoom_seed: i64,
+        has_skylight: bool,
+        waited: u8,
+        pool: &rayon::ThreadPool,
+    ) -> bool {
+        let source = Source::of(chunk, loaded, has_skylight);
+        let key = (Arc::as_ptr(loaded).addr(), Vector2::new(chunk.x, chunk.z));
+        {
+            let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let entry = entries.chunks.get(&key);
+            if entry.is_some_and(|entry| entry.source.biomes == source.biomes) {
+                return true;
+            }
+            // More would push each other out before anyone got them.
+            if entries.unused_bytes > MAX_BYTES / 2 {
+                return true;
+            }
+            if waited < MAX_WAITS_FOR_NEIGHBOURS && source.biomes.contains(&0) {
+                // The packet would have to be made again.
+                return false;
+            }
+            if !entries.in_progress.insert(key) {
+                return false;
+            }
+        }
+        let (cache, chunk, loaded) = (self.clone(), chunk.clone(), loaded.clone());
+        pool.spawn(contain_job("a chunk packet", move || {
+            let _in_progress = InProgress(&cache, key);
+            cache.encode(&chunk, &loaded, biome_zoom_seed, has_skylight, false);
+        }));
+        false
+    }
+
     /// The packet of `chunk` as it is now.
     pub fn get_or_encode(
         &self,
@@ -129,11 +206,25 @@ impl ChunkCache {
         biome_zoom_seed: i64,
         has_skylight: bool,
     ) -> Option<EncodedChunk> {
+        self.encode(chunk, loaded, biome_zoom_seed, has_skylight, true)
+    }
+
+    fn encode(
+        &self,
+        chunk: &ChunkData,
+        loaded: &Arc<LoadedChunks>,
+        biome_zoom_seed: i64,
+        has_skylight: bool,
+        for_client: bool,
+    ) -> Option<EncodedChunk> {
         let position = Vector2::new(chunk.x, chunk.z);
         let key = (Arc::as_ptr(loaded).addr(), position);
         let source = Source::of(chunk, loaded, has_skylight);
         let kept_biomes = {
-            let entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if for_client {
+                entries.mark_used(&key);
+            }
             let entry = entries.chunks.get(&key);
             if let Some(entry) = entry
                 && entry.source == source
@@ -170,6 +261,7 @@ impl ChunkCache {
             packet: packet.clone(),
             bytes,
             number: 0,
+            used: for_client,
         };
         self.0
             .lock()
@@ -284,6 +376,45 @@ mod tests {
     }
 
     #[test]
+    fn a_packet_is_made_in_the_background_once_all_neighbours_are_there() {
+        let (chunk, _, loaded) = land();
+        let cache = Arc::new(ChunkCache::default());
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+        let pool = pool.unwrap();
+        let kept = || cache.0.lock().unwrap().chunks.len();
+        let is_ready = |waited| cache.is_ready(&chunk, &loaded, 7, true, waited, &pool);
+        let wait_until_ready = || {
+            let started = std::time::Instant::now();
+            while !is_ready(MAX_WAITS_FOR_NEIGHBOURS) {
+                assert!(started.elapsed().as_secs() < 20, "the packet never came");
+                std::thread::yield_now();
+            }
+        };
+
+        assert!(!is_ready(0));
+        assert!(cache.0.lock().unwrap().in_progress.is_empty());
+        for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+            loaded
+                .entry(Vector2::new(x, z))
+                .or_insert_with(|| ChunkData::empty_sync(x, z));
+        }
+        assert!(!is_ready(0));
+        wait_until_ready();
+        assert_eq!(kept(), 1);
+
+        // Blocks are quick to encode again, biomes aren't.
+        let stone = Block::STONE.default_state.id;
+        chunk.section.set_block_absolute_y(1, 64, 1, stone);
+        assert!(is_ready(0));
+        chunk.section.biome_sections.write().unwrap()[5].set(0, 0, 0, 9);
+        assert!(!is_ready(0));
+
+        // Packets that nobody takes don't push each other out, the tick makes its own then.
+        cache.0.lock().unwrap().unused_bytes += MAX_BYTES;
+        assert!(is_ready(0));
+    }
+
+    #[test]
     fn the_oldest_packets_make_room() {
         let (chunk, _, loaded) = land();
         let source = Source::of(&chunk, &loaded, true);
@@ -296,6 +427,7 @@ mod tests {
             packet: packet.clone(),
             bytes: 10,
             number: 0,
+            used: false,
         };
         let mut entries = Entries::default();
         // Chunk 0 is encoded again and again, so it is the newest at the end.

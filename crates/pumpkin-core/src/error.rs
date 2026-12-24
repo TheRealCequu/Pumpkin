@@ -27,24 +27,20 @@ impl PumpkinError for InventoryError {
     fn is_kick(&self) -> bool {
         use InventoryError::{
             ClosedContainerInteract, InvalidPacket, InvalidSlot, LockError,
-            MultiplePlayersDragging, OutOfOrderDragging, PermissionError,
+            MultiplePlayersDragging, OutOfOrderDragging,
         };
         match self {
-            InvalidSlot | ClosedContainerInteract(..) | InvalidPacket | PermissionError => true,
+            InvalidSlot | ClosedContainerInteract(..) | InvalidPacket => true,
             LockError | OutOfOrderDragging | MultiplePlayersDragging => false,
         }
     }
     fn severity(&self) -> Level {
         use InventoryError::{
             ClosedContainerInteract, InvalidPacket, InvalidSlot, LockError,
-            MultiplePlayersDragging, OutOfOrderDragging, PermissionError,
+            MultiplePlayersDragging, OutOfOrderDragging,
         };
         match self {
-            LockError
-            | InvalidSlot
-            | ClosedContainerInteract(..)
-            | InvalidPacket
-            | PermissionError => Level::ERROR,
+            LockError | InvalidSlot | ClosedContainerInteract(..) | InvalidPacket => Level::ERROR,
             OutOfOrderDragging => Level::INFO,
             MultiplePlayersDragging => Level::WARN,
         }

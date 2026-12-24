@@ -69,7 +69,9 @@ impl PluginManager {
         let unloading = self.unload_order(|p| !resident.contains(&p.metadata.name));
         let names: HashSet<&String> = unloading.iter().map(|(name, _)| name).collect();
         let (unloaded, result) = self
-            .unload_active_plugins(true, |p| p.is_active && names.contains(&p.metadata.name))
+            .unload_active_plugins(true, None, |p| {
+                p.is_active && names.contains(&p.metadata.name)
+            })
             .await;
         if let Err(e) = result {
             // No rescan over a failed teardown, but the plugins that did go offline come back.

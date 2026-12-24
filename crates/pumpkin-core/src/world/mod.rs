@@ -91,6 +91,7 @@ use crate::{
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     plugin::{
+        Unheard,
         block::block_break::BlockBreakEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent,
@@ -241,7 +242,7 @@ use crate::plugin::api::events::world::{
 };
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
-use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
+use crate::world::natural_spawner::{SpawnState, SpawnableCategories, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
 use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionState, RemoteEffect, TickState};
 use pumpkin_config::lighting::LightingEngineConfig;
@@ -1880,10 +1881,13 @@ impl World {
     }
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        self.save_custom_data().await;
+        let forced = self.save_forced_chunks().await;
+        let custom_data = self.save_custom_data().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        self.write_dimension_data().await
+        self.write_dimension_data()
+            .await
+            .and(forced)
+            .and(custom_data)
     }
 
     pub(crate) async fn close_storage(&self) {
@@ -1896,18 +1900,20 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        self.save_poi().await;
+        if let Err(err) = self.save_poi().await {
+            write_failed(format_args!("{err}"));
+        }
         self.level.shutdown().await;
     }
 
-    async fn save_poi(&self) {
+    async fn save_poi(&self) -> Result<(), String> {
         let portal_poi = self.portal_poi.clone();
         let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
-        match tokio::task::spawn_blocking(save).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => write_failed(format_args!("Failed to save POI: {e}")),
-            Err(e) => write_failed(format_args!("Failed to save POI: {e}")),
-        }
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|result| result.map_err(|err| err.to_string()))
+            .map_err(|err| format!("Failed to save POI: {err}"))
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
@@ -2264,8 +2270,18 @@ impl World {
                     continue;
                 };
                 chunk
+            } else if let Some(chunk) = self.level.load_entity_chunk(pos).await {
+                chunk
             } else {
-                self.level.get_entity_chunk(pos).await
+                if unloading {
+                    error!(
+                        "{} entities in chunk {} {} are lost, because its stored entities can't be read",
+                        records.len(),
+                        pos.x,
+                        pos.y
+                    );
+                }
+                continue;
             };
             let mut data = chunk
                 .data
@@ -3868,6 +3884,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.run_tick_work();
                 }
             }
         });
@@ -3987,6 +4004,7 @@ impl World {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
                     player.tick(server);
+                    player.run_tick_work();
                 }
             }
         });
@@ -4738,11 +4756,20 @@ impl World {
             }
         }
         if !spawn_list.is_empty() {
+            tick.spawnable_categories.update(self, spawning_chunks);
             spawning_chunks.shuffle(&mut rng());
         }
         for (pos, chunk) in spawning_chunks.iter() {
             chunk.inhabited_time.fetch_add(1, Relaxed);
-            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state, &border, thundering);
+            self.tick_spawning_chunk(
+                *pos,
+                chunk,
+                &spawn_list,
+                &tick.spawnable_categories,
+                &spawn_state,
+                &border,
+                thundering,
+            );
         }
         spawning_chunks.clear();
         region.put_tick_state(tick);
@@ -5276,11 +5303,13 @@ impl World {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
         chunk: &Arc<ChunkData>,
         spawn_list: &Vec<&'static MobCategory>,
+        spawnable: &SpawnableCategories,
         spawn_state: &Arc<SpawnState>,
         border: &Worldborder,
         thundering: bool,
@@ -5288,7 +5317,15 @@ impl World {
         if spawn_list.is_empty() || !border.contains_chunk(chunk_pos.x, chunk_pos.y) {
             return;
         }
-        spawn_for_chunk(self, chunk_pos, chunk, spawn_state, spawn_list, thundering);
+        spawn_for_chunk(
+            self,
+            chunk_pos,
+            chunk,
+            spawn_state,
+            spawn_list,
+            spawnable.in_reach(chunk_pos),
+            thundering,
+        );
     }
 
     fn tick_chunk_weather(
@@ -6404,6 +6441,9 @@ impl World {
         let Some(client) = player.client.java() else {
             return;
         };
+        // A world change that begins now has to find the player in their place. Nothing in here
+        // waits for the client: the time limit for its answers only begins afterwards.
+        let placing = player.moving.lock().await;
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6414,7 +6454,7 @@ impl World {
         player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
-            .send_packet(&CLogin::new(
+            .enqueue_client_packet(&CLogin::new(
                 entity_id,
                 base_config.hardcore,
                 &dimensions,
@@ -6485,7 +6525,7 @@ impl World {
                 }
             }
             let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
-            client.send_packet(&packet).await;
+            client.enqueue_client_packet(&packet).await;
         }
 
         let (position, yaw, pitch) = if player.keeps_place() {
@@ -6520,6 +6560,7 @@ impl World {
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
+        drop(placing);
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -6631,7 +6672,7 @@ impl World {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
             debug!("Sending waiting chunks to {}", player.gameprofile.name);
             client
-                .send_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+                .enqueue_client_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
                 .await;
         }
 
@@ -6661,7 +6702,7 @@ impl World {
         };
 
         client
-            .send_packet(&CPlayerSpawnPosition::new(
+            .enqueue_client_packet(&CPlayerSpawnPosition::new(
                 spawn_block_pos,
                 yaw,
                 pitch,
@@ -6725,12 +6766,12 @@ impl World {
         {
             let settings_packet = CRecipeBookSettings::default_closed();
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
+                java_client.enqueue_packet(data).await;
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
+                java_client.enqueue_packet(data).await;
             }
         }
         self.announce_player_join(player, server).await;
@@ -6916,7 +6957,7 @@ impl World {
         }
     }
 
-    async fn refresh_java_player_for_bedrock(&self, subject: &Player) {
+    fn refresh_java_player_for_bedrock(&self, subject: &Player) {
         if !matches!(subject.client.as_ref(), ClientPlatform::Java(_)) {
             return;
         }
@@ -6931,9 +6972,9 @@ impl World {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
             {
-                client.send_packet(&remove).await;
-                client.send_packet(&player_list).await;
-                client.send_packet(&add_player).await;
+                client.try_enqueue_client_packet(&remove);
+                client.try_enqueue_client_packet(&player_list);
+                client.try_enqueue_client_packet(&add_player);
                 if !subject.tab_list_listed.load(Ordering::Relaxed)
                     && let Ok(data) =
                         client.serialize_packet(&subject.bedrock_player_list_removal())
@@ -7157,7 +7198,7 @@ impl World {
             respawn_world
         };
 
-        // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
+        // Queued like everything that follows, so the order stays
         player
             .send_client_packet(&CRespawn::new(
                 PlayerSpawnData::new(
@@ -7187,7 +7228,7 @@ impl World {
         ));
         let bedrock_dimension = bedrock_dimension_id(&target_world.dimension);
         player
-            .send_packet_now_editioned(
+            .enqueue_packet_editioned(
                 &CPlayerSpawnPosition::new(
                     spawn_block_pos,
                     yaw,
@@ -7267,7 +7308,7 @@ impl World {
         // Send teleport packet after at least the center chunk was delivered
         player.finish_respawn(position, yaw, pitch);
 
-        target_world.refresh_java_player_for_bedrock(player).await;
+        target_world.refresh_java_player_for_bedrock(player);
     }
 
     /// Puts a dead player into the list of another world. Returns false if it is gone.
@@ -8041,11 +8082,13 @@ impl World {
         loaded.then_some(entering)
     }
 
-    /// Sends the centre chunk ahead of the teleport and records it as held.
+    /// Queues the centre chunk ahead of the teleport. Doesn't wait for the writer: a client that
+    /// reads nothing would keep the plugin waiting that sent the player here.
     pub async fn send_center_chunk(&self, player: &Player) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return true;
         };
+        let world = player.world();
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
         let Some(chunk) = self
@@ -8059,24 +8102,32 @@ impl World {
             );
             return false;
         };
+        let Some(server) = self.server.upgrade() else {
+            return false;
+        };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
+        let Some(encoded) = java_client.encode_chunk(&server, &world, chunk).await else {
+            return true;
+        };
+        let commit = {
             let mut sender = player
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A world change resets the sender under this lock, after bumping the epoch,
             // so the chunk of the old world is not recorded in the new world's sender
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
-                sender.mark_sent_out_of_band(center_chunk);
+            if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+                return true;
             }
-        }
+            let commit = sender.commit_out_of_band(&encoded, java_client);
+            if !commit.sent.is_empty() || !commit.awaiting.is_empty() {
+                // Block changes made while the chunk was on its way are missing in it.
+                sender.enqueue_chunk(center_chunk);
+            }
+            commit
+        };
+        player.settle_when_written(&world, commit);
         true
     }
 
@@ -11979,7 +12030,7 @@ impl World {
         }
     }
 
-    async fn save_forced_chunks(&self) {
+    async fn save_forced_chunks(&self) -> Result<(), String> {
         // Two saves at once would also share the temporary file.
         let _saving = self.forced_chunks_save.lock().await;
         let forced_chunks = self
@@ -11988,15 +12039,13 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced_chunks)
         })
         .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => write_failed(format_args!("Failed to save forced chunks: {error}")),
-            Err(error) => write_failed(format_args!("Failed to save forced chunks: {error}")),
-        }
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| err.to_string()))
+        .map_err(|err| format!("Failed to save forced chunks: {err}"))
     }
 
     async fn snapshot_entities(&self) {
@@ -12118,7 +12167,7 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
-    async fn save_custom_data(&self) {
+    pub(crate) async fn save_custom_data(&self) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let data = self
             .custom_data
@@ -12139,11 +12188,11 @@ impl World {
                 true,
             )
         };
-        match tokio::task::spawn_blocking(save).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
-            Err(e) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
-        }
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|result| result.map_err(|err| err.to_string()))
+            .map_err(|err| format!("Failed to save the data of plugins: {err}"))
     }
 
     pub async fn save(self: &Arc<Self>) -> Result<(), String> {
@@ -12157,17 +12206,15 @@ impl World {
         for chunk_pos in chunks {
             self.save_block_entities(chunk_pos);
         }
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
+        let chunks = self.level.request_save();
         let result = self.save_dimension_data().await;
 
-        self.save_forced_chunks().await;
-        self.save_poi().await;
-        self.save_custom_data().await;
+        let result = result
+            .and(self.save_forced_chunks().await)
+            .and(self.save_poi().await)
+            .and(self.save_custom_data().await);
 
-        result?;
+        result.and(self.level.finish_save(chunks).await)?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
             self.clone(),
@@ -12583,10 +12630,12 @@ impl WorldPortalExt for WorldPortal {
         chunk_x: i32,
         chunk_z: i32,
     ) {
+        let _unheard = Unheard::enter();
         natural_spawner::spawn_mobs_for_chunk_generation(&self.0, cache, biome, chunk_x, chunk_z);
     }
 
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
+        let _unheard = Unheard::enter();
         for (nbt, biome, finalize) in entities {
             self.0.spawn_structure_entity(nbt, Some(biome), finalize);
         }

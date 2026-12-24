@@ -1,5 +1,6 @@
 use std::{
     fs::{File, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,14 +14,15 @@ use xxhash_rust::xxh64::xxh64;
 use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
-        anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
+        anvil::{CHUNK_COUNT, HeldSectors, SectorBitmap, SingleChunkDataSerializer},
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
 };
 
-/// Magic signature and format version (`"PUMP"` + version 1).
-const SIGNATURE: [u8; 8] = *b"PUMP\x00\x00\x00\x01";
+/// Magic signature, followed by the format version.
+const SIGNATURE: [u8; 4] = *b"PUMP";
+const VERSION: u32 = 1;
 
 /// Magic prefix for a native `.pump` binary chunk payload.
 pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
@@ -47,9 +49,10 @@ const fn sector_count(byte_len: u32) -> u32 {
 /// A `.pump` region file.
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
-/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
-/// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
-/// or its new version.
+/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors and synced before
+/// the header is updated at offset 0. Until the next sync, the old sectors stay as they are, because
+/// the disk may still have the old header. So a crash or a power loss at any point leaves every
+/// chunk readable in either its old or its new version.
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -58,6 +61,7 @@ pub struct PumpFile {
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
     used_sectors: SectorBitmap,
+    held: HeldSectors,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
     lost_chunks: usize,
@@ -76,6 +80,7 @@ impl PumpFile {
             {
                 sync_file(file)?;
                 self.unsynced = false;
+                self.release_held();
             }
             return Ok(());
         }
@@ -135,6 +140,8 @@ impl PumpFile {
         if !run.is_empty() {
             write_all_at(file, &run, run_start)?;
         }
+        // The new header must not reach the disk before the data it points at.
+        sync_file(file)?;
 
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
@@ -145,19 +152,27 @@ impl PumpFile {
             self.lengths = old_lengths;
             return Err(err);
         }
-        for (offset, count) in freed {
-            used_sectors.set(offset, count, false);
-        }
+        // The sync above also covered the header before this one.
+        self.held.release(&mut used_sectors);
+        self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
         self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
+            self.release_held();
+        } else {
+            self.truncate_unused_tail();
         }
-        self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
+    }
+
+    /// Frees what the header on the disk no longer points at. Only called after a sync.
+    fn release_held(&mut self) {
+        self.held.release(&mut self.used_sectors);
+        self.truncate_unused_tail();
     }
 
     fn truncate_unused_tail(&mut self) {
@@ -177,6 +192,7 @@ impl PumpFile {
     fn header_bytes(&self) -> Vec<u8> {
         let mut header = Vec::with_capacity(HEADER_BYTES);
         header.put_slice(&SIGNATURE);
+        header.put_u32(VERSION);
         header.put_i32(self.region.x);
         header.put_i32(self.region.y);
         header.resize(SECTOR_BYTES, 0);
@@ -229,6 +245,7 @@ impl RegionFile for PumpFile {
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
+            held: HeldSectors::default(),
             staged: FxHashMap::default(),
             unsynced: false,
             lost_chunks: 0,
@@ -254,6 +271,10 @@ impl RegionFile for PumpFile {
         if header[..SIGNATURE.len()] != SIGNATURE {
             return Err(ChunkReadingError::InvalidHeader);
         }
+        let version = (&header[SIGNATURE.len()..]).get_u32();
+        if version != VERSION {
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version));
+        }
 
         let mut table = &header[SECTOR_BYTES..];
         for index in 0..CHUNK_COUNT {
@@ -275,6 +296,14 @@ impl RegionFile for PumpFile {
             this.offsets[index] = offset;
             this.lengths[index] = len;
             this.used_sectors.set(offset, count, true);
+        }
+
+        // An empty table in front of data was cleared by something else than a server.
+        if this.lost_chunks == 0
+            && file_len > HEADER_BYTES as u64
+            && this.offsets.iter().all(|&offset| offset == 0)
+        {
+            this.lost_chunks = 1;
         }
 
         this.file = Some(file);
@@ -309,8 +338,7 @@ impl RegionFile for PumpFile {
                 self.lengths[index] = len;
                 return Err(err);
             }
-            self.used_sectors.set(offset, sector_count(len), false);
-            self.truncate_unused_tail();
+            self.held.extend([(offset, sector_count(len))]);
             self.unsynced = true;
         } else {
             self.used_sectors.set(offset, sector_count(len), false);
@@ -356,7 +384,12 @@ impl RegionFile for PumpFile {
 
         let decompressed =
             zrip::decompress_with_limit(&raw[CHUNK_FRAME_HEADER_BYTES..], uncompressed_len)
-                .map_err(|e| ChunkReadingError::IoError(std::io::Error::other(e)))?;
+                .map_err(|e| {
+                    ChunkReadingError::IoError(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e,
+                    ))
+                })?;
         if decompressed.len() != uncompressed_len || xxh64(&decompressed, 0) != expected_checksum {
             return Err(ChunkReadingError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -397,7 +430,20 @@ impl RegionFile for PumpFile {
     }
 
     fn flush(&mut self, sync: bool) -> std::io::Result<()> {
-        self.flush_with_sync(sync, File::sync_data)
+        match self.flush_with_sync(sync, File::sync_data) {
+            // A full disk may still have room in the sectors that are held.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+                ) && !self.held.is_empty() =>
+            {
+                self.file()?.sync_data()?;
+                self.release_held();
+                self.flush_with_sync(sync, File::sync_data)
+            }
+            result => result,
+        }
     }
 }
 
@@ -493,6 +539,7 @@ mod tests {
 
         let mut header = Vec::with_capacity(HEADER_BYTES + SECTOR_BYTES);
         header.put_slice(&SIGNATURE);
+        header.put_u32(VERSION);
         header.resize(SECTOR_BYTES, 0);
         header.put_u32(HEADER_SECTORS - 1);
         header.put_u32(16);
@@ -516,11 +563,24 @@ mod tests {
         let expected = Bytes::from(vec![2; 64]);
         region.stage_chunk(0, PumpFile::encode_chunk(expected.clone(), &()).unwrap());
 
-        assert!(
-            region
-                .flush_with_sync(true, |_| Err(std::io::Error::other("sync failed")))
-                .is_err()
-        );
+        let written = std::fs::read(&path).unwrap()[..HEADER_BYTES].to_vec();
+        let unsynced = region.flush_with_sync(false, |_| Err(std::io::Error::other("sync failed")));
+        assert!(unsynced.is_err());
+        let headers = std::cell::RefCell::new(vec![written]);
+        let sync = |file: &File| {
+            let mut header = vec![0; HEADER_BYTES];
+            read_exact_at(file, &mut header, 0)?;
+            headers.borrow_mut().push(header);
+            if headers.borrow().len() == 3 {
+                return Err(std::io::Error::other("sync failed"));
+            }
+            Ok(())
+        };
+        assert!(region.flush_with_sync(true, sync).is_err());
+        // The data is synced before the new header is written.
+        let headers = headers.into_inner();
+        assert_eq!(headers[0], headers[1]);
+        assert_ne!(headers[1], headers[2]);
         assert!(region.has_staged());
         region.flush(false).unwrap();
         region.stage_chunk(
@@ -551,7 +611,7 @@ mod tests {
                 region.stage_chunk(index, PumpFile::encode_chunk(nbt.clone(), &()).unwrap());
                 expected[index] = Some(nbt);
             }
-            region.flush(false).unwrap();
+            region.flush(true).unwrap();
             assert_no_overlap(&region);
         }
         let file_len = std::fs::metadata(&path).unwrap().len();

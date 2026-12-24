@@ -30,7 +30,7 @@ pub struct CommandsConfig {
     #[setting(live)]
     pub broadcast_console_to_ops: bool,
     /// The permission level of everyone who is not an operator. Leave it at 0. /phynix stays closed
-    /// for them at any level.
+    /// for them at any level, and plugins don't take them for operators.
     #[toml(default = Self::default().default_op_level, with = crate::toml_adapters::serde_value)]
     #[setting(next = "players who join from now on")]
     pub default_op_level: PermissionLvl,
