@@ -53,6 +53,8 @@ message ServerInfoResponse {
   string motd_legacy = 24;
   int32 op_permission_level = 25;
   string player_data_folder = 26;
+  // Also true if a proxy checks the accounts.
+  bool has_account_ids = 27;
 }
 
 message SavedPlayer {

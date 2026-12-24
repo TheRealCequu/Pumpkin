@@ -2532,7 +2532,7 @@ impl Server {
     }
 
     /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
-    pub(crate) fn has_account_ids(&self) -> bool {
+    pub fn has_account_ids(&self) -> bool {
         let networking = &self.advanced_config.networking;
         if networking.proxy.forwards_players() {
             networking.proxy.online_mode
