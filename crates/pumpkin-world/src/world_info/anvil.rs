@@ -613,6 +613,7 @@ fn write_day_time(
         .entry("minecraft:overworld".to_string())
         .or_insert(crate::world_info::data_files::DimensionClock {
             total_ticks: day_time,
+            ..Default::default()
         })
         .total_ticks = day_time;
     write_world_clocks(level_folder, &clocks)
@@ -1137,10 +1138,7 @@ mod test {
         let game_rules_path = minecraft_data_dir(temp_dir.path()).join("game_rules.dat");
         let game_rules = read_gzip_compound_tag(File::open(game_rules_path).unwrap()).unwrap();
         assert_eq!(
-            game_rules
-                .get_compound("data")
-                .unwrap()
-                .get_int("DataVersion"),
+            game_rules.get_int("DataVersion"),
             Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
         );
     }
