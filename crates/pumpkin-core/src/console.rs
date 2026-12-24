@@ -13,10 +13,10 @@ use tokio::{runtime::Handle, select, sync::mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    LOGGER_IMPL, SHOULD_STOP, STOP_INTERRUPT,
+    LOGGER_IMPL, SHOULD_STOP, STOP_INTERRUPT, interrupt_server,
     logging::PumpkinCommandCompleter,
     server::{Server, command_queue::ConsoleCommands},
-    stop_or_exit_server, stop_server,
+    stop_server,
 };
 
 /// How many lines may wait for the ones before them.
@@ -247,7 +247,7 @@ fn read_terminal(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, mut input
             }
             Err(ReadlineError::Interrupted) => {
                 info!("CTRL-C");
-                stop_or_exit_server();
+                interrupt_server();
                 break;
             }
             Err(ReadlineError::Eof) => {

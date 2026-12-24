@@ -220,12 +220,29 @@ pub fn stop_server() {
     STOP_INTERRUPT.cancel();
 }
 
-pub fn stop_or_exit_server() {
-    if SHOULD_STOP.swap(true, Ordering::AcqRel) || SERVER_IS_STOPPING.load(Ordering::Acquire) {
-        // Server is already stopping, so we forcefully exit.
+/// Ctrl-C, from the console or as a signal.
+///
+/// It reaches the starter of `server.jar` too, which passes it on as SIGTERM. So only a second one
+/// means that somebody doesn't want to wait for the save.
+pub fn interrupt_server() {
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+    let again = INTERRUPTED.swap(true, Ordering::AcqRel);
+    let already_stopping =
+        SHOULD_STOP.load(Ordering::Acquire) || SERVER_IS_STOPPING.load(Ordering::Acquire);
+    let message = match (again, already_stopping) {
+        (true, _) => "Received another interrupt signal; forcing exit...",
+        (false, true) => "The server is already stopping. Interrupt again to exit unsaved.",
+        (false, false) => "Received interrupt signal; stopping server...",
+    };
+    warn!(
+        "{}",
+        TextComponent::text(message).embers().to_pretty_console()
+    );
+    if again {
         exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
     }
-    STOP_INTERRUPT.cancel();
+    stop_server();
 }
 
 /// Runs one Java connection from handshake to disconnect: login, configuration, play, and the
