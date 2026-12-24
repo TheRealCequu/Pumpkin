@@ -78,6 +78,8 @@ message PlayerState {
   ClientOptions options = 19;
   RespawnPoint respawn_point = 20;
   bool sleeping_ignored = 21;
+  // Nobody but this job changes the player before it ends.
+  bool held = 22;
 }
 
 message OnlinePlayers {
@@ -90,6 +92,7 @@ message OnlinePlayer {
   patchbukkit.common.UUID world = 2;
   patchbukkit.common.Vec3 position = 3;
   bool op = 4;
+  int32 game_mode = 5;
 }
 
 message Food {

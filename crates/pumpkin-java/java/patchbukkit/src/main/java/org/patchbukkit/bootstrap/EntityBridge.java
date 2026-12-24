@@ -106,8 +106,7 @@ public final class EntityBridge {
     );
 
     private static final Set<String> STATE = Set.of(
-        "getAbsorptionAmount", "getArrowsInBody", "getBodyYaw", "getBoundingBox", "getEntityId", "getFacing", "getKiller",
-        "getLastDamage", "getLocation", "getNoActionTicks", "getNoDamageTicks", "getPassenger", "getPassengers", "getPitch",
+        "getBodyYaw", "getBoundingBox", "getEntityId", "getFacing", "getKiller", "getLocation", "getPassenger", "getPassengers", "getPitch",
         "getPose", "getRemovalReason", "getTicksLived", "getVehicle", "getVelocity", "getWorld", "getX", "getY", "getYaw", "getZ",
         "isDead", "isEmpty", "isGliding", "isInLava", "isInWater", "isInWorld", "isInsideVehicle", "isOnGround",
         "isSneaking", "isSwimming", "isTicking", "isValid", "getNearbyEntities"

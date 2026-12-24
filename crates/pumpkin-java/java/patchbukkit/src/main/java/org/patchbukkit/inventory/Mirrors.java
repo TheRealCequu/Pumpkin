@@ -53,6 +53,7 @@ public final class Mirrors {
     /** The players whose open screen a plugin has changed. */
     private static final Queue<patchbukkit.common.UUID> CHANGED_SCREENS = new ConcurrentLinkedQueue<>();
     private static volatile boolean slotSet;
+    private static volatile Thread hidingFrom;
     /** Only the main thread counts here. An event of a plugin is a job inside of another one. */
     private static int jobs;
     private static final Queue<Long> FORGOTTEN = new ConcurrentLinkedQueue<>();
@@ -247,18 +248,18 @@ public final class Mirrors {
         }
     }
 
-    /** Like {@link #withoutItems(Entity, Runnable)}, for a block entity. */
-    public static void withoutItems(BlockEntity entity, Runnable work) {
-        if (!(entity instanceof BaseContainerBlockEntity container) || !(container.getContents() instanceof MirrorList items)) {
-            work.run();
-            return;
-        }
-        SetItems.set(container, NonNullList.withSize(items.size(), ItemStack.EMPTY));
+    /** Lets all inventories look empty to this thread. Others may be using the same ones. */
+    public static void withoutItems(Runnable work) {
+        hidingFrom = Thread.currentThread();
         try {
             work.run();
         } finally {
-            SetItems.set(container, items);
+            hidingFrom = null;
         }
+    }
+
+    static boolean areHidden() {
+        return hidingFrom == Thread.currentThread();
     }
 
     /** Whether the items of the block entity are those of the server. */
@@ -322,7 +323,7 @@ public final class Mirrors {
             }
         }
 
-        static void set(BaseContainerBlockEntity container, NonNullList<ItemStack> items) {
+        static void set(BaseContainerBlockEntity container, MirrorList items) {
             try {
                 METHOD.invoke(container, items);
             } catch (ReflectiveOperationException e) {

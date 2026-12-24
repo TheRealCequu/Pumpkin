@@ -101,6 +101,9 @@ public final class ShadowPlayers {
     private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
     private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
     /** Without the hook of its getter, which asks the server for everything that is saved. */
+    /** Plugins can read the fields of Minecraft's players, which nobody notices. */
+    private static final int FULL_COPY_TICKS = 20;
+    private static int ticks;
     private static final VarHandle PERSISTENT_DATA =
         field(CraftEntity.class, "persistentDataContainer", CraftPersistentDataContainer.class);
 
@@ -221,6 +224,7 @@ public final class ShadowPlayers {
 
     /** Keeps the lists of the worlds right, and forgets who never joined. */
     public static void tick() {
+        ticks++;
         for (OnlinePlayer online : PlayerCalls.getOnlinePlayers(EmptyRequest.getDefaultInstance()).getPlayersList()) {
             ServerPlayer player = ONLINE.get(BridgeUtils.convertUuid(online.getUuid()));
             if (player == null) continue;
@@ -239,7 +243,9 @@ public final class ShadowPlayers {
     /** What has to be right without a plugin that asks. The rest is only copied when it is read. */
     private static void follow(ServerPlayer player, OnlinePlayer online) {
         ServerLevel level = ((CraftWorld) Convert.world(online.getWorld())).getHandle();
-        if (LISTED_IN.get(player.getUUID()) != level || OPERATORS.contains(player.getUUID()) != online.getOp()) {
+        if (LISTED_IN.get(player.getUUID()) != level || OPERATORS.contains(player.getUUID()) != online.getOp()
+            || GAME_MODE.get(player.gameMode) != GameType.byId(online.getGameMode())
+            || (ticks + player.getId()) % FULL_COPY_TICKS == 0) {
             channel(player).version = -1;
             refresh(player);
             return;
@@ -253,6 +259,11 @@ public final class ShadowPlayers {
         } finally {
             unlock(player);
         }
+    }
+
+    /** Another thread has put an older state into the object. */
+    public static void forget(ServerPlayer player) {
+        if (player.connection != null && player.connection.connection.channel instanceof PatchBukkitVirtualChannel channel) channel.version = -1;
     }
 
     /** Before something reads the players themselves and not Bukkit's side of them. */
@@ -452,7 +463,8 @@ public final class ShadowPlayers {
             PlayerState state = PlayerCalls.getPlayerState(BridgeUtils.convertUuid(id));
             if (!state.getOnline()) return false;
             operatorChanged = ShadowEntities.loading(() -> apply(player, state));
-            channel.version = known ? version : -1;
+            // Otherwise its region goes on, and a plugin would write back what is out of date.
+            channel.version = known && state.getHeld() ? version : -1;
         } finally {
             unlock(player);
         }

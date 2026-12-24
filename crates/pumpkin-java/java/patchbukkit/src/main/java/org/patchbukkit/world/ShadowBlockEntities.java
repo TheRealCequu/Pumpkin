@@ -234,7 +234,7 @@ public final class ShadowBlockEntities {
     private static CompoundTag save(ServerLevel level, BlockEntity blockEntity) {
         CompoundTag[] data = new CompoundTag[1];
         // They go their own way, slot by slot. Reading them here would stop the regions.
-        Mirrors.withoutItems(blockEntity, () -> data[0] = blockEntity.saveWithFullMetadata(level.registryAccess()));
+        Mirrors.withoutItems(() -> data[0] = blockEntity.saveWithFullMetadata(level.registryAccess()));
         if (Mirrors.isAttached(blockEntity)) data[0].remove("Items");
         return data[0];
     }

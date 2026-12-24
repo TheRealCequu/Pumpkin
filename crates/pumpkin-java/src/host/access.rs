@@ -135,6 +135,15 @@ fn is_foreign(access: Access, world: &World, chunk: Option<Vector2<i32>>) -> boo
         && (HOLD.with_borrow(|hold| matches!(hold, Some(Hold::Stopped(_)))) || !world.is_ticked_here(chunk))
 }
 
+/// Whether nothing but the job of this thread changes the player before the job ends.
+#[must_use]
+pub fn is_held(player: &Player) -> bool {
+    let (world, chunk) = place(player);
+    server_thread::is_current()
+        && (HOLD.with_borrow(|hold| matches!(hold, Some(Hold::Stopped(_))))
+            || world.is_ticked_here(chunk))
+}
+
 fn find_world(id: Uuid) -> CallResult<Arc<World>> {
     let worlds = crate::server()?.worlds.load();
     let world = worlds.iter().find(|world| world.uuid == id);

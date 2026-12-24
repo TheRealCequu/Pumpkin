@@ -54,6 +54,16 @@ def player_selectors(t):
     t.equal("and the new tag", True, find("tag=chosen"))
 
 
+@test(broken={"nothing exhausts": "a plugin sees what happens while it runs"})
+def player_changes_meanwhile(t):
+    """A slow task gets the values of now, or it writes back what is out of date."""
+    bot = t.bot("Hungry")
+    if not t.broken_by("nothing exhausts"):
+        t.console(f"effect give {bot.name} minecraft:hunger 30 50")
+    before, after = t.server.probe(f"exhaustionWhileBusy {bot.name} 500", "later 5")
+    t.equal("a plugin sees what happens while it runs", True, after != before)
+
+
 @test(alone=True, broken={"nobody changes the texts": "the changed join message"})
 def join_and_leave(t):
     """The events of a visit come in order, find the right player and decide what the others read."""
