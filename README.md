@@ -24,15 +24,38 @@ it, set `enabled = true` under `[networking.bedrock]` in `phynix.toml`, but not 
 
 ## Quick start
 
-You need [Rust](https://rustup.rs). The first build downloads the vanilla data from Mojang.
+The [releases](https://github.com/TheRealCequu/PhynixMC/releases) have programs for Linux (x64, ARM64),
+Windows (x64, ARM64), macOS (ARM64) and Android (ARM64, without Java plugins). Those with `v3` in the name
+need a newer processor. Put the one for your system into a folder of its own and start it there, for
+example on Linux:
 
 ```sh
+chmod +x phynix-X64-Linux
+./phynix-X64-Linux
+```
+
+The server writes `phynix.toml`, the world and `data/` into the current directory. `data/` has the
+operators, the whitelist and the bans. If there is only a `pumpkin.toml`, it is renamed. `--help` shows
+the start options, for example `--port`.
+
+**With Docker:** `docker-compose.yml` in this repository builds an image with the program of the latest
+release. The server gets a folder `data` for all its files, which has to belong to the user of the image:
+
+```sh
+mkdir data && sudo chown 2613:2613 data
+docker compose up -d
+```
+
+**A build of your own** needs [Rust](https://rustup.rs) and downloads the vanilla data from Mojang the
+first time. The first line needs Java 25. If you leave it out, the program can't run Java plugins:
+
+```sh
+(cd crates/pumpkin-java/java && ./gradlew :patchbukkit:jar)
 cargo build --release -p pumpkin
 ./target/release/phynix
 ```
 
-The server writes `phynix.toml` and the world into the current directory. If there is only a
-`pumpkin.toml`, it is renamed. The most important section for region threading:
+The most important section of `phynix.toml` for region threading:
 
 ```toml
 [region_threading]
@@ -46,8 +69,8 @@ work, while the shared tick spreads its work over all cores.
 
 ## Hosting panels
 
-Phynix runs on Pterodactyl, Pelican and panels like them. It listens on the port of the panel, whatever
-`phynix.toml` says. There are two ways:
+Phynix runs on Pterodactyl, Pelican and panels like them. For Java Edition it listens on the port of the
+panel, whatever `phynix.toml` says. There are two ways:
 
 - **With any egg that starts a `server.jar`:** download `phynix-server.jar` from the
   [releases](https://github.com/TheRealCequu/PhynixMC/releases), upload it as `server.jar` and press
@@ -70,7 +93,19 @@ If another server ran in the folder, the first start takes over its operators, w
 settings in `server.properties`, the forwarding of a proxy with its secret, and the world with the
 Nether, the End and the data of the players. The takeover only reads the old files. The world is copied
 to `phynix/`, so there has to be room for a second one. `phynix/taken-over.txt` says what was taken over
-and what was not.
+and what was not. From then on the lists in `data/` count, and a change to the old `whitelist.json` does
+nothing.
+
+What stays behind:
+
+- **Players whose data was last saved by a version before 1.21.11.** They start anew, also if the world was
+  upgraded with `--forceUpgrade`. Their old files are in `players/unreadable` of the new world.
+- **All other worlds.** To bring one along, for example `Spawn`, copy its folder into the folder `phynix`
+  before the first start. Make `phynix` if it isn't there. Newer servers have the world in
+  `dimensions/minecraft` of the main world, in lower case: give the copy the name that your plugins use.
+  Once the server runs, `/phynix worlds load Spawn` loads it, now and at every start. Without the copy, a
+  plugin that opens `Spawn` can make a new world with that name.
+  [More about worlds of your own](docs/regions.md#whole-worlds), also about those from an older Minecraft.
 
 Java plugins go on with their files in `plugins/` and with the old settings, like `spigot.yml`. If you
 may want to go back, copy `plugins/` before the first start. `phynix/old-settings` has a copy of the
@@ -104,13 +139,15 @@ started from.
 - [The /phynix command](docs/phynix-command.md): settings, players, worlds and more from the game or the console
 - [Java plugins](docs/java-plugins.md): Bukkit, Spigot, Paper and Folia plugins
 - [Options for performance, PvP and fixes](docs/options.md)
-- [Benchmarks](docs/benchmarks.md)
+- [The built-in benchmark](docs/benchmark.md): how many players your server takes
+- [Benchmarks](docs/benchmarks.md): our setup and results
 - [Documentation of Pumpkin](https://docs.pumpkinmc.org/) for everything else
 
 ## Limits
 
 - [Java plugins](docs/java-plugins.md) are new, and not every plugin works. They don't run together with
-  plugins for Pumpkin's own API (WebAssembly and native) yet.
+  plugins for Pumpkin's own API (WebAssembly and native) yet: with both in `plugins`, the server does not
+  start.
 - Like Pumpkin, it is work in progress. Parts of the vanilla gameplay are missing or differ, so keep
   backups of your worlds.
 

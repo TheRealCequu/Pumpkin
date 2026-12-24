@@ -85,6 +85,7 @@ pub mod whitelist;
 pub mod world;
 
 use advancement::AdvancementConfig;
+use chunk::ChunkConfig;
 use networking::NetworkingConfig;
 use player_data::PlayerDataConfig;
 use resource_pack::ResourcePackConfig;
@@ -122,7 +123,7 @@ impl<'de> FromToml<'de> for PumpkinConfig {
     }
 }
 
-/// zlib panics above it.
+/// The highest level of zlib and gzip, which panic above it.
 const MAX_COMPRESSION_LEVEL: u32 = 9;
 
 const MIN_DISTANCE: u8 = 2;
@@ -203,6 +204,15 @@ impl LoadConfiguration for PumpkinConfig {
                     "networking.{name}.motd can have at most {MAX_MOTD_LENGTH} characters. Using only the first {MAX_MOTD_LENGTH}."
                 ));
                 motd.truncate(end);
+            }
+        }
+        if let ChunkConfig::Anvil(anvil) = &mut self.advanced.world.chunk {
+            let level = &mut anvil.compression.level;
+            if *level > MAX_COMPRESSION_LEVEL {
+                corrected.push(format!(
+                    "world.chunk.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}, not {level}. Using {MAX_COMPRESSION_LEVEL}."
+                ));
+                *level = MAX_COMPRESSION_LEVEL;
             }
         }
         corrected
@@ -808,7 +818,9 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
 mod tests {
     use toml::from_str;
 
-    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig, fs, parse_configuration};
+    use super::{
+        BasicConfiguration, ChunkConfig, LoadConfiguration, PumpkinConfig, fs, parse_configuration,
+    };
     use pumpkin_util::GameMode;
 
     #[test]
@@ -856,6 +868,12 @@ mod tests {
                 "level = \"six\"",
                 GameMode::Creative,
                 "world.chunk.compression.level",
+            ),
+            (
+                "[world.chunk]\ntype = \"anvil\"\n[world.chunk.compression]\nalgorithm = \"Custom\"\n",
+                "algorithm = \"Custom\"",
+                GameMode::Survival,
+                "world.chunk.compression.algorithm",
             ),
             (
                 "[networking.java.book_size]\npage_max = \"many\"\n",
@@ -917,19 +935,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let motd = "ü".repeat(2001);
         let distances = "view_distance = 100\nsimulation_distance = 1";
+        let chunk = "[world.chunk]\ntype = \"anvil\"\n[world.chunk.compression]\nlevel = 12";
         let source = format!(
-            "[networking.java]\nmotd = \"{motd}\"\n{distances}\n[networking.bedrock]\nsimulation_distance = 64\n"
+            "[networking.java]\nmotd = \"{motd}\"\n{distances}\n[networking.bedrock]\nsimulation_distance = 64\n{chunk}\n"
         );
         fs::write(dir.path().join("phynix.toml"), source).unwrap();
 
-        let networking = PumpkinConfig::load(dir.path()).unwrap().advanced.networking;
+        let config = PumpkinConfig::load(dir.path()).unwrap().advanced;
+        assert!(
+            matches!(&config.world.chunk, ChunkConfig::Anvil(anvil) if anvil.compression.level == 9)
+        );
+        let networking = config.networking;
         assert_eq!(networking.java.motd, "ü".repeat(2000));
         assert_eq!(networking.java.view_distance.get(), 64);
         assert_eq!(networking.java.simulation_distance.get(), 2);
         assert_eq!(networking.bedrock.simulation_distance.get(), 48);
         // What the owner wrote stays there.
         let file = fs::read_to_string(dir.path().join("phynix.toml")).unwrap();
-        assert!(file.contains(&motd) && file.contains(distances));
+        assert!(file.contains(&motd) && file.contains(distances) && file.contains(chunk));
     }
 
     #[test]

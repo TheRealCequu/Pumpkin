@@ -64,7 +64,9 @@ struct GameTestArgs {
 #[command(after_help = "Without options it starts the server in this folder.\n\
     --benchmark measures how many players this machine can take, --benchmark --help says how.")]
 pub struct DedicatedServerOptions {
-    /// Convert the chunks of all worlds to this format (anvil, linear or pump) and exit.
+    /// Convert the chunks of the main world with its Nether and End to this format (anvil, linear
+    /// or pump) and exit. Set type under world.chunk in phynix.toml to the same format, or the next
+    /// start converts them back.
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
     /// Write the settings files and exit.

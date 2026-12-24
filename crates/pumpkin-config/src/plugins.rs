@@ -91,7 +91,8 @@ pub struct JavaPluginsConfig {
     /// More arguments for Java, for example `-XX:+UseZGC`.
     #[toml(default = Self::default().arguments)]
     pub arguments: Vec<String>,
-    /// Whether the server may download Paper, which Java plugins need. It does that once.
+    /// Whether the server may download Paper, which Java plugins need. It does that once, and
+    /// again after an update of Phynix that needs another version of it.
     #[toml(default = Self::default().download)]
     pub download: bool,
 }

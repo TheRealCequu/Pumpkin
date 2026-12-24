@@ -164,6 +164,15 @@ fn is_new(folder: &Path) -> bool {
 
 /// Writes everything to the staging folder and ends with the record.
 fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
+    let home = folder.join(FOLDER);
+    if is_there(&home) && !home.is_dir() {
+        return Err(format!(
+            "{FOLDER} is no folder, but Phynix needs a folder with that name. If it is the program, \
+             rename it to phynix-server, or delete it if there is a phynix-server already. Then \
+             change the start command too"
+        ));
+    }
+
     let mut report = Report {
         is_new: is_new(folder),
         ..Default::default()
@@ -183,7 +192,6 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
         }
     }
 
-    let home = folder.join(FOLDER);
     let staging = home.join(STAGING);
     let had_home = home.exists();
     let mut locks = vec![lock(&home)?];
