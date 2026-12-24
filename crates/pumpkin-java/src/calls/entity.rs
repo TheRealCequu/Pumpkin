@@ -11,6 +11,9 @@ use pumpkin_core::{
         },
         lightning::LightningBoltEntity,
         living::LivingEntity,
+        mob::Mob,
+        passive::tamable::TamableAnimal,
+        tnt::TNTEntity,
         r#type::{from_type, init_loaded_data_tracker},
     },
     plugin::{
@@ -219,7 +222,18 @@ pub fn state(entity: &dyn EntityBase) -> EntityState {
             .get_mob()
             .and_then(|mob| mob.get_mob_entity().get_target())
             .map(|target| target.get_entity().entity_uuid.into()),
+        fire_ticks: base.fire_ticks.load(Relaxed),
+        air: base.air_supply.load(Relaxed),
+        fuse: tnt(entity).map_or(0, |tnt| tnt.fuse().cast_signed()),
+        tame: entity
+            .get_mob()
+            .and_then(Mob::as_tamable)
+            .is_some_and(TamableAnimal::is_tame),
     }
+}
+
+fn tnt(entity: &dyn EntityBase) -> Option<&TNTEntity> {
+    entity.cast_any().downcast_ref()
 }
 
 fn living_state(entity: &dyn EntityBase, living: &LivingEntity) -> LivingState {
@@ -243,6 +257,8 @@ fn living_state(entity: &dyn EntityBase, living: &LivingEntity) -> LivingState {
         no_action_ticks: living.no_action_time.load(Relaxed),
         arrows: living.get_arrow_count(),
         stingers: living.get_stinger_count(),
+        dead: living.dead.load(Relaxed),
+        max_no_damage_ticks: living.hurt_cooldown_duration.load(Relaxed),
     }
 }
 
@@ -444,6 +460,9 @@ fn change(
     new: bool,
 ) -> CallResult<()> {
     let changed = nbt::from_java(&request.nbt)?;
+    // Saved data without an owner makes a pet wild.
+    let tamable = target.get_mob().and_then(Mob::as_tamable);
+    let tame = request.tame.or_else(|| tamable.map(TamableAnimal::is_tame));
     if !changed.is_empty() || !request.removed_nbt.is_empty() {
         change_nbt(target, changed, request.removed_nbt, new)?;
     }
@@ -484,6 +503,9 @@ fn change(
     if let Some(ticks) = request.no_damage_ticks {
         living(target)?.hurt_cooldown.store(ticks, Relaxed);
     }
+    if let Some(ticks) = request.max_no_damage_ticks {
+        living(target)?.hurt_cooldown_duration.store(ticks, Relaxed);
+    }
     if let Some(ticks) = request.no_action_ticks {
         living(target)?.no_action_time.store(ticks, Relaxed);
     }
@@ -492,6 +514,22 @@ fn change(
     }
     if let Some(stingers) = request.stingers {
         living(target)?.set_stinger_count(stingers);
+    }
+    if let Some(ticks) = request.fire_ticks {
+        base.fire_ticks.store(ticks, Relaxed);
+    }
+    if let Some(ticks) = request.air {
+        base.set_air_supply(ticks);
+    }
+    if let Some(ticks) = request.fuse {
+        tnt(target.as_ref())
+            .ok_or("only primed TNT has a fuse")?
+            .set_fuse(ticks.max(0).cast_unsigned());
+    }
+    if let (Some(tamable), Some(tame)) = (tamable, tame)
+        && tamable.is_tame() != tame
+    {
+        tamable.set_tame_flag(tame);
     }
     if let Some(ticks) = request.ticks_lived {
         base.tick_count.store(ticks, Relaxed);

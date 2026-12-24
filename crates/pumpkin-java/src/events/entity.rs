@@ -19,10 +19,14 @@ use pumpkin_core::{
             entity_potion_effect::{EffectCause, EntityEffectRemoveEvent, EntityPotionEffectEvent},
             entity_regain_health::{EntityRegainHealthEvent, HealReason},
             entity_spawn::EntitySpawnEvent,
+            entity_tame::EntityTameEvent,
             entity_target::{EntityTargetEvent, TargetReason},
             entity_unleash::EntityUnleashEvent,
+            item_despawn::ItemDespawnEvent,
+            item_merge::ItemMergeEvent,
             lingering_potion_splash::LingeringPotionSplashEvent,
             potion_splash::{PotionSplashEvent, SplashHit},
+            slime_split::SlimeSplitEvent,
             spawner_spawn::SpawnerSpawnEvent,
         },
         player::player_leash_entity::PlayerLeashEntityEvent,
@@ -126,6 +130,22 @@ pub const EVENTS: &[Connection] = &[
     (
         "org.bukkit.event.entity.EntityMountEvent",
         listen::<EntityMountEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityTameEvent",
+        listen::<EntityTameEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.ItemDespawnEvent",
+        listen::<ItemDespawnEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.ItemMergeEvent",
+        listen::<ItemMergeEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.SlimeSplitEvent",
+        listen::<SlimeSplitEvent>,
     ),
     (
         "org.bukkit.event.entity.EntityDismountEvent",
@@ -811,6 +831,72 @@ impl JavaEvent for EntityMountEvent {
 
     fn apply(&mut self, cancelled: bool, _: Data) {
         self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for EntityTameEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::EntityTame(events::EntityTameEvent {
+                entity: Some(known(self.entity_id)?),
+                owner_uuid: Some(self.owner.gameprofile.id.into()),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for ItemDespawnEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::ItemDespawn(events::ItemDespawnEvent {
+                item: Some(known(self.entity_id)?),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for ItemMergeEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::ItemMerge(events::ItemMergeEvent {
+                item: Some(known(self.target_id)?),
+                target: Some(known(self.entity_id)?),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for SlimeSplitEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::SlimeSplit(events::SlimeSplitEvent {
+                entity: Some(known(self.entity_id)?),
+                count: self.count,
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::SlimeSplit(data) = data {
+            self.count = data.count;
+        }
     }
 }
 

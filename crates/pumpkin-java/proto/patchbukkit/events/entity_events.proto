@@ -341,7 +341,7 @@ message EntitySpellCastEvent {
 }
 
 message EntityTameEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   patchbukkit.common.UUID owner_uuid = 2;
 }
 
@@ -429,12 +429,13 @@ message HorseJumpEvent {
 }
 
 message ItemDespawnEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState item = 1;
 }
 
 message ItemMergeEvent {
-  int32 entity_id = 1;
-  int32 target_id = 2;
+  // The one that is gone afterwards.
+  patchbukkit.entity.EntityState item = 1;
+  patchbukkit.entity.EntityState target = 2;
 }
 
 message ItemSpawnEvent {
@@ -503,7 +504,7 @@ message SheepRegrowWoolEvent {
 }
 
 message SlimeSplitEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   int32 count = 2;
 }
 

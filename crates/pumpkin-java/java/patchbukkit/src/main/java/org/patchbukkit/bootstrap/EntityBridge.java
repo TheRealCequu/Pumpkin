@@ -118,7 +118,7 @@ public final class EntityBridge {
         "registerAttribute", "setActiveItemRemainingTime", "setArrowCooldown", "setBeeStingerCooldown", "setBodyYaw",
         "setCollidable",
         "setDespawnInPeacefulOverride", "setHurtDirection", "setItemInUseTicks", "setJumping",
-        "setMaximumAir", "setMaximumNoDamageTicks", "setMemory", "setNoPhysics", "setRiptiding", "setShouldBurnInDay",
+        "setMaximumAir", "setMemory", "setNoPhysics", "setRiptiding", "setShouldBurnInDay",
         "setVisibleByDefault", "setWaypointColor", "setWaypointStyle", "spawnAt", "startUsingItem", "swingHand"
     );
 
