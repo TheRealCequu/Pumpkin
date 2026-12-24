@@ -24,7 +24,7 @@ impl PendingConnection {
             ) {
                 Ok((profile, new_address)) => {
                     self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
+                    self.address = canonical_address(new_address);
                     self.finish_login(server, &profile).await
                 }
                 Err(error) => {
@@ -41,7 +41,7 @@ impl PendingConnection {
             ) {
                 Ok((profile, new_address)) => {
                     self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
+                    self.address = canonical_address(new_address);
                     self.finish_login(server, &profile).await
                 }
                 Err(error) => {

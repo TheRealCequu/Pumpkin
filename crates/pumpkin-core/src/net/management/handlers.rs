@@ -523,7 +523,7 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for ip_str in &ips {
-                    if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                    if let Ok(ip) = ip_str.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
                         ip_ban_guard.banned_ips.retain(|b| b.ip != ip);
                         server.management_hub.broadcast_ip_unbanned(ip_str);
                     }
@@ -572,7 +572,7 @@ async fn execute_method(
                 let mut final_bans = Vec::new();
                 for ban in &new_bans {
                     if let Some(ref ip_str) = ban.ip
-                        && let Ok(ip) = ip_str.parse::<IpAddr>()
+                        && let Ok(ip) = ip_str.parse::<IpAddr>().map(|ip| ip.to_canonical())
                     {
                         let expires = ban.expires.as_deref().and_then(|exp| {
                             OffsetDateTime::parse(
