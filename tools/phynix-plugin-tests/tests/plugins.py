@@ -329,7 +329,7 @@ def worldguard_region(t):
 
         def health():
             said = t.query(f"data get entity @e[tag={tag},limit=1] Health", r"entity data|No entity")
-            return "10.0f" not in said
+            return not re.search(r" 10(\.0)?f", said)  # Paper writes 10.0f.
 
         act("attack", lambda: guest.do("attack", entity=near[0]["id"]), health)
         t.console(f"kill @e[tag={tag}]")
@@ -360,7 +360,7 @@ def worldguard_region(t):
         owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
         member = "" if t.broken_by("the owner isn't in it") else f" {owner.name}"
         t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define test{t.number}{member}", "region"))
-        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag|rror"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|rror"))
     after, texts = everything("b")
     for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt", None, None)):
         noun = {"break": "breaking", "place": "placing", "open": "opening", "use": "using a lever", "hit": "hitting a player", "attack": "attacking"}.get(name, f"a {name} from outside")
