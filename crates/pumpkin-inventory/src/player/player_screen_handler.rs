@@ -140,6 +140,11 @@ impl ScreenHandler for PlayerScreenHandler {
         Some(0)
     }
 
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        // This slot can't be set, it looks at the grid instead.
+        self.get_behaviour().slots[0].set_stack(ItemStack::EMPTY.clone());
+    }
+
     /// Performs quick move (shift-click) for the given slot.
     ///
     /// The quick move logic depends on the source slot:

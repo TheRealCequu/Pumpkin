@@ -1549,6 +1549,14 @@ impl ResultState {
         true
     }
 
+    /// The next result has to be worked out in any case.
+    pub fn forget_inputs(&self) {
+        self.inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1 = "taken".to_owned();
+    }
+
     /// Changes whenever the result is worked out again.
     pub fn version(&self) -> u32 {
         self.version.load(Ordering::Relaxed)
