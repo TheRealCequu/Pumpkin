@@ -93,20 +93,24 @@ impl CommandExecutor for BanExecutor {
             None
         };
 
-        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
-            let mut count: usize = 0;
-            for target in targets {
-                if ban_profile(source, target, reason.clone()) {
-                    count += 1;
+        GameProfileArgumentType::with_profiles_to_list(
+            context,
+            "targets",
+            move |source, targets| {
+                let mut count: usize = 0;
+                for target in targets {
+                    if ban_profile(source, target, reason.clone()) {
+                        count += 1;
+                    }
                 }
-            }
 
-            if count == 0 {
-                Err(ERROR_BAN_FAILED.create_without_context())
-            } else {
-                Ok(count as i32)
-            }
-        })
+                if count == 0 {
+                    Err(ERROR_BAN_FAILED.create_without_context())
+                } else {
+                    Ok(count as i32)
+                }
+            },
+        )
     }
 }
 

@@ -32,6 +32,15 @@ pub enum GameProfileResult {
     Uuid(Uuid),
 }
 
+/// Whom a name means that belongs to nobody who is online or was here lately.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    /// Whoever is on a list with it, to take them off.
+    Listed,
+    /// Whoever has it now, to put them on a list. It may have had another owner when it was listed.
+    Owner,
+}
+
 impl GameProfileResult {
     fn unknown_player_syntax_error() -> CommandSyntaxError {
         UNKNOWN_PLAYER_ERROR_TYPE.create_without_context()
@@ -53,6 +62,7 @@ impl GameProfileResult {
     fn resolve(
         &self,
         source: &CommandSource,
+        search: Search,
     ) -> Result<Result<Vec<GameProfile>, String>, CommandSyntaxError> {
         let profiles = match self {
             Self::Selector(selector) => {
@@ -66,7 +76,7 @@ impl GameProfileResult {
                 players.iter().map(|p| p.gameprofile.clone()).collect()
             }
             Self::Name(name) => {
-                return Ok(Self::find_by_name(source.server(), name)
+                return Ok(Self::find_by_name(source.server(), name, search)
                     .map(|profile| vec![profile])
                     .ok_or_else(|| name.clone()));
             }
@@ -80,7 +90,7 @@ impl GameProfileResult {
     }
 
     /// `None` if only a web service can know the name.
-    fn find_by_name(server: &Server, name: &str) -> Option<GameProfile> {
+    fn find_by_name(server: &Server, name: &str, search: Search) -> Option<GameProfile> {
         if let Some(player) = server.get_player_by_name(name) {
             return Some(player.gameprofile.clone());
         }
@@ -95,11 +105,14 @@ impl GameProfileResult {
             return Some(Self::profile_from_uuid_name(entry.uuid, entry.name));
         }
 
-        if let Some(profile) = Self::resolve_known_profile_by_name(server, name) {
+        let has_account_ids = server.has_account_ids();
+        if (search == Search::Listed || !has_account_ids)
+            && let Some(profile) = Self::resolve_known_profile_by_name(server, name)
+        {
             return Some(profile);
         }
 
-        if server.has_account_ids() {
+        if has_account_ids {
             return None;
         }
         let profile = Self::profile_from_uuid_name(offline_uuid(name), name.to_owned());
@@ -124,10 +137,12 @@ impl GameProfileResult {
         )
     }
 
-    /// Asks the web service.
+    /// Asks the web service, and the lists if it doesn't know the name.
     async fn look_up(server: &Server, name: &str) -> Option<GameProfile> {
         let auth_config = &server.advanced_config.networking.java.authentication;
-        let (uuid, name) = lookup_profile_by_name(name, auth_config).await.ok()??;
+        let Ok(Some((uuid, name))) = lookup_profile_by_name(name, auth_config).await else {
+            return Self::resolve_known_profile_by_name(server, name);
+        };
         let profile = Self::profile_from_uuid_name(uuid, name);
         Self::remember(server, &profile);
         Some(profile)
@@ -227,13 +242,13 @@ impl GameProfileResult {
     }
 }
 
-/// The player with this name, found the way the commands find them. The warning of
+/// The player with this name, found the way the commands find whom to list. The warning of
 /// [`GameProfileArgumentType::with_profiles`] counts here too.
 pub(crate) async fn profile_by_name(server: &Server, name: &str) -> Option<GameProfile> {
     if name.is_empty() || !is_valid_player_name(name) {
         return None;
     }
-    match GameProfileResult::find_by_name(server, name) {
+    match GameProfileResult::find_by_name(server, name, Search::Owner) {
         Some(profile) => Some(profile),
         None => GameProfileResult::look_up(server, name).await,
     }
@@ -326,10 +341,29 @@ impl GameProfileArgumentType {
         name: &str,
         run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
     ) -> CommandExecutorResult {
+        Self::run_with_profiles(context, name, Search::Listed, run)
+    }
+
+    /// Like [`Self::with_profiles`], but for commands that put somebody on a list. A name means the
+    /// player who has it now, not somebody who is on a list with it.
+    pub fn with_profiles_to_list(
+        context: &CommandContext<'_>,
+        name: &str,
+        run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
+    ) -> CommandExecutorResult {
+        Self::run_with_profiles(context, name, Search::Owner, run)
+    }
+
+    fn run_with_profiles(
+        context: &CommandContext<'_>,
+        name: &str,
+        search: Search,
+        run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
+    ) -> CommandExecutorResult {
         let source = context.source.clone();
         let resolved = context
             .get_argument::<GameProfileResult>(name)?
-            .resolve(&source)?;
+            .resolve(&source, search)?;
         let server = source.server().clone();
         // A `deop` must not overtake the `op` before it, so one that has to wait holds up the next.
         let mut last = server
@@ -376,6 +410,8 @@ mod tests {
         time::Duration,
     };
 
+    use pumpkin_config::whitelist::WhitelistEntry;
+
     use crate::{command::CommandSender, entity::ai::test_support};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -406,6 +442,21 @@ mod tests {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .upsert(uuid::Uuid::from_u128(1), "Steve".into());
+        let listed = || {
+            let list = server.data.whitelist_config.read();
+            let list = list.unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.whitelist.len()
+        };
+        // The first had the name before the player who has it now.
+        for (id, name) in [(2, "Notch"), (3, "Alex")] {
+            server
+                .data
+                .whitelist_config
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .whitelist
+                .push(WhitelistEntry::new(uuid::Uuid::from_u128(id), name.into()));
+        }
 
         // The service only answers after the commands returned.
         let source = CommandSender::Console.into_source(&server);
@@ -413,6 +464,8 @@ mod tests {
         dispatcher.handle_command(&source, "ban notch");
         // Known without the service, but it has to wait for its turn.
         dispatcher.handle_command(&source, "ban steve");
+        // This one means the entry, whoever has the name now.
+        dispatcher.handle_command(&source, "whitelist remove alex");
         assert!(banned().is_empty());
 
         let (mut request, _) = service.accept()?;
@@ -424,7 +477,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{body}"
         )?;
         let bans = async {
-            while banned().len() < 2 {
+            while banned().len() < 2 || listed() > 1 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
