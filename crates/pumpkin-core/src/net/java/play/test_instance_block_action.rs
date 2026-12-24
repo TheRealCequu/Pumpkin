@@ -85,12 +85,13 @@ impl JavaClient {
     )]
     pub fn handle_test_instance_block_action(
         &self,
+        server: &Arc<Server>,
         player: &Arc<Player>,
         packet: &STestInstanceBlockAction<'_>,
     ) {
         if !player.has_client_loaded()
-            || !player.is_creative()
-            || player.permission_lvl.load() < PermissionLvl::Two
+            || !player.can_use_game_master_blocks()
+            || !Self::may_use_command(server, player, "test")
         {
             return;
         }
@@ -105,9 +106,7 @@ impl JavaClient {
         else {
             return;
         };
-        let Some(server) = world.server.upgrade() else {
-            return;
-        };
+        let server = server.clone();
 
         if matches!(
             packet.action,

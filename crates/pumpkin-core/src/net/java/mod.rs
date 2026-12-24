@@ -1386,12 +1386,17 @@ impl JavaClient {
             }
             id if id == STestInstanceBlockAction::to_id(version) => {
                 self.handle_test_instance_block_action(
+                    server,
                     player,
                     &STestInstanceBlockAction::read(&mut payload, &version)?,
                 );
             }
             id if id == SSetTestBlock::to_id(version) => {
-                self.handle_set_test_block(player, &SSetTestBlock::read(&mut payload, &version)?);
+                self.handle_set_test_block(
+                    server,
+                    player,
+                    &SSetTestBlock::read(&mut payload, &version)?,
+                );
             }
             id if id == SDebugSubscriptionRequest::to_id(version) => {
                 self.handle_debug_subscription_request(
@@ -1472,12 +1477,14 @@ impl JavaClient {
             }
             id if id == SSetJigsawBlock::to_id(version) => {
                 self.handle_set_jigsaw_block(
+                    server,
                     player,
                     &SSetJigsawBlock::read(&mut payload, &version)?,
                 );
             }
             id if id == SJigsawGenerate::to_id(version) => {
                 self.handle_jigsaw_generate(
+                    server,
                     player,
                     &SJigsawGenerate::read(&mut payload, &version)?,
                 );
@@ -1711,6 +1718,7 @@ impl JavaClient {
             }
             id if id == SSetStructureBlock::to_id(version) => {
                 self.handle_set_structure_block(
+                    server,
                     player,
                     &SSetStructureBlock::read(&mut payload, &version)?,
                 );
@@ -1724,12 +1732,14 @@ impl JavaClient {
             }
             id if id == SBlockEntityTagQuery::to_id(version) => {
                 self.handle_block_entity_tag_query(
+                    server,
                     player,
                     &SBlockEntityTagQuery::read(&mut payload, &version)?,
                 );
             }
             id if id == SEntityTagQuery::to_id(version) => {
                 self.handle_entity_tag_query(
+                    server,
                     player,
                     &SEntityTagQuery::read(&mut payload, &version)?,
                 );

@@ -13,8 +13,13 @@ const fn test_block_mode_from_packet(mode: PacketTestBlockMode) -> TestBlockMode
 }
 
 impl JavaClient {
-    pub fn handle_set_test_block(&self, player: &Arc<Player>, packet: &SSetTestBlock<'_>) {
-        if !player.is_creative() || player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_set_test_block(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        packet: &SSetTestBlock<'_>,
+    ) {
+        if !player.can_use_game_master_blocks() || !Self::may_use_command(server, player, "test") {
             return;
         }
 

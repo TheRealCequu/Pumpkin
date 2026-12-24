@@ -2,11 +2,13 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_set_jigsaw_block(&self, player: &Arc<Player>, jigsaw: &SSetJigsawBlock<'_>) {
-        if !player.is_creative() {
-            return;
-        }
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_set_jigsaw_block(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        jigsaw: &SSetJigsawBlock<'_>,
+    ) {
+        if !player.can_use_game_master_blocks() || !Self::may_use_command(server, player, "place") {
             return;
         }
         let pos = jigsaw.pos;
@@ -54,5 +56,59 @@ impl JavaClient {
 
             player.world().update_block_entity(&block_entity);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_config::CommandOverride;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::{GameMode, math::position::BlockPos};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_jigsaw_block_obeys_the_settings_of_the_place_command()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for enabled in [true, false] {
+            let folder = tempfile::tempdir()?;
+            let server = test_support::server_with(&folder, |config| {
+                let setting = CommandOverride {
+                    enabled,
+                    ..Default::default()
+                };
+                config
+                    .commands
+                    .overrides
+                    .insert("place".to_owned(), setting);
+            })
+            .await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Builder")?;
+            player.permission_lvl.store(PermissionLvl::Four);
+            player.gamemode.store(GameMode::Creative);
+            let pos = BlockPos::new(0, 64, 0);
+            let block = Arc::new(JigsawBlockEntity::new(pos));
+            world.add_block_entity(block.clone());
+
+            let packet = SSetJigsawBlock {
+                pos,
+                name: "changed",
+                target: "",
+                pool: "",
+                final_state: "",
+                joint: "rollable",
+                selection_priority: VarInt(0),
+                placement_priority: VarInt(0),
+            };
+            let client = player.client.java().ok_or("no Java client")?;
+            client.handle_set_jigsaw_block(&server, &player, &packet);
+            let name = block.name.lock();
+            let name = name.unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(*name == "changed", enabled);
+            drop(name);
+            server.shutdown().await;
+        }
+        Ok(())
     }
 }

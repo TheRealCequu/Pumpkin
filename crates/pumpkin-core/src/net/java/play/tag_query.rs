@@ -7,8 +7,13 @@ use pumpkin_protocol::java::{
 };
 
 impl JavaClient {
-    pub fn handle_block_entity_tag_query(&self, player: &Player, packet: &SBlockEntityTagQuery) {
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_block_entity_tag_query(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        packet: &SBlockEntityTagQuery,
+    ) {
+        if !Self::may_use_command(server, player, "data") {
             return;
         }
 
@@ -21,8 +26,13 @@ impl JavaClient {
         self.try_send_packet(&CTagQueryResponse::new(packet.transaction_id, &nbt_bytes));
     }
 
-    pub fn handle_entity_tag_query(&self, player: &Player, packet: &SEntityTagQuery) {
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_entity_tag_query(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        packet: &SEntityTagQuery,
+    ) {
+        if !Self::may_use_command(server, player, "data") {
             return;
         }
 
