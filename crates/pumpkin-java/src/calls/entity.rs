@@ -9,6 +9,7 @@ use pumpkin_core::{
         attributes::{
             AttributeInstance, Modifier, ModifierOperation, send_attribute_updates_for_living,
         },
+        item::ItemEntity,
         lightning::LightningBoltEntity,
         living::LivingEntity,
         r#type::{from_type, init_loaded_data_tracker},
@@ -27,6 +28,7 @@ use pumpkin_data::{
     damage::DamageType,
     effect::StatusEffect,
     entity::{EntityPose, EntityType},
+    item_stack::MAX_NBT_COUNT,
     potion::Effect,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -358,6 +360,16 @@ pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
         for key in ["Passengers", "attributes", "invulnerable_time"] {
             data.child_tags.remove(key);
         }
+        if let Some(item) = entity.cast_any().downcast_ref::<ItemEntity>() {
+            let stack = lock(item.get_item_stack());
+            // What is saved has no more, but a plugin has to see it.
+            if stack.item_count > MAX_NBT_COUNT
+                && let Some(mut saved) = stack.copy_with_count(MAX_NBT_COUNT).to_nbt()
+            {
+                saved.put_int("count", stack.item_count.into());
+                data.put_compound("Item", saved);
+            }
+        }
     }
     if entity.get_entity().fire_ticks.load(Relaxed) > 0 {
         // It burns, it does not only look like it.
@@ -446,6 +458,13 @@ fn change(
     let changed = nbt::from_java(&request.nbt)?;
     if !changed.is_empty() || !request.removed_nbt.is_empty() {
         change_nbt(target, changed, request.removed_nbt, new)?;
+    }
+    if let Some(count) = request.item_count
+        && let Some(item) = target.cast_any().downcast_ref::<ItemEntity>()
+    {
+        let count = u8::try_from(count).map_err(|_| format!("{count} items are too many"))?;
+        lock(item.get_item_stack()).item_count = count;
+        init_loaded_data_tracker(target.as_ref());
     }
     let base = target.get_entity();
     if let Some(yaw) = request.yaw {

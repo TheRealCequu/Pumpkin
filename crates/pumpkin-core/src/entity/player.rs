@@ -2875,7 +2875,14 @@ impl Player {
             return;
         }
 
-        if Block::from_state_id(state.id).hardness <= 0.0 {
+        let block = Block::from_state_id(state.id);
+        // Vanilla `ShearsItem.mineBlock`.
+        let counts = if tool.item == &Item::SHEARS {
+            !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FIRE)
+        } else {
+            block.hardness > 0.0
+        };
+        if !counts {
             return;
         }
 
@@ -8476,11 +8483,7 @@ impl Player {
         else {
             return false;
         };
-        // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
-        server
-            .block_registry
-            .broken(world, block, self, position, &server, state);
         if !creative && Arc::ptr_eq(&self.world(), world) {
             let used_item = held
                 .get_data_component::<ToolImpl>()

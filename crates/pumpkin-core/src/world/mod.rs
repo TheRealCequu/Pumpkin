@@ -633,6 +633,8 @@ struct MinedDrops<'a> {
     outer: Option<HeldDrops>,
     /// What the block had of its own.
     entity: Option<NbtCompound>,
+    /// Nothing of it appears.
+    is_refused: bool,
 }
 
 impl<'a> MinedDrops<'a> {
@@ -646,6 +648,7 @@ impl<'a> MinedDrops<'a> {
         Self {
             world,
             entity,
+            is_refused: false,
             outer: MINED_DROPS.replace(Some(HeldDrops {
                 world: world.uuid,
                 items: Vec::new(),
@@ -677,10 +680,7 @@ impl<'a> MinedDrops<'a> {
             BlockDropItemEvent::new(*position, self.world.clone(), Some(player.clone()), stacks);
         event.broken_state = Some(state);
         event.broken_entity = self.entity.take();
-        event.positions = drops
-            .iter()
-            .map(|drop| drop.item.get_entity().pos.load())
-            .collect();
+        event.entities = drops.iter().map(|drop| drop.item.clone()).collect();
         let event = server.plugin_manager.fire_blocking(&server, event);
         let mut items = if event.cancelled {
             Vec::new()
@@ -695,7 +695,7 @@ impl<'a> MinedDrops<'a> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone();
             }
-            item.is_some()
+            item.is_some() && !drop.item.get_entity().is_removed()
         });
         MINED_DROPS.set(Some(HeldDrops {
             world: self.world.uuid,
@@ -712,6 +712,9 @@ impl<'a> MinedDrops<'a> {
 impl Drop for MinedDrops<'_> {
     fn drop(&mut self) {
         let drops = MINED_DROPS.replace(self.outer.take());
+        if self.is_refused {
+            return;
+        }
         for MinedDrop {
             item,
             mut exemptions,
@@ -9526,7 +9529,7 @@ impl World {
         };
         let state_id = broken_block_state.id;
         let had_drops = !flags.contains(BlockFlags::SKIP_DROPS);
-        let experience = self.fire_block_break_event(
+        let (experience, is_empty) = self.fire_block_break_event(
             position,
             broken_block,
             state_id,
@@ -9535,8 +9538,13 @@ impl World {
             &mut flags,
         )?;
         let is_forbidden = had_drops && flags.contains(BlockFlags::SKIP_DROPS);
+        let refused_drops = is_empty.then(|| {
+            let mut drops = MinedDrops::hold(self, position);
+            drops.is_refused = true;
+            drops
+        });
         let mined_drops = cause
-            .filter(|_| mining_tool.is_some() && !is_forbidden)
+            .filter(|_| mining_tool.is_some() && !is_forbidden && !is_empty)
             .filter(|_| self.asks_about_mined_drops())
             .map(|player| (MinedDrops::hold(self, position), player));
         let state = self.player_will_destroy(
@@ -9625,13 +9633,6 @@ impl World {
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
-        if let Some((drops, player)) = mined_drops {
-            drops.ask(player, position, state_id);
-        }
-        // The heart drops its experience itself.
-        if broken_block != &Block::CREAKING_HEART {
-            crate::block::drop_experience(self, position, experience, true);
-        }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
             InfestedBlock::spawn_after_break(self, position, spawn_tool);
@@ -9642,6 +9643,23 @@ impl World {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
+        if let Some(player) = cause.filter(|_| mining_tool.is_some())
+            && let Some(server) = self.server.upgrade()
+        {
+            // Completes the block (other door half...) even if an event moved the player.
+            let (block, state) = BlockState::from_id_with_block(broken_state_id);
+            self.block_registry
+                .broken(self, block, player, position, &server, state);
+        }
+        // What a plugin puts in the place of the block stays, so nothing else comes after it.
+        drop(refused_drops);
+        if let Some((drops, player)) = mined_drops {
+            drops.ask(player, position, state_id);
+        }
+        // The heart drops its experience itself.
+        if broken_block != &Block::CREAKING_HEART {
+            crate::block::drop_experience(self, position, experience, true);
+        }
         Some(broken_state_id)
     }
 
@@ -9745,6 +9763,7 @@ impl World {
         Some((previous, replacement))
     }
 
+    /// The experience, and whether nothing at all may drop. `None`: the block stays.
     fn fire_block_break_event(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9753,7 +9772,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         mining_tool: Option<&ItemStack>,
         flags: &mut BlockFlags,
-    ) -> Option<u32> {
+    ) -> Option<(u32, bool)> {
         // The flag says that the player has the wrong tool or is creative.
         let mined = mining_tool.filter(|_| !flags.contains(BlockFlags::SKIP_DROPS));
         if flags.contains(BlockFlags::SKIP_DROPS)
@@ -9798,7 +9817,7 @@ impl World {
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-        Some(event.exp)
+        Some((event.exp, !event.drop_contents))
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {

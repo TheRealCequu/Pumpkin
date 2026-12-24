@@ -27,6 +27,7 @@ import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.craftbukkit.block.CraftBlockStates;
+import org.bukkit.craftbukkit.entity.CraftItem;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
@@ -161,16 +162,7 @@ final class BlockEvents {
 
     private static Fired dropItems(patchbukkit.events.BlockDropItemEvent data) {
         Block block = block(data.getBlock());
-        ServerLevel level = ((CraftWorld) block.getWorld()).getHandle();
-        List<Item> drops = new ArrayList<>(data.getItemsCount());
-        for (int i = 0; i < data.getItemsCount(); i++) {
-            // Another plugin of the server may have added items without a place.
-            Vec3 at = i < data.getPositionsCount() ? data.getPositions(i) : Vec3.newBuilder()
-                .setX(block.getX() + 0.5).setY(block.getY() + 0.5).setZ(block.getZ() + 0.5).build();
-            ItemEntity drop = new ItemEntity(level, at.getX(), at.getY(), at.getZ(), Convert.item(data.getItems(i)));
-            drop.setDefaultPickUpDelay();
-            drops.add((Item) drop.getBukkitEntity());
-        }
+        List<Item> drops = data.getItemsList().stream().map(item -> (Item) ShadowEntities.of(item).getBukkitEntity()).toList();
         List<Item> changed = new ArrayList<>(drops);
         BlockDropItemEvent event = new BlockDropItemEvent(
             block, state(block, data.getBrokenState(), data.getBrokenEntity()), Convert.player(data.getPlayerUuid()), changed);
@@ -181,13 +173,13 @@ final class BlockEvents {
                 added.stream().filter(Item::isValid).forEach(Item::remove);
                 return;
             }
-            patchbukkit.events.BlockDropItemEvent.Builder left = data.toBuilder().clearItems();
-            for (Item drop : drops) {
-                left.addItems(Convert.item(changed.contains(drop) && !drop.isDead()
-                    ? CraftItemStack.asNMSCopy(drop.getItemStack()) : net.minecraft.world.item.ItemStack.EMPTY));
-            }
             for (Item item : added) {
-                if (!item.isValid() && !item.isDead()) left.addItems(Convert.item(CraftItemStack.asNMSCopy(item.getItemStack())));
+                ItemEntity entity = (ItemEntity) ((CraftItem) item).getHandle();
+                if (!item.isValid()) ((ServerLevel) entity.level()).addFreshEntity(entity);
+            }
+            patchbukkit.events.BlockDropItemEvent.Builder left = data.toBuilder();
+            for (int i = 0; i < drops.size(); i++) {
+                if (!changed.contains(drops.get(i))) left.addRefused(i);
             }
             answer.setBlockDropItem(left);
         });

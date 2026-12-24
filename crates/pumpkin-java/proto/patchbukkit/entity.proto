@@ -162,6 +162,8 @@ message ChangeEntityRequest {
   // NBT with the new values in the persistent data container.
   bytes persistent_data = 22;
   repeated string removed_persistent_data = 23;
+  // Of a dropped item. NBT only takes 1 to 99.
+  optional int32 item_count = 24;
 }
 
 message SpawnEntityRequest {
