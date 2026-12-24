@@ -11,6 +11,8 @@ use crate::{ids, layout};
 
 /// Nested items, components and recipes. Each level copies what is in it once more.
 const MAX_DEPTH: u32 = 64;
+/// The same in a packet of a client. The server itself takes 16 nested items.
+const MAX_CLIENT_DEPTH: u32 = 24;
 /// Nested tags, as many as vanilla reads.
 const MAX_TAG_DEPTH: u32 = 512;
 /// The replaced item in the custom data of its replacement.
@@ -195,7 +197,12 @@ impl<'a> Walk<'a> {
 
     /// Runs `part` one level deeper.
     fn deeper<T>(&mut self, part: impl FnOnce(&mut Self) -> Read<T>) -> Read<T> {
-        if self.depth == MAX_DEPTH {
+        let most = if self.old {
+            MAX_DEPTH
+        } else {
+            MAX_CLIENT_DEPTH
+        };
+        if self.depth == most {
             return None;
         }
         self.depth += 1;
@@ -627,9 +634,9 @@ impl<'a> Walk<'a> {
             let name = self.nbt_bytes()?;
             // Only names in plain letters matter. Java writes some others not as UTF-8.
             let key = str::from_utf8(name).unwrap_or_default();
-            if key == "translate" && kind == nbt::STRING {
-                let mut ahead = Walk::new(self.input, self.old);
-                text = str::from_utf8(ahead.nbt_bytes()?).ok();
+            if self.old && key == "translate" && kind == nbt::STRING {
+                let (length, rest) = self.input.split_first_chunk()?;
+                text = str::from_utf8(rest.get(..u16::from_be_bytes(*length).into())?).ok();
             }
             has_fallback |= key == "fallback";
             self.out.push(kind);

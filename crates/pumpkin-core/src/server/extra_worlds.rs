@@ -82,17 +82,29 @@ impl Server {
                 };
                 format!("There are no files of a world called {text}.{others}")
             })?;
-        let folder =
-            super::world_storage_path(&self.basic_config.get_world_path(), Path::new(&name))
-                .ok_or("A world can't be called that.")?;
-        // With a seed that isn't its own, the new chunks wouldn't fit to the old ones.
-        if holds_a_world(&folder) && self.level_info_for_root(&folder)?.is_none() {
-            return Err(format!(
-                "{name} isn't loaded: it has chunks, but no level.dat with its seed."
-            ));
-        }
-        self.create_world(name.clone(), dimension)
+        self.check_seed_of(&name, &dimension)
+            .and_then(|()| self.create_world(name.clone(), dimension))
             .map_err(|error| format!("{name} isn't loaded: {error}."))
+    }
+
+    /// [`Self::check_seed`] for the world with this name.
+    pub(crate) fn check_seed_of(&self, name: &str, dimension: &Dimension) -> Result<(), String> {
+        let folder =
+            super::world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+                .ok_or("a world can't be called that")?;
+        self.check_seed(&folder, dimension)
+    }
+
+    /// Refuses chunks whose seed nobody knows. With another one, the new chunks wouldn't fit to them,
+    /// except for empty ones.
+    pub(super) fn check_seed(&self, folder: &Path, dimension: &Dimension) -> Result<(), String> {
+        if holds_a_world(folder)
+            && !self.is_void_world(folder, dimension)
+            && self.level_info_for_root(folder)?.is_none()
+        {
+            return Err("it has chunks, but no level.dat with its seed".to_string());
+        }
+        Ok(())
     }
 
     /// The worlds that are saved in the main world's folder or next to it and aren't loaded, as
@@ -345,34 +357,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn nothing_is_made_in_a_void_world() -> TestResult {
-        let worlds = tempfile::tempdir()?;
-        let folder = tempfile::tempdir_in(&worlds)?;
-        let main = folder.path().file_name().ok_or("no name")?;
-        let void = vec![main.to_string_lossy().into_owned(), "spawn".into()];
-        for name in ["Spawn", "Arena"] {
-            std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
-        }
-        let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
-        assert!(server.is_there("Spawn") && !server.is_there("Spwan"));
-        let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
-        for (world, is_empty) in [
-            (server.worlds.load()[0].clone(), true),
-            (server.load_saved_world("Spawn")?, true),
-            (server.load_saved_world("Arena")?, false),
-        ] {
-            let chunk = pos.chunk_position();
-            let fetched = world.level.try_get_or_fetch_chunk(chunk, |_| ());
-            fetched.await.ok_or("no chunk")?;
-            assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
-        }
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn chunks_without_their_seed_are_not_loaded() -> TestResult {
         let folder = tempfile::tempdir()?;
         let server = server_with(&folder, |_| {}).await?;
+        // Somebody has prepared the folder.
+        let worlds = server.basic_config.get_world_path();
+        let prepared = crate::server::world_storage_path(&worlds, "made".as_ref());
+        std::fs::create_dir_all(prepared.ok_or("no folder")?.join("datapacks"))?;
         let made = server.create_world("made".into(), Dimension::OVERWORLD)?;
         let seed = made.folder_info.load().world_gen_settings.seed;
         let made = made.level.level_folder.root_folder.clone();
@@ -391,12 +382,45 @@ mod tests {
         )?;
         let refused = server.load_saved_world("copied").err().unwrap_or_default();
         assert!(refused.contains("no level.dat with its seed"), "{refused}");
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "[world]\nextra_worlds = [\"copied\"]\n")?;
+        server.use_settings_file(file, Vec::new());
+        let by_plugin = server.create_world("copied".into(), Dimension::OVERWORLD);
+        assert!(by_plugin.is_err());
         assert_eq!(std::fs::read_dir(&copied)?.count(), 1);
 
         std::fs::create_dir_all(copied.join("data"))?;
         std::fs::copy(made.join("level.dat"), copied.join("level.dat"))?;
         let loaded = server.load_saved_world("copied")?;
         assert_eq!(loaded.folder_info.load().world_gen_settings.seed, seed);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_made_in_a_void_world() -> TestResult {
+        let worlds = tempfile::tempdir()?;
+        let folder = tempfile::tempdir_in(&worlds)?;
+        let main = folder.path().file_name().ok_or("no name")?;
+        let void = vec![main.to_string_lossy().into_owned(), "spawn".into()];
+        for name in ["Spawn", "Arena"] {
+            std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
+        }
+        // The seed of this one is lost, but nothing is made with it.
+        let chunks = folder.path().with_file_name("Spawn/region/r.9.9.mca");
+        std::fs::write(chunks, "chunks")?;
+        let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
+        assert!(server.is_there("Spawn") && !server.is_there("Spwan"));
+        let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
+        for (world, is_empty) in [
+            (server.worlds.load()[0].clone(), true),
+            (server.load_saved_world("Spawn")?, true),
+            (server.load_saved_world("Arena")?, false),
+        ] {
+            let chunk = pos.chunk_position();
+            let fetched = world.level.try_get_or_fetch_chunk(chunk, |_| ());
+            fetched.await.ok_or("no chunk")?;
+            assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
+        }
         Ok(())
     }
 

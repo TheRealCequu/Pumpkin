@@ -138,6 +138,8 @@ pub const MAX_SIMULATION_DISTANCE: u8 = 48;
 /// good part of them.
 const MAX_MOTD_LENGTH: usize = 2000;
 
+const CHAT_REPORTS_NEED_ACCOUNTS: &str = "allow_chat_reports only works with networking.java.online_mode or a proxy that checks the accounts.";
+
 impl LoadConfiguration for PumpkinConfig {
     fn get_path() -> &'static Path {
         Path::new("phynix.toml")
@@ -231,6 +233,12 @@ impl LoadConfiguration for PumpkinConfig {
                 *level = MAX_COMPRESSION_LEVEL;
             }
         }
+        if self.basic.allow_chat_reports && !self.advanced.networking.has_account_ids() {
+            corrected.push(format!(
+                "{CHAT_REPORTS_NEED_ACCOUNTS} It has no effect now."
+            ));
+            self.basic.allow_chat_reports = false;
+        }
         corrected
     }
 
@@ -281,16 +289,18 @@ impl PumpkinConfig {
                 "networking.bedrock.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}."
             ));
         }
-        if networking.java.online_mode && !networking.java.encryption {
+        // Neither counts for players that a proxy forwards.
+        if networking.java.online_mode
+            && !networking.java.encryption
+            && !networking.proxy.forwards_players()
+        {
             return Err(
-                "networking.java.online_mode only works with networking.java.encryption."
+                "networking.java.online_mode only works with networking.java.encryption. Behind a proxy, turn on networking.proxy."
                     .to_string(),
             );
         }
-        if self.basic.allow_chat_reports && !networking.java.online_mode {
-            return Err(
-                "allow_chat_reports only works with networking.java.online_mode.".to_string(),
-            );
+        if self.basic.allow_chat_reports && !networking.has_account_ids() {
+            return Err(CHAT_REPORTS_NEED_ACCOUNTS.to_string());
         }
         self.advanced.performance.check()
     }
@@ -426,7 +436,7 @@ pub struct BasicConfiguration {
     #[setting(restart, console)]
     pub default_level_name: String,
     /// Makes Java players sign their chat messages, so that they can be reported to Microsoft.
-    /// Needs `online_mode`.
+    /// Needs `online_mode`, or a proxy that checks the accounts.
     #[toml(default = Self::default().allow_chat_reports)]
     #[setting(restart)]
     pub allow_chat_reports: bool,
@@ -1084,6 +1094,41 @@ mod tests {
             );
             config.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn a_proxy_needs_only_its_own_settings() {
+        let parse = |source: &str| {
+            let path = std::path::Path::new("phynix.toml");
+            let (mut config, _, _) = parse_configuration::<PumpkinConfig>(source, path);
+            let corrected = config.correct();
+            (
+                config.validate(),
+                config.basic.allow_chat_reports,
+                corrected,
+            )
+        };
+        let java = "[networking.java]\nonline_mode = ";
+        let proxy =
+            "[networking.proxy]\nenabled = true\n[networking.proxy.velocity]\nenabled = true\n";
+        let reports = "allow_chat_reports = true\n";
+
+        for java in [
+            String::new(),
+            format!("{java}true\nencryption = false\n"),
+            format!("{java}false\nencryption = false\n"),
+        ] {
+            let read = parse(&format!("{reports}{java}{proxy}"));
+            assert_eq!(read, (Ok(()), true, Vec::new()), "{java}");
+        }
+        let (valid, reports_used, corrected) =
+            parse(&format!("{reports}{java}false\nencryption = false\n"));
+        assert_eq!((valid, reports_used, corrected.len()), (Ok(()), false, 1));
+        assert!(
+            parse(&format!("{java}true\nencryption = false\n"))
+                .0
+                .is_err()
+        );
     }
 
     #[test]

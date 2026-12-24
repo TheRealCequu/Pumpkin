@@ -375,6 +375,9 @@ fn is_plugin_file(path: &Path) -> bool {
     })
 }
 
+/// The public plugin that translates the packets of older clients.
+const VERSIONS_PLUGIN: &str = "pumpkin-java-multiversion";
+
 /// Server permission namespaces, never a plugin name.
 const RESERVED_NAMESPACES: [&str; 2] = ["minecraft", "pumpkin"];
 
@@ -473,6 +476,15 @@ impl Drop for InitWait {
             waits.swap_remove(index);
         }
     }
+}
+
+/// Why a plugin isn't loaded because the server does the same. The two would both change the packets
+/// of an older client, and a plugin that looks at each packet slows down all other players too.
+fn needless(metadata: &PluginMetadata, server: &Server) -> Option<&'static str> {
+    (metadata.name == VERSIONS_PLUGIN && server.advanced_config.networking.java.older_versions)
+        .then_some(
+            "isn't loaded: the server itself lets players with 26.3 and 26.4 join. Delete the plugin, or turn off networking.java.older_versions to use it.",
+        )
 }
 
 /// Releases a plugin that was loaded but will not run.
@@ -1417,6 +1429,18 @@ impl PluginManager {
                                 break;
                             }
 
+                            if let Some(reason) = needless(&metadata, server) {
+                                warn!("Plugin \"{}\" {reason}", metadata.name);
+                                self.mark_inactive(
+                                    &path,
+                                    Some(&metadata),
+                                    PluginStatus::Failed(reason.to_string()),
+                                );
+                                library.discard(instance).await;
+                                loader_found = true;
+                                break;
+                            }
+
                             let allow_unsigned = plugin_override
                                 .and_then(|o| o.allow_unsigned)
                                 .unwrap_or(server.advanced_config.plugins.allow_unsigned);
@@ -1801,6 +1825,18 @@ impl PluginManager {
                     library.discard(instance).await;
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         format!("Plugin \"{}\" is disabled in configuration", metadata.name),
+                    )));
+                }
+
+                if let Some(reason) = needless(&metadata, server) {
+                    self.mark_inactive(
+                        path,
+                        Some(&metadata),
+                        PluginStatus::Failed(reason.to_string()),
+                    );
+                    library.discard(instance).await;
+                    return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                        format!("Plugin \"{}\" {reason}", metadata.name),
                     )));
                 }
 

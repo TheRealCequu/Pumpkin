@@ -234,7 +234,7 @@ fn nonsense_is_refused_and_changes_nothing() {
         (
             "networking.java.encryption",
             "false",
-            "networking.java.online_mode only works with networking.java.encryption.",
+            "networking.java.online_mode only works with networking.java.encryption. Behind a proxy, turn on networking.proxy.",
         ),
         (
             "world.chunk.compression.level",

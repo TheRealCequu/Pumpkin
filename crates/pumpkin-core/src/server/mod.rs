@@ -876,11 +876,14 @@ impl Server {
                 }
                 return Ok(world);
             }
-            if (!path.exists() || is_new_world(&path)) && self.is_listed_world(&path) {
-                return Err(format!(
-                    "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
-                    name.display()
-                ));
+            if self.is_listed_world(&path) {
+                if !path.exists() || is_new_world(&path) {
+                    return Err(format!(
+                        "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
+                        name.display()
+                    ));
+                }
+                self.check_seed(&path, &dimension)?;
             }
             let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
@@ -898,7 +901,7 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
-                is_new = is_new_world(&path);
+                is_new = !holds_a_world(&path);
                 info.difficulty = primary.difficulty;
                 if let Some(custom_seed) = seed {
                     if is_new {
@@ -923,6 +926,12 @@ impl Server {
                             primary.world_gen_settings.seed
                         );
                     }
+                }
+                if is_new {
+                    // Its chunks may be saved long before the rest, and are worth nothing without the seed.
+                    self.world_info_writer
+                        .write_world_info(&info, &path)
+                        .map_err(|err| err.to_string())?;
                 }
                 Arc::new(ArcSwap::from_pointee(info))
             };
@@ -957,10 +966,12 @@ impl Server {
                     info.spawn_z = spawn.0.z;
                     info
                 });
-                // Its chunks may be saved long before the rest, and are worth nothing without the seed.
-                self.world_info_writer
+                if let Err(error) = self
+                    .world_info_writer
                     .write_world_info(&info.load(), &level.level_folder.root_folder)
-                    .map_err(|err| err.to_string())?;
+                {
+                    warn!("Failed to save the spawn of {}: {error}", name.display());
+                }
             }
             self.publish_world(level, dimension, info, lock)
         };
@@ -985,6 +996,9 @@ impl Server {
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
+            }
+            if seed_override.is_none() && self.is_listed_world(&path) {
+                self.check_seed(&path, &dimension)?;
             }
             // A folder that is not there holds nothing to protect, and a failing worker creates none.
             let lock = if path.exists() {
@@ -1030,7 +1044,7 @@ impl Server {
                 Some(lock) => lock,
                 None => self.lock_world_folder(&path)?,
             };
-            let initialize = existing.is_none() && is_new_world(&path);
+            let initialize = existing.is_none() && !holds_a_world(&path);
             let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
                 .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {

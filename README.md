@@ -122,6 +122,28 @@ saved by a version before 1.21.11. It says why, and changes nothing.
 It happens only once. To do it again, delete `phynix/taken-over.txt` and start with `--take-over`. What
 was there until then moves to `phynix/before-...`.
 
+## Behind a proxy
+
+For Velocity, set `player-info-forwarding-mode = "modern"` in `velocity.toml`, and write these lines
+into `phynix.toml`. The sections are already there, so change the lines in them. The secret is the text
+in the file `forwarding.secret` of the proxy.
+
+```toml
+[networking.proxy]
+enabled = true
+
+[networking.proxy.velocity]
+enabled = true
+secret = "the text in forwarding.secret"
+```
+
+The proxy then checks the accounts, so `encryption` and `online_mode` in `[networking.java]` can stay as
+they are. If the proxy lets players in without a bought account, set `online_mode = false` in
+`[networking.proxy]`.
+
+For BungeeCord, use the section `[networking.proxy.bungeecord]`, and as `secret` the token of the
+BungeeGuard plugin. Without that plugin nobody but the proxy may reach the port of this server.
+
 ## Benchmarks
 
 TPS that the players see, with 20 to 40 bots on 4 cores. "Before" is the Pumpkin commit this work
