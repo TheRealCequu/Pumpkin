@@ -48,6 +48,8 @@ impl CraftingScreenHandler<CraftingInventory> for PlayerScreenHandler {}
 
 // TODO: Fully implement this
 impl PlayerScreenHandler {
+    pub const CRAFTING_GRID: std::ops::Range<usize> = 1..5;
+
     /// Equipment slot order for armor display.
     const EQUIPMENT_SLOT_ORDER: [EquipmentSlot; 4] = [
         EquipmentSlot::HEAD,
@@ -171,7 +173,7 @@ impl ScreenHandler for PlayerScreenHandler {
             let success = if slot_index == 0 {
                 // From crafting result slot (0) -> Player Inventory (9-45, from end)
                 self.insert_item(&mut slot_stack, 9, 45, true)
-            } else if (1..5).contains(&slot_index) {
+            } else if Self::CRAFTING_GRID.contains(&(slot_index as usize)) {
                 // From craft ingredient slots (1-4) -> Player Inventory (9-45, from start)
                 self.insert_item(&mut slot_stack, 9, 45, false)
             } else if (5..9).contains(&slot_index) {
