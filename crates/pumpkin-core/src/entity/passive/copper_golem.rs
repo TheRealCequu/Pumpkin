@@ -42,6 +42,7 @@ use crate::entity::{
     player::Player,
     shearable::{Shearable, shear_by_player_in_hand},
 };
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 pub(crate) mod ai;
@@ -291,11 +292,11 @@ impl CopperGolemEntity {
         props.copper_golem_pose = STATUE_POSES[pose_idx];
         props.facing = entity.get_horizontal_facing();
 
-        world.set_block_state(
-            &pos,
-            props.to_state_id(&Block::OXIDIZED_COPPER_GOLEM_STATUE),
-            BlockFlags::NOTIFY_ALL,
-        );
+        let statue = props.to_state_id(&Block::OXIDIZED_COPPER_GOLEM_STATUE);
+        if !world.entity_may_change_block(entity, &pos, statue) {
+            return;
+        }
+        world.set_block_state(&pos, statue, BlockFlags::NOTIFY_ALL);
 
         let statue_be = world
             .get_block_entity(&pos)
@@ -317,7 +318,7 @@ impl CopperGolemEntity {
                     world.get_game_rule(&GameRule::EntityDrops),
                     GameRuleValue::Bool(true)
                 ) {
-                    entity.drop_leash();
+                    entity.drop_leash(UnleashReason::Unknown);
                 } else {
                     entity.remove_leash();
                 }
@@ -329,7 +330,18 @@ impl CopperGolemEntity {
 }
 
 impl Shearable for CopperGolemEntity {
-    fn shear(&self, category: SoundCategory, _tool: &ItemStack) -> bool {
+    fn shearing_drops(&self, _tool: &ItemStack) -> Vec<ItemStack> {
+        vec![
+            self.mob_entity
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&EQUIPMENT_SLOT_ANTENNA),
+        ]
+    }
+
+    fn shear(&self, category: SoundCategory, drops: Vec<ItemStack>) -> bool {
         let antenna_item = self
             .mob_entity
             .set_item_slot(&EQUIPMENT_SLOT_ANTENNA, ItemStack::EMPTY.clone());
@@ -341,7 +353,9 @@ impl Shearable for CopperGolemEntity {
         let pos = entity.pos.load();
         world.play_sound(Sound::EntityCopperGolemShear, category, &pos);
         let _exempt = ExemptionScope::enter(Exemption::Items);
-        entity.spawn_at_location_with_offset(antenna_item, Vector3::new(0.0, 1.5, 0.0));
+        for drop in drops {
+            entity.spawn_at_location_with_offset(drop, Vector3::new(0.0, 1.5, 0.0));
+        }
         true
     }
 

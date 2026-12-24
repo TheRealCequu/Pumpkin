@@ -119,23 +119,37 @@ impl BowItem {
         }
 
         let is_crit = (power - 1.0).abs() < f32::EPSILON;
-        Self::shoot(player, weapon, &fired_projectiles, power, 1.0, is_crit);
+        let hand = player
+            .living_entity
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or(Hand::Right);
+        if !Self::shoot(
+            player,
+            weapon,
+            hand,
+            &fired_projectiles,
+            power,
+            1.0,
+            is_crit,
+        ) {
+            // The client has already taken an arrow away.
+            player.resync_container();
+            return;
+        }
 
         // Consume arrow (if not creative and no Infinity)
         if let Some(slot) = arrow_slot
             && !is_creative
             && !(has_infinity && infinite_projectile)
+            && player.inventory.get_slot(slot).item == projectile.item
         {
             player.consume_arrow(slot);
         }
 
         // Damage bow
-        let active_hand = *player
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = if active_hand == Some(Hand::Left) {
+        let slot = if hand == Hand::Left {
             pumpkin_data::data_component_impl::EquipmentSlot::OFF_HAND
         } else {
             pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND
@@ -179,24 +193,26 @@ impl BowItem {
         )
     }
 
-    /// Shoot projectile matching vanilla `ProjectileWeaponItem::shoot`.
+    /// Shoot projectile matching vanilla `ProjectileWeaponItem::shoot`. Returns false if nothing
+    /// was shot because a plugin is against it.
     pub fn shoot(
         player: &Player,
         weapon: &ItemStack,
+        hand: Hand,
         projectiles: &[ItemStack],
         power: f32,
         uncertainty: f32,
         is_crit: bool,
-    ) {
+    ) -> bool {
         if power < 0.1 || projectiles.is_empty() {
-            return;
+            return true;
         }
 
         let world = player.world();
         let is_creative = player.gamemode.load() == GameMode::Creative;
         let speed = power * ProjectileWeaponItem::ARROW_SPEED_MULTIPLIER;
 
-        ProjectileWeaponItem::shoot_projectiles(
+        let shot = ProjectileWeaponItem::shoot_projectiles(
             &world,
             player.get_entity(),
             weapon,
@@ -207,7 +223,13 @@ impl BowItem {
             is_creative,
             Self::shot_rotation,
             true,
+            hand,
+            power,
+            |_| {},
         );
+        if shot == 0 {
+            return false;
+        }
 
         let sound_pitch = 1.0 / (rand::random::<f32>() * 0.4 + 1.2) + power * 0.5;
         let sound_packet = CSoundEffect::new(
@@ -220,6 +242,7 @@ impl BowItem {
         );
         let chunk_pos = player.get_entity().chunk_pos.load();
         world.broadcast_to_chunk(chunk_pos, &sound_packet);
+        true
     }
 
     /// Fire an arrow from the bow with explicit critical flag
@@ -233,6 +256,7 @@ impl BowItem {
         Self::shoot(
             player,
             &held,
+            Hand::Right,
             std::slice::from_ref(projectile),
             power,
             1.0,

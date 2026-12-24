@@ -680,27 +680,29 @@ impl TurtleLayEggGoal {
         let entity = turtle.get_entity();
         let world = entity.world.load();
         let turtle_pos = entity.block_pos.load();
-        let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
-        world.play_sound_raw(
-            Sound::EntityTurtleLayEgg as u16,
-            SoundCategory::Blocks,
-            &turtle_pos.to_centered_f64(),
-            LAY_EGG_SOUND_VOLUME,
-            pitch,
-        );
         let egg_pos = self.move_to_target_pos_goal.target_pos.up();
         let mut properties = TurtleEggLikeProperties::default(&Block::TURTLE_EGG);
         properties.eggs = turtle
             .get_random()
             .random_range(TurtleEggBlock::MIN_EGGS..=TurtleEggBlock::MAX_EGGS);
         let egg_state = properties.to_state_id(&Block::TURTLE_EGG);
-        world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
-        let source: &dyn EntityBase = turtle;
-        world.emit_game_event_with_context(
-            GameEvent::BlockPlace.name(),
-            egg_pos.to_centered_f64(),
-            &GameEventContext::new(Some(source), None),
-        );
+        if world.entity_may_change_block(entity, &egg_pos, egg_state) {
+            let pitch = rand::random::<f32>().mul_add(0.2, 0.9);
+            world.play_sound_raw(
+                Sound::EntityTurtleLayEgg as u16,
+                SoundCategory::Blocks,
+                &turtle_pos.to_centered_f64(),
+                LAY_EGG_SOUND_VOLUME,
+                pitch,
+            );
+            world.set_block_state(&egg_pos, egg_state, BlockFlags::NOTIFY_ALL);
+            let source: &dyn EntityBase = turtle;
+            world.emit_game_event_with_context(
+                GameEvent::BlockPlace.name(),
+                egg_pos.to_centered_f64(),
+                &GameEventContext::new(Some(source), None),
+            );
+        }
         turtle.set_has_egg(false);
         turtle.set_laying_egg(false);
         turtle

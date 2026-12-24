@@ -227,12 +227,16 @@ impl ArmadilloEntity {
         self.switch_to_state(ArmadilloState::Idle);
     }
 
+    pub fn can_be_brushed(&self) -> bool {
+        !self.is_baby() && self.get_entity().is_alive()
+    }
+
     pub fn brush_off_scute(
         &self,
         _interacting_entity: Option<&dyn EntityBase>,
         tool: &ItemStack,
     ) -> bool {
-        if self.is_baby() || !self.get_entity().is_alive() {
+        if !self.can_be_brushed() {
             return false;
         }
         let entity = self.get_entity();

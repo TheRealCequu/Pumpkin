@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     ffi::c_int,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -59,6 +59,28 @@ thread_local! {
     static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+/// How much of its stack a thread may use before calls fail. Java threads have
+/// [`STACK_SIZE`](super::async_pool::STACK_SIZE), and the rest is for the work of the last call.
+const STACK_LIMIT: usize = super::async_pool::STACK_SIZE / 2;
+
+/// Events stop before calls do, so that the plugins can still finish the events they are in.
+pub const EVENT_STACK_LIMIT: usize = STACK_LIMIT / 4 * 3;
+
+/// Whether the thread uses less than `limit` bytes of its stack. A listener that causes its own
+/// event again and again would otherwise end the whole server: only Java can survive the end of
+/// a stack.
+#[must_use]
+pub fn has_stack(limit: usize) -> bool {
+    thread_local! {
+        static TOP: Cell<usize> = const { Cell::new(0) };
+    }
+    let here = 0u8;
+    let here = (&raw const here).addr();
+    let top = TOP.get().max(here);
+    TOP.set(top);
+    top - here < limit
+}
+
 /// Answers a call.
 ///
 /// # Safety
@@ -78,6 +100,9 @@ pub unsafe fn serve<I: Message + Default, O: Message>(
         unsafe { slice::from_raw_parts(request, length) }
     };
     let result = guarded(name, || {
+        if !has_stack(STACK_LIMIT) {
+            return Err("too many calls inside each other".into());
+        }
         let request = I::decode(request).map_err(|error| error.to_string())?;
         handler(request)
     });

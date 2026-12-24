@@ -1661,19 +1661,10 @@ impl Server {
         let Some(mut data) = data else {
             return Some((respawn_world, None));
         };
-        let Some(dimension_key) = data.get_string("Dimension") else {
+        if data.get_string("Dimension").is_none() {
             return Some((respawn_world, Some(data)));
-        };
-        let main = self.basic_config.get_world_path();
-        let path = data.get_string(EXTRA_WORLD).map_or_else(
-            || Some(main.clone()),
-            |name| world_storage_path(&main, Path::new(name)),
-        );
-        let world = Dimension::from_name(dimension_key)
-            .zip(path)
-            .and_then(|(dimension, path)| self.find_world(&path, dimension))
-            .filter(|world| !world.is_unloading());
-        if let Some(world) = world {
+        }
+        if let Some(world) = self.world_of_saved_player(&data) {
             return Some((world, Some(data)));
         }
         warn!("The world a player left in isn't loaded, so they join at the spawn");
@@ -1681,6 +1672,19 @@ impl Server {
         data.child_tags
             .retain(|key, _| !PLACE_OF_PLAYER.contains(&key.as_ref()));
         Some((respawn_world, Some(data)))
+    }
+
+    /// The loaded world that a player was in when `data` was saved.
+    #[must_use]
+    pub fn world_of_saved_player(&self, data: &pumpkin_nbt::NbtCompound) -> Option<Arc<World>> {
+        let dimension = Dimension::from_name(data.get_string("Dimension")?)?;
+        let main = self.basic_config.get_world_path();
+        let path = match data.get_string(EXTRA_WORLD) {
+            Some(name) => world_storage_path(&main, Path::new(name))?,
+            None => main,
+        };
+        self.find_world(&path, dimension)
+            .filter(|world| !world.is_unloading())
     }
 
     pub fn add_player(

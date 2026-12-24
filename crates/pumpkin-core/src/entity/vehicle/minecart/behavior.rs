@@ -19,6 +19,7 @@ use crate::block::blocks::redstone::rails::rail_shape;
 use crate::entity::living::is_allowed_by_team_rules;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use crate::world::scoreboard::Team;
@@ -282,7 +283,7 @@ impl AbstractMinecart {
             &GameEventContext::new(Some(passenger.as_ref()), None),
         );
         if passenger.get_mob().is_some() {
-            rider.drop_leash();
+            rider.drop_leash(UnleashReason::Unknown);
         }
         true
     }

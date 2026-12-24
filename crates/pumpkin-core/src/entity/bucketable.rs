@@ -8,7 +8,10 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::compound::NbtCompound;
 
-use super::{mob::Mob, player::Player};
+use super::{EntityBase, mob::Mob, player::Player};
+use crate::plugin::api::events::{
+    entity::entity_unleash::UnleashReason, player::player_bucket_entity::PlayerBucketEntityEvent,
+};
 
 pub trait Bucketable: Mob {
     fn is_from_bucket(&self) -> bool;
@@ -77,6 +80,36 @@ pub trait Bucketable: Mob {
     }
 }
 
+/// The bucket with the mob that the player gets, `None` if the plugins are against it.
+pub(crate) fn bucket_allowed(
+    player: &Arc<Player>,
+    mob: &dyn EntityBase,
+    original: &ItemStack,
+    bucket: ItemStack,
+) -> Option<ItemStack> {
+    let entity = mob.get_entity();
+    let event = entity
+        .world
+        .load()
+        .plugin_event(|| PlayerBucketEntityEvent {
+            player: player.clone(),
+            entity_id: entity.entity_id,
+            bucket_item: bucket.item.registry_key.to_string(),
+            original_bucket: original.clone(),
+            entity_bucket: bucket.clone(),
+            hand: player.hand_with(original),
+            cancelled: false,
+        });
+    let Some(event) = event else {
+        return Some(bucket);
+    };
+    if event.cancelled {
+        player.undo_interaction(mob, original);
+        return None;
+    }
+    (!entity.is_removed()).then_some(event.entity_bucket)
+}
+
 pub fn bucket_mob_pickup(
     player: &Arc<Player>,
     stack: &mut ItemStack,
@@ -90,20 +123,12 @@ pub fn bucket_mob_pickup(
         return None;
     }
     let world = entity.world.load();
-    if let Some(server) = world.server.upgrade() {
-        let mut event =
-            crate::plugin::api::events::player::player_bucket_entity::PlayerBucketEntityEvent {
-                player: player.clone(),
-                entity_id: entity.entity_id,
-                bucket_item: mob.bucket_item().registry_key.to_string(),
-                cancelled: false,
-            };
-        event = server.plugin_manager.fire_blocking(&server, event);
-        if event.cancelled {
-            return Some(true);
-        }
-    }
-    if entity.has_leash_data() && !entity.drop_leash() {
+    let mut bucket = ItemStack::new(1, mob.bucket_item());
+    mob.save_to_bucket_tag(&mut bucket);
+    let Some(bucket) = bucket_allowed(player, mob, stack, bucket) else {
+        return Some(true);
+    };
+    if entity.has_leash_data() && !entity.drop_leash(UnleashReason::Unknown) {
         return Some(true);
     }
     if !entity.is_silent() {
@@ -113,8 +138,6 @@ pub fn bucket_mob_pickup(
             &entity.pos.load(),
         );
     }
-    let mut bucket = ItemStack::new(1, mob.bucket_item());
-    mob.save_to_bucket_tag(&mut bucket);
     crate::item::items::bucket::give_filled_mob_bucket(stack, player, bucket);
     entity.remove();
     Some(true)

@@ -84,16 +84,15 @@ message EntityBreedEvent {
 }
 
 message EntityChangeBlockEvent {
-  int32 entity_id = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string new_block = 5;
+  patchbukkit.entity.EntityState entity = 1;
+  NewBlock changed = 2;
 }
 
 message EntityCombustEvent {
   patchbukkit.entity.EntityState entity = 1;
   float duration = 2;
+  patchbukkit.entity.EntityState by_entity = 3;
+  BlockPosition by_block = 4;
 }
 
 message EntityCombustByBlockEvent {
@@ -221,29 +220,30 @@ message EntityExplodeEvent {
   ExplosionResult result = 6;
   patchbukkit.common.UUID entity_uuid = 7;
   string entity_type = 8;
+  // Missing when it is gone from the world already, like TNT.
+  patchbukkit.entity.EntityState entity = 9;
 }
 
 message EntityInteractEvent {
-  int32 entity_id = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  BlockAt block = 2;
 }
 
 message EntityKnockbackEvent {
-  int32 entity_id = 1;
-  double knockback_x = 2;
-  double knockback_y = 3;
-  double knockback_z = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  // Missing if nobody did it.
+  patchbukkit.entity.EntityState by = 2;
+  string cause = 3;
+  double force = 4;
+  patchbukkit.common.Vec3 knockback = 5;
 }
 
 message EntityKnockbackByEntityEvent {
-  int32 entity_id = 1;
-  int32 hit_by_id = 2;
-  double force = 3;
-  double x = 4;
-  double z = 5;
-  double y = 6;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState by = 2;
+  string cause = 3;
+  double force = 4;
+  patchbukkit.common.Vec3 knockback = 5;
 }
 
 message EntityMountEvent {
@@ -258,11 +258,11 @@ message EntityPickupItemEvent {
 }
 
 message EntityPlaceEvent {
-  int32 entity_id = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string block_name = 5;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.common.UUID player_uuid = 2;
+  BlockAt block = 3;
+  int32 face = 4;
+  bool off_hand = 5;
 }
 
 message EntityPortalEvent {
@@ -323,9 +323,12 @@ message EntityResurrectEvent {
 }
 
 message EntityShootBowEvent {
-  int32 entity_id = 1;
-  string weapon_name = 2;
-  float force = 3;
+  patchbukkit.entity.EntityState shooter = 1;
+  patchbukkit.itemstack.ItemStack weapon = 2;
+  patchbukkit.itemstack.ItemStack ammunition = 3;
+  patchbukkit.entity.EntityState projectile = 4;
+  bool off_hand = 5;
+  float force = 6;
 }
 
 message EntitySpawnEvent {
@@ -384,9 +387,9 @@ message EntityToggleSwimEvent {
 }
 
 message EntityTransformEvent {
-  int32 entity_id = 1;
-  int32 new_entity_id = 2;
-  string transform_reason = 3;
+  patchbukkit.entity.EntityState entity = 1;
+  repeated patchbukkit.entity.EntityState into = 2;
+  string reason = 3;
 }
 
 message EntityUnleashEvent {
@@ -395,19 +398,20 @@ message EntityUnleashEvent {
   // The player who takes the leash off.
   patchbukkit.common.UUID player = 3;
   bool drop_leash = 4;
+  bool off_hand = 5;
 }
 
 message ExpBottleEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState bottle = 1;
   int32 experience = 2;
-  int32 location_x = 3;
-  int32 location_y = 4;
-  int32 location_z = 5;
-  bool show_effect = 6;
+  bool show_effect = 3;
+  patchbukkit.entity.EntityState hit_entity = 4;
+  BlockAt hit_block = 5;
+  int32 face = 6;
 }
 
 message ExplosionPrimeEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float radius = 2;
   bool fire = 3;
 }
@@ -452,9 +456,9 @@ message LingeringPotionSplashEvent {
 }
 
 message PigZapEvent {
-  int32 entity_id = 1;
-  int32 lightning_id = 2;
-  int32 pig_zombie_id = 3;
+  patchbukkit.entity.EntityState pig = 1;
+  patchbukkit.entity.EntityState lightning = 2;
+  patchbukkit.entity.EntityState into = 3;
 }
 
 message PigZombieAngerEvent {
@@ -476,11 +480,10 @@ message PotionSplashEvent {
 }
 
 message ProjectileHitEvent {
-  int32 entity_id = 1;
-  double hit_position_x = 2;
-  double hit_position_y = 3;
-  double hit_position_z = 4;
-  int32 hit_entity_id = 5;
+  patchbukkit.entity.EntityState projectile = 1;
+  patchbukkit.entity.EntityState hit_entity = 2;
+  BlockAt hit_block = 3;
+  int32 face = 4;
 }
 
 message ProjectileLaunchEvent {
@@ -551,4 +554,10 @@ message WardenAngerChangeEvent {
   int32 target_id = 2;
   int32 old_anger = 3;
   int32 new_anger = 4;
+}
+
+message EntityZapEvent {
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState lightning = 2;
+  patchbukkit.entity.EntityState into = 3;
 }

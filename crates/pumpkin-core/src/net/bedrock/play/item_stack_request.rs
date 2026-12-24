@@ -4,6 +4,7 @@ use crate::block::entities::banner::banner_pattern_to_bedrock_code;
 use crate::entity::player::held_calls::HeldCalls;
 use pumpkin_data::screen::WindowType;
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
+use pumpkin_inventory::screen_handler::SharedScreenHandler;
 use pumpkin_inventory::{
     anvil::anvil_screen_handler::AnvilScreenHandler,
     beacon_screen_handler::BeaconScreenHandler,
@@ -22,6 +23,7 @@ use pumpkin_protocol::bedrock::server::item_stack_request::{
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetCursorItem,
 };
+use std::sync::MutexGuard;
 
 fn can_insert_stack(handler: &dyn ScreenHandler, index: usize, stack: &ItemStack) -> bool {
     let slot = &handler.get_behaviour().slots[index];
@@ -133,29 +135,44 @@ fn give_created(player: &Player, created_item: &mut Option<Created>) {
     }
 }
 
-/// Takes the output once per repetition, stopping when the ingredients no longer produce it.
+/// Takes the output once more. Returns `false` when the ingredients no longer produce it.
 fn take_crafted_output(
     player: &Player,
     output_slot: &Arc<dyn pumpkin_inventory::slot::Slot>,
-    repetitions: u8,
-) -> Option<Created> {
-    let mut crafted: Option<Created> = None;
-    for _ in 0..repetitions {
-        let current = output_slot.get_cloned_stack();
-        if current.is_empty()
-            || crafted
-                .as_ref()
-                .is_some_and(|crafted| !current.are_items_and_components_equal(&crafted.stack))
-        {
-            break;
-        }
-        output_slot.on_take_item(player, &current);
-        match &mut crafted {
-            Some(crafted) => crafted.count += u32::from(current.item_count),
-            None => crafted = Some(Created::new(current)),
-        }
+    crafted: &mut Option<Created>,
+) -> bool {
+    let current = output_slot.get_cloned_stack();
+    if current.is_empty()
+        || crafted
+            .as_ref()
+            .is_some_and(|crafted| !current.are_items_and_components_equal(&crafted.stack))
+    {
+        return false;
     }
-    crafted
+    output_slot.on_take_item(player, &current);
+    match crafted {
+        Some(crafted) => crafted.count += u32::from(current.item_count),
+        None => *crafted = Some(Created::new(current)),
+    }
+    true
+}
+
+/// Locks the menu again after listeners were called, and tells whether the player still uses it.
+fn reopen<'a>(
+    player: &'a Player,
+    menu: &'a SharedScreenHandler,
+) -> (
+    HeldCalls<'a>,
+    MutexGuard<'a, dyn ScreenHandler + 'static>,
+    bool,
+) {
+    let held = HeldCalls::start(player);
+    let is_still_open = player.is_current_screen(menu);
+    let handler = menu
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let can_use = is_still_open && handler.can_use(player);
+    (held, handler, can_use)
 }
 
 /// Pays for the result of a menu when `source` is one, before anything moves out of it. The items
@@ -277,6 +294,17 @@ impl BedrockClient {
                 }
 
                 for action in request.actions {
+                    if screen_handler.result_slot().is_some() && player.has_result_listeners() {
+                        // The action before can have changed what is in the menu.
+                        refresh_output(player, &mut *screen_handler);
+                        drop(screen_handler);
+                        drop(held);
+                        (held, screen_handler, can_use) = reopen(player, &current_screen_handler);
+                        if !can_use {
+                            result = 1;
+                            break;
+                        }
+                    }
                     match action {
                         ItemStackRequestAction::CraftCreative {
                             creative_item_id,
@@ -811,11 +839,13 @@ impl BedrockClient {
                                 handler.update_output();
 
                                 let output_slot = handler.get_behaviour().slots[1].clone();
-                                let Some(crafted) = take_crafted_output(
-                                    player.as_ref(),
-                                    &output_slot,
-                                    repetitions.max(1),
-                                ) else {
+                                let mut crafted = None;
+                                for _ in 0..repetitions.max(1) {
+                                    if !take_crafted_output(player, &output_slot, &mut crafted) {
+                                        break;
+                                    }
+                                }
+                                let Some(crafted) = crafted else {
                                     result = 1;
                                     break;
                                 };
@@ -840,19 +870,8 @@ impl BedrockClient {
                                 drop(held);
                                 let enchanted =
                                     player.enchant_item(&current_screen_handler, button_id);
-                                held = HeldCalls::start(player);
-                                // A listener may have closed the table.
-                                let is_still_open = {
-                                    let current = player
-                                        .current_screen_handler
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    Arc::ptr_eq(&current, &current_screen_handler)
-                                };
-                                screen_handler = current_screen_handler
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                can_use = is_still_open && screen_handler.can_use(player.as_ref());
+                                (held, screen_handler, can_use) =
+                                    reopen(player, &current_screen_handler);
                                 if enchanted && can_use {
                                     let enchanted_item =
                                         screen_handler.get_behaviour().slots[0].get_cloned_stack();
@@ -901,9 +920,22 @@ impl BedrockClient {
                                     result = 1;
                                     break;
                                 }
-                                let Some(crafted) =
-                                    take_crafted_output(player.as_ref(), &output_slot, repetitions)
-                                else {
+                                let mut crafted = None;
+                                for _ in 0..repetitions {
+                                    if !take_crafted_output(player, &output_slot, &mut crafted) {
+                                        break;
+                                    }
+                                    if player.has_result_listeners() {
+                                        drop(screen_handler);
+                                        drop(held);
+                                        (held, screen_handler, can_use) =
+                                            reopen(player, &current_screen_handler);
+                                        if !can_use {
+                                            break;
+                                        }
+                                    }
+                                }
+                                let Some(crafted) = crafted else {
                                     result = 1;
                                     break;
                                 };

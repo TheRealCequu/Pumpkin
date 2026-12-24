@@ -252,6 +252,11 @@ public final class Mirrors {
         return entity instanceof BaseContainerBlockEntity;
     }
 
+    /** Whether nothing in there waits for {@link #adopt}. */
+    public static boolean isMirrored(BlockEntity entity) {
+        return !(entity instanceof BaseContainerBlockEntity container) || container.getContents() instanceof MirrorList;
+    }
+
     /** For a block entity that the server has too. */
     public static void attach(BlockEntity entity, UUID world) {
         if (!(entity instanceof BaseContainerBlockEntity container)) return;

@@ -27,14 +27,17 @@ use uuid::Uuid;
 
 use crate::{
     Bridge,
-    host::{JobError, lock, server_thread},
+    host::{JobError, ffi, lock, server_thread},
     proto::patchbukkit::events::{Event, event::Data},
 };
 
 mod block;
 mod entity;
+mod interaction;
 mod inventory;
 mod player;
+mod projectile;
+mod protection;
 mod server;
 pub mod world;
 
@@ -54,8 +57,11 @@ fn connections() -> impl Iterator<Item = &'static Connection> {
     [
         block::EVENTS,
         entity::EVENTS,
+        interaction::EVENTS,
         inventory::EVENTS,
         player::EVENTS,
+        projectile::EVENTS,
+        protection::EVENTS,
         server::EVENTS,
         world::EVENTS,
     ]
@@ -111,7 +117,13 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
 /// Returns the event as the plugins left it. `None` if they never saw it; the log says why.
 async fn fire(bridge: &Bridge, name: &'static str, event: &Event, lane: Lane) -> Option<Event> {
     let event = event.encode_to_vec();
-    let work = move |env: &mut Env<'_>| dispatch(env, &event);
+    let work = move |env: &mut Env<'_>| {
+        if ffi::has_stack(ffi::EVENT_STACK_LIMIT) {
+            return dispatch(env, &event);
+        }
+        warn!("Plugins cause {name} inside itself again and again. They don't see this one.");
+        Ok(None)
+    };
     let answer = match lane {
         Lane::Main => bridge.main.run(name, work).await,
         Lane::Async(player) => bridge.pool.run(Some(player), name, work).await,

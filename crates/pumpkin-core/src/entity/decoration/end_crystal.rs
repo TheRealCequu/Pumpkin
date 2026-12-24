@@ -3,8 +3,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
-use crate::entity::{Entity, EntityBase, RemovalReason, living::LivingEntity};
+use crate::entity::{DepartedScope, Entity, EntityBase, RemovalReason, living::LivingEntity};
 use crate::plugin::api::events::block::block_ignite::IgniteCause;
+use crate::world::entity_consent::Hit;
 use crate::world::{Explosion, ExplosionInteraction, dragon_fight::DragonFight};
 use crate::{
     block::blocks::fire::{FireBlockBase, fire::FireBlock},
@@ -27,6 +28,7 @@ pub struct EndCrystalEntity {
     entity: Entity,
     beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
+    exploding: AtomicBool,
     pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
 }
 
@@ -38,6 +40,7 @@ impl EndCrystalEntity {
             entity,
             beam_target: Mutex::new(None),
             show_bottom: AtomicBool::new(true),
+            exploding: AtomicBool::new(false),
             summoning_crystal: AtomicCell::new(None),
         }
     }
@@ -140,10 +143,10 @@ impl EntityBase for EndCrystalEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
+        amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause)
@@ -152,23 +155,45 @@ impl EntityBase for EndCrystalEntity {
             return false;
         }
 
-        let world = self.entity.world.load();
-        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
-        if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
-            return true;
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        if hit.on(&self.entity, false).is_none() {
+            return false;
         }
-        if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
+
+        let world = self.entity.world.load();
+        let _departed = world
+            .get_entity_by_id(self.entity.entity_id)
+            .map(DepartedScope::enter);
+        let _update = DragonFight::removing_crystal(&world, self.entity.entity_uuid);
+        if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
+            && !self.exploding.swap(true, Ordering::Relaxed)
+        {
+            let Some((radius, fire)) = self.entity.may_explode(6.0, false) else {
+                self.exploding.store(false, Ordering::Relaxed);
+                return false;
+            };
             let pos = self.entity.pos.load();
             let cause =
                 cause.and_then(|cause| world.get_entity_by_id(cause.get_entity().entity_id));
             let explosion = Explosion::new(
-                6.0,
+                radius,
                 pos,
                 world.get_block_interaction(ExplosionInteraction::Block),
             )
-            .with_source(self);
+            .with_source(self)
+            .with_fire(fire);
+            // Vanilla removes it first, but then the events of the explosion have no source.
             // Without an attacker nobody gets the credit.
             world.run_explosion(&explosion.with_indirect_source(cause));
+        }
+        if !world.remove_entity_with_reason(self, RemovalReason::Killed) {
+            return true;
         }
 
         self.on_destroyed(cause);

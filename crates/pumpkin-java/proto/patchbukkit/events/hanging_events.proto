@@ -2,13 +2,19 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/events/block_events.proto";
+import "patchbukkit/events/entity_events.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
 message HangingBreakEvent {
-  patchbukkit.common.UUID entity_uuid = 1;
-  patchbukkit.common.UUID remover_uuid = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  string cause = 2;
+  // What hit it, if something did.
+  DamageSource source = 3;
 }
 
 message HangingBreakByEntityEvent {
@@ -17,10 +23,11 @@ message HangingBreakByEntityEvent {
 }
 
 message HangingPlaceEvent {
-  patchbukkit.common.UUID entity_uuid = 1;
+  patchbukkit.entity.EntityState entity = 1;
   patchbukkit.common.UUID player_uuid = 2;
-  int32 block_x = 3;
-  int32 block_y = 4;
-  int32 block_z = 5;
-  string block_face = 6;
+  BlockAt block = 3;
+  // Missing for a leash knot, like the item.
+  optional int32 face = 4;
+  bool off_hand = 5;
+  patchbukkit.itemstack.ItemStack item = 6;
 }

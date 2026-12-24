@@ -97,7 +97,7 @@ impl Goal for EatGrassGoal {
 
             let block_at_pos = world.get_block(&block_pos);
             if block_at_pos.has_tag(&tag::Block::MINECRAFT_EDIBLE_FOR_SHEEP) {
-                if mob_griefing {
+                if world.entity_may_break_block(entity, &block_pos, !mob_griefing) {
                     // Break effects, no drops.
                     world.break_block(&block_pos, None, BlockFlags::SKIP_DROPS);
                 }
@@ -106,7 +106,9 @@ impl Goal for EatGrassGoal {
                 let below_pos = block_pos.down();
                 let block_below = world.get_block(&below_pos);
                 if block_below.id == Block::GRASS_BLOCK.id {
-                    if mob_griefing {
+                    let dirt = Block::DIRT.default_state.id;
+                    if world.entity_may_change_block_unless(entity, &below_pos, dirt, !mob_griefing)
+                    {
                         world.sync_world_event(
                             if entity.is_silent() {
                                 WorldEvent::ParticlesDestroyBlock
@@ -116,11 +118,7 @@ impl Goal for EatGrassGoal {
                             below_pos,
                             i32::from(Block::GRASS_BLOCK.default_state.id.as_u16()),
                         );
-                        world.set_block_state(
-                            &below_pos,
-                            Block::DIRT.default_state.id,
-                            BlockFlags::NOTIFY_LISTENERS,
-                        );
+                        world.set_block_state(&below_pos, dirt, BlockFlags::NOTIFY_LISTENERS);
                     }
                     mob.on_eating_grass();
                 }

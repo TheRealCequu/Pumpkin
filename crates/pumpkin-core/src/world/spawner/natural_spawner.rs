@@ -836,6 +836,7 @@ pub fn spawn_category_for_position(
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size + 1));
                         entity.init_data_tracker();
                         if !world.approves_spawn(&entity, CreatureSpawnReason::Natural) {
+                            ll += 1;
                             continue;
                         }
                         cluster_size += 1;

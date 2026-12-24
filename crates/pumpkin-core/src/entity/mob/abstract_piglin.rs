@@ -131,6 +131,9 @@ pub fn tick_overworld_conversion(
                 play_converted_sound();
             }
             finish_conversion();
+            if !mob_entity.living_entity.entity.is_removed() {
+                data.set_time_in_overworld(0);
+            }
         }
     } else {
         data.set_time_in_overworld(0);
@@ -142,6 +145,10 @@ pub fn finish_zombification(mob: &dyn Mob) {
         mob,
         &EntityType::ZOMBIFIED_PIGLIN,
         ConversionParams::single(true, true, CreatureSpawnReason::PiglinZombified),
+        |into| {
+            mob.get_entity()
+                .may_transform(std::slice::from_ref(into), "PIGLIN_ZOMBIFIED")
+        },
         |zombified| {
             zombified.get_mob_entity().living_entity.add_effect(
                 Effect {

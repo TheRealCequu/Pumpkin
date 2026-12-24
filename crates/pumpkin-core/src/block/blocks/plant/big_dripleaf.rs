@@ -11,8 +11,8 @@ use crate::block::{
     OnEntityCollisionArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs,
     OnScheduledTickArgs,
 };
-use crate::entity::EntityBase;
 use crate::entity::ai::pathfinder::node::Coordinate;
+use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{
@@ -93,6 +93,7 @@ impl BlockBehaviour for BigDripleafBlock {
         if props.tilt == Tilt::None
             && can_entity_tilt(args.position, args.entity)
             && !block_receives_redstone_power(args.world, args.position)
+            && args.world.may_trigger_block(args.entity, args.position)
         {
             set_tilt_and_schedule_tick(
                 args.state.id,
@@ -100,6 +101,7 @@ impl BlockBehaviour for BigDripleafBlock {
                 args.position,
                 Tilt::Unstable,
                 None,
+                Some(args.entity.get_entity()),
             );
         }
     }
@@ -119,6 +121,7 @@ impl BlockBehaviour for BigDripleafBlock {
                 args.position,
                 Tilt::Partial,
                 Some(Sound::BlockBigDripleafTiltDown),
+                None,
             );
         } else if props.tilt == Tilt::Partial {
             set_tilt_and_schedule_tick(
@@ -127,6 +130,7 @@ impl BlockBehaviour for BigDripleafBlock {
                 args.position,
                 Tilt::Full,
                 Some(Sound::BlockBigDripleafTiltDown),
+                None,
             );
         } else if props.tilt == Tilt::Full {
             reset_tilt(state.id, args.world, args.position);
@@ -140,6 +144,7 @@ impl BlockBehaviour for BigDripleafBlock {
             args.position,
             Tilt::Full,
             Some(Sound::BlockBigDripleafTiltDown),
+            Some(args.projectile.get_entity()),
         );
     }
 
@@ -238,7 +243,13 @@ fn set_tilt_and_schedule_tick(
     pos: &BlockPos,
     tilt: Tilt,
     sound_wrapper: Option<Sound>,
+    entity: Option<&Entity>,
 ) {
+    if entity.is_some_and(|entity| {
+        !world.entity_may_change_block(entity, pos, with_tilt(state_id, tilt))
+    }) {
+        return;
+    }
     set_tilt(state_id, world, pos, tilt);
     if let Some(tilt_sound) = sound_wrapper {
         play_tilt_sound(world, pos, tilt_sound);
@@ -267,13 +278,13 @@ fn reset_tilt(state_id: BlockStateId, world: &Arc<World>, pos: &BlockPos) {
 }
 
 fn set_tilt(state_id: BlockStateId, world: &Arc<World>, pos: &BlockPos, new_tilt: Tilt) {
+    world.set_block_state(pos, with_tilt(state_id, new_tilt), BlockFlags::NOTIFY_ALL);
+}
+
+fn with_tilt(state_id: BlockStateId, tilt: Tilt) -> BlockStateId {
     let mut props = BigDripleafLikeProperties::from_state_id(state_id);
-    props.tilt = new_tilt;
-    world.set_block_state(
-        pos,
-        props.to_state_id(&Block::BIG_DRIPLEAF),
-        BlockFlags::NOTIFY_ALL,
-    );
+    props.tilt = tilt;
+    props.to_state_id(&Block::BIG_DRIPLEAF)
 }
 
 fn play_tilt_sound(world: &Arc<World>, pos: &BlockPos, tilt_sound: Sound) {

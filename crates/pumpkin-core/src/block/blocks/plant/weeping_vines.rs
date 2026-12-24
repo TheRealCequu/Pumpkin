@@ -76,7 +76,8 @@ impl BlockBehaviour for WeepingVinesBlock {
                 let growth_pos = args.position.down();
                 if args.world.get_block_state(&growth_pos).is_air() {
                     props.age += 1;
-                    args.world.set_block_state(
+                    args.world.spread_block(
+                        args.position,
                         &growth_pos,
                         props.to_state_id(&Block::WEEPING_VINES),
                         BlockFlags::NOTIFY_ALL,

@@ -1,4 +1,5 @@
 use crate::containment::IgnorePoison;
+use crate::plugin::api::events::entity::entity_zap::EntityZapEvent;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -1899,6 +1900,15 @@ impl Mob for VillagerEntity {
                     self,
                     &pumpkin_data::entity::EntityType::WITCH,
                     ConversionParams::single(false, false, CreatureSpawnReason::Lightning),
+                    |witch| {
+                        let entity = self.get_entity();
+                        !world.cancelled_by_plugin(|| EntityZapEvent {
+                            entity_id: entity.entity_id,
+                            lightning_id: lightning.get_entity().entity_id,
+                            new_entity: witch.clone(),
+                            cancelled: false,
+                        }) && entity.may_transform(std::slice::from_ref(witch), "LIGHTNING")
+                    },
                     |witch| {
                         witch.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
                         witch
