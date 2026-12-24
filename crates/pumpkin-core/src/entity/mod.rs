@@ -6051,10 +6051,7 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
-        match new_entity.get_mob() {
-            Some(mob) => mob.mob_init_data_tracker(),
-            None => new_entity.init_data_tracker(),
-        }
+        crate::entity::r#type::init_loaded_data_tracker(new_entity.as_ref());
 
         let old_passengers = self
             .passengers
@@ -8172,21 +8169,33 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let custom_data = nbt
+        let mut custom_data = nbt
             .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"));
+            .or_else(|| nbt.get_compound("PumpkinCustomData"))
+            .cloned()
+            .unwrap_or_default();
+        // Plugins of all kinds share the data of a player. A Bukkit server kept it here.
+        let is_player = self.entity_type == &EntityType::PLAYER;
+        if is_player && let Some(saved) = nbt.get_compound("BukkitValues") {
+            for (key, value) in &saved.child_tags {
+                if !custom_data.child_tags.contains_key(key) {
+                    custom_data.put(key, value.clone());
+                }
+            }
+        }
         *self
             .custom_data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            custom_data.cloned().unwrap_or_default();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
         self.bukkit_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .child_tags = nbt
             .child_tags
             .iter()
-            .filter(|(key, _)| Self::is_bukkit_key(key))
+            .filter(|(key, _)| {
+                Self::is_bukkit_key(key) && !(is_player && key.as_ref() == "BukkitValues")
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         self.apply_bukkit_data();
@@ -8558,6 +8567,32 @@ mod tests {
         drop(knot);
         assert!(cow.drop_leash());
         assert!(!cow.has_leash_data());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn players_keep_what_plugins_of_a_bukkit_server_stored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut values = NbtCompound::new();
+        values.put_int("shop:coins", 41);
+        let mut saved = NbtCompound::new();
+        saved.put_compound("BukkitValues", values.clone());
+        let save_again = |kind| {
+            let entity = Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), kind);
+            entity.read_nbt_non_mut(&saved);
+            let mut nbt = NbtCompound::new();
+            entity.write_nbt(&mut nbt);
+            ["BukkitValues", "data"].map(|key| nbt.get_compound(key).cloned())
+        };
+        // Plugins of all kinds share that of a player.
+        assert_eq!(
+            save_again(&EntityType::PLAYER),
+            [None, Some(values.clone())]
+        );
+        assert_eq!(save_again(&EntityType::COW), [Some(values), None]);
         world.level.shutdown().await;
         Ok(())
     }
