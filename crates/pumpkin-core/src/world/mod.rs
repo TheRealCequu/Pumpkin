@@ -106,7 +106,7 @@ use crate::{
 };
 use arc_swap::ArcSwap;
 use border::Worldborder;
-use bytes::BufMut;
+use bytes::{BufMut, Bytes};
 use chunks::active_chunks::{ActiveChunkTracker, ActivePlayerArea};
 pub use explosion::{
     BlockInteraction, DefaultExplosionDamageCalculator, Explosion, ExplosionDamageCalculator,
@@ -2845,6 +2845,16 @@ impl World {
         packet: &P,
         recipients: impl Iterator<Item = &'a JavaClient>,
     ) {
+        Self::send_to_java_clients(packet, recipients, |client, data| {
+            client.try_enqueue_packet(data.clone());
+        });
+    }
+
+    pub(crate) fn send_to_java_clients<'a, P: ClientPacket>(
+        packet: &P,
+        recipients: impl Iterator<Item = &'a JavaClient>,
+        send: impl Fn(&JavaClient, &Bytes),
+    ) {
         let mut packet_data = None;
         for recipient in recipients {
             let data = match &packet_data {
@@ -2862,7 +2872,7 @@ impl World {
                     }
                 },
             };
-            recipient.try_enqueue_packet(data.clone());
+            send(recipient, data);
         }
     }
 
