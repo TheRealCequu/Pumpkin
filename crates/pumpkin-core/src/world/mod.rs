@@ -11954,10 +11954,7 @@ impl World {
         for chunk_pos in chunks {
             self.save_block_entities(chunk_pos);
         }
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
+        let chunks = self.level.request_save();
         let result = self.save_dimension_data().await;
 
         self.save_forced_chunks().await;
@@ -11979,7 +11976,7 @@ impl World {
             }
         }
 
-        result?;
+        result.and(self.level.finish_save(chunks).await)?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
             format!("{:?}", self.dimension),
             self.clone(),
