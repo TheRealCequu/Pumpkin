@@ -1,5 +1,6 @@
 """What a plugin reads from the world is there, and what it writes arrives, at the clients too."""
 
+import shutil
 import time
 
 from testing import test
@@ -333,7 +334,7 @@ def rules_per_world(t):
     ask = t.server.probe
 
     def rules():
-        values = [ask(f"settings {world}") for world in ("world", "world_nether")]
+        values = [ask(f"world-settings {world}") for world in ("world", "world_nether")]
         return [[each["difficulty"], each["rule keep_inventory"], each["rule random_tick_speed"]] for each in values]
 
     ask("world-set world setDifficulty HARD")
@@ -360,7 +361,7 @@ def rules_per_world(t):
 def limits_of_a_world(t):
     """View distance, simulation distance, the most monsters and saving, from a plugin for one world."""
     ask = t.server.probe
-    limits = lambda: [*ask("settings world")["distances"], ask("settings world")["auto save"]]
+    limits = lambda: [*ask("world-settings world")["distances"], ask("world-settings world")["auto save"]]
     bot = t.bot("Viewer", game_mode="creative")
     x, y, z = (int(value) for value in bot.position())
     far = [x + 4 * 16, -61, z]
@@ -384,7 +385,7 @@ def limits_of_a_world(t):
     ask("world-set world setSimulationDistance 6")
     monsters = lambda: any(each["type"] in ("zombie", "skeleton", "creeper", "spider", "slime") for each in bot.entities())
     ask("world-set world setSpawnLimit MONSTER 0")
-    t.console("difficulty hard", "time set midnight")
+    t.console("difficulty hard", "time set midnight", "gamerule minecraft:spawn_mobs true")
     for _ in range(4):  # Slimes split when they die.
         t.console("kill @e[type=!player]")
         time.sleep(2)
@@ -399,7 +400,7 @@ def limits_of_a_world(t):
 @test(alone=True)
 def spawn_and_queries(t):
     """The spawn point of a new flat world, and what `time query` and `forceload query` answer."""
-    t.equal("the spawn of a new flat world", "0.0,-60.0,0.0 0.0", t.server.probe("settings world")["spawn"])
+    t.equal("the spawn of a new flat world", "0.0,-60.0,0.0 0.0", t.server.probe("world-settings world")["spawn"])
 
     t.console("gamerule advance_time false", "time set 30000")
     asked = {
@@ -456,4 +457,8 @@ def folders_of_worlds(t):
     t.equal("the other one has none", {}, ask("world-data world"))
     t.equal("what a plugin writes on a chunk while it is disabled", {"shop:owner": "Alex"}, ask("chunk-data world 1000 1000"))
     t.equal("the further world comes back with its data", [{"name": "Hell", "listed": True}, {"shop:owner": "Sam"}],
+            [ask("create-world Hell NETHER", seconds=60), ask("world-data Hell")])
+    t.equal("it unloads", True, ask("unload-world Hell"))
+    shutil.rmtree(folder)
+    t.equal("a new one with its name has nothing of it", [{"name": "Hell", "listed": True}, {}],
             [ask("create-world Hell NETHER", seconds=60), ask("world-data Hell")])

@@ -154,6 +154,8 @@ public final class HeadlessPaperServer {
         SharedConstants.tryDetectVersion();
         // It names the folder that new versions of plugins come from.
         PaperConfigurationsInitializer.load(options);
+        // Not the container of an old bukkit.yml: old settings are converted into this folder.
+        PaperConfigurationsInitializer.earlyGlobalConfig().misc.worldContainer = options.valueOf("world-dir").toString();
         PluginInitializerManager.load(options);
         Bootstrap.bootStrap();
         Bootstrap.validate();

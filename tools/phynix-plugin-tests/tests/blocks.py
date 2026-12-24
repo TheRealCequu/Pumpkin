@@ -249,6 +249,11 @@ def drops_and_currents(t):
     t.equal("the chest and what was in it are one event", ["[1 CHEST, 5 STONE]"], names)
     time.sleep(1)
     t.equal("a removed item doesn't come", False, items_near(t, spot, "stone"))
+    put(t, spot, "oak_door[half=lower]")
+    top = [spot[0], spot[1] + 1, spot[2]]
+    put(t, top, "oak_door[half=upper]")
+    t.equal("the upper half of a door gives the door", ["[1 OAK_DOOR]"],
+            during(t, "BlockDropItemEvent", "event-drops stone", lambda: bot.do("dig", at=top, ticks=120)))
     put(t, spot, "obsidian")
     slot(t, bot, "air")
     slot(t, bot, "netherite_pickaxe")

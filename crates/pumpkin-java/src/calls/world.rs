@@ -99,18 +99,14 @@ pub fn get_world_info(
     let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
     let folder = &world.level.level_folder;
-    let has_overworld =
-        Level::dimension_folder(&folder.root_folder, &Dimension::OVERWORLD).exists();
+    let is_alone = !world.is_in_main_folder()
+        && !Level::dimension_folder(&folder.root_folder, &Dimension::OVERWORLD).exists();
     Ok(world::GetWorldInfoResponse {
         min_height: world.min_y,
         max_height: world.min_y + dimension.height,
         height: dimension.height,
         seed: world.level.seed.0.cast_signed(),
-        name: bukkit_name(
-            world.get_world_name(),
-            dimension.minecraft_name,
-            !world.is_in_main_folder() && !has_overworld,
-        ),
+        name: bukkit_name(world.get_world_name(), dimension.minecraft_name, is_alone),
         folder: folder.dim_folder.display().to_string(),
         level_folder: folder.root_folder.display().to_string(),
         dimension: dimension.minecraft_name.to_owned(),
