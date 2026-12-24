@@ -1282,7 +1282,7 @@ fn fight_packet(input: &mut Input) -> RawPacket {
         0..4 => {
             // Mostly the armor, which the hits of the others wear off.
             let slot = if input.chance(60) {
-                input.random.random_range(5..9_i16)
+                input.random.random_range(5..9i16)
             } else {
                 input.random.random_range(0..46)
             };
@@ -1326,6 +1326,33 @@ fn fight_packet(input: &mut Input) -> RawPacket {
     }
 }
 
+/// Gives each player the counted items and puts them next to each other.
+fn equip_fighters(players: &[Arc<Player>]) {
+    for (index, player) in players.iter().enumerate() {
+        let mut menu = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for slot in &menu.get_behaviour().slots {
+            slot.set_stack(ItemStack::EMPTY.clone());
+        }
+        *menu
+            .get_behaviour_mut()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        for (slot, item) in COUNTED.iter().enumerate() {
+            // Armor to its place, the rest to the hotbar.
+            let slot = if slot < 4 { 5 + slot } else { 32 + slot };
+            let count = if slot >= 38 { 16 } else { 1 };
+            menu.get_behaviour().slots[slot].set_stack(ItemStack::new(count, item));
+        }
+        drop(menu);
+        let x = 0.5 + index as f64 * 0.5;
+        player.get_entity().set_pos(Vector3::new(x, 64.0, 0.5));
+    }
+}
+
 /// The players of a region tick at the same time, and every hit writes into the armor of another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn players_who_fight_while_they_click_double_nothing() -> TestResult {
@@ -1361,29 +1388,7 @@ async fn players_who_fight_while_they_click_double_nothing() -> TestResult {
             for entity in world.entities.load().iter() {
                 entity.get_entity().remove();
             }
-            for (index, player) in players.iter().enumerate() {
-                let mut menu = player
-                    .player_screen_handler
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                for slot in &menu.get_behaviour().slots {
-                    slot.set_stack(ItemStack::EMPTY.clone());
-                }
-                *menu
-                    .get_behaviour_mut()
-                    .cursor_stack
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
-                for (slot, item) in COUNTED.iter().enumerate() {
-                    // Armor to its place, the rest to the hotbar.
-                    let slot = if slot < 4 { 5 + slot } else { 32 + slot };
-                    let count = if slot >= 38 { 16 } else { 1 };
-                    menu.get_behaviour().slots[slot].set_stack(ItemStack::new(count, item));
-                }
-                drop(menu);
-                let x = 0.5 + index as f64 * 0.5;
-                player.get_entity().set_pos(Vector3::new(x, 64.0, 0.5));
-            }
+            equip_fighters(&players);
             tokio::task::block_in_place(|| server.tick());
             before = count_items(&world, &players);
         }
