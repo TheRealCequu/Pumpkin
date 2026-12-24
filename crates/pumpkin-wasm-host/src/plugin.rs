@@ -1,7 +1,10 @@
 use std::{any::Any, sync::Arc};
 use thiserror::Error;
 
-use crate::{concurrent_store::LegacyStore, scheduler::TaskScheduler};
+use crate::{
+    concurrent_store::{LegacyStore, LegacySyncReentry},
+    scheduler::TaskScheduler,
+};
 
 #[derive(Error, Debug)]
 pub enum PluginInitError {
@@ -205,6 +208,9 @@ pub struct WasmPlugin {
     pub api_version: String,
     pub binding_language: Option<String>,
     pub store: LegacyStore,
+    /// The generators of the plugin take turns here, so that a call which waits for a chunk doesn't
+    /// keep the chunk from being generated.
+    pub generation: LegacySyncReentry,
     pub task_scheduler: Arc<TaskScheduler>,
 }
 
