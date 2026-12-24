@@ -1814,7 +1814,7 @@ mod tests {
     #[test]
     fn biomes_of_each_block_are_read_by_cell() {
         // The first six blocks of each row have the biome 7, the others 9.
-        let data = vec![0xFFC0_FFC0_FFC0_FFC0_u64.cast_signed(); 4096 / 64];
+        let data = vec![0xFFC0_FFC0_FFC0_FFC0u64.cast_signed(); 4096 / 64];
         let palette = BiomePalette::from_disk_nbt(crate::chunk::format::ChunkSectionBiomes {
             data: Some(data.into()),
             palette: [7, 9].into(),
