@@ -3059,17 +3059,27 @@ impl Player {
             return Ok(None);
         };
         let pos = &point.position;
+        // Held until the end, or they could unload again before they are read.
+        let mut held = Vec::new();
+        let mut is_complete = true;
         // The places to stand up next to a bed can be in the next chunks.
         for x in (pos.0.x - 2) >> 4..=(pos.0.x + 2) >> 4 {
             for z in (pos.0.z - 2) >> 4..=(pos.0.z + 2) >> 4 {
-                world
-                    .level
-                    .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
-                    .await
-                    .ok_or(RespawnChunkUnavailable)?;
+                let chunk = Vector2::new(x, z);
+                if let Some(hold) = world.level.hold_chunk(chunk).await {
+                    held.push(hold);
+                } else if chunk == pos.chunk_position() {
+                    return Err(RespawnChunkUnavailable);
+                } else {
+                    is_complete = false;
+                }
             }
         }
-        Ok(Self::find_respawn_place(world, &point, consume))
+        let place = Self::find_respawn_place(world, &point, consume);
+        if place.is_none() && !is_complete {
+            return Err(RespawnChunkUnavailable);
+        }
+        Ok(place)
     }
 
     fn find_respawn_place(
@@ -7646,6 +7656,13 @@ impl Player {
         if !self.has_client_loaded() {
             return;
         }
+        // Plugins or a totem may still save the player.
+        if self.death_undecided.load(Ordering::Relaxed)
+            && self.after_death.load().is_none()
+            && self.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
 
         let max_health = self.living_entity.get_max_health();
         let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
@@ -7710,7 +7727,8 @@ impl Player {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
-        if self.living_entity.health.load() > 0.0 {
+        // A plugin may have healed the dead player.
+        if !self.living_entity.is_dead_or_dying() {
             return;
         }
         let player = self.clone();
@@ -8430,8 +8448,9 @@ impl Player {
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
-        // A client that is not loaded gets no health.
-        self.send_health();
+        // Also for the others, who see a dead player by the health. A client that is not loaded gets
+        // none.
+        self.set_health(0.0);
         if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
             self.set_client_loaded(false);
         }

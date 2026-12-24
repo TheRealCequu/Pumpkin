@@ -5421,12 +5421,6 @@ impl LivingEntity {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
-            if let Some(player) = caller.get_player()
-                && self.health.load() <= 0.0
-                && player.after_death.load().is_some()
-            {
-                player.set_health(0.0);
-            }
         }
         if let Some(player) = caller.get_player() {
             player.decide_death();

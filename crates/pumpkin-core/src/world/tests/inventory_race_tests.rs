@@ -137,6 +137,8 @@ async fn a_respawn_waits_for_the_items_of_the_death() -> TestResult {
     std::thread::scope(|scope| scope.spawn(kill).join()).unwrap();
     assert!(!is_accepted());
     player.run_tick_work();
+    // This revives nobody.
+    player.set_health(20.0);
     assert!(is_accepted());
     Ok(())
 }
@@ -190,6 +192,11 @@ async fn who_is_killed_during_a_packet_finishes_it_first() -> TestResult {
     assert!(player.inventory().is_empty());
     assert_eq!(fallen(), 16);
     assert!(!player.death_undecided.load(Relaxed));
+    // The others see the death by the health.
+    let data = &player.get_entity().synched_data;
+    let told = data.get_non_default_values_for_version(&CURRENT_MC_VERSION);
+    player.living_entity.set_health(0.0);
+    assert!(told == data.get_non_default_values_for_version(&CURRENT_MC_VERSION));
     Ok(())
 }
 
