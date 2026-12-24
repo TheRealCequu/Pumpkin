@@ -37,6 +37,8 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     net.minecraft.nbt.CompoundTag data;
     /** Which state of the server the player has. See {@link org.patchbukkit.bridge.NativeCall#version()}. */
     volatile long version = -1;
+    /** How often another thread has put an older state into the player. */
+    final java.util.concurrent.atomic.AtomicInteger forgotten = new java.util.concurrent.atomic.AtomicInteger();
     /** What the server did not take. */
     net.minecraft.nbt.CompoundTag refused;
     ShadowStatistics statistics;

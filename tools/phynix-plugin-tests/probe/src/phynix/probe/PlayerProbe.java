@@ -319,6 +319,7 @@ final class PlayerProbe {
             event.setCancelled(true);
             return event.getBedEnterResult() + " " + event.getBed().getType();
         });
+        actions.put("hand-raised", call -> List.of(call.player(0).isHandRaised(), call.player(0).isBlocking()));
         actions.put("asleep", call -> call.player(0).isSleeping());
         actions.put("board", call -> {
             Scoreboard board = Bukkit.getScoreboardManager().getNewScoreboard();

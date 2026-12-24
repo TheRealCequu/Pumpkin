@@ -2,9 +2,12 @@ package org.patchbukkit.bootstrap;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.UnaryOperator;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.agent.ByteBuddyAgent;
@@ -14,7 +17,10 @@ import net.bytebuddy.description.type.TypeDescription;
 import net.bytebuddy.dynamic.DynamicType;
 import net.bytebuddy.dynamic.loading.ClassReloadingStrategy;
 import net.bytebuddy.matcher.ElementMatcher;
+import net.bytebuddy.matcher.ElementMatchers;
 import net.bytebuddy.matcher.LatentMatcher;
+import net.bytebuddy.matcher.NameMatcher;
+import net.bytebuddy.matcher.StringSetMatcher;
 
 /**
  * Puts the hooks of all bridges into Paper's classes. A class can only be redefined once, because
@@ -50,6 +56,8 @@ public final class BridgePatcher {
         ByteBuddyAgent.install();
         ByteBuddy byteBuddy = new ByteBuddy();
         List<String> misses = new ArrayList<>();
+        // Several classes may share a list, and each has only some of its methods.
+        Map<String, Set<String>> lists = new LinkedHashMap<>();
         for (Map.Entry<Class<?>, List<Hooks>> entry : PENDING.entrySet()) {
             Class<?> target = entry.getKey();
             DynamicType.Builder<?> builder = byteBuddy.redefine(target);
@@ -57,11 +65,18 @@ public final class BridgePatcher {
                 builder = hooks.transform().apply(builder);
                 for (var matcher : matchers(target, hooks.transform().apply(byteBuddy.redefine(target)))) {
                     if (!hits(target, matcher)) misses.add(hooks.source() + ": no method of " + target.getName() + " fits " + matcher);
+                    for (Set<String> names : names(matcher)) {
+                        lists.computeIfAbsent(hooks.source() + ": " + names, key -> new HashSet<>(names))
+                            .removeIf(name -> hits(target, ElementMatchers.named(name)));
+                    }
                 }
             }
             builder.make().load(target.getClassLoader(), ClassReloadingStrategy.fromInstalledAgent());
         }
         PENDING.clear();
+        lists.forEach((list, unused) -> {
+            if (!unused.isEmpty()) misses.add(list + " has names of no method: " + unused);
+        });
         if (!misses.isEmpty()) {
             throw new IllegalStateException("Hooks that do not fit this version of Paper:\n" + String.join("\n", misses));
         }
@@ -99,6 +114,17 @@ public final class BridgePatcher {
 
     private static boolean hits(Class<?> target, ElementMatcher<? super MethodDescription> matcher) {
         return TypeDescription.ForLoadedType.of(target).getDeclaredMethods().stream().anyMatch(matcher::matches);
+    }
+
+    /** The lists of names. A wrong one would not be noticed next to those that fit. */
+    @SuppressWarnings("unchecked")
+    private static List<Set<String>> names(Object matcher) {
+        if (matcher instanceof NameMatcher<?>) return names(field(matcher, "matcher"));
+        if (matcher instanceof StringSetMatcher) return List.of(new TreeSet<>((Set<String>) field(matcher, "values")));
+        if (matcher instanceof ElementMatcher.Junction.Conjunction<?> || matcher instanceof ElementMatcher.Junction.Disjunction<?>) {
+            return ((List<?>) field(matcher, "matchers")).stream().flatMap(part -> names(part).stream()).toList();
+        }
+        return List.of();
     }
 
     /** Byte Buddy does not tell what a builder will do. Its version is fixed, it is a part of our jar. */

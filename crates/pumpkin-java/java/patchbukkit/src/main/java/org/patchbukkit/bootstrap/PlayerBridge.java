@@ -90,8 +90,9 @@ public final class PlayerBridge {
         BridgePatcher.register(CraftHumanEntity.class, "PlayerBridge", builder -> builder
             .visit(Advice.to(Fresh.class).on(namedOneOf(
                 "getFoodLevel", "getSaturation", "getExhaustion", "getExpToLevel", "getMainHand",
-                "getPotentialRespawnLocation", "isSleeping", "isBlocking"
+                "getPotentialRespawnLocation", "dropItem"
             )))
+            .visit(Advice.to(FreshHand.class).on(namedOneOf("isBlocking", "isHandRaised")))
             .visit(Advice.to(ChangeFood.class).on(namedOneOf("setFoodLevel", "setSaturation", "setExhaustion")))
         );
         BridgePatcher.register(CraftPlayer.class, "PlayerBridge", builder -> builder
@@ -158,6 +159,14 @@ public final class PlayerBridge {
         @Advice.OnMethodEnter
         public static void enter(@Advice.This CraftEntity entity) {
             if (entity instanceof CraftPlayer player) ShadowPlayers.refresh(player.getHandle());
+        }
+    }
+
+    /** What a player holds up is only in the state of the entity. */
+    public static final class FreshHand {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.This CraftEntity entity) {
+            EntityBridge.read(entity, false);
         }
     }
 
