@@ -505,6 +505,16 @@ def advancements_and_beds(t):
     time.sleep(1)
     t.equal("asleep", True, t.server.probe(f"asleep {bot.name}"))
 
+    kicked = t.server.when("PlayerKickEvent", f"asleep {bot.name}")
+    left = t.server.when("PlayerQuitEvent", f"asleep {bot.name}")
+    again = t.server.when("PlayerQuitEvent", f"kick {bot.name} again")
+    t.console(f"kick {bot.name} once")
+    time.sleep(1)
+    t.equal("awake when it leaves", [False], answers(left))
+    t.equal("one kick is enough", [True], answers(kicked))
+    for name in (kicked, left, again):
+        t.server.probe(f"stop {name}")
+
 
 @test(broken={"nobody interferes": "kept through the rejoin"})
 def deaths_and_hunger_of_plugins(t):

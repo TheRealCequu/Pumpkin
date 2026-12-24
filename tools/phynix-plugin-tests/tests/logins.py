@@ -23,6 +23,13 @@ def near(t, step, bot, place):
     t.at_most(step, 0.8, distance(bot, place), " blocks away")
 
 
+def left(t, bot):
+    """The plugins have heard that the player left."""
+    since = t.server.mark()
+    bot.leave()
+    t.server.process.wait_line(f"{bot.name} left the game", 10, since)
+
+
 @test(alone=True, broken={"nobody guards": "taken to the spawn"})
 def frozen_until_login(t):
     """Whoever joins stands still without items until /login, and then has everything back."""
@@ -63,7 +70,7 @@ def frozen_until_login(t):
     near(t, "still there", bot, spawn)
 
     # What the plugin gives back in the quit event is in the file of the player.
-    bot.leave()
+    left(t, bot)
     t.server.probe("guard-off login")
     comes()
     near(t, "home without the plugin", bot, home)
@@ -103,7 +110,7 @@ def home_in_another_world(t):
     t.server.probe("login-guard world {} {} {}".format(*t.at()))
     bot.join()
     t.like("taken to the spawn", "overworld", world("overworld"))
-    bot.leave()
+    left(t, bot)
     t.server.probe("guard-off login")
     bot.join()
     t.like("back in the nether", "nether", world("nether"))
@@ -120,6 +127,12 @@ def killed_for_leaving(t):
 def hit_for_leaving(t):
     """The same with a hit that kills."""
     leave_a_fight(t, "hit")
+
+
+@test(alone=True)
+def killed_by_command_for_leaving(t):
+    """The same with the command of the server."""
+    leave_a_fight(t, "command")
 
 
 def leave_a_fight(t, how):
@@ -198,7 +211,7 @@ def small_steps_forbidden(t):
 def ridden_to_a_border(t):
     """Plugins that keep players out with the move event also stop who comes with a boat."""
     bot = t.bot("Rider")
-    # Paper only puts the player back after a cancel, and the boat takes them on.
+    # The original server only puts the player back after a cancel, and the boat takes them on.
     for how in ("back", "teleport") if t.server.is_paper else ("cancel", "back", "teleport"):
         x, y, z = t.at()
         t.put(bot, t.at())
@@ -285,3 +298,48 @@ def sent_on_for_an_advancement(t):
     if not t.server.is_paper:
         time.sleep(1)
         near(t, "at the place of the plugin", bot, t.at(5))
+
+
+@test(alone=True, broken={"no border": "from: not over the border"})
+def jumped_over_a_border(t):
+    """One long step over a border. The teleport back to where the player still is counts, and so does a death."""
+    bot = t.bot("Jumper")
+    for how in ("from", "kill"):
+        t.put(bot, t.at())
+        x = t.at()[0]
+        if not t.broken_by("no border"):
+            t.server.probe(f"border {x + 1} {how}")
+        since = bot.mark()
+        bot.bots.request(bot.name, "walk", to=[x + 7.5, bot.position()[2]], speed=7 if how == "from" else 0.2)
+        got = server_x(t, bot)
+        for _ in range(10):
+            time.sleep(0.05)
+            got = max(got, server_x(t, bot))
+        time.sleep(1)
+        got = max(got, server_x(t, bot))
+        t.at_most(f"{how}: not over the border", x + 1.3, got)
+        if t.broken_by("no border"):
+            return
+        t.server.probe("guard-off border")
+        if how == "from":
+            bot.do("walk", to=[x + 0.5, bot.position()[2]])
+        else:
+            t.equal("dies", True, bot.wait("death", since=since) is not None)
+
+
+@test(alone=True)
+def seat_removed_for_leaving(t):
+    """A plugin that makes chairs takes the chair away when its player leaves."""
+    bot = t.bot("Seated")
+    x, y, z = t.at()
+    t.console(f"summon minecraft:oak_boat {x + 0.5} {y} {z + 0.5}",
+              f"ride {bot.name} mount @e[type=oak_boat,limit=1]")
+    time.sleep(0.5)
+    t.server.probe("remove-seat")
+    bot.leave()
+    time.sleep(1)
+    t.server.probe("guard-off seat")
+    t.like("the seat is gone", "No entity", t.query("kill @e[type=oak_boat]", "No entity|Killed"))
+    t.rejoin(bot)
+    time.sleep(1)
+    t.like("sits on nothing", "Found no", t.query(f"data get entity {bot.name} RootVehicle", "Found no|entity data"))

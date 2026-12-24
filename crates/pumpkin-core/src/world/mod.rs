@@ -8178,6 +8178,9 @@ impl World {
         } else {
             None
         };
+        if fire_event {
+            player.leave_vehicle_on_disconnect();
+        }
 
         let mut removed_player = Self::take_from_list(&self.players, player);
         // Out of the level already, so only the tab list entry goes.
