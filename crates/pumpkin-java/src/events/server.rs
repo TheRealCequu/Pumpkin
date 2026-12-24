@@ -100,6 +100,10 @@ fn json(text: &TextComponent) -> String {
     text.to_json_for_version(&CURRENT_MC_VERSION)
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "every `to_java` returns an option"
+)]
 const fn event(cancelled: bool, data: Data) -> Option<Event> {
     Some(Event {
         cancelled,

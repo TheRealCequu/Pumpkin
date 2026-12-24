@@ -525,7 +525,7 @@ extern "C" fn update_block(
     })
 }
 
-fn not_connected() -> CallResult<c_int> {
+const fn not_connected() -> CallResult<c_int> {
     Err(CallError::NotConnected)
 }
 

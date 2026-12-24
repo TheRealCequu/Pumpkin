@@ -39,27 +39,24 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
     // The command changes things as long as it runs, so the claims stay until it ends.
     let mut claimed_player = None;
     let mut claimed_world = None;
-    let sender = match from.kind {
-        Some(Kind::Player(id)) => {
-            let player = claim_player(calls::id(Some(&id))?, Access::Write)?;
-            let sender = CommandSender::Player(Arc::clone(&*player));
-            claimed_player = Some(player);
-            sender
-        }
-        _ => {
-            // A command that no player runs can change anything anywhere.
-            let main = server.worlds.load().first().map(|world| world.uuid);
-            claimed_world = main
-                .map(|main| claim_world(main, Access::Write))
-                .transpose()?;
-            let messages = Arc::clone(&messages);
-            CommandSender::Plugin(
-                level(from.permission_level),
-                Arc::new(move |text: TextComponent| {
-                    lock(&messages).push(text.to_json_for_version(&CURRENT_MC_VERSION));
-                }),
-            )
-        }
+    let sender = if let Some(Kind::Player(id)) = from.kind {
+        let player = claim_player(calls::id(Some(&id))?, Access::Write)?;
+        let sender = CommandSender::Player(Arc::clone(&*player));
+        claimed_player = Some(player);
+        sender
+    } else {
+        // A command that no player runs can change anything anywhere.
+        let main = server.worlds.load().first().map(|world| world.uuid);
+        claimed_world = main
+            .map(|main| claim_world(main, Access::Write))
+            .transpose()?;
+        let messages = Arc::clone(&messages);
+        CommandSender::Plugin(
+            level(from.permission_level),
+            Arc::new(move |text: TextComponent| {
+                lock(&messages).push(text.to_json_for_version(&CURRENT_MC_VERSION));
+            }),
+        )
     };
     let is_player = matches!(sender, CommandSender::Player(_));
     let mut source = sender.into_source(server);

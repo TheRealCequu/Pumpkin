@@ -144,7 +144,11 @@ impl Slots {
         };
         match self {
             // The next tick tells the client, also about armor and its attributes.
-            Self::Player(player) => player.inventory().update_stack(slot, &mut swap),
+            Self::Player(player) => {
+                let inventory = player.inventory();
+                let current = inventory.get_slot(slot);
+                same(&current, old) && inventory.replace_slot(slot, &current, new.clone())
+            }
             Self::Inventory(inventory) => {
                 let written = inventory.update_stack(slot, &mut swap);
                 if written {
@@ -203,7 +207,8 @@ impl Source {
         let player = |id: &common::Uuid| {
             claim_player(calls::id(Some(id))?, Access::Write).map(|player| Arc::downgrade(&player))
         };
-        Ok(match place.kind.as_ref().ok_or("a place is missing")? {
+        let kind = place.kind.as_ref().ok_or("a place is missing")?;
+        Ok(match kind {
             Kind::Player(id) => Self::Player(player(id)?),
             Kind::EnderChest(id) => Self::EnderChest(player(id)?),
             Kind::Equipment(id) => Self::Equipment(calls::id(Some(id))?),
@@ -365,7 +370,8 @@ pub fn shared(mirror: u64) -> CallResult<(Arc<dyn Inventory>, ValidityCheck)> {
         .cloned()
         .ok_or("the server does not know this mirror")?;
     let mirror = lock(&mirror);
-    let inventory: Arc<dyn Inventory> = match mirror.source.slots()? {
+    let slots = mirror.source.slots()?;
+    let inventory: Arc<dyn Inventory> = match slots {
         Some(Slots::Player(player)) => player.inventory().clone(),
         Some(Slots::Inventory(inventory)) => inventory,
         Some(Slots::Equipment(_) | Slots::Screen(..)) => {
