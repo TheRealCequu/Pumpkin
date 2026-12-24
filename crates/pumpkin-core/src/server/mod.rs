@@ -13,6 +13,7 @@ use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::chunk_cache::ChunkCache;
 use crate::net::{
     ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
+    is_kept_out,
 };
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -20,6 +21,7 @@ use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
+use crate::world::command_storage::CommandStorage;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::entities::entity_limits::ExemptionScope;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
@@ -290,8 +292,7 @@ pub struct Server {
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
     /// Command storage for `/data` command
-    pub command_storage:
-        std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
+    pub command_storage: CommandStorage,
     /// Global server stopwatches
     pub stopwatches: std::sync::Mutex<crate::world::stopwatches::Stopwatches>,
     /// Global server random sequences
@@ -563,7 +564,7 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
-            command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
+            command_storage: CommandStorage::load(&world_path),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
                 crate::world::random_sequences::RandomSequences::new(),
@@ -1515,7 +1516,10 @@ impl Server {
             }
             result = result.and(Self::save_world_rules(world));
         }
-        result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
+        let world_path = self.basic_config.get_world_path();
+        result
+            .and(self.scoreboard.save(&world_path))
+            .and(self.command_storage.save(&world_path))
     }
 
     /// The time in the loaded Overworld of a world folder.
@@ -1850,9 +1854,11 @@ impl Server {
         // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
         player.client.set_player(player.clone());
         let player_clone = player.clone();
+        let stop_token = self.stop_token.clone();
         self.spawn_task(async move {
             let properties = player_clone.gameprofile.properties.load().clone();
-            if let Some(mut skin) = Player::fetch_skin(&properties).await {
+            let fetch = stop_token.run_until_cancelled(Player::fetch_skin(&properties));
+            if let Some(mut skin) = fetch.await.flatten() {
                 if skin.skin_id == "Standard_Custom" {
                     let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
                     skin.skin_id.clone_from(&skin_id);
@@ -1928,8 +1934,27 @@ impl Server {
                     player.client.clear_player();
                     return None;
                 }
+                // `/deop` may have missed them until now, too.
+                let level = self
+                    .data
+                    .operator_config
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_entry(&player.gameprofile.id)
+                    .map_or(self.advanced_config.commands.default_op_level, |op| op.level);
+                player.permission_lvl.store(level);
+                // They may have been banned while they waited for their last session to end. Who
+                // bans somebody now finds them in the list.
+                if !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                    && let Some(reason) =
+                        is_kept_out(&player.gameprofile, &player.client.address(), self)
+                {
+                    player.client.try_kick(DisconnectReason::Kicked, &reason);
+                }
                 Some({
-                    if player.client.should_persist_player_data() {
+                    if player.client.should_persist_player_data()
+                        && self.has_checked_name(player.client.java().is_some())
+                    {
                         let mut user_cache = self
                             .data
                             .user_cache
@@ -2478,6 +2503,24 @@ impl Server {
         );
 
         players
+    }
+
+    /// Whether commands may later take the name of this player for the one of an account. Without a
+    /// check of its account a Bedrock client could join with the name of an operator, and `/op` for
+    /// that name would mean it.
+    pub(crate) fn has_checked_name(&self, is_java: bool) -> bool {
+        let bedrock = &self.advanced_config.networking.bedrock;
+        is_java || bedrock.online_mode && bedrock.authentication.enabled || !self.has_account_ids()
+    }
+
+    /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
+    pub(crate) fn has_account_ids(&self) -> bool {
+        let networking = &self.advanced_config.networking;
+        if networking.proxy.forwards_players() {
+            networking.proxy.online_mode
+        } else {
+            networking.java.online_mode
+        }
     }
 
     /// Returns all players from all worlds, also those watching the end credits.
@@ -3238,6 +3281,7 @@ mod worldgen_tests {
             ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
             ("dimensions/pack/deep/world/region/r.0.0.mca", true),
             ("datapacks/pack/pack.mcmeta", false),
+            ("region/lost+found/x", false),
         ] {
             let folder = tempfile::tempdir()?;
             let path = folder.path().join(file);

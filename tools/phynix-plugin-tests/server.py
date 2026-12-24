@@ -62,6 +62,9 @@ online_mode = false
 [commands]
 use_tty = {tty}
 
+[region_threading]
+whole_worlds = {whole_worlds}
+
 [logging]
 color = false
 
@@ -142,7 +145,7 @@ class Server:
         plugins = folder / "plugins"
         plugins.mkdir(parents=True)
         values = {"port": self.port, "seed": SEED, "view": VIEW_DISTANCE, "tty": str(self.tty).lower(),
-                  "nether": str(self.nether).lower()}
+                  "nether": str(self.nether).lower(), "whole_worlds": json.dumps(options.whole_world)}
         if self.is_paper:
             if not options.eula:
                 raise SystemExit("Paper needs --eula: an eula.txt whose owner has agreed to Minecraft's EULA")

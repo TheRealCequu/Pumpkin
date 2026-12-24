@@ -66,6 +66,10 @@ Docker kills a server that is still saving.
   the server does not start.
 - For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you
   trust place command blocks or add data packs.
+- If two plugins have the same command, only one of them gets the short name. The other one answers to its full name, for
+  example `/essentials:heal`.
+- A plugin that reads the health, the food or the experience of a player in a scheduled task and sets a new value can
+  overwrite what happened in the same tick, for example a hit.
 - `/reload` only loads the data packs again, not the plugins. Restart the server to load a new or changed plugin.
 - There is no command `/restart`. Restart the server with your panel, or use `/stop` and a start script that starts it
   again. A plugin that restarts the server only stops it.

@@ -3228,7 +3228,7 @@ impl WasmChunkGenerator {
             let result = self
                 .plugin
                 .store
-                .call_guest(move |mut guest| {
+                .call_guest_apart(&self.plugin.generation, move |mut guest| {
                     Box::pin(async move {
                         let (buffer_resource, buffer_rep) = guest.with(|mut store| {
                             let resource = store.data_mut().add(chunk_buffer)?;

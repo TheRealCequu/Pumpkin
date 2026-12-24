@@ -723,9 +723,19 @@ impl JavaEvent for PlayerMoveEvent {
         if cancelled {
             lock(&HEARD_AT).remove(&self.player.gameprofile.id);
         }
-        let Data::PlayerMove(events::PlayerMoveEvent { to: Some(to), .. }) = data else {
+        let Data::PlayerMove(events::PlayerMoveEvent {
+            from: Some(from),
+            to: Some(to),
+            ..
+        }) = data
+        else {
             return;
         };
+        // Where the plugins heard of the player last.
+        if cancelled && let Some(position) = from.position {
+            self.from = Vector3::new(position.x, position.y, position.z);
+            self.from_look = (from.yaw, from.pitch);
+        }
         if let Some(position) = to.position {
             self.to = Vector3::new(position.x, position.y, position.z);
         }

@@ -88,7 +88,7 @@ fn read_var_i32_array_from_slice(
     position: &mut usize,
     len: usize,
 ) -> Result<Vec<i32>> {
-    let mut values = Vec::with_capacity(len);
+    let mut values = Vec::with_capacity(len.min(MAX_RESERVED));
     for _ in 0..len {
         let value = read_var_u32(|| {
             let byte = data.get(*position).copied().ok_or_else(unexpected_eof)?;
@@ -105,7 +105,7 @@ fn read_var_i64_array_from_slice(
     position: &mut usize,
     len: usize,
 ) -> Result<Vec<i64>> {
-    let mut values = Vec::with_capacity(len);
+    let mut values = Vec::with_capacity(len.min(MAX_RESERVED));
     for _ in 0..len {
         let value = read_var_u64(|| {
             let byte = data.get(*position).copied().ok_or_else(unexpected_eof)?;
@@ -116,6 +116,9 @@ fn read_var_i64_array_from_slice(
     }
     Ok(values)
 }
+
+/// The most elements to allocate before their data was seen, because a length can be damaged.
+const MAX_RESERVED: usize = 1 << 16;
 
 /// Adapts a [`Read`] and [`Seek`] stream into an [`NbtDataSource`].
 pub struct NbtStreamReader<R>(
@@ -149,8 +152,13 @@ impl<'a, R: Read + Seek> NbtDataSource<'a> for NbtStreamReader<R> {
     }
 
     fn read_byte_array(&mut self, len: usize) -> Result<Cow<'a, [i8]>> {
-        let mut buf = vec![0u8; len];
-        self.0.read_exact(&mut buf).map_err(Error::Incomplete)?;
+        let mut buf = Vec::with_capacity(len.min(MAX_RESERVED));
+        let read = Read::take(&mut self.0, len as u64)
+            .read_to_end(&mut buf)
+            .map_err(Error::Incomplete)?;
+        if read < len {
+            return Err(unexpected_eof());
+        }
         let i8_buf: Vec<i8> = buf.into_iter().map(|b| b as i8).collect();
         Ok(Cow::Owned(i8_buf))
     }
@@ -488,36 +496,48 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
         Ok(i64::from_be_bytes(buf))
     }
     fn get_i32_array(&mut self, len: usize) -> Result<Vec<i32>> {
-        let byte_len = len
-            .checked_mul(std::mem::size_of::<i32>())
-            .ok_or(Error::LargeLength(len))?;
-        let mut values = Vec::<i32>::with_capacity(len);
-        // SAFETY: The vector has capacity for `byte_len` bytes, and `u8` accepts
-        // every bit pattern. Its length remains zero until the read succeeds.
-        let bytes =
-            unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), byte_len) };
-        self.reader.read_bytes(bytes)?;
-        // SAFETY: Every byte of all `len` elements was initialized by `read_bytes`,
-        // and every bit pattern is a valid `i32`.
-        unsafe { values.set_len(len) };
+        let mut values = Vec::<i32>::new();
+        while values.len() < len {
+            let start = values.len();
+            let count = (len - start).min(MAX_RESERVED);
+            values.reserve(count);
+            // SAFETY: The vector has capacity for `count` more elements, and `u8` accepts every bit
+            // pattern. Its length stays the same until the read succeeds.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(
+                    values.as_mut_ptr().add(start).cast::<u8>(),
+                    count * std::mem::size_of::<i32>(),
+                )
+            };
+            self.reader.read_bytes(bytes)?;
+            // SAFETY: Every byte of these elements was initialized by `read_bytes`, and every bit
+            // pattern is a valid `i32`.
+            unsafe { values.set_len(start + count) };
+        }
         for value in &mut values {
             *value = value.to_be();
         }
         Ok(values)
     }
     fn get_i64_array(&mut self, len: usize) -> Result<Vec<i64>> {
-        let byte_len = len
-            .checked_mul(std::mem::size_of::<i64>())
-            .ok_or(Error::LargeLength(len))?;
-        let mut values = Vec::<i64>::with_capacity(len);
-        // SAFETY: The vector has capacity for `byte_len` bytes, and `u8` accepts
-        // every bit pattern. Its length remains zero until the read succeeds.
-        let bytes =
-            unsafe { std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), byte_len) };
-        self.reader.read_bytes(bytes)?;
-        // SAFETY: Every byte of all `len` elements was initialized by `read_bytes`,
-        // and every bit pattern is a valid `i64`.
-        unsafe { values.set_len(len) };
+        let mut values = Vec::<i64>::new();
+        while values.len() < len {
+            let start = values.len();
+            let count = (len - start).min(MAX_RESERVED);
+            values.reserve(count);
+            // SAFETY: The vector has capacity for `count` more elements, and `u8` accepts every bit
+            // pattern. Its length stays the same until the read succeeds.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(
+                    values.as_mut_ptr().add(start).cast::<u8>(),
+                    count * std::mem::size_of::<i64>(),
+                )
+            };
+            self.reader.read_bytes(bytes)?;
+            // SAFETY: Every byte of these elements was initialized by `read_bytes`, and every bit
+            // pattern is a valid `i64`.
+            unsafe { values.set_len(start + count) };
+        }
         for value in &mut values {
             *value = value.to_be();
         }
@@ -685,6 +705,33 @@ mod tests {
         for key in ["a", "b", "c"] {
             assert_eq!(read.get_string(key), Some(""));
             assert_eq!(read.get_int(&format!("{key}2")), Some(7));
+        }
+    }
+
+    #[test]
+    fn arrays_of_any_length_are_read_but_no_memory_is_taken_for_a_wrong_one() {
+        use super::NbtStreamReader;
+        use crate::tag::NbtTag;
+
+        let bytes = NbtTag::ByteArray(vec![-3; 600_000].into());
+        let ints = NbtTag::IntArray((0..600_000).collect());
+        let longs = NbtTag::LongArray((0..600_000).collect());
+        for tag in [bytes, ints, longs] {
+            let mut data = Vec::new();
+            tag.clone()
+                .serialize(&mut crate::serializer::NbtWriteHelperJava::new(&mut data))
+                .unwrap();
+            let read = |data: &[u8]| {
+                let mut stream = Cursor::new(data);
+                let streamed =
+                    NbtTag::deserialize(&mut NbtReadHelperJava::new(NbtStreamReader(&mut stream)));
+                let read = NbtTag::deserialize(&mut NbtReadHelperJava::new(Cursor::new(data)));
+                (streamed.ok(), read.ok())
+            };
+            assert_eq!(read(&data), (Some(tag.clone()), Some(tag)));
+            // Up to 16 GiB, which would end the server.
+            data[1..5].copy_from_slice(&i32::MAX.to_be_bytes());
+            assert_eq!(read(&data), (None, None));
         }
     }
 }

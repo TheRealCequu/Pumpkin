@@ -81,7 +81,7 @@ use crate::{
     entity::player::Player,
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
-        PacketRateLimiter,
+        PacketRateLimiter, canonical_address,
         chunk_sender::{ChunkSendOutcome, DeliveryFailure},
         decrement_pending_bytes,
     },
@@ -316,7 +316,7 @@ impl BedrockClient {
             sub_client_login_lock: Mutex::new(()),
             session,
             player: ArcSwap::new(Arc::new(None)),
-            address,
+            address: canonical_address(address),
             protocol_version: AtomicU32::new(0),
             version: AtomicCell::new(BedrockMinecraftVersion::Unknown),
             client_data: ArcSwap::new(Arc::new(None)),

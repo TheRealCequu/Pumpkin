@@ -5,12 +5,10 @@ use crate::{Error, Nbt, NbtCompound};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::io::{Cursor, Read, Seek, Write};
 
-/// Reads a gzip-compressed, named NBT compound from a seekable reader.
-///
-/// Decompressed data is limited to 64 MiB.
+/// Reads a gzip-compressed, named NBT compound of the server's own files.
 pub fn read_gzip_compound_tag(input: impl Read + Seek) -> Result<NbtCompound, Error> {
     // Create a GZip decoder and directly chain it to the NBT reader
-    let mut decoder = GzDecoder::new(input).take(64 * 1024 * 1024); // 64 MB limit
+    let mut decoder = GzDecoder::new(input);
     let mut buf = Vec::new();
     decoder.read_to_end(&mut buf).map_err(Error::Incomplete)?;
     let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
@@ -174,5 +172,14 @@ mod tests {
             read_gzip_compound_tag(file).expect("Failed to read compound from file");
 
         assert_eq!(read_compound.get_int("test_value"), Some(42));
+    }
+
+    #[test]
+    fn a_player_with_many_books_is_readable() {
+        let mut compound = NbtCompound::new();
+        let page = NbtTag::String("page".repeat(10_000).into());
+        compound.put("pages", NbtTag::List(vec![page; 1_800]));
+        let file = write_gzip_compound_tag_to_bytes(compound.clone()).unwrap();
+        assert_eq!(read_gzip_compound_tag(Cursor::new(file)).unwrap(), compound);
     }
 }

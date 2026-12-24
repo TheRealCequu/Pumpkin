@@ -191,8 +191,10 @@ class Test:
     def name_of(self, label):
         return f"{label}{self.number}"
 
-    def bot(self, label, at=None, op=False, game_mode=None, join_seconds=60):
-        """A new player who stands at `at`, by default at the test's place."""
+    def bot(self, label, at=None, op=False, game_mode=None, join_seconds=60, moved_by_plugin=0):
+        """A new player who stands at `at`, by default at the test's place.
+
+        A plugin may move new players itself in the first `moved_by_plugin` seconds."""
         bot = Bot(self.program(), self.name_of(label))
         self.players.append(bot)
         bot.join(join_seconds)
@@ -200,6 +202,7 @@ class Test:
         deadline = time.monotonic() + 15
         while "no player" in str(self.server.probe(f"player {bot.name}")) and time.monotonic() < deadline:
             time.sleep(0.1)
+        time.sleep(moved_by_plugin)
         self.put(bot, at or self.at())
         if op:
             self.console(f"op {bot.name}")
@@ -230,7 +233,7 @@ class Test:
                 self.console(f"tp {bot.name} {x + 0.5} {y} {z + 0.5}")
                 bot.wait("teleport", since=mark)
         if bot.block(x, y - 1, z) is None:
-            raise BotError(f"{bot.name} got no chunk at {position} for 15 seconds")
+            raise BotError(f"{bot.name} got no chunk at {position} for 15 seconds, it is at {bot.position()}")
         bot.sync()
 
     def end(self):

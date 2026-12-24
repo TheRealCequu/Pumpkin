@@ -8,7 +8,8 @@ use super::PlayerEvent;
 
 /// An event that occurs when a player moves.
 ///
-/// If the event is cancelled, the player will not be allowed to move.
+/// If the event is cancelled, the player goes back to `from`. While they steer a vehicle, all
+/// positions are those of the vehicle.
 ///
 /// This event contains information about the player, the position from which the player moved, and the position to which the player moved.
 #[cancellable]

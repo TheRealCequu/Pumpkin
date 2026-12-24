@@ -7990,6 +7990,27 @@ impl Entity {
         self.movement_multiplier.store(multiplier);
     }
 
+    /// Moves what plugins stored on another server, `{"plugin:key": value}`, to the data that all
+    /// plugins share. What is there already is newer.
+    pub(crate) fn adopt_bukkit_values(&self) {
+        let values = self
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags
+            .remove("BukkitValues");
+        let Some(NbtTag::Compound(values)) = values else {
+            return;
+        };
+        for (name, value) in values.child_tags {
+            if let Some((namespace, key)) = name.split_once(':')
+                && !self.has_custom_data(namespace, key)
+            {
+                self.set_custom_data(namespace, key, value);
+            }
+        }
+    }
+
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
         let mut custom_data = self
             .custom_data
@@ -8498,6 +8519,39 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn plugin_data_of_another_server_is_adopted_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let entity = Entity::new(world, Vector3::new(0.5, 64.0, 0.5), &EntityType::COW);
+        let mut values = NbtCompound::new();
+        values.put_int("shop:coins", 5);
+        values.put_int("shop:kills", 3);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("BukkitValues", values);
+        *entity
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt;
+        entity.set_custom_data("shop", "coins", NbtTag::Int(6));
+
+        entity.adopt_bukkit_values();
+
+        assert_eq!(
+            entity.get_custom_data("shop", "coins"),
+            Some(NbtTag::Int(6))
+        );
+        assert_eq!(
+            entity.get_custom_data("shop", "kills"),
+            Some(NbtTag::Int(3))
+        );
+        entity.remove_custom_data("shop", "kills");
+        entity.adopt_bukkit_values();
+        assert!(!entity.has_custom_data("shop", "kills"));
+        Ok(())
+    }
 
     #[test]
     fn rotation_segment_rounds_before_wrapping_negative_yaw() {

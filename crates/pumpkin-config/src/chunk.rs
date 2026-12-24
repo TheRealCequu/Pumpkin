@@ -70,7 +70,7 @@ impl<'de> toml_spanner::FromToml<'de> for ChunkConfig {
         let tag = table
             .get("type")
             .ok_or_else(|| ctx.report_missing_field("type", item))?;
-        match tag.require_string(ctx)? {
+        match tag.require_string(ctx)?.to_ascii_lowercase().as_str() {
             "anvil" => AnvilChunkConfig::from_toml(ctx, item).map(Self::Anvil),
             "linear" => Ok(Self::Linear),
             "pump" => Ok(Self::Pump),

@@ -21,7 +21,7 @@ use pumpkin_protocol::{
         server::play::{
             FLAG_ON_GROUND, SAttack, SChatCommand, SChatMessage, SChunkBatch, SClickSlot,
             SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
-            SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SPlayPong,
+            SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SMoveVehicle, SPlayPong,
             SPlayResourcePack, SPlayerAction, SPlayerInput, SPlayerLoaded, SPlayerPosition,
             SPlayerPositionRotation, SRenameItem, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem,
             SUseItemOn, SlotActionType, Status,
@@ -76,6 +76,10 @@ const fn default_view_distance() -> i8 {
     5
 }
 
+const fn walk_speed() -> f64 {
+    WALK_SPEED
+}
+
 const fn default_patience() -> f64 {
     PATIENCE
 }
@@ -116,6 +120,13 @@ pub enum Action {
     /// In a straight line, without looking at walls.
     Walk {
         to: [f64; 2],
+        /// Blocks per tick.
+        #[serde(default = "walk_speed")]
+        speed: f64,
+    },
+    /// What the client says while it steers a boat or horse to this place.
+    Steer {
+        at: [f64; 3],
     },
     Sneak {
         on: bool,
@@ -232,7 +243,8 @@ struct Session {
     unconfirmed: HashMap<i32, Waiting>,
     /// Tab completions by their id.
     completions: HashMap<i32, Waiting>,
-    walk: Option<(u64, [f64; 2])>,
+    /// The request, where to and how fast.
+    walk: Option<(u64, [f64; 2], f64)>,
     later: Vec<(u32, u64, Later)>,
 }
 
@@ -290,7 +302,7 @@ pub async fn run(
         .drain()
         .chain(session.completions.drain());
     let mut open: Vec<u64> = waiting.map(|(_, waiting)| waiting.request).collect();
-    open.extend(session.walk.map(|(request, _)| request));
+    open.extend(session.walk.map(|(request, ..)| request));
     open.extend(session.later.iter().map(|(_, request, _)| *request));
     while let Some((request, _)) = requests.recv().await {
         open.push(request);
@@ -462,13 +474,24 @@ impl Session {
                 self.pitch = pitch;
                 self.send_position(true).await?;
             }
-            Action::Walk { to } => {
-                self.walk = Some((request, to));
+            Action::Walk { to, speed } => {
+                self.walk = Some((request, to, speed));
                 self.send(&SPlayerInput {
                     input: SPlayerInput::FORWARD,
                 })
                 .await?;
                 return Ok(());
+            }
+            Action::Steer { at } => {
+                self.send(&SMoveVehicle {
+                    x: at[0],
+                    y: at[1],
+                    z: at[2],
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    on_ground: true,
+                })
+                .await?;
             }
             Action::Sneak { on } => {
                 let input = if on { SPlayerInput::SNEAK } else { 0 };
@@ -628,20 +651,20 @@ impl Session {
     }
 
     async fn walk_on(&mut self) -> Result<bool, String> {
-        let Some((request, to)) = self.walk else {
+        let Some((request, to, speed)) = self.walk else {
             return Ok(false);
         };
         let way = [to[0] - self.position.x, to[1] - self.position.z];
         let distance = way[0].hypot(way[1]);
-        if distance <= WALK_SPEED {
+        if distance <= speed {
             self.position.x = to[0];
             self.position.z = to[1];
             self.walk = None;
             self.send(&SPlayerInput { input: 0 }).await?;
             self.output.answer(request, Ok(json!({"arrived": true})));
         } else {
-            self.position.x += way[0] / distance * WALK_SPEED;
-            self.position.z += way[1] / distance * WALK_SPEED;
+            self.position.x += way[0] / distance * speed;
+            self.position.z += way[1] / distance * speed;
         }
         Ok(true)
     }
@@ -821,7 +844,7 @@ impl Session {
         let position = [self.position.x, self.position.y, self.position.z];
         self.output
             .event(json!({"event": "teleport", "position": position}));
-        if let Some((request, _)) = self.walk.take() {
+        if let Some((request, ..)) = self.walk.take() {
             self.output.answer(request, Ok(json!({"arrived": false})));
         }
         if std::mem::take(&mut self.respawning) {

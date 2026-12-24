@@ -20,10 +20,10 @@ use crate::world_info::{
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
         adopt_dimension_rules, check_world_files, find_overworld_data_file, minecraft_data_dir,
-        read_foreign_difficulty, read_game_rules, read_wandering_trader, read_world_clocks,
-        read_world_gen_settings, write_custom_boss_events_stub, write_game_rules,
-        write_random_sequences_stub, write_scheduled_events_stub, write_scoreboard_stub,
-        write_stopwatches_stub, write_wandering_trader, write_world_clocks,
+        read_foreign_difficulty, read_game_rules, read_rules, read_wandering_trader,
+        read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
+        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
+        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_world_clocks,
         write_world_gen_settings,
     },
     default_data_packs,
@@ -458,6 +458,8 @@ impl WorldInfoReader for AnvilLevelInfo {
         // game_rules.dat – prefer the new file; fall back to level.dat values
         if find_overworld_data_file(level_folder, "game_rules.dat").is_some() {
             level_data.game_rules = read_game_rules(level_folder);
+        } else if let Some(rules) = data.get_compound("game_rules") {
+            level_data.game_rules = read_rules(rules);
         }
         // This server always writes the file, others keep the rules in the dimensions.
         if !minecraft_data_dir(level_folder)
@@ -749,6 +751,9 @@ mod test {
         data.put_bool("hardcore", true);
         data.put_compound("Version", world_version);
         data.put_compound("DataPacks", data_packs);
+        let mut rules = NbtCompound::new();
+        rules.put_bool("minecraft:keep_inventory", true);
+        data.put_compound("game_rules", rules);
         if let Some(seed) = seed {
             let mut world_gen_settings = NbtCompound::new();
             world_gen_settings.put_long("seed", seed);
@@ -986,6 +991,7 @@ mod test {
         assert_eq!(data.border_size, 1024.0);
         assert_eq!(data.border_safe_zone, 5.0);
         assert_eq!(data.day_time, 5000);
+        assert!(data.game_rules.keep_inventory);
         assert_eq!(data.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.level_version, MINIMUM_SUPPORTED_LEVEL_VERSION);
         assert_eq!(data.world_version.name, "1.21.9");
