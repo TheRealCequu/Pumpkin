@@ -91,12 +91,13 @@ pub fn has_bridge() -> bool {
 
 /// The jar of the Java half.
 fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
-    if let Some(jar) = other_bridge() {
-        return Ok(jar);
-    }
+    // Java writes the classes that it changes there.
     let folder = cache.join("bridge");
     fs::create_dir_all(&folder)
         .with_context(|| format!("Could not create {}", folder.display()))?;
+    if let Some(jar) = other_bridge() {
+        return Ok(jar);
+    }
     let file = folder.join("patchbukkit.jar");
     let jar = BRIDGE.context("This build has no Java plugin support.")?;
     if !fs::read(&file).is_ok_and(|old| old == jar) {

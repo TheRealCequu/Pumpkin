@@ -337,7 +337,10 @@ impl AnvilScreenHandler {
 
                     self.repair_item_count_cost.store(count, Ordering::Relaxed);
                 } else {
-                    if !using_book && (result.item != addition.item || !result.is_damageable()) {
+                    // They would be gone with the second item.
+                    if addition.has_unread_enchantments()
+                        || !using_book && (result.item != addition.item || !result.is_damageable())
+                    {
                         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
                         self.set_repair_cost(DENIED_COST);
                         return;

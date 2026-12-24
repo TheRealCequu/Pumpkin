@@ -42,7 +42,7 @@ final class MirrorList extends NonNullList<ItemStack> {
     @Override
     public ItemStack get(int index) {
         int slot = slot(index);
-        return slot == NOWHERE ? ItemStack.EMPTY : mirror.get(slot);
+        return slot == NOWHERE || Mirrors.areHidden() ? ItemStack.EMPTY : mirror.get(slot);
     }
 
     @Override

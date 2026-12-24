@@ -26,7 +26,7 @@ use crate::{
     net::{
         EncryptionError, GameProfile, PacketHandlerResult,
         authentication::{self, AuthError},
-        is_valid_player_name,
+        canonical_address, is_valid_player_name,
         java::pending::PendingConnection,
         offline_uuid,
         proxy::{bungeecord, velocity, vine},

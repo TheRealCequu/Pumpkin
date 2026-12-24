@@ -10,6 +10,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 
+use crate::block::blocks::chests::unpack_loot_table;
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
 };
@@ -551,6 +552,7 @@ impl CommandExecutor for LootExecutor {
                         TextComponent::text(pos.0.z.to_string()),
                     )
                 })?;
+                unpack_loot_table(&world, block_entity.as_ref(), None);
                 let inventory = block_entity.get_inventory().ok_or_else(|| {
                     ERROR_NOT_CONTAINER.create_without_context(
                         TextComponent::text(pos.0.x.to_string()),
@@ -585,6 +587,7 @@ impl CommandExecutor for LootExecutor {
                         TextComponent::text(pos.0.z.to_string()),
                     )
                 })?;
+                unpack_loot_table(&world, block_entity.as_ref(), None);
                 let inventory = block_entity.get_inventory().ok_or_else(|| {
                     ERROR_NOT_CONTAINER.create_without_context(
                         TextComponent::text(pos.0.x.to_string()),

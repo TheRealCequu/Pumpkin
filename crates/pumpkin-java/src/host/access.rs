@@ -11,7 +11,10 @@ use std::{
     cell::RefCell,
     marker::PhantomData,
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 use pumpkin_core::{
@@ -102,12 +105,18 @@ pub(super) fn end_job() {
     drop(HOLD.take());
 }
 
+/// How often a job stopped the others. Java reads it: what it knew before may be out of date.
+pub static STOPS: AtomicI64 = AtomicI64::new(0);
+
 /// Stops all other ticks until the job ends.
 fn stop_others() -> CallResult<()> {
     HOLD.with_borrow_mut(|hold| {
         if hold.is_none() {
             *hold = Some(match crate::server()?.stop_others() {
-                Ok(stopped) => Hold::Stopped(stopped),
+                Ok(stopped) => {
+                    STOPS.fetch_add(1, Ordering::Relaxed);
+                    Hold::Stopped(stopped)
+                }
                 Err(reason) => Hold::Failed(format!("the other regions did not stop, {reason}")),
             });
         }
@@ -124,6 +133,15 @@ fn is_foreign(access: Access, world: &World, chunk: Option<Vector2<i32>>) -> boo
         && server_thread::is_current()
         // Once they stand still, this thread may work for another region than its job.
         && (HOLD.with_borrow(|hold| matches!(hold, Some(Hold::Stopped(_)))) || !world.is_ticked_here(chunk))
+}
+
+/// Whether nothing but the job of this thread changes the player before the job ends.
+#[must_use]
+pub fn is_held(player: &Player) -> bool {
+    let (world, chunk) = place(player);
+    server_thread::is_current()
+        && (HOLD.with_borrow(|hold| matches!(hold, Some(Hold::Stopped(_))))
+            || world.is_ticked_here(chunk))
 }
 
 fn find_world(id: Uuid) -> CallResult<Arc<World>> {

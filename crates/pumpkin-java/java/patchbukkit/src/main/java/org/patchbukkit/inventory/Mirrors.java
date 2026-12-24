@@ -53,6 +53,7 @@ public final class Mirrors {
     /** The players whose open screen a plugin has changed. */
     private static final Queue<patchbukkit.common.UUID> CHANGED_SCREENS = new ConcurrentLinkedQueue<>();
     private static volatile boolean slotSet;
+    private static volatile Thread hidingFrom;
     /** Only the main thread counts here. An event of a plugin is a job inside of another one. */
     private static int jobs;
     private static final Queue<Long> FORGOTTEN = new ConcurrentLinkedQueue<>();
@@ -245,6 +246,20 @@ public final class Mirrors {
             if (isMirrored) write(EQUIPMENT_ITEMS, equipment, worn);
             if (stored instanceof MirrorList) write(list, entity, stored);
         }
+    }
+
+    /** Lets all inventories look empty to this thread. Others may be using the same ones. */
+    public static void withoutItems(Runnable work) {
+        hidingFrom = Thread.currentThread();
+        try {
+            work.run();
+        } finally {
+            hidingFrom = null;
+        }
+    }
+
+    static boolean areHidden() {
+        return hidingFrom == Thread.currentThread();
     }
 
     /** Whether the items of the block entity are those of the server. */

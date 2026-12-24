@@ -47,6 +47,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::pending::PendingConnection;
+use crate::data::banlist_serializer::BannedPlayerEntry;
 use crate::{
     PumpkinServer,
     command::{
@@ -476,6 +477,8 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server_with_nether(&folder, true, |config| {
         config.networking.java.encryption = false;
+        // Only a world change that does not wait can end in time.
+        config.networking.java.keep_alive_time = 10 * LIMIT.as_secs();
     })
     .await?;
     let (_client, player) = Client::join(&server, "Deaf").await?;
@@ -504,14 +507,13 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     for _ in 0..4 {
         assert!(java.try_enqueue_packet_data(filler.clone()));
     }
-    let at_once = Duration::from_secs(20);
     for world in [&overworld, &nether] {
         let teleport = player.teleport_world(world.clone(), place, None, None);
-        assert!(tokio::time::timeout(at_once, teleport).await?);
+        assert!(tokio::time::timeout(LIMIT, teleport).await?);
         assert!(Arc::ptr_eq(&player.world(), world));
     }
     player.living_entity.set_health(0.0);
-    tokio::time::timeout(at_once, player.respawn()).await?;
+    tokio::time::timeout(LIMIT, player.respawn()).await?;
     assert!(Arc::ptr_eq(&player.world(), &overworld));
     assert!(!java.is_closed());
     assert!(java.pending_bytes.load(Ordering::Relaxed) > 1 << 20);
@@ -618,6 +620,58 @@ async fn end_of_join(player: &Player) -> TestResult {
         }
     })
     .await?;
+    Ok(())
+}
+
+/// As a command would that runs while the player waits for their last session to end.
+struct BanDuringLogin;
+
+impl EventRwHandler<PlayerLoginEvent> for BanDuringLogin {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            server
+                .data
+                .banned_player_list
+                .write()
+                .unwrap()
+                .banned_players
+                .push(BannedPlayerEntry::new(
+                    &event.player.gameprofile,
+                    "Console".into(),
+                    None,
+                    "late".into(),
+                ));
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ban_during_the_login_still_counts() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(BanDuringLogin), EventPriority::Normal, None);
+    let (mut client, player) = Client::join(&server, "Banned").await?;
+    let reason = client
+        .wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION))
+        .await?;
+    // Not the time limit for its answers.
+    assert!(String::from_utf8_lossy(&reason).contains("multiplayer.disconnect.banned.reason"));
+    tokio::time::timeout(LIMIT, async {
+        while server.get_player_by_uuid(player.gameprofile.id).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    server.stop();
     Ok(())
 }
 

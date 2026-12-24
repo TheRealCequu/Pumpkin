@@ -22,6 +22,7 @@ use pumpkin_core::{
     },
     world::World,
 };
+use pumpkin_data::item_stack::keep_unread_aside;
 use pumpkin_data::{
     attributes::Attributes,
     damage::DamageType,
@@ -207,6 +208,7 @@ pub fn state(entity: &dyn EntityBase) -> EntityState {
         sneaking: base.is_sneaking(),
         swimming: base.is_swimming(),
         invisible: base.invisible.load(Relaxed),
+        gliding: base.is_fall_flying(),
         passengers,
         vehicle: base
             .get_vehicle()
@@ -342,10 +344,19 @@ pub fn find_gone_entities(request: entity::EntityIds) -> CallResult<entity::Enti
 }
 
 pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
-    if !exists(id(Some(&request))?)? {
+    let uuid = id(Some(&request))?;
+    // Nothing ticks a player who has left the worlds.
+    let has_left =
+        players::find(uuid).is_some() && crate::server()?.get_player_by_uuid(uuid).is_none();
+    if !has_left && !exists(uuid)? {
         return Ok(EntityData::default());
     }
-    let entity = write(Some(&request))?;
+    let access = if has_left {
+        Access::Read
+    } else {
+        Access::Write
+    };
+    let entity = claim_entity(uuid, access)?;
     let mut data = NbtCompound::new();
     if entity.get_player().is_some() {
         entity.get_entity().write_nbt(&mut data);
@@ -353,7 +364,7 @@ pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
         data.child_tags
             .retain(|key, _| PLAYER_KEYS.contains(&key.as_ref()) || Entity::is_bukkit_key(key));
     } else {
-        entity.write_nbt(&mut data);
+        keep_unread_aside(|| entity.write_nbt(&mut data));
         // The last is the pause after a hit here, which is in the state.
         for key in ["Passengers", "attributes", "invulnerable_time"] {
             data.child_tags.remove(key);

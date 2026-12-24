@@ -308,6 +308,36 @@ fn nonsense_is_refused_and_changes_nothing() {
     assert!(!error.contains("hunter2"), "{error}");
 }
 
+/// The start corrects some values and leaves the file as it is, so they can't stop anything later.
+#[test]
+fn a_value_that_the_start_corrects_stops_no_change() {
+    let source = FILE.replace("view_distance = 10", "view_distance = 100");
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("phynix.toml"), &source).unwrap();
+    let config = PumpkinConfig::load(folder.path()).unwrap();
+    let filled = fs::read_to_string(folder.path().join("phynix.toml")).unwrap();
+    assert!(filled.contains("view_distance = 100 # low"));
+    assert!(filled.contains("white_list = false"), "{filled}");
+
+    let mut running = Running::start(&source);
+    running.basic = config.basic.into();
+    running.advanced = config.advanced.into();
+    running.set("white_list", to("true")).unwrap();
+    assert!(running.basic.white_list);
+    assert!(running.source().contains("white_list = true"));
+    assert!(running.source().contains("view_distance = 100 # low"));
+    running
+        .set("networking.java.motd", to(&"x".repeat(2001)))
+        .unwrap_err();
+
+    let edited = running.source().replace("swing = true", "swing = false");
+    fs::write(&running.file.path, edited).unwrap();
+    let changed = running.settings().reload(&console(), |_| {}).unwrap();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(!running.advanced.pvp.swing);
+    assert_eq!(running.advanced.networking.java.view_distance.get(), 64);
+}
+
 #[test]
 fn a_setting_that_needs_a_restart_only_changes_in_the_file() {
     let running = Running::start(FILE);

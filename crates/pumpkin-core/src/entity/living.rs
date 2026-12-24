@@ -3435,6 +3435,8 @@ impl LivingEntity {
             if player.is_gone() {
                 return;
             }
+            // `None` for who leaves, and still dies here.
+            let _hit = player.begin_death();
             player.living_entity.die(
                 player,
                 Some(&dead),
@@ -4107,7 +4109,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.checkTotemDeathProtection`: checks both hands in `MAIN_HAND`,
     /// `OFF_HAND` order for `minecraft:death_protection`, consumes 1 item, sets health to `1.0`,
     /// executes `DeathProtection.death_effects`, and broadcasts entity status `35`.
-    fn check_totem_death_protection(
+    pub(crate) fn check_totem_death_protection(
         &self,
         caller: &dyn EntityBase,
         damage_type: &DamageType,
@@ -5419,12 +5421,6 @@ impl LivingEntity {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
-            if let Some(player) = caller.get_player()
-                && self.health.load() <= 0.0
-                && player.after_death.load().is_some()
-            {
-                player.set_health(0.0);
-            }
         }
         if let Some(player) = caller.get_player() {
             player.decide_death();
@@ -5993,7 +5989,8 @@ impl LivingEntity {
                 stack,
                 player.gamemode.load() == GameMode::Creative,
                 |mut extra| {
-                    if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.inventory.insert_stack_anywhere(&mut extra);
+                    if !extra.is_empty() {
                         dropped = Some(extra);
                     }
                 },

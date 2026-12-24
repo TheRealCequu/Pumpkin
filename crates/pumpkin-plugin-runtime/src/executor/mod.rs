@@ -226,9 +226,40 @@ where
         self.call_guest_from_packet_writer(None, call).await
     }
 
+    /// Queues a guest call that takes its turn at `admission` instead of the one that all plugins
+    /// share. It can run while a guest call waits for what it does, such as the generation of a
+    /// chunk.
+    ///
+    /// The call must not wait for another guest call, and thereby for the shared admission.
+    pub async fn call_guest_apart<R, F>(
+        &self,
+        admission: &LegacySyncReentry,
+        call: F,
+    ) -> wasmtime::Result<R>
+    where
+        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.queue_guest_call(admission, None, call).await
+    }
+
     /// Queues a guest call and carries the writer identity to any reentrant host imports.
     pub async fn call_guest_from_packet_writer<R, F>(
         &self,
+        packet_writer: Option<u64>,
+        call: F,
+    ) -> wasmtime::Result<R>
+    where
+        F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.queue_guest_call(&self.shared.policy, packet_writer, call)
+            .await
+    }
+
+    async fn queue_guest_call<R, F>(
+        &self,
+        admission: &LegacySyncReentry,
         packet_writer: Option<u64>,
         call: F,
     ) -> wasmtime::Result<R>
@@ -255,8 +286,8 @@ where
             (context, lease)
         } else {
             self.ensure_accepting("Wasm plugin store is shutting down")?;
-            let admission = self.shared.policy.acquire_root().await?;
-            (admission.context(), admission)
+            let root = admission.acquire_root().await?;
+            (root.context(), root)
         };
         let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,

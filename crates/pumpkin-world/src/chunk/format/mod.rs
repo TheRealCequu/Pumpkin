@@ -1437,7 +1437,6 @@ impl ChunkData {
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
-        const MAX_BLOCK_ENTITIES: usize = 65_536;
 
         if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1766,11 +1765,6 @@ impl ChunkData {
             ));
         }
         let be_count = buf.get_u32() as usize;
-        if be_count > MAX_BLOCK_ENTITIES {
-            return Err(ChunkParsingError::ErrorDeserializingChunk(
-                "Invalid block entity count".into(),
-            ));
-        }
         let mut block_entities = FxHashMap::default();
         for _ in 0..be_count {
             if buf.remaining() < 4 {
@@ -2704,6 +2698,29 @@ mod tests {
         let reloaded =
             ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("chunk loads");
         assert_eq!(reloaded.block_ticks.to_vec().len() as i64, order);
+    }
+
+    #[test]
+    fn pump_format_reloads_every_saved_block_entity() {
+        let chunk = ChunkData::empty_sync(0, 0);
+        let count = 98_304;
+        for index in 0..count {
+            let pos = BlockPos::new(index % 16, index / 256 - 64, index / 16 % 16);
+            let mut nbt = NbtCompound::new();
+            nbt.put_int("x", pos.0.x);
+            nbt.put_int("y", pos.0.y);
+            nbt.put_int("z", pos.0.z);
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .insert(pos, nbt);
+        }
+        let bytes = chunk.internal_to_pump_bytes().expect("chunk saves");
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("chunk loads");
+        let loaded = reloaded.pending_block_entities.lock().unwrap().len();
+        assert_eq!(loaded, count as usize);
     }
 
     #[test]

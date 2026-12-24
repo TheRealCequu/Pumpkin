@@ -40,6 +40,7 @@ use std::{
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunks;
+pub mod command_storage;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
 pub(crate) use entities::PlayerIndex;
@@ -6847,9 +6848,7 @@ impl World {
         player.get_entity().refresh_synced_data();
 
         chunker::update_position(player);
-        // Update commands
-
-        player.set_health(20.0);
+        player.send_health();
     }
 
     pub fn explode(
@@ -7041,18 +7040,20 @@ impl World {
 
         let mut place = RespawnPlace::WorldSpawn;
         // Several worlds can have the same dimension.
-        let (position, yaw, pitch, respawn_world) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
-        {
+        let respawn = player.calculate_respawn_point(true).await;
+        // Otherwise the bed may be back in a minute.
+        let is_known = respawn.is_ok();
+        let (position, yaw, pitch, respawn_world) = if let Ok(Some(respawn)) = respawn {
             place = respawn.place;
             (respawn.position, respawn.yaw, respawn.pitch, respawn.world)
         } else {
             // No valid respawn point - send notification if player had one set
-            if player
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+            if is_known
+                && player
+                    .respawn_point
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
             {
                 place = RespawnPlace::MissingBlock;
                 player
@@ -9320,6 +9321,18 @@ impl World {
         }
     }
 
+    fn drop_block_entity_contents(
+        self: &Arc<Self>,
+        entity: &Arc<dyn BlockEntity>,
+        position: &BlockPos,
+        replaced: BlockStateId,
+    ) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        entity.pre_remove_side_effects(self, replaced);
+        crate::block::blocks::chests::unpack_loot_table(self, entity.as_ref(), None);
+        entity.clone().on_block_replaced(self, position);
+    }
+
     fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9346,9 +9359,7 @@ impl World {
 
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.clone().on_block_replaced(self, position);
+                self.drop_block_entity_contents(&entity, position, replaced_block_state_id);
             }
             entity.set_removed(self);
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
@@ -9377,9 +9388,7 @@ impl World {
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
+                self.drop_block_entity_contents(&entity, position, replaced_block_state_id);
             }
             self.remove_block_entity(position);
         }

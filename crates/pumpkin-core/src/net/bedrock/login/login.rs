@@ -42,6 +42,47 @@ fn build_username(
     Ok(name)
 }
 
+/// What the login service, or without `online_mode` the client itself, says about the player, and
+/// the id that they get here.
+async fn player_claims(
+    server: &Server,
+    payload: &AuthPayload,
+) -> Result<(pumpkin_auth::jwt::PlayerClaims, Uuid), LoginError> {
+    let config = &server.advanced_config.networking.bedrock;
+    let (claims, is_verified) = if config.online_mode {
+        match payload.authentication_type {
+            AuthenticationType::Full => (
+                verify_oidc_token_path(server, &payload.token, false).await?,
+                true,
+            ),
+            AuthenticationType::SelfSigned => {
+                if config.authentication.enabled {
+                    return Err(LoginError::SelfSignedNotAllowed);
+                }
+                (
+                    verify_oidc_token_path(server, &payload.token, true).await?,
+                    false,
+                )
+            }
+            AuthenticationType::Guest => return Err(LoginError::GuestUnimplemented),
+        }
+    } else {
+        (
+            pumpkin_auth::jwt::extract_oidc_token_player_claims(&payload.token)?,
+            false,
+        )
+    };
+    let claimed = Uuid::parse_str(&claims.uuid).map_err(|_| LoginError::InvalidUuid)?;
+    let id = if is_verified {
+        claimed
+    } else {
+        // Nobody else can have such an id. Otherwise everybody could claim that of an operator.
+        uuid::Builder::from_md5_bytes(md5::compute(format!("BedrockOffline:{claimed}")).0)
+            .into_uuid()
+    };
+    Ok((claims, id))
+}
+
 impl BedrockClient {
     pub async fn handle_login(
         self: &Arc<Self>,
@@ -58,31 +99,7 @@ impl BedrockClient {
         server: &Arc<Server>,
     ) -> Result<(GameProfile, ClientData), LoginError> {
         let auth_payload: AuthPayload = serde_json::from_slice(jwt)?;
-        let player_data = if server.advanced_config.networking.bedrock.online_mode {
-            match auth_payload.authentication_type {
-                AuthenticationType::Full => {
-                    verify_oidc_token_path(server, &auth_payload.token, false).await?
-                }
-                AuthenticationType::SelfSigned => {
-                    if server
-                        .advanced_config
-                        .networking
-                        .bedrock
-                        .authentication
-                        .enabled
-                    {
-                        return Err(LoginError::SelfSignedNotAllowed);
-                    }
-
-                    verify_oidc_token_path(server, &auth_payload.token, true).await?
-                }
-                AuthenticationType::Guest => {
-                    return Err(LoginError::GuestUnimplemented);
-                }
-            }
-        } else {
-            pumpkin_auth::jwt::extract_oidc_token_player_claims(&auth_payload.token)?
-        };
+        let (player_data, id) = player_claims(server, &auth_payload).await?;
 
         let raw_token_str = std::str::from_utf8(raw_token).map_err(|_| {
             LoginError::InvalidTokenFormat(serde_json::Error::custom(
@@ -111,7 +128,7 @@ impl BedrockClient {
         )?;
 
         let profile = GameProfile {
-            id: Uuid::parse_str(&player_data.uuid).map_err(|_| LoginError::InvalidUuid)?,
+            id,
             name,
             properties: ArcSwap::new(Arc::new(Vec::new())),
             profile_actions: None,
@@ -286,12 +303,14 @@ impl BedrockClient {
             return false;
         }
 
-        server
-            .data
-            .user_cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upsert(profile.id, profile.name.clone());
+        if server.has_checked_name(false) {
+            server
+                .data
+                .user_cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .upsert(profile.id, profile.name.clone());
+        }
         true
     }
 }
@@ -300,8 +319,49 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use crate::net::bedrock::nethernet::{test_client, test_server};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use pumpkin_config::AdvancedConfiguration;
     use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn an_unchecked_player_cannot_claim_the_id_of_another()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let mut config = AdvancedConfiguration::default();
+        config.networking.bedrock.online_mode = false;
+        let server = test_server(folder.path(), config).await?;
+        let id_of = async |claimed: Uuid| {
+            let claims = format!(r#"{{"xname":"Thief","leguuid":"{claimed}"}}"#);
+            let payload = AuthPayload {
+                authentication_type: AuthenticationType::Full,
+                token: format!("e30.{}.", URL_SAFE_NO_PAD.encode(claims)),
+            };
+            player_claims(&server, &payload).await.map(|(_, id)| id)
+        };
+        let (operator, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let id = id_of(operator).await?;
+        assert_ne!(id, operator);
+        assert_eq!(id, id_of(operator).await?);
+        assert_ne!(id, id_of(other).await?);
+
+        // Nor may a later `/op` for the name mean them.
+        let client = test_client(&server).await?;
+        client.start_outgoing_packet_task();
+        let profile = GameProfile {
+            id,
+            name: "Thief".into(),
+            properties: ArcSwap::default(),
+            profile_actions: None,
+        };
+        assert!(client.can_complete_login(&profile, &server).await);
+        let mut users = server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(users.get_by_uuid(id).is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_refused_player_is_not_remembered() -> Result<(), Box<dyn std::error::Error>> {
