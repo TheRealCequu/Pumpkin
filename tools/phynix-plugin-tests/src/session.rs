@@ -14,7 +14,7 @@ use pumpkin_protocol::{
         client::play::{
             CChunkBatchEnd, CChunkData, CCommandSuggestions, CGameEvent, CKeepAlive, CParticle,
             CPlayDisconnect, CPlayPing, CPlayerPosition, CRespawn, CSetBorderLerpSize,
-            CSetBorderSize, CSoundEffect, GameEvent,
+            CSetBorderSize, CSoundEffect, CUpdateTime, GameEvent,
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
@@ -60,6 +60,9 @@ fn seen(id: i32, payload: &[u8]) -> Option<&'static str> {
     match id {
         _ if game_event(GameEvent::BeginRaining) => Some("rain starts"),
         _ if game_event(GameEvent::EndRaining) => Some("rain ends"),
+        _ if game_event(GameEvent::EnabledRespawnScreen) => Some("death screen"),
+        // Without a clock it is only the age of the world, which comes every second.
+        id if id == CUpdateTime::to_id(version) && payload.get(8) != Some(&0) => Some("clock"),
         id if id == CChunkData::to_id(version) => Some("chunk"),
         id if id == CParticle::to_id(version) => Some("particles"),
         id if id == CSoundEffect::to_id(version) => Some("sound"),
