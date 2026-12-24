@@ -114,7 +114,8 @@ impl Player {
             .saturating_sub(client.own_motion_age.load());
         let input_caught_up = client.input_tick.load(Ordering::Relaxed)
             > client.own_motion_tick.load(Ordering::Relaxed);
-        if since_motion <= i64::from(round_trip) || !input_caught_up {
+        // A motion in the future is from another world.
+        if (0..=i64::from(round_trip)).contains(&since_motion) || !input_caught_up {
             return;
         }
         let push = entity.push_impulse.swap(Vector3::default());

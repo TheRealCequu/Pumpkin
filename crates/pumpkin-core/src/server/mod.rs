@@ -1128,6 +1128,7 @@ impl Server {
     ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
+        self.keep_game_time(&l_info);
         let mut world = World::load(level, l_info, dimension, registry, weak);
         world.keep_id_apart(&self.worlds.load());
         if let Some(sibling) = self
