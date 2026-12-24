@@ -1186,7 +1186,8 @@ impl Slot for ResultSlot {
                 self.inventory.set_stack(i, merged);
             } else {
                 let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
+                player.get_inventory().insert_stack_anywhere(&mut leftover);
+                if !leftover.is_empty() {
                     player.drop_item(leftover, false);
                 }
             }
