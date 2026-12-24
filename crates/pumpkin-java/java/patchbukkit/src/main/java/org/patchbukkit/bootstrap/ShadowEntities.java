@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -44,6 +45,9 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.projectile.FishingHook;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
@@ -61,6 +65,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.projectiles.CraftBlockProjectileSource;
 import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
@@ -600,6 +605,21 @@ public final class ShadowEntities {
                 } else if (target == null || !target.getUUID().equals(BridgeUtils.convertUuid(state.getTarget()))) {
                     TARGET.set(mob, reference(state.getTarget()) instanceof LivingEntity found ? found : null);
                 }
+            }
+            if (entity.origin == null && state.hasOrigin()) {
+                entity.origin = vector(state.getOrigin());
+                entity.originWorld = BridgeUtils.convertUuid(state.getOriginWorld());
+            }
+            if (entity instanceof FishingHook && entity.projectileSource == null && state.hasProjectileOwner()
+                && reference(state.getProjectileOwner()) instanceof ServerPlayer owner) {
+                entity.projectileSource = owner.getBukkitEntity();
+            }
+            if (state.hasShotByBlock() && entity.projectileSource == null) {
+                Vec3 block = vector(state.getShotByBlock());
+                DispenserBlockEntity dispenser =
+                    new DispenserBlockEntity(BlockPos.containing(block), Blocks.DISPENSER.defaultBlockState());
+                dispenser.setLevel(level);
+                entity.projectileSource = new CraftBlockProjectileSource(dispenser);
             }
             if (!(entity instanceof ServerPlayer)) {
                 entity.valid = true;

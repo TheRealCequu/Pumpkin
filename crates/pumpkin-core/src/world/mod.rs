@@ -240,7 +240,9 @@ use crate::plugin::api::events::entity::{
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::world::{
-    lightning_strike::LightningCause, time_skip::TimeSkipReason, weather_change::WeatherCause,
+    lightning_strike::{LightningCause, LightningStrikeEvent},
+    time_skip::TimeSkipReason,
+    weather_change::WeatherCause,
 };
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
@@ -4353,6 +4355,13 @@ impl World {
             islands.filter(|_| parallel)
         } else {
             None
+        }
+    }
+
+    /// For clients that have changed a block by themselves.
+    pub(crate) fn resend_block(&self, position: &BlockPos) {
+        if let Some(state) = self.get_block_state_id_if_loaded(position) {
+            self.register_block_change(*position, state);
         }
     }
 
@@ -8509,9 +8518,13 @@ impl World {
         })
     }
 
+    fn note_origin(&self, entity: &Entity) {
+        entity.origin.get_or_init(|| (self.uuid, entity.pos.load()));
+    }
+
     #[expect(clippy::needless_pass_by_value)]
     pub fn spawn_entity_non_save(&self, entity: Arc<dyn EntityBase>) {
-        let _base_entity = entity.get_entity();
+        self.note_origin(entity.get_entity());
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
@@ -8747,6 +8760,7 @@ impl World {
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
+        self.note_origin(base_entity);
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
@@ -10477,6 +10491,18 @@ impl World {
         self.strike_lightning_by(pos, effect_only, LightningCause::Custom);
     }
 
+    /// Whether the plugins allow a lightning bolt.
+    pub(crate) fn may_strike(
+        self: &Arc<Self>,
+        pos: Vector3<f64>,
+        effect_only: bool,
+        cause: LightningCause,
+    ) -> bool {
+        !self.cancelled_by_plugin(|| {
+            LightningStrikeEvent::new(self.clone(), pos, effect_only, cause)
+        })
+    }
+
     /// Lets a lightning bolt strike. Returns `false` if a plugin is against it.
     pub fn strike_lightning_by(
         self: &Arc<Self>,
@@ -10484,21 +10510,8 @@ impl World {
         effect_only: bool,
         cause: LightningCause,
     ) -> bool {
-        if let Some(server) = self.server.upgrade() {
-            let event =
-                crate::plugin::api::events::world::lightning_strike::LightningStrikeEvent::new(
-                    self.clone(),
-                    pos,
-                    effect_only,
-                    cause,
-                );
-            if server
-                .plugin_manager
-                .fire_blocking(&server, event)
-                .cancelled
-            {
-                return false;
-            }
+        if !self.may_strike(pos, effect_only, cause) {
+            return false;
         }
 
         let lightning = crate::entity::r#type::from_type(

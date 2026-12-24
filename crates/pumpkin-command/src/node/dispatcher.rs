@@ -384,7 +384,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let node = command_node.into();
         let name = Self::normalize_command_name(&node.meta.literal);
         if self.is_protected(&name)
-            && let Some(protected) = self.tree.get(&name)
+            && let Some(protected) = self
+                .tree
+                .get(&name)
+                .or_else(|| self.tree.get(name.trim_start_matches('/')))
         {
             return protected;
         }
@@ -1237,6 +1240,11 @@ mod test {
             dispatcher.register(numbered(name, 3).build());
             dispatcher.deactivate_plugin_command(name);
             assert_eq!(dispatcher.execute_input(name, &source), Ok(1), "{name}");
+        }
+        // The console leads a name with a slash to the command without it, if there is no other.
+        for name in ["/phynix", "//phynix", "/version"] {
+            dispatcher.register(numbered(name, 4).build());
+            assert!(!dispatcher.has_command(name), "{name}");
         }
     }
 

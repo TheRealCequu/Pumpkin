@@ -125,7 +125,7 @@ impl BowItem {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .unwrap_or(Hand::Right);
-        if !Self::shoot(
+        let shot = Self::shoot(
             player,
             weapon,
             hand,
@@ -133,11 +133,7 @@ impl BowItem {
             power,
             1.0,
             is_crit,
-        ) {
-            // The client has already taken an arrow away.
-            player.resync_container();
-            return;
-        }
+        );
 
         // Consume arrow (if not creative and no Infinity)
         if let Some(slot) = arrow_slot
@@ -154,7 +150,9 @@ impl BowItem {
         } else {
             pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND
         };
-        player.damage_item_in_slot(&slot, 1);
+        if shot {
+            player.damage_item_in_slot(&slot, 1);
+        }
         player.increment_stat(StatisticCategory::Used, i32::from(weapon.item.id), 1);
     }
 
@@ -193,8 +191,8 @@ impl BowItem {
         )
     }
 
-    /// Shoot projectile matching vanilla `ProjectileWeaponItem::shoot`. Returns false if nothing
-    /// was shot because a plugin is against it.
+    /// Shoot projectile matching vanilla `ProjectileWeaponItem::shoot`. Returns false if a plugin
+    /// was against it, which costs the arrow all the same.
     pub fn shoot(
         player: &Player,
         weapon: &ItemStack,
@@ -227,9 +225,6 @@ impl BowItem {
             power,
             |_| {},
         );
-        if shot == 0 {
-            return false;
-        }
 
         let sound_pitch = 1.0 / (rand::random::<f32>() * 0.4 + 1.2) + power * 0.5;
         let sound_packet = CSoundEffect::new(
@@ -242,7 +237,7 @@ impl BowItem {
         );
         let chunk_pos = player.get_entity().chunk_pos.load();
         world.broadcast_to_chunk(chunk_pos, &sound_packet);
-        true
+        shot > 0
     }
 
     /// Fire an arrow from the bow with explicit critical flag

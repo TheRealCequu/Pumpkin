@@ -438,7 +438,7 @@ final class BlockEvents {
             if (!saved.isEmpty()) {
                 entity = BlockEntity.loadStatic(pos, state, ShadowBlockEntities.read(saved), world.getHandle().registryAccess());
             }
-            if (entity == null) entity = kind.newBlockEntity(pos, state);
+            if (entity == null && (entity = kind.newBlockEntity(pos, state)) != null) entity.setLevel(world.getHandle());
         }
         return CraftBlockStates.getBlockState(world, pos, state, entity);
     }

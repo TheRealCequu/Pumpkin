@@ -1,5 +1,5 @@
 use crate::block::registry::BlockActionResult;
-use crate::entity::player::Player;
+use crate::entity::{EntityBase, player::Player};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use pumpkin_data::block_properties::{
@@ -51,6 +51,9 @@ impl ItemBehaviour for AxeItem {
         let current_state_id = world.get_block_state_id(&location);
 
         if let Some(result) = transformer.transform(block, current_state_id, face, &get_block) {
+            if !world.entity_may_change_block(player.get_entity(), &location, result.new_state_id) {
+                return BlockActionResult::Pass;
+            }
             if let Some(sound) = result.entry.sound {
                 world.play_block_sound_expect(player, sound, SoundCategory::Blocks, location);
             }
