@@ -6902,6 +6902,7 @@ impl World {
         }
         let (position, yaw, pitch) = (respawn.position, respawn.yaw, respawn.pitch);
         let respawn_world = respawn.respawned_world;
+        player.respawn_decided.store(true, Ordering::Release);
         let target_world = if Arc::ptr_eq(&respawn_world, &target_world) {
             target_world
         } else {
@@ -6974,6 +6975,7 @@ impl World {
         player.get_entity().set_pos(position);
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
+        player.left_respawn_place.store(false, Ordering::Release);
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
         // What follows can wait for other clients, and the player can die again meanwhile.
