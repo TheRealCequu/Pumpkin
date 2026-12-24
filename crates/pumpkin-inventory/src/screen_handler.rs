@@ -1114,7 +1114,9 @@ pub trait ScreenHandler: Send + Sync {
 
                 // 26.3 Bundle click overrides (`AbstractContainerMenu.tryItemClickBehaviourOverride`):
                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)
-                if cursor_stack
+                // An empty stack can still be of a bundle, which would swallow what is put into it.
+                if !cursor_stack.is_empty()
+                    && cursor_stack
                     .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                     .is_some()
                 {
@@ -1160,7 +1162,8 @@ pub trait ScreenHandler: Send + Sync {
                 }
 
                 // 2. `BundleItem.overrideOtherStackedOnMe` (bundle in slot)
-                if slot_stack
+                if !slot_stack.is_empty()
+                    && slot_stack
                     .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                     .is_some()
                 {
