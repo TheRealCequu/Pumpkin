@@ -925,7 +925,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vanilla_advancements_round_trip_with_unloaded_progress() {
+    async fn older_vanilla_advancements_round_trip_with_unloaded_progress() {
         let dir = tempdir().unwrap();
         let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
         let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
@@ -940,7 +940,7 @@ mod tests {
           "pack:custom": {{"criteria": {{"criterion": "2026-12-16 03:05:20 +0200"}}, "done": true}},
           "DataVersion": {}
         }}"#,
-                pumpkin_data::game_version::WORLD_VERSION
+                pumpkin_data::game_version::WORLD_VERSION - 470
             ),
         )
         .unwrap();
