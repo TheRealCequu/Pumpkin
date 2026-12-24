@@ -156,11 +156,15 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
 
     /// Before the first write to a file whose table points at chunks that can't be found: the
     /// write clears those entries.
-    fn keep_lost(&self, state: &RegionState<R>) -> std::io::Result<()> {
-        if state.file.lost_chunks() == 0 {
-            return Ok(());
+    fn keep_lost(
+        &self,
+        state: &RegionState<R>,
+        mut written: impl Iterator<Item = usize>,
+    ) -> std::io::Result<()> {
+        if written.any(|index| state.file.removes_lost_chunks(index)) {
+            self.keep_file()?;
         }
-        self.keep_file()
+        Ok(())
     }
 
     fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<()> {
@@ -348,8 +352,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     let mut state = state
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let written = encoded.iter().flatten().flatten();
                     entry
-                        .keep_lost(&state)
+                        .keep_lost(&state, written.map(|(index, ..)| *index))
                         .map_err(ChunkWritingError::IoError)?;
                     let mut error = None;
                     let mut staged = false;
@@ -798,7 +803,10 @@ where
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = delete_entry
-                .keep_lost(&state)
+                .keep_lost(
+                    &state,
+                    state.file.has_chunk(index).then_some(index).into_iter(),
+                )
                 .and_then(|()| state.file.delete_chunk(index));
             state.needs_sync |= !matches!(result, Ok(false));
             match result {
@@ -1268,6 +1276,32 @@ mod tests {
             .collect();
         assert_eq!(copies.len(), 1);
         assert_eq!(std::fs::read(&copies[0]).unwrap(), damaged);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_linear_file_is_only_copied_when_the_damage_is_replaced() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        std::fs::create_dir_all(&folder.entities_folder).unwrap();
+        let path = folder.entities_folder.join("r.0.0.linear");
+        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        file.stage_chunk(0, vec![1; 500].into());
+        file.flush(true).unwrap();
+        drop(file);
+        // The stored hash of the first bucket, which holds the chunks from 0 to 15.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[26 + 128 + 1 + 5] ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+
+        for (x, copies) in [(20, 0), (21, 0), (1, 1), (2, 1)] {
+            let manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
+            let chunk = Arc::new(entity_chunk(x));
+            let saved = manager.save_chunks(&folder, vec![(Vector2::new(x, 0), chunk)]);
+            saved.await.unwrap();
+            manager.sync_changed().await.unwrap();
+            let files = std::fs::read_dir(&folder.entities_folder).unwrap();
+            assert_eq!(files.count(), 1 + copies, "after chunk {x}");
+        }
     }
 
     #[test]

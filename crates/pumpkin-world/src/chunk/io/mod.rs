@@ -136,6 +136,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
         0
     }
 
+    /// Whether a new chunk at `index` removes what is left of chunks that can't be found.
+    fn removes_lost_chunks(&self, _index: usize) -> bool {
+        self.lost_chunks() > 0
+    }
+
     /// The file next to the region that holds the chunk at `index`, if it has one of its own.
     fn external_file(&self, _index: usize) -> Option<PathBuf> {
         None
