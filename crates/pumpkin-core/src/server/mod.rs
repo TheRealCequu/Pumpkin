@@ -857,11 +857,14 @@ impl Server {
                 }
                 return Ok(world);
             }
-            if (!path.exists() || is_new_world(&path)) && self.is_listed_world(&path) {
-                return Err(format!(
-                    "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
-                    name.display()
-                ));
+            if self.is_listed_world(&path) {
+                if !path.exists() || is_new_world(&path) {
+                    return Err(format!(
+                        "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
+                        name.display()
+                    ));
+                }
+                self.check_seed(&path)?;
             }
             let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
@@ -879,7 +882,7 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
-                is_new = is_new_world(&path);
+                is_new = !holds_a_world(&path);
                 info.difficulty = primary.difficulty;
                 if let Some(custom_seed) = seed {
                     if is_new {
@@ -905,6 +908,12 @@ impl Server {
                         );
                     }
                 }
+                if is_new {
+                    // Its chunks may be saved long before the rest, and are worth nothing without the seed.
+                    self.world_info_writer
+                        .write_world_info(&info, &path)
+                        .map_err(|err| err.to_string())?;
+                }
                 Arc::new(ArcSwap::from_pointee(info))
             };
             let seed = info.load().world_gen_settings.seed;
@@ -926,10 +935,12 @@ impl Server {
                     info.spawn_z = spawn.0.z;
                     info
                 });
-                // Its chunks may be saved long before the rest, and are worth nothing without the seed.
-                self.world_info_writer
+                if let Err(error) = self
+                    .world_info_writer
                     .write_world_info(&info.load(), &level.level_folder.root_folder)
-                    .map_err(|err| err.to_string())?;
+                {
+                    warn!("Failed to save the spawn of {}: {error}", name.display());
+                }
             }
             self.publish_world(level, dimension, info, lock)
         };
@@ -954,6 +965,9 @@ impl Server {
                 .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
+            }
+            if seed_override.is_none() && self.is_listed_world(&path) {
+                self.check_seed(&path)?;
             }
             // A folder that is not there holds nothing to protect, and a failing worker creates none.
             let lock = if path.exists() {
@@ -999,7 +1013,7 @@ impl Server {
                 Some(lock) => lock,
                 None => self.lock_world_folder(&path)?,
             };
-            let initialize = existing.is_none() && is_new_world(&path);
+            let initialize = existing.is_none() && !holds_a_world(&path);
             let folder = LevelFolder::open(path, &dimension, &self.advanced_config.world.chunk)
                 .map_err(|err| format!("failed to open world storage: {err}"))?;
             let info = if let Some(info) = existing {
@@ -2503,12 +2517,7 @@ impl Server {
 
     /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
     pub(crate) fn has_account_ids(&self) -> bool {
-        let networking = &self.advanced_config.networking;
-        if networking.proxy.forwards_players() {
-            networking.proxy.online_mode
-        } else {
-            networking.java.online_mode
-        }
+        self.advanced_config.networking.has_account_ids()
     }
 
     /// Returns all players from all worlds, also those watching the end credits.
