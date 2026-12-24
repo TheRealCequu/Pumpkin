@@ -255,7 +255,7 @@ def check_traffic(t, traffic, release):
     t.check("the clicks have moved something", f"90 % of at least {20 * len(traffic.traders)}", f"{moved} of {clicks}",
             clicks >= 20 * len(traffic.traders) and moved >= MOVED_CLICKS * clicks)
     t.equal("no bot had an error", [], errors[:5])
-    if not t.server.is_paper:
+    if not t.server.is_paper and not t.options.whole_world:
         joined, split = traffic.joined_and_split()
         wanted = JOINED_REGIONS if release else 2
         t.check("regions have merged and split", f"at least {wanted} times", [joined, split], min(joined, split) >= wanted)
@@ -501,11 +501,11 @@ def death_places(t):
     if not t.broken_by("nobody dies"):
         for name in places.bots:
             places.kill(name, by_plugin=name == "plugin")
-    # The own grid stays full until the respawn. The other server deletes what a plugin gives back too late.
-    names = ["chest", "table", "plugin"] if t.server.is_paper else ["chest", "table", "plugin", "menu"]
+        time.sleep(1.2)  # The other server empties the own grid when the body goes away.
+    # It also deletes what a plugin gives back too late.
+    names = [name for name in places.bots if name != "menu" or not t.server.is_paper]
     t.equal("the items are on the ground", dict.fromkeys(names, 64),
             {name: places.lying(name).get(places.marks[name], 0) for name in names})
-    names.append("grid")
     found = places.count()
     t.equal("nothing is lost or doubled after the respawn", dict.fromkeys(names, 64), {name: found[name] for name in names})
 

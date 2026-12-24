@@ -64,8 +64,6 @@ pub const INT_ARRAY_ID: u8 = 0x0B;
 /// Numeric identifier for a long-array tag.
 pub const LONG_ARRAY_ID: u8 = 0x0C;
 
-/// Maximum number of elements accepted when decoding a list or array.
-pub const MAX_ARRAY_LENGTH: usize = 512_000;
 /// Maximum nesting depth allowed when decoding NBT compound or list tags.
 pub const MAX_NBT_DEPTH: usize = 512;
 /// Bytes that one document from a client may take in memory, counted like vanilla does.

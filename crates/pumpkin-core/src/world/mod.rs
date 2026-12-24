@@ -8154,6 +8154,29 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
+        // Plugins hear of it while the player is still there, so they can kill or hit them.
+        let leave = if fire_event
+            && let Some(server) = self.server.upgrade()
+            && self
+                .get_online_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|online| Arc::ptr_eq(&online, player))
+        {
+            let mut event = PlayerLeaveEvent::new(player.clone(), Self::leave_message(player));
+            let kicked = player
+                .leave_message_after_kick
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(leave_message) = kicked {
+                event.leave_message = leave_message;
+                event.kicked = true;
+            }
+            let fired = server.plugin_manager.fire(&server, event);
+            Some((server.clone(), player.during_leave_event(fired).await))
+        } else {
+            None
+        };
+
         let mut removed_player = Self::take_from_list(&self.players, player);
         // Out of the level already, so only the tab list entry goes.
         let left_credits = removed_player.is_none() && self.leave_credits(player);
@@ -8170,34 +8193,20 @@ impl World {
         if let Some(ref player) = removed_player {
             if fire_event {
                 self.broadcast_player_list_removal(player);
-                let uuid = player.gameprofile.id;
-                let msg_comp = Self::leave_message(player);
-                let kicked = player
-                    .leave_message_after_kick
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp.clone());
-                if let Some(leave_message) = kicked {
-                    event.leave_message = leave_message;
-                    event.kicked = true;
-                }
-
-                if let Some(server) = self.server.upgrade() {
-                    event = server.plugin_manager.fire(&server, event).await;
-
-                    if !event.cancelled && event.leave_message != TextComponent::empty() {
-                        Self::announce(
-                            &event.leave_message,
-                            &msg_comp,
-                            server
-                                .player_list()
-                                .iter()
-                                .filter(|p| p.gameprofile.id != uuid),
-                        );
-                        info!("{}", event.leave_message.to_pretty_console());
-                    }
-                }
+            }
+            if let Some((server, event)) = leave
+                && !event.cancelled
+                && event.leave_message != TextComponent::empty()
+            {
+                Self::announce(
+                    &event.leave_message,
+                    &Self::leave_message(player),
+                    server
+                        .player_list()
+                        .iter()
+                        .filter(|p| p.gameprofile.id != player.gameprofile.id),
+                );
+                info!("{}", event.leave_message.to_pretty_console());
             }
             self.update_sleeping_player_list();
         }

@@ -750,12 +750,19 @@ impl BiomePalette {
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
+        let data = nbt.data.unwrap_or_default();
 
-        Self::from_palette_and_packed_data(
-            &palette,
-            nbt.data.as_ref().unwrap_or(&Box::default()),
-            BIOME_DISK_MIN_BITS,
-        )
+        // Vanilla has saved a biome for each block since 26.3. The third block of a cell is where
+        // the blending of the borders gives the biome of that cell.
+        if data.len() >= Self::VOLUME {
+            let blocks = SectionBiomePalette::from_palette_and_packed_data(
+                &palette,
+                &data,
+                BIOME_DISK_MIN_BITS,
+            );
+            return Self::from_fn(|x, y, z| blocks.get(x * 4 + 2, y * 4 + 2, z * 4 + 2));
+        }
+        Self::from_palette_and_packed_data(&palette, &data, BIOME_DISK_MIN_BITS)
     }
 
     #[must_use]
@@ -1802,6 +1809,22 @@ mod tests {
         let network = palette.convert_network();
         assert_eq!(network.bits_per_entry, 8);
         assert_eq!(network.packed_data[0] & 0xffff, 240);
+    }
+
+    #[test]
+    fn biomes_of_each_block_are_read_by_cell() {
+        // The first six blocks of each row have the biome 7, the others 9.
+        let data = vec![0xFFC0_FFC0_FFC0_FFC0u64.cast_signed(); 4096 / 64];
+        let palette = BiomePalette::from_disk_nbt(crate::chunk::format::ChunkSectionBiomes {
+            data: Some(data.into()),
+            palette: [7, 9].into(),
+        });
+        for y in 0..4 {
+            for z in 0..4 {
+                let row = [0, 1, 2, 3].map(|x| palette.get(x, y, z));
+                assert_eq!(row, [7, 9, 9, 9]);
+            }
+        }
     }
 
     #[test]

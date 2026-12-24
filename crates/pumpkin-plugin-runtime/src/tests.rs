@@ -1040,6 +1040,43 @@ async fn guest_task_outliving_its_packet_callback_loses_the_writer() {
         .expect("shut down test store");
 }
 
+/// Like a plugin that waits for a chunk which its own generator has to make.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_call_apart_runs_while_another_one_waits_for_it() {
+    let store = legacy_store(test_store(), &LegacySyncReentry::new()).await;
+    let generation = LegacySyncReentry::new();
+    let (generated, chunk) = tokio::sync::oneshot::channel();
+    let (entered, is_waiting) = tokio::sync::oneshot::channel();
+    let waiting = store.call_guest(move |_| {
+        Box::pin(async move {
+            let _ = entered.send(());
+            Ok(chunk.await.is_ok())
+        })
+    });
+    let generating = async {
+        is_waiting.await.expect("the first call runs");
+        store
+            .call_guest_apart(&generation, move |_| {
+                Box::pin(async move {
+                    let _ = generated.send(());
+                    Ok(())
+                })
+            })
+            .await
+    };
+    let both = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(waiting, generating)
+    });
+    let (got_chunk, generated) = both.await.expect("neither waits for ever");
+    assert!(got_chunk.expect("the first call"));
+    generated.expect("the call apart");
+
+    store
+        .shutdown(|_| Box::pin(async { Ok(()) }))
+        .await
+        .expect("shut down test store");
+}
+
 /// A native import from a native export runs one level below the export's guest call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_import_consumes_a_depth_level() {

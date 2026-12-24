@@ -4471,6 +4471,65 @@ async fn a_player_who_dies_while_leaving_drops_their_things_once()
     Ok(())
 }
 
+struct KillsWhoLeaves;
+
+impl
+    crate::plugin::EventRwHandler<
+        crate::plugin::api::events::player::player_leave::PlayerLeaveEvent,
+    > for KillsWhoLeaves
+{
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::player::player_leave::PlayerLeaveEvent,
+    ) -> crate::plugin::BoxFuture<'a, ()> {
+        // On a thread that doesn't have the player's turn.
+        Box::pin(async {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    crate::entity::player::Player::hit_by_plugin(|| event.player.kill());
+                });
+            });
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_killed_by_a_plugin_for_leaving_drops_their_things()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support, item::ItemEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Coward")?;
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    // Somebody else is near, or the dropped things unload together with their chunk.
+    let chunk = player.get_entity().chunk_pos.load();
+    world.level.mark_chunks_as_newly_watched(&[chunk]);
+    server
+        .plugin_manager
+        .register_blocking::<crate::plugin::api::events::player::player_leave::PlayerLeaveEvent, _>(
+            Arc::new(KillsWhoLeaves),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+    crate::end_session(&server, &player).await;
+    let dropped = world
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| entity.cast_any().is::<ItemEntity>())
+        .count();
+    assert_eq!((dropped, player.inventory.get_stack(0).item_count), (1, 0));
+    world.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dyn std::error::Error>>
 {
