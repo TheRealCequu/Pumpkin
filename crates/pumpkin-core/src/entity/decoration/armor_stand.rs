@@ -393,6 +393,13 @@ impl ArmorStandEntity {
 }
 
 impl EntityBase for ArmorStandEntity {
+    fn on_lightning_strike(
+        &self,
+        _caller: &dyn EntityBase,
+        _lightning: &crate::entity::lightning::LightningBoltEntity,
+    ) {
+    }
+
     fn ignore_explosion(
         &self,
         explosion: &crate::world::Explosion<'_>,

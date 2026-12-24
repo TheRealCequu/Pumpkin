@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
+use pumpkin_inventory::{
+    player::player_screen_handler::PlayerScreenHandler, screen_handler::ScreenHandler,
+};
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -71,6 +74,42 @@ fn clear_player(target: &Player, item: &ItemPredicate, max: i32) -> i32 {
                 break;
             }
         }
+    }
+
+    {
+        let mut menu = target
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for index in PlayerScreenHandler::CRAFTING_GRID {
+            if is_done {
+                break;
+            }
+            let slot = menu.get_behaviour().slots[index].clone();
+            slot.update_stack(&mut |stack| {
+                test_and_clear(&mut count, &mut max, item, stack, &mut is_done);
+                true
+            });
+        }
+        menu.inputs_changed(target);
+    };
+
+    if !is_done {
+        let menu = target
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let cursor = menu
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_behaviour()
+            .cursor_stack
+            .clone();
+        let mut cursor = cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        test_and_clear(&mut count, &mut max, item, &mut cursor, &mut is_done);
     }
 
     count
@@ -263,4 +302,53 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                     ),
             ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::{dimension::Dimension, item::Item};
+    use pumpkin_inventory::Inventory;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_grid_and_the_cursor_are_cleared_too() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "clear")?;
+        let slot = |index: usize| {
+            let menu = player.player_screen_handler.lock().unwrap();
+            menu.get_behaviour().slots[index].clone()
+        };
+        let cursor = player
+            .player_screen_handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .clone();
+        let dirt = |count| ItemStack::new(count, &Item::DIRT);
+        player.inventory().set_stack(0, dirt(1));
+        slot(1).set_stack(dirt(2));
+        slot(4).set_stack(dirt(3));
+        *cursor.lock().unwrap() = dirt(4);
+        let left = || {
+            (
+                player.inventory().get_stack(0).item_count,
+                slot(1).get_stack().item_count,
+                slot(4).get_stack().item_count,
+                cursor.lock().unwrap().item_count,
+            )
+        };
+
+        assert_eq!(clear_player(&player, &ItemPredicate::Any, 0), 10);
+        assert_eq!(left(), (1, 2, 3, 4));
+        assert_eq!(clear_player(&player, &ItemPredicate::Any, 4), 4);
+        assert_eq!(left(), (0, 0, 2, 4));
+        assert_eq!(clear_player(&player, &ItemPredicate::Any, -1), 6);
+        assert_eq!(left(), (0, 0, 0, 0));
+        server.shutdown().await;
+        Ok(())
+    }
 }

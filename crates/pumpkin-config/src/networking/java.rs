@@ -22,8 +22,9 @@ pub struct JavaConfig {
     /// Encrypts the connection. Needed for `online_mode`.
     #[toml(default = Self::default().encryption)]
     pub encryption: bool,
-    /// Only lets players with a bought Minecraft account in. Changing it gives every player a new
-    /// identity, so they lose their items and rights.
+    /// Only lets players with a bought Minecraft account in. While it is off, anybody can join under
+    /// any name, also under that of an operator, unless a proxy checks the accounts. Changing it
+    /// gives every player a new identity, so they lose their items and rights.
     #[toml(default = Self::default().online_mode)]
     pub online_mode: bool,
     /// Java players can't join while this many players, Java and Bedrock together, are online. 0

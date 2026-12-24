@@ -68,7 +68,6 @@ EXPECTED = {
     "EntityExplodeEvent": (1, {"getEntity": "minecraft:tnt"}),
     "PlayerDeathEvent": (1, {"getEntity": "Player", "getDeathMessage": "Player was killed"}),
     "PlayerRespawnEvent": (1, {"getPlayer": "Player", "getRespawnReason": "DEATH", "isBedSpawn": "False"}),
-    # The server saves its worlds at the same time, any of them can be the first.
     "WorldSaveEvent": (None, {}),
 }
 
@@ -131,6 +130,9 @@ def events_of_a_day(t):
     lines = [line for line in t.server.journal() if "event" in line]
     for event, (number, values) in EXPECTED.items():
         first = next((normal(t, line) for line in lines if line["event"] == event), {})
+        if event == "WorldSaveEvent":
+            # The server saves its worlds at the same time, any of them can be the first.
+            first.pop("getWorld", None)
         t.same_as_paper(f"{event}, all values", {"number": counts.get(event), **first})
         expected = {"number": number, **values} if number else {"comes": True, **values}
         got = {"number": counts.get(event)} if number else {"comes": bool(counts.get(event))}

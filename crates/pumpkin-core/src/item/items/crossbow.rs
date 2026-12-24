@@ -659,7 +659,6 @@ impl CrossbowItem {
 
     fn fire_projectiles(player: &Player, hand: Hand) {
         let mut held = player.inventory().get_stack_in_hand(hand);
-        let loaded = held.clone();
         let charged_opt = held.get_data_component::<ChargedProjectilesImpl>().cloned();
 
         if let Some(charged) = charged_opt {
@@ -708,15 +707,6 @@ impl CrossbowItem {
                         );
                     },
                 );
-                if shot == 0 {
-                    let current = player.inventory().get_stack_in_hand(hand);
-                    if current.are_equal(&held) {
-                        player.inventory().set_stack_in_hand(hand, loaded);
-                    }
-                    player.resync_container();
-                    return;
-                }
-
                 player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
                         item_id: held.item.registry_key.to_string(),

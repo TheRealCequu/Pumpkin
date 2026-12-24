@@ -4,7 +4,6 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
-use crate::world::BlockFlags;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -90,15 +89,8 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             (&Block::FROGSPAWN, Sound::BlockFrogspawnPlace)
         };
 
-        if world
-            .set_block_state_if(
-                &above_pos,
-                placed_block.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == above_state.id,
-            )
-            .is_none()
-        {
+        if !world.place_above_fluid(player, hand, placed_block, &above_pos, above_state.id) {
+            player.sync_hand(hand);
             return;
         }
         world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());

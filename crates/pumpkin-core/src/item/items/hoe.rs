@@ -1,5 +1,5 @@
 use crate::block::registry::BlockActionResult;
-use crate::entity::player::Player;
+use crate::entity::{EntityBase, player::Player};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
 use pumpkin_data::BlockDirection;
@@ -49,6 +49,9 @@ impl ItemBehaviour for HoeItem {
         if let Some(result) =
             transformer.transform(block, world.get_block_state_id(&location), face, &get_block)
         {
+            if !world.entity_may_change_block(player.get_entity(), &location, result.new_state_id) {
+                return BlockActionResult::Pass;
+            }
             if let Some(sound) = result.entry.sound {
                 world.play_sound(sound, SoundCategory::Blocks, &location.to_f64());
             }

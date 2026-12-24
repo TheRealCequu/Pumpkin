@@ -26,7 +26,7 @@ use super::protection_tests::{TestResult, blocks_around, listen, put, test_world
 use crate::{
     block::{
         OnScheduledTickArgs, RandomTickArgs,
-        blocks::sponge::SpongeBlock,
+        blocks::{piston::piston::PistonProps, sponge::SpongeBlock},
         entities::{BlockEntity, chest::ChestBlockEntity, hopper::HopperBlockEntity},
     },
     entity::{EntityBase, item::ItemEntity, r#type::from_type},
@@ -35,7 +35,8 @@ use crate::{
             block_dispense::BlockDispenseEvent, block_dispense_armor::BlockDispenseArmorEvent,
             block_fade::BlockFadeEvent, block_form::BlockFormEvent,
             block_from_to::BlockFromToEvent, block_grow::BlockGrowEvent,
-            block_spread::BlockSpreadEvent, sponge_absorb::SpongeAbsorbEvent,
+            block_piston::BlockPistonRetractEvent, block_spread::BlockSpreadEvent,
+            sponge_absorb::SpongeAbsorbEvent,
         },
         entity::entity_interact::EntityInteractEvent,
         inventory::inventory_move_item::InventoryMoveItemEvent,
@@ -590,5 +591,35 @@ async fn a_dispenser_dresses_a_mob_only_if_the_plugins_allow_it() -> TestResult 
     scheduled_tick(&world, AT);
     assert_eq!(on_head(), &Item::GOLDEN_HELMET);
     assert_eq!(inventory.get_stack(0).item_count, before - 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sticky_piston_that_may_not_pull_retracts_alone() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let (piston, up) = (&Block::STICKY_PISTON, BlockDirection::Up);
+    let refused = Arc::new(AtomicBool::new(true));
+    let answer = refused.clone();
+    listen::<BlockPistonRetractEvent>(&server, move |event| {
+        assert_eq!(event.blocks, [AT.up().up()]);
+        event.cancelled = answer.load(Ordering::Relaxed);
+    });
+    let retract = || {
+        let extended = PistonProps {
+            extended: true,
+            facing: up.to_facing(),
+        };
+        put_state(&world, AT, extended.to_state_id(piston));
+        put(&world, AT.up(), &Block::PISTON_HEAD);
+        put(&world, AT.up().up(), &Block::STONE);
+        let registry = &world.block_registry;
+        assert!(registry.on_synced_block_event(piston, &world, &AT, 1, up.to_index()));
+        (world.get_block(&AT.up()), world.get_block(&AT.up().up()))
+    };
+    assert_eq!(retract(), (&Block::AIR, &Block::STONE));
+    remove(&world, AT);
+    refused.store(false, Ordering::Relaxed);
+    assert_eq!(retract(), (&Block::MOVING_PISTON, &Block::AIR));
     Ok(())
 }

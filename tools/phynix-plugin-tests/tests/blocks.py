@@ -249,6 +249,40 @@ def drops_and_currents(t):
     t.equal("the chest and what was in it are one event", ["[1 CHEST, 5 STONE]"], names)
     time.sleep(1)
     t.equal("a removed item doesn't come", False, items_near(t, spot, "stone"))
+    put(t, spot, "coal_ore")
+    during(t, "BlockDropItemEvent", "event-keep-drops", dig)
+    time.sleep(0.5)
+    t.equal("a plugin still has the item that lies there", [["true true yes 1 COAL"], False],
+            [t.server.probe("take-kept-drops"), items_near(t, spot, "coal")])
+    put(t, spot, "coal_ore")
+    during(t, "BlockDropItemEvent", "event-keep-drops 120", dig)
+    t.equal("it has as many as a plugin says", ["true true yes 120 COAL"], t.server.probe("take-kept-drops"))
+    put(t, spot, "coal_ore")
+    during(t, "BlockDropItemEvent", "event-keep-drops 0", dig)
+    time.sleep(0.5)
+    t.equal("what a plugin has taken out of the stack doesn't lie there", False, items_near(t, spot, "coal"))
+    t.server.probe("take-kept-drops")
+    t.console("kill @e[type=minecraft:item]")
+    t.chest(spot, mark=2, count=5)
+    during(t, "BlockBreakEvent", "event-set setDropItems false", dig)
+    t.equal("what is in a chest doesn't drop either", [False, False], [items_near(t, spot, "chest"), items_near(t, spot, "stone")])
+    put(t, spot, "ice")
+    during(t, "BlockDropItemEvent", "event-standing gold_block", dig)
+    t.equal("a block that a plugin puts there stays", True, t.server_block(spot, "minecraft:gold_block"))
+    for tool in ("shears", "diamond_pickaxe"):
+        slot(t, bot, tool)
+        for side, facing in ((-1, "east"), (1, "west")):
+            put(t, t.at(2 + 2 * side, 0), "stone")
+            put(t, t.at(2 + side, 0), f"tripwire_hook[facing={facing},attached=true]")
+        put(t, spot, "tripwire[attached=true,east=true,west=true]")
+        drops = during(t, "BlockDropItemEvent", "event-drops string", dig)
+        hook = "minecraft:tripwire_hook[attached=false,powered=false]"
+        time.sleep(1)
+        t.equal(f"a tripwire that {tool} cut is gone for its hooks too", [["[1 STRING]"], True, True, True],
+                [drops, t.server_block(spot, "minecraft:air"),
+                 t.server_block(t.at(1, 0), hook), t.server_block(t.at(3, 0), hook)])
+    for x in (0, 1, 3, 4):
+        put(t, t.at(x, 0), "air")
     put(t, spot, "oak_door[half=lower]")
     top = [spot[0], spot[1] + 1, spot[2]]
     put(t, top, "oak_door[half=upper]")

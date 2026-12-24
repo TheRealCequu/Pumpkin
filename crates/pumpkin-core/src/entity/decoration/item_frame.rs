@@ -42,6 +42,7 @@ struct DisplayedItem {
 pub struct ItemFrameEntity {
     pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     entity: Entity,
+    shape: Arc<super::HangingShape>,
     item_stack: Mutex<DisplayedItem>,
     /// Rotation of the displayed item, always in `0..8`.
     rotation: AtomicU8,
@@ -80,13 +81,14 @@ impl ItemFrameEntity {
     /// Facing used when a frame is created without NBT, matching vanilla.
     const DEFAULT_FACING: BlockDirection = BlockDirection::South;
 
-    pub fn new(entity: Entity) -> Self {
+    pub fn new(mut entity: Entity) -> Self {
         let facing = Self::DEFAULT_FACING.to_index();
         // The spawn packet reads the direction from the entity data field, so
         // it has to agree with `facing` or the frame spawns facing elsewhere.
         entity.data.store(i32::from(facing), Ordering::Relaxed);
         Self {
             last_damage: std::sync::OnceLock::new(),
+            shape: super::HangingShape::give_to(&mut entity, Hanging::FRAME_EXTENT),
             entity,
             item_stack: Mutex::new(DisplayedItem {
                 stack: ItemStack::EMPTY.clone(),
@@ -159,6 +161,7 @@ impl ItemFrameEntity {
         let index = facing.to_index();
         self.facing.store(index, Ordering::Relaxed);
         self.entity.data.store(i32::from(index), Ordering::Relaxed);
+        super::HangingShape::update(&self.entity);
     }
 
     fn displayed_item(&self) -> std::sync::MutexGuard<'_, DisplayedItem> {
@@ -199,6 +202,12 @@ impl ItemFrameEntity {
                 item.map_pos = Some(self.frame_pos());
             }
         }
+        let extent = if stack.get_data_component::<MapIdImpl>().is_some() {
+            (1.0, 1.0)
+        } else {
+            Hanging::FRAME_EXTENT
+        };
+        self.shape.resize(&self.entity, extent);
         std::mem::replace(&mut item.stack, stack)
     }
 
@@ -471,6 +480,13 @@ impl ItemFrameEntity {
 }
 
 impl EntityBase for ItemFrameEntity {
+    fn on_lightning_strike(
+        &self,
+        _caller: &dyn EntityBase,
+        _lightning: &crate::entity::lightning::LightningBoltEntity,
+    ) {
+    }
+
     fn on_remove(&self, reason: crate::entity::RemovalReason) {
         if reason.should_destroy() {
             self.remove_framed_map(&mut self.displayed_item());
@@ -514,9 +530,7 @@ impl EntityBase for ItemFrameEntity {
             Ordering::Relaxed,
         );
         let facing = nbt.get_byte("Facing").unwrap_or(0) as u8 % 6;
-        self.facing.store(facing, Ordering::Relaxed);
-        // The spawn packet's data field carries the frame's direction.
-        self.entity.data.store(i32::from(facing), Ordering::Relaxed);
+        self.set_facing(BlockDirection::from_index(facing).unwrap_or(Self::DEFAULT_FACING));
         self.item_drop_chance
             .store(nbt.get_float("ItemDropChance").unwrap_or(1.0));
         self.invisible.store(
@@ -525,6 +539,7 @@ impl EntityBase for ItemFrameEntity {
         );
         self.fixed
             .store(nbt.get_bool("Fixed").unwrap_or(false), Ordering::Relaxed);
+        super::read_place(&self.entity, nbt, self.get_facing(), 1, 1);
     }
 
     fn get_entity(&self) -> &Entity {

@@ -12,14 +12,29 @@ use rustyline::ExternalPrinter;
 const MAX_WAITING_BYTES: usize = 4 * 1024 * 1024;
 /// How long the end of the process waits for the console.
 const LAST_WAIT: Duration = Duration::from_secs(3);
+/// How long the line editor gets to print what it already took.
+const EDITOR_WAIT: Duration = Duration::from_millis(100);
 
 type Printer = Box<dyn ExternalPrinter + Send>;
+
+enum Target {
+    /// Above the line that somebody is typing.
+    Editor(Printer),
+    Stdout,
+}
 
 static OUTPUT: LazyLock<Arc<Output>> = LazyLock::new(|| {
     let output = Arc::new(Output::default());
     let mut printer = None;
-    output.clone().start(move |text, new_printer| {
-        printer = new_printer.or_else(|| printer.take());
+    output.clone().start(move |text, new_target| {
+        match new_target {
+            Some(Target::Editor(new)) => printer = Some(new),
+            Some(Target::Stdout) if printer.take().is_some() => {
+                std::thread::sleep(EDITOR_WAIT);
+                write(None, "\r\x1b[K");
+            }
+            _ => {}
+        }
         write(printer.as_mut(), text);
     });
     // SAFETY: the function has no arguments, doesn't unwind and only uses statics, which Rust
@@ -44,7 +59,7 @@ struct State {
     waiting_bytes: usize,
     is_writing: bool,
     dropped: usize,
-    printer: Option<Printer>,
+    new_target: Option<Target>,
 }
 
 impl State {
@@ -89,7 +104,7 @@ impl Output {
             });
     }
 
-    fn start(self: Arc<Self>, mut write: impl FnMut(&str, Option<Printer>) + Send + 'static) {
+    fn start(self: Arc<Self>, mut write: impl FnMut(&str, Option<Target>) + Send + 'static) {
         std::thread::spawn(move || {
             let mut state = self.lock();
             loop {
@@ -107,9 +122,9 @@ impl Output {
                 };
                 state.waiting_bytes -= text.len();
                 state.is_writing = true;
-                let printer = state.printer.take();
+                let new_target = state.new_target.take();
                 drop(state);
-                write(&text, printer);
+                write(&text, new_target);
                 state = self.lock();
             }
         });
@@ -140,7 +155,13 @@ pub fn print(text: String) {
 
 /// Prints above the line that somebody is typing from now on.
 pub fn use_printer(printer: Printer) {
-    OUTPUT.lock().printer = Some(printer);
+    OUTPUT.lock().new_target = Some(Target::Editor(printer));
+}
+
+/// The process ends soon. The line editor could still have the last lines then, so they go straight
+/// to the console.
+pub fn stop_using_printer() {
+    OUTPUT.lock().new_target = Some(Target::Stdout);
 }
 
 /// Waits a moment until the console has everything.

@@ -9,7 +9,7 @@ use pumpkin_data::{
     Block, BlockStateId, configured_feature::ConfiguredFeature, item_stack::ItemStack,
 };
 use pumpkin_util::{Hand, math::position::BlockPos};
-use pumpkin_world::world::BlockFlags;
+use pumpkin_world::{clip::BlockHitResult, world::BlockFlags};
 
 use super::World;
 use crate::{
@@ -19,7 +19,8 @@ use crate::{
         Cancellable, Payload,
         block::{
             block_fade::BlockFadeEvent, block_form::BlockFormEvent, block_grow::BlockGrowEvent,
-            block_spread::BlockSpreadEvent, entity_block_form::EntityBlockFormEvent,
+            block_place::BlockPlaceEvent, block_spread::BlockSpreadEvent,
+            entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_interact::EntityInteractEvent,
@@ -352,6 +353,62 @@ impl World {
                 Hand::Right,
             )
         })
+    }
+
+    /// An item is used on a fluid, which only its own look at the world finds.
+    pub(crate) fn may_click_fluid(
+        &self,
+        player: &Player,
+        hand: Hand,
+        hit: &BlockHitResult,
+    ) -> bool {
+        let position = &hit.block_pos;
+        let Some(player) = self.get_player_by_uuid(player.gameprofile.id) else {
+            return false;
+        };
+        self.plugin_event(|| {
+            PlayerInteractEvent::new(
+                &player,
+                InteractAction::RightClickBlock,
+                self.get_block(position),
+                Some(*position),
+                Some(hit.direction),
+                hand,
+            )
+        })
+        .is_none_or(|event| !event.denies_block())
+    }
+
+    /// Places what stands on a fluid, like a lily pad. `false`: nothing has changed.
+    pub(crate) fn place_above_fluid(
+        self: &Arc<Self>,
+        player: &Player,
+        hand: Hand,
+        block: &'static Block,
+        position: &BlockPos,
+        replaced: BlockStateId,
+    ) -> bool {
+        let Some(player) = self.get_player_by_uuid(player.gameprofile.id) else {
+            return false;
+        };
+        if !self.put_placed_block(position, replaced, block.default_state.id) {
+            return false;
+        }
+        let event = self.plugin_event(|| {
+            BlockPlaceEvent::new(
+                player, block, block, *position, true, replaced, *position, hand, None,
+            )
+        });
+        if event.is_some_and(|event| event.cancelled || !event.can_build) {
+            self.take_placed_block_back(position, replaced);
+            return false;
+        }
+        // A listener that puts another block there has told the neighbours itself.
+        let standing = self.get_block_state_id(position);
+        if standing.to_block() == block {
+            self.announce_placed_block(position, replaced, standing);
+        }
+        true
     }
 
     /// Whether the plugins allow the event and the block is still the one that they were asked about.

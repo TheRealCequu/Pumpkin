@@ -62,7 +62,7 @@ use pumpkin_world::world_info::anvil::{
 };
 use pumpkin_world::world_info::directory_lock::{DirectoryLock, LOCK_FILE_NAME};
 use pumpkin_world::world_info::{
-    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+    DataPacks, Generator, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
 };
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
@@ -678,9 +678,14 @@ impl Server {
             let dim = server
                 .datapack_manager
                 .with_dimension_type_attributes(dim.clone());
-            let generator = dimensions
-                .get(dim.minecraft_name)
-                .map(|definition| &definition.generator);
+            let void = server
+                .is_void_world(&world_path, &dim)
+                .then(Generator::void);
+            let generator = void.as_ref().or_else(|| {
+                dimensions
+                    .get(dim.minecraft_name)
+                    .map(|definition| &definition.generator)
+            });
             let level = Level::from_root_folder_with_generator(
                 &config,
                 world_path.clone(),
@@ -864,7 +869,7 @@ impl Server {
                         name.display()
                     ));
                 }
-                self.check_seed(&path)?;
+                self.check_seed(&path, &dimension)?;
             }
             let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
@@ -920,9 +925,22 @@ impl Server {
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
-            let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
-                    .map_err(|err| format!("failed to open world storage: {err}"))?;
+            let config = &self.advanced_config.world;
+            let level = if self.is_void_world(&path, &dimension) {
+                let void = Generator::void();
+                Level::from_root_folder_with_generator(
+                    config,
+                    path,
+                    seed,
+                    dimension.clone(),
+                    Some(&void),
+                )
+                .map_err(|err| err.to_string())
+            } else {
+                Level::from_root_folder(config, path, seed, dimension.clone())
+                    .map_err(|err| err.to_string())
+            }
+            .map_err(|err| format!("failed to open world storage: {err}"))?;
             if is_new {
                 let spawn = level.world_gen.load().find_spawn_position();
                 info.rcu(|info| {
@@ -967,7 +985,7 @@ impl Server {
                 return Err(format!("world '{}' is already loaded", name.display()));
             }
             if seed_override.is_none() && self.is_listed_world(&path) {
-                self.check_seed(&path)?;
+                self.check_seed(&path, &dimension)?;
             }
             // A folder that is not there holds nothing to protect, and a failing worker creates none.
             let lock = if path.exists() {
@@ -1450,17 +1468,15 @@ impl Server {
 
     /// Saves and closes a world that does not tick any more.
     async fn finish_unload(&self, world: &Arc<World>) {
+        // What plugins change now is saved too.
+        world.unload().await;
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.
         if let Err(err) = world.save_for_shutdown().await {
             error!("Failed to save {} again: {err}", world.get_world_name());
         }
         world.close_storage().await;
-        world.unload().await;
-        if let Err(err) = world.save_custom_data().await {
-            error!("{err}");
-        }
-        // Unload handlers can reopen regions after shutdown flushed them.
+        // A plugin can still read chunks and open regions again.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
             if Arc::ptr_eq(&world.folder_info, &self.level_info) {
@@ -1503,6 +1519,7 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.keep_game_time(&world.folder_info);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
             self.day_time_of_folder(&world.folder_info),
@@ -1552,11 +1569,28 @@ impl Server {
             .map(|world| world.get_time_of_day())
     }
 
+    /// Notes how old the worlds of a folder are, for the file and for a world that joins them.
+    fn keep_game_time(&self, folder: &Arc<ArcSwap<LevelData>>) {
+        let worlds = self.worlds.load();
+        let game_time = worlds
+            .iter()
+            .filter(|world| Arc::ptr_eq(&world.folder_info, folder))
+            .map(|world| world.shared_world_age())
+            .max();
+        if let Some(game_time) = game_time {
+            folder.rcu(|info| LevelData {
+                game_time,
+                ..(**info).clone()
+            });
+        }
+    }
+
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let _save = self
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.keep_game_time(&self.level_info);
         let mut level_data = (**self.level_info.load()).clone();
         if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
             level_data.day_time = day_time;
@@ -2942,13 +2976,10 @@ impl Server {
     /// Vanilla `tickChildren` "timeSync": every 20 ticks, also while frozen.
     /// Sync before `tickTime()`. `tick_count + 1` is this vanilla tick.
     fn sync_game_time(&self) {
-        if self.tick_count.load(Ordering::Relaxed).wrapping_add(1) % 20 == 0
-            && let Some(overworld) =
-                self.worlds.load().iter().find(|world| {
-                    world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-                })
-        {
-            overworld.force_game_time_synchronization(self);
+        if self.tick_count.load(Ordering::Relaxed).wrapping_add(1) % 20 == 0 {
+            for world in self.worlds.load().iter() {
+                world.force_game_time_synchronization();
+            }
         }
     }
 
@@ -3515,11 +3546,18 @@ mod tests {
     };
     use crate::plugin::{
         BoxFuture, EventRoHandler,
-        api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+        api::events::{
+            EventPriority,
+            world::{weather_change::WeatherCause, world_load::WorldUnloadEvent},
+        },
     };
+    use crate::world::environment::weather;
     use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+    use pumpkin_world::{
+        chunk::{ChunkData, io::Dirtiable},
+        world_info::data_files::take_saved_data,
+    };
     use std::{
         fs,
         path::Path,
@@ -3572,11 +3610,9 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 let level = &event.world.level;
-                let root = &level.level_folder.root_folder;
-                assert_eq!(open_regions(root), 0);
-                assert!(!level.is_chunk_loaded(&self.pos));
                 assert!(level.is_chunk_generated(self.pos).await);
-                assert_eq!(open_regions(root), 1);
+                assert_ne!(open_regions(&level.level_folder.root_folder), 0);
+                assert!(event.world.change_rain(true, WeatherCause::Plugin));
                 self.ran.store(true, Ordering::Relaxed);
             })
         }
@@ -3593,7 +3629,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn unloading_world_closes_anvil_regions() {
+    async fn unloading_world_saves_and_closes_everything() {
         let folder = tempfile::tempdir().unwrap();
         let basic = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
@@ -3628,6 +3664,7 @@ mod tests {
             let world = server
                 .create_world("arena".to_owned(), Dimension::OVERWORLD)
                 .unwrap();
+            let files = world.level.level_folder.dim_folder.clone();
             let root = world.level.level_folder.root_folder.clone();
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
@@ -3643,6 +3680,10 @@ mod tests {
             server.unload_world("arena").await.unwrap();
 
             assert!(reopen.ran.swap(false, Ordering::Relaxed));
+            // What a plugin changes in the event is saved.
+            let raining =
+                take_saved_data(&files, weather::SAVE_FILE, |data| data.get_bool("raining"));
+            assert_eq!(raining, Some(true));
             assert_eq!(open_regions(&root), 0);
             drop(retained);
             assert!(weak.upgrade().is_none());

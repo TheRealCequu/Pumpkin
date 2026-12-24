@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
@@ -44,6 +45,9 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.projectile.FishingHook;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.DispenserBlockEntity;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
@@ -61,6 +65,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.projectiles.CraftBlockProjectileSource;
 import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
@@ -442,7 +447,6 @@ public final class ShadowEntities {
             // What the main thread has read in the meantime is newer.
             if (shadow.edits != edits || isChanging(shadow) || !known && shadow.state == NativeCall.version()) return;
             apply(shadow, state);
-            if (!known && shadow.entity instanceof ServerPlayer player) ShadowPlayers.forget(player);
             if (loaded == null) return;
             // It resets what is in the state, which comes from there again.
             if (load(shadow, loaded)) apply(shadow, state);
@@ -602,12 +606,31 @@ public final class ShadowEntities {
                     TARGET.set(mob, reference(state.getTarget()) instanceof LivingEntity found ? found : null);
                 }
             }
+            if (entity.origin == null && state.hasOrigin()) {
+                entity.origin = vector(state.getOrigin());
+                entity.originWorld = BridgeUtils.convertUuid(state.getOriginWorld());
+            }
+            if (entity instanceof FishingHook && entity.projectileSource == null && state.hasProjectileOwner()
+                && reference(state.getProjectileOwner()) instanceof ServerPlayer owner) {
+                entity.projectileSource = owner.getBukkitEntity();
+            }
+            if (state.hasShotByBlock() && entity.projectileSource == null) {
+                Vec3 block = vector(state.getShotByBlock());
+                DispenserBlockEntity dispenser =
+                    new DispenserBlockEntity(BlockPos.containing(block), Blocks.DISPENSER.defaultBlockState());
+                dispenser.setLevel(level);
+                entity.projectileSource = new CraftBlockProjectileSource(dispenser);
+            }
             if (!(entity instanceof ServerPlayer)) {
                 entity.valid = true;
                 entity.inWorld = true;
             }
         });
-        if (Bukkit.isPrimaryThread()) shadow.state = version;
+        if (Bukkit.isPrimaryThread()) {
+            shadow.state = version;
+        } else if (entity instanceof ServerPlayer player) {
+            ShadowPlayers.forget(player);
+        }
     }
 
     private static void applyRiders(Entity entity, EntityState state) {
@@ -675,6 +698,10 @@ public final class ShadowEntities {
             entity.valid = false;
             entity.generation = true;
             ProblemReporter.Collector problems = new ProblemReporter.Collector();
+            CompoundTag stack = entity instanceof ItemEntity ? tag.getCompoundOrEmpty("Item") : new CompoundTag();
+            int count = stack.getIntOr("count", 1);
+            // The loader takes no more.
+            if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.putInt("count", Item.ABSOLUTE_MAX_STACK_SIZE);
             try {
                 TagValueInput input = (TagValueInput) TagValueInput.create(problems, entity.registryAccess(), tag);
                 if (entity instanceof ServerPlayer player) {
@@ -682,6 +709,7 @@ public final class ShadowEntities {
                 } else {
                     Mirrors.withoutItems(entity, () -> entity.load(input));
                 }
+                if (count > Item.ABSOLUTE_MAX_STACK_SIZE) ((ItemEntity) entity).getItem().setCount(count);
                 if (entity instanceof LivingEntity living) loadAttributes(living, data.getAttributesList());
             } finally {
                 entity.generation = generation;
@@ -910,6 +938,7 @@ public final class ShadowEntities {
         CompoundTag now = loading(() -> save(entity, problems));
         if (problems.hasAnyProblems()) throw new IllegalArgumentException(problems.getReport());
         ChangeEntityRequest.Builder request = request(entity);
+        if (entity instanceof ItemEntity item) request.setItemCount(item.getItem().getCount());
         CompoundTag items = new CompoundTag();
         for (String key : keys) {
             if (now.contains(key)) {
@@ -1023,6 +1052,7 @@ public final class ShadowEntities {
                 attributes.put(name, attribute(living.getAttribute(holder), name));
             }
         }
+        if (entity instanceof ItemEntity item) state.setItemCount(item.getItem().getCount());
         if (entity instanceof Mob mob) {
             LivingEntity target = (LivingEntity) TARGET.get(mob);
             state.setTarget(target == null
@@ -1035,7 +1065,15 @@ public final class ShadowEntities {
 
     private static CompoundTag save(Entity entity, ProblemReporter problems) {
         TagValueOutput output = TagValueOutput.createWithContext(problems, entity.registryAccess());
-        Mirrors.withoutItems(entity, () -> entity.saveWithoutId(output, true, true, true));
+        ItemStack stack = entity instanceof ItemEntity item ? item.getItem() : ItemStack.EMPTY;
+        int count = stack.getCount();
+        // A saved stack has no more, the request has the real count.
+        if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.setCount(Item.ABSOLUTE_MAX_STACK_SIZE);
+        try {
+            Mirrors.withoutItems(entity, () -> entity.saveWithoutId(output, true, true, true));
+        } finally {
+            if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.setCount(count);
+        }
         CompoundTag tag = output.buildResult();
         for (String key : List.copyOf(tag.keySet())) {
             boolean ours = entity instanceof ServerPlayer

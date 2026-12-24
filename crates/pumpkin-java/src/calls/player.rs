@@ -165,6 +165,10 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     })
 }
 
+pub fn hold_player(id: common::Uuid) -> CallResult<()> {
+    claim_player(calls::id(Some(&id))?, Access::Write).map(drop)
+}
+
 pub fn get_online_players(_: common::EmptyRequest) -> CallResult<OnlinePlayers> {
     let players = crate::server()?.get_all_players();
     Ok(OnlinePlayers {

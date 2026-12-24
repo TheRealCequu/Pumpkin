@@ -1668,15 +1668,18 @@ impl Mob for VillagerEntity {
         if let Some(xp) = nbt.get_int("Xp") {
             self.xp.store(xp, Ordering::Relaxed);
         }
+        // The world may have started again at 0 since then.
+        let now = self.get_entity().world.load().get_world_age();
         if let Some(restock) = nbt.get_long("LastRestock") {
-            self.last_restock_time.store(restock, Ordering::Relaxed);
+            self.last_restock_time
+                .store(restock.min(now), Ordering::Relaxed);
         }
         if let Some(today) = nbt.get_int("RestocksToday") {
             self.restocks_today.store(today.max(0), Ordering::Relaxed);
         }
         if let Some(last_decay) = nbt.get_long("LastGossipDecay") {
             self.last_gossip_decay_time
-                .store(last_decay, Ordering::Relaxed);
+                .store(last_decay.min(now), Ordering::Relaxed);
         }
 
         if let Some(offers_compound) = nbt.get_compound("Offers")

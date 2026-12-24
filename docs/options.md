@@ -22,8 +22,11 @@ The region bar, the region profiler and everything else about regions are in
 | `global` | 10000 | Per region whatever `scope` says, for the whole world without region threading | same |
 | `portal_transfers_per_second` | 20 | per region | same, `entity/mod.rs` (`tick_portal`) |
 | `warning_cooldown_ticks` | 100 | | same |
-| `exempt_entity_types` | empty | | same |
-| `exempt_items` | 21 valuable items | | same |
+| `exempt_entity_types` | empty | names like `minecraft:iron_golem` | same |
+| `exempt_items` | 21 valuable items | names like `minecraft:elytra` | same |
+
+0 means no limit only for `items` and `portal_transfers_per_second`. The others need 1 or more: with
+0 nothing of that kind appears any more. To turn all limits off, set `enabled = false`.
 
 Limits only refuse new entities. Never refused are players, experience orbs, everything with a
 custom name, projectiles of players, villagers with a profession, items with a thrower, items with

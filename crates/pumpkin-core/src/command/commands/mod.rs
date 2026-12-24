@@ -79,7 +79,7 @@ mod setworldspawn;
 mod spawnpoint;
 mod spectate;
 mod spreadplayers;
-mod status_bar;
+pub(crate) mod status_bar;
 mod stop;
 mod stopsound;
 mod stopwatch;
@@ -208,12 +208,13 @@ pub fn default_dispatcher(
     pardonip::register(&mut dispatcher, registry);
     whitelist::register(&mut dispatcher, registry);
 
-    apply_command_overrides(&mut dispatcher, registry, commands_config);
+    // The overrides turn off all the names of a command that they find.
     if let Some(command) = dispatcher.tree.get(phynix::NAME) {
         for name in std::iter::once(&phynix::NAME).chain(phynix::ALIASES) {
             dispatcher.alias(format!("phynix:{name}"), command);
         }
     }
+    apply_command_overrides(&mut dispatcher, registry, commands_config);
     dispatcher.protect(phynix::NAME);
 
     dispatcher
@@ -340,7 +341,7 @@ mod override_tests {
     use pumpkin_util::PermissionLvl;
     use pumpkin_util::permission::{PermissionDefault, PermissionManager};
 
-    use super::{default_dispatcher, resolve_permission_node};
+    use super::{default_dispatcher, phynix, resolve_permission_node};
 
     fn disabled(config: &mut CommandsConfig, name: &str) {
         config.overrides.insert(
@@ -415,6 +416,17 @@ mod override_tests {
 
         assert!(!dispatcher.is_disabled("notacommand"));
         assert!(dispatcher.has_command("gamemode"));
+    }
+
+    #[test]
+    fn the_command_of_the_server_is_off_with_all_its_names() {
+        let mut commands = CommandsConfig::default();
+        disabled(&mut commands, phynix::NAME);
+        let dispatcher = default_dispatcher(&PermissionManager::new(), &commands);
+        for name in std::iter::once(&phynix::NAME).chain(phynix::ALIASES) {
+            assert!(dispatcher.is_disabled(name), "{name}");
+            assert!(dispatcher.is_disabled(&format!("phynix:{name}")), "{name}");
+        }
     }
 
     #[test]

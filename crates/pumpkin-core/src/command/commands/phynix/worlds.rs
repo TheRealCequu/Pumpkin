@@ -302,7 +302,7 @@ fn create(server: &Arc<Server>, text: &str) -> Result<Arc<World>, String> {
         return Err(format!("There is a world called {name} already."));
     }
     server
-        .check_seed_of(&name)
+        .check_seed_of(&name, &dimension)
         .and_then(|()| server.create_world(name.clone(), dimension))
         .map_err(|error| format!("{name} isn't loaded: {error}."))
 }

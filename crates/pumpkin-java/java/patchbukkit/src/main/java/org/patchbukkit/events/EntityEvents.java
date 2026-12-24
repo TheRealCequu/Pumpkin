@@ -28,6 +28,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.block.CreatureSpawner;
 import org.bukkit.craftbukkit.damage.CraftDamageSource;
 import org.bukkit.craftbukkit.event.CraftEventFactory;
@@ -260,7 +261,8 @@ final class EntityEvents {
             return new EntityDamageByEntityEvent(
                 damager.getBukkitEntity(), entity, causeByEntity(source, damager), bukkit, modifiers, parts, source.isCritical());
         }
-        boolean hurtByPlace = source.is(DamageTypes.FELL_OUT_OF_WORLD) || source.is(DamageTypes.LAVA);
+        boolean hurtByPlace = source.is(DamageTypes.FELL_OUT_OF_WORLD) || source.is(DamageTypes.LAVA)
+            || source.is(DamageTypes.BAD_RESPAWN_POINT);
         if (hurtByPlace || source.eventBlockDamager() != null) {
             return new EntityDamageByBlockEvent(
                 source.eventBlockDamager(), source.causingBlockSnapshot(), entity, causeByBlock(source), bukkit, modifiers, parts);
@@ -333,6 +335,8 @@ final class EntityEvents {
             drops,
             data.getDroppedExp()
         );
+        // Reads the attributes, or the check of the health in there takes those of another mob.
+        ((org.bukkit.entity.LivingEntity) victim.getBukkitEntity()).getAttribute(Attribute.MAX_HEALTH);
         try {
             POPULATE_DEATH.invoke(null, victim, event);
         } catch (IllegalAccessException | InvocationTargetException e) {

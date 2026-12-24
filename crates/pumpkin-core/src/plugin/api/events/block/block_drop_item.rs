@@ -1,10 +1,13 @@
 use pumpkin_data::{BlockStateId, item_stack::ItemStack};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
 
-use crate::{entity::player::Player, world::World};
+use crate::{
+    entity::{EntityBase, player::Player},
+    world::World,
+};
 
 /// An event that occurs when a block drops items into the world.
 #[cancellable]
@@ -19,8 +22,9 @@ pub struct BlockDropItemEvent {
     pub broken_state: Option<BlockStateId>,
     /// What the block entity of the broken block had saved.
     pub broken_entity: Option<NbtCompound>,
-    /// Where the items appear, in their order, if a player has broken the block.
-    pub positions: Vec<Vector3<f64>>,
+    /// What will appear for each of the items if a player has broken the block. The stacks in
+    /// `items` count.
+    pub entities: Vec<Arc<dyn EntityBase>>,
 }
 
 impl BlockDropItemEvent {
@@ -38,7 +42,7 @@ impl BlockDropItemEvent {
             items,
             broken_state: None,
             broken_entity: None,
-            positions: Vec::new(),
+            entities: Vec::new(),
             cancelled: false,
         }
     }
