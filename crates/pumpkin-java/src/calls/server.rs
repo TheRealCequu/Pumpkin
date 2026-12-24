@@ -91,15 +91,18 @@ pub fn change_settings(request: server::ServerSettings) -> CallResult<()> {
     }
     if let Some(minutes) = request.idle_timeout {
         server.player_idle_timeout.store(minutes, Ordering::Relaxed);
+        server.keep_setting("player_idle_timeout", minutes.to_string());
     }
     if let Some(enabled) = request.whitelist {
         server.white_list.store(enabled, Ordering::Relaxed);
+        server.keep_setting("white_list", enabled.to_string());
     }
     if let Some(enforced) = request.whitelist_enforced {
         let settings = &server.management_hub.settings;
         settings
             .enforce_allowlist
             .store(enforced, Ordering::Relaxed);
+        server.keep_setting("enforce_whitelist", enforced.to_string());
     }
     Ok(())
 }

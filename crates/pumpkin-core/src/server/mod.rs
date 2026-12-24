@@ -215,6 +215,9 @@ pub struct Server {
     pub advanced_config: Live<AdvancedConfiguration>,
     pub telemetry_config: Live<TelemetryConfig>,
     settings_file: std::sync::OnceLock<SettingsFile>,
+    /// What [`Self::keep_setting`] still has to write.
+    settings_to_keep: std::sync::Mutex<Vec<(&'static str, String)>>,
+    settings_writer: std::sync::Mutex<()>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -521,6 +524,8 @@ impl Server {
             advanced_config: advanced_config.into(),
             telemetry_config: telemetry_config.into(),
             settings_file: std::sync::OnceLock::new(),
+            settings_to_keep: std::sync::Mutex::default(),
+            settings_writer: std::sync::Mutex::default(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),

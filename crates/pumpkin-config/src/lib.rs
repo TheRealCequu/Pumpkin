@@ -419,9 +419,8 @@ pub struct BasicConfiguration {
     #[setting(live)]
     pub spawn_protection: u32,
     /// Minutes after which a player who does nothing is kicked. Set to 0 to never do that.
-    /// `/setidletimeout` changes it until the next restart.
     #[toml(default = Self::default().player_idle_timeout)]
-    #[setting(restart)]
+    #[setting(live)]
     pub player_idle_timeout: i32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
