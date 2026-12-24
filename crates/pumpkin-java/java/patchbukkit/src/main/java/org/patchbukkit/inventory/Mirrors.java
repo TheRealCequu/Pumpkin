@@ -235,6 +235,20 @@ public final class Mirrors {
         }
     }
 
+    /** Like {@link #withoutItems(Entity, Runnable)}, for a block entity. */
+    public static void withoutItems(BlockEntity entity, Runnable work) {
+        if (!(entity instanceof BaseContainerBlockEntity container) || !(container.getContents() instanceof MirrorList items)) {
+            work.run();
+            return;
+        }
+        SetItems.set(container, NonNullList.withSize(items.size(), ItemStack.EMPTY));
+        try {
+            work.run();
+        } finally {
+            SetItems.set(container, items);
+        }
+    }
+
     /** Whether the items of the block entity are those of the server. */
     public static boolean isAttached(BlockEntity entity) {
         return entity instanceof BaseContainerBlockEntity;
@@ -296,7 +310,7 @@ public final class Mirrors {
             }
         }
 
-        static void set(BaseContainerBlockEntity container, MirrorList items) {
+        static void set(BaseContainerBlockEntity container, NonNullList<ItemStack> items) {
             try {
                 METHOD.invoke(container, items);
             } catch (ReflectiveOperationException e) {
