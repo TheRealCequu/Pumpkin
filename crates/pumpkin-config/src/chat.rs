@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct ChatConfig {
-    /// The custom chat format.
-    /// `Note`: it does not apply when secure chat is enabled.
+    /// How a chat message looks. `{DISPLAYNAME}` is the name, `{MESSAGE}` the message, and `&`
+    /// starts a colour code. With `allow_chat_reports`, players who let the game show only secure
+    /// chat see the bare message, without the format and the name.
     #[toml(default = Self::default().format)]
     #[setting(live)]
     pub format: String,

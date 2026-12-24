@@ -16,7 +16,7 @@ pub struct PacketLimiterConfig {
     #[toml(default = Self::default().max_packet_rate, alias = "max-packet-rate")]
     #[setting(range = 0..)]
     pub max_packet_rate: f64,
-    /// How many messages a player's game may send at once before the limit counts.
+    /// How many messages a player's game may send at once before the limit counts, at least 50.
     #[serde(alias = "burst-capacity")]
     #[toml(default = Self::default().burst_capacity, alias = "burst-capacity")]
     #[setting(range = 50..)]
