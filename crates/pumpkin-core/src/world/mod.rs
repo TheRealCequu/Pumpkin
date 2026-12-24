@@ -5579,7 +5579,7 @@ impl World {
     }
 
     /// The age of the world as the root region counts it.
-    fn shared_world_age(&self) -> i64 {
+    pub(crate) fn shared_world_age(&self) -> i64 {
         self.level_time
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

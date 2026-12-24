@@ -290,6 +290,9 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     {
         level_data.day_time = day_time;
     }
+    if let Some(game_time) = data.get_long("Time") {
+        level_data.game_time = game_time;
+    }
     if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
         level_data.clear_weather_time = clear_weather_time;
     }
@@ -320,6 +323,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
 
     put_difficulty(info, data);
     data.put_long("LastPlayed", info.last_played);
+    data.put_long("Time", info.game_time);
     data.put_string("LevelName", info.level_name.clone());
 
     put_spawn(info, data);
@@ -587,6 +591,7 @@ impl AnvilLevelInfo {
                 put_spawn(info, data);
                 put_difficulty(info, data);
             }
+            data.put_long("Time", info.game_time);
         })?;
         write_game_rules(level_folder, info, info.data_version)?;
         day_time.map_or(Ok(()), |day_time| {
@@ -1169,6 +1174,7 @@ mod test {
         original.border_size = 2048.0;
         original.border_center_x = 8.0;
         original.day_time = 12_345;
+        original.game_time = 7_654_321;
         original
             .enabled_features
             .push("minecraft:minecart_improvements".to_string());
@@ -1187,6 +1193,9 @@ mod test {
             data.get_int("version"),
             Some(MAXIMUM_SUPPORTED_LEVEL_VERSION)
         );
+        assert_eq!(data.get_long("Time"), Some(7_654_321));
+        let loaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
+        assert_eq!(loaded.game_time, 7_654_321);
         assert_eq!(data.get_string("LevelName"), Some("Round Trip"));
         assert_eq!(data.get_byte("Difficulty"), Some(Difficulty::Easy as i8));
         assert_eq!(data.get_bool("DifficultyLocked"), Some(true));
@@ -1256,6 +1265,7 @@ mod test {
             enabled_features_missing: false,
             data_version: 4189,
             day_time: 1727,
+            game_time: 1727,
             difficulty: Difficulty::Normal,
             difficulty_locked: false,
             game_rules: GameRuleRegistry {

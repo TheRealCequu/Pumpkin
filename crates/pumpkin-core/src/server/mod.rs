@@ -1046,6 +1046,7 @@ impl Server {
             .iter()
             .find(|world| same_folder(&world.level.level_folder.root_folder, path))
         {
+            self.note_times(&world.folder_info);
             return Ok(Some(world.folder_info.clone()));
         }
         let info = match AnvilLevelInfo.read_world_info(path) {
@@ -1416,6 +1417,7 @@ impl Server {
         }
         world.close_storage().await;
         world.unload().await;
+        self.note_times(&world.folder_info);
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
@@ -1459,9 +1461,10 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let day_time = self.note_times(&world.folder_info);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
-            self.day_time_of_folder(&world.folder_info),
+            day_time,
             &world.level.level_folder.root_folder,
         )
     }
@@ -1497,15 +1500,25 @@ impl Server {
             .and(self.command_storage.save(&world_path))
     }
 
-    /// The time in the loaded Overworld of a world folder.
-    fn day_time_of_folder(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
-        self.worlds
-            .load()
-            .iter()
-            .find(|world| {
-                world.dimension == Dimension::OVERWORLD && Arc::ptr_eq(&world.folder_info, folder)
-            })
-            .map(|world| world.get_time_of_day())
+    /// Takes the times of the loaded worlds of a folder over into its level data. Returns the time
+    /// of the day if the Overworld is one of them.
+    fn note_times(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
+        let worlds = self.worlds.load();
+        let of_folder = || {
+            let worlds = worlds.iter();
+            worlds.filter(|world| Arc::ptr_eq(&world.folder_info, folder))
+        };
+        let game_time = of_folder().map(|world| world.shared_world_age()).max();
+        let day_time = of_folder()
+            .find(|world| world.dimension == Dimension::OVERWORLD)
+            .map(|world| world.get_time_of_day());
+        folder.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_time = game_time.unwrap_or(info.game_time);
+            info.day_time = day_time.unwrap_or(info.day_time);
+            info
+        });
+        day_time
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
@@ -1513,12 +1526,9 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut level_data = (**self.level_info.load()).clone();
-        if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
-            level_data.day_time = day_time;
-        }
+        self.note_times(&self.level_info);
         self.world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
+            .write_world_info(&self.level_info.load(), &self.basic_config.get_world_path())
     }
 
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
