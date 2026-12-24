@@ -8343,6 +8343,16 @@ impl Player {
         now.collect()
     }
 
+    /// Drops what is on the cursor and in the grid of the player's own menu, even if the inventory is
+    /// kept. Vanilla does it when the body goes away.
+    fn empty_own_menu_of_dead(&self) {
+        let _held = HeldCalls::start(self);
+        self.player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+    }
+
     pub fn handle_killed(&self, death: PlayerDeathEvent) {
         self.release_shoulders();
         self.trigger_advancement(
@@ -8395,6 +8405,7 @@ impl Player {
                 self.world().drop_stack(&block_pos, stack);
             }
         }
+        self.empty_own_menu_of_dead();
 
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);
