@@ -614,10 +614,10 @@ impl EntityBase for BoatEntity {
         &self,
         _caller: &dyn EntityBase,
         amount: f32,
-        _damage_type: DamageType,
+        damage_type: DamageType,
         _position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
         let creative = source
             .and_then(EntityBase::get_player)
@@ -625,7 +625,9 @@ impl EntityBase for BoatEntity {
         let will_break = self.vehicle.entity.is_alive()
             && (creative || self.vehicle.get_damage() + amount * 10.0 > 40.0);
 
-        let damaged = self.vehicle.damage_with_context(amount, source);
+        let damaged = self
+            .vehicle
+            .damage_with_context(amount, damage_type, source, cause);
 
         if will_break && !creative && self.vehicle.entity.is_removed() {
             let world = self.vehicle.entity.world.load();

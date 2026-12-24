@@ -28,6 +28,7 @@ use crate::entity::mob::zombie::{ZOMBIE_HUNTS, ZombieEntityBase};
 use crate::entity::mob::{Mob, RangedAttackMob};
 use crate::entity::projectile::ice_ball::IceBallEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 const MELEE_MODE_DISTANCE_SQR: f64 = 9.0;
@@ -273,15 +274,18 @@ impl Mob for FrostbiteEntity {
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
         let hurt = self.entity.do_hurt_target(self, target);
         if hurt && let Some(living) = target.get_living_entity() {
-            living.add_effect(Effect {
-                effect_type: &StatusEffect::FREEZING,
-                duration: FREEZING_TICKS_ON_MELEE,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            living.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::FREEZING,
+                    duration: FREEZING_TICKS_ON_MELEE,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::Attack,
+            );
         }
         hurt
     }

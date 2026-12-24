@@ -1,14 +1,20 @@
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::{
     CInitializeWorldBorder, CSetBorderCenter, CSetBorderLerpSize, CSetBorderSize,
     CSetBorderWarningDelay, CSetBorderWarningDistance,
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::world_info::LevelData;
 
 use crate::entity::Entity;
 use crate::net::java::JavaClient;
 
 use super::World;
+
+pub const SAVE_FILE: &str = "world_border.dat";
+const MAX_SIZE: f64 = 5.999_996_8E7;
+const MAX_CENTER_COORDINATE: f64 = 2.999_998_4E7;
 
 #[derive(Clone, Copy)]
 pub struct Worldborder {
@@ -57,6 +63,89 @@ impl Worldborder {
             buffer: 5.0,
             lerp: None,
         }
+    }
+
+    /// The border of a world without a saved one. Worlds of older versions have it in `level.dat`,
+    /// with times in seconds and milliseconds.
+    #[must_use]
+    pub fn of_level(level: Option<&LevelData>) -> Self {
+        let mut border = Self::new(0.0, 0.0, MAX_SIZE, 0, 5, 300);
+        if let Some(level) = level.filter(|level| level.border_size < MAX_SIZE)
+            && border.place(
+                (level.border_center_x, level.border_center_z),
+                level.border_size,
+                level.border_size_lerp_target,
+                level.border_size_lerp_time / 50,
+            )
+        {
+            border.warning_blocks = level.border_warning_blocks as i32;
+            border.warning_time = (level.border_warning_time * 20.0) as i32;
+            border.damage_per_block = level.border_damage_per_block;
+            border.buffer = level.border_safe_zone;
+        }
+        border
+    }
+
+    /// Vanilla `WorldBorder.Settings.CODEC`. `None` if a value is missing or not allowed.
+    #[must_use]
+    pub fn from_nbt(data: &NbtCompound) -> Option<Self> {
+        let mut border = Self::new(
+            0.0,
+            0.0,
+            MAX_SIZE,
+            0,
+            data.get_numeric_int("warning_blocks")?,
+            data.get_numeric_int("warning_time")?,
+        );
+        border.damage_per_block = data.get_numeric_double("damage_per_block")?;
+        border.buffer = data.get_numeric_double("safe_zone")?;
+        if border.damage_per_block.is_nan() || border.buffer.is_nan() {
+            return None;
+        }
+        border
+            .place(
+                (
+                    data.get_numeric_double("center_x")?,
+                    data.get_numeric_double("center_z")?,
+                ),
+                data.get_numeric_double("size")?,
+                data.get_numeric_double("lerp_target")?,
+                data.get_numeric_double("lerp_time")? as i64,
+            )
+            .then_some(border)
+    }
+
+    /// Returns `false` and changes nothing if no border can be there.
+    fn place(&mut self, center: (f64, f64), size: f64, target: f64, ticks: i64) -> bool {
+        let is_center = |at: f64| at.abs() <= MAX_CENTER_COORDINATE;
+        if !is_center(center.0) || !is_center(center.1) || size.is_nan() || target.is_nan() {
+            return false;
+        }
+        (self.center_x, self.center_z) = center;
+        let size = size.clamp(1.0, MAX_SIZE);
+        (self.old_diameter, self.new_diameter) = (size, size);
+        self.lerp = (ticks > 0).then(|| BorderLerp {
+            from: size,
+            to: target.clamp(1.0, MAX_SIZE),
+            ticks,
+            left: ticks,
+        });
+        true
+    }
+
+    #[must_use]
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        data.put_double("center_x", self.center_x);
+        data.put_double("center_z", self.center_z);
+        data.put_double("damage_per_block", self.damage_per_block);
+        data.put_double("safe_zone", self.buffer);
+        data.put_int("warning_blocks", self.warning_blocks);
+        data.put_int("warning_time", self.warning_time);
+        data.put_double("size", self.new_diameter);
+        data.put_long("lerp_time", self.lerp_ticks());
+        data.put_double("lerp_target", self.target_diameter());
+        data
     }
 
     pub fn init_client(&self, client: &JavaClient) {
@@ -196,11 +285,13 @@ impl Worldborder {
         Vector3::new(
             position
                 .x
-                .clamp(self.center_x - half, self.center_x + half - inset),
+                .min(self.center_x + half - inset)
+                .max(self.center_x - half),
             position.y,
             position
                 .z
-                .clamp(self.center_z - half, self.center_z + half - inset),
+                .min(self.center_z + half - inset)
+                .max(self.center_z - half),
         )
     }
 

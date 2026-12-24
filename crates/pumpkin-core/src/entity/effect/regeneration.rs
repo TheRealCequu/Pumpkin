@@ -1,5 +1,6 @@
 use crate::entity::effect::MobEffect;
 use crate::entity::living::LivingEntity;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 
 pub struct RegenerationMobEffect;
 
@@ -18,7 +19,7 @@ impl MobEffect for RegenerationMobEffect {
         let current_health = living.health.load();
         let max_health = living.get_max_health();
         if current_health < max_health && current_health > 0.0 {
-            living.heal(1.0);
+            living.heal(1.0, HealReason::MagicRegen);
         }
         true
     }

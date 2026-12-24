@@ -35,6 +35,13 @@ pub const USAGE_OR: &str = "|";
 pub const UNRESOLVED_REDIRECT: LiteralCommandErrorType =
     LiteralCommandErrorType::new("Could not resolve redirect to node");
 
+/// How many nodes of one input follow each other, over all redirects. Every one takes stack, and a
+/// stack overflow ends the process.
+const MAX_PARSED_NODES: usize = 512;
+
+pub const TOO_MANY_ARGUMENTS: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("Too many arguments");
+
 /// Represents the result of parsing.
 pub struct ParsingResult<'a, S: CommandSource = DummySource> {
     pub context: CommandContextBuilder<'a, S>,
@@ -81,6 +88,12 @@ pub struct CommandDispatcher<S: CommandSource = DummySource> {
     /// separate from configuration disables so loading the plugin again can
     /// make its commands available without overriding server configuration.
     inactive_plugin_commands: FxHashSet<String>,
+
+    /// The names that plugins took over, with the command that had the name before.
+    taken_over: FxHashMap<String, Option<CommandNodeId>>,
+
+    /// Commands that plugins can neither add to nor replace nor turn off.
+    protected: FxHashSet<String>,
 }
 
 impl<S: CommandSource> Default for CommandDispatcher<S> {
@@ -104,7 +117,71 @@ impl<S: CommandSource> CommandDispatcher<S> {
             consumer: Arc::new(ResultDeferrer),
             disabled: FxHashSet::default(),
             inactive_plugin_commands: FxHashSet::default(),
+            taken_over: FxHashMap::default(),
+            protected: FxHashSet::default(),
         }
+    }
+
+    /// Keeps a command and all its aliases as they are, whatever plugins register from now on.
+    pub fn protect(&mut self, name: &str) {
+        let primary = self.primary_command_name(name);
+        self.protected.extend(self.tree_alias_names(&primary));
+        self.protected.insert(primary);
+    }
+
+    /// Whether plugins have to leave this command alone.
+    #[must_use]
+    pub fn is_protected(&self, name: &str) -> bool {
+        Self::contains_command_name(&self.protected, name)
+    }
+
+    /// Lets a plugin have a name, even one of the server. [`Self::give_back`] ends that.
+    /// Returns `false` for a protected name.
+    pub fn take_over(&mut self, command: impl Into<CommandDetachedNode<S>>) -> bool {
+        let node = command.into();
+        let name = node.meta.literal.to_string();
+        if self.is_protected(&name) {
+            return false;
+        }
+        let (_, before) = self.tree.replace_in_root(node);
+        self.taken_over.entry(name).or_insert(before);
+        true
+    }
+
+    /// Takes a name from the plugin that took it over. The command that had it before is back.
+    pub fn give_back(&mut self, name: &str) {
+        if let Some(before) = self.taken_over.remove(name) {
+            self.tree.set_root_child(name, before);
+        }
+    }
+
+    /// Whether this name leads to a command from [`Self::take_over`].
+    #[must_use]
+    pub fn is_taken_over(&self, name: &str) -> bool {
+        self.taken_over.contains_key(name)
+    }
+
+    /// The names that [`Self::take_over`] gave away.
+    pub fn taken_over(&self) -> impl Iterator<Item = &str> {
+        self.taken_over.keys().map(String::as_str)
+    }
+
+    /// Adds another name for a command. Nothing happens if the name is in use.
+    pub fn alias(&mut self, name: String, command: CommandNodeId) {
+        if self.has_command(&name) {
+            return;
+        }
+        let node = &self.tree[command];
+        let mut alias = CommandArgumentBuilder::new(name, node.meta.description.clone())
+            .overwrite_requirements(node.owned.requirements.clone());
+        if let Some(executor) = &node.owned.command {
+            alias = alias.executes_arc(executor.clone());
+        }
+        // An alias of an alias has to lead to the command itself.
+        let target = node
+            .redirect
+            .unwrap_or_else(|| Redirection::Local(command.into()));
+        self.tree.add_child_to_root(alias.redirect(target).build());
     }
 
     fn normalize_command_name(name: &str) -> String {
@@ -121,6 +198,9 @@ impl<S: CommandSource> CommandDispatcher<S> {
 
     /// Makes a plugin command unavailable until it is registered again.
     fn deactivate_plugin_command(&mut self, name: impl AsRef<str>) {
+        if self.is_protected(name.as_ref()) {
+            return;
+        }
         self.inactive_plugin_commands
             .insert(Self::normalize_command_name(name.as_ref()));
     }
@@ -140,6 +220,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .tree
             .get_root_children()
             .into_iter()
+            .chain(self.taken_over.values().copied().flatten())
             .filter_map(|node_id| {
                 let metadata = &self.tree[node_id].meta;
                 (metadata.source.as_deref() == Some(source)).then(|| metadata.literal.to_string())
@@ -154,6 +235,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// Returns `true` if a command is disabled or its plugin is inactive.
     #[must_use]
     pub fn is_disabled(&self, name: &str) -> bool {
+        // The configuration turns off the command of the server, not that of a plugin.
+        if self.is_taken_over(name) {
+            return false;
+        }
         Self::contains_command_name(&self.disabled, name)
             || Self::contains_command_name(&self.inactive_plugin_commands, name)
     }
@@ -254,11 +339,28 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// unregister a command. This is due to redirection to
     /// potentially unregistered (freed) nodes.
     pub fn register(&mut self, command_node: impl Into<CommandDetachedNode<S>>) -> CommandNodeId {
-        let mut node = command_node.into();
+        let node = command_node.into();
         let name = Self::normalize_command_name(&node.meta.literal);
-        node.meta.literal = name.clone().into();
-        node.meta.literal_lowercase.clone_from(&name);
-        self.reactivate_plugin_command(&name);
+        if self.is_protected(&name)
+            && let Some(protected) = self.tree.get(&name)
+        {
+            return protected;
+        }
+        let Some(before) = self.taken_over.get(&name).copied() else {
+            return self.register_untaken(node, &name);
+        };
+        // The plugin that took the name keeps it. The new command waits for `give_back`.
+        let current = self.tree.set_root_child(&name, before);
+        let node = self.register_untaken(node, &name);
+        let before = self.tree.set_root_child(&name, current);
+        self.taken_over.insert(name, before);
+        node
+    }
+
+    fn register_untaken(&mut self, mut node: CommandDetachedNode<S>, name: &str) -> CommandNodeId {
+        node.meta.literal = name.to_owned().into();
+        name.clone_into(&mut node.meta.literal_lowercase);
+        self.reactivate_plugin_command(name);
         let main_node_id = self.tree.add_child_to_root(node);
 
         // For double-slash or slash-prefixed commands (e.g. //set or /set),
@@ -415,7 +517,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
             ROOT_NODE_ID,
             reader.cursor(),
         );
-        self.parse_nodes(ROOT_NODE_ID, reader, &context)
+        self.parse_nodes(ROOT_NODE_ID, reader, &context, 0)
     }
 
     fn parse_nodes<'a>(
@@ -423,7 +525,16 @@ impl<S: CommandSource> CommandDispatcher<S> {
         node: NodeId,
         original_reader: &mut StringReader<'_>,
         context_so_far: &CommandContextBuilder<'a, S>,
+        depth: usize,
     ) -> ParsingResult<'a, S> {
+        if depth >= MAX_PARSED_NODES {
+            let error = TOO_MANY_ARGUMENTS.create(original_reader);
+            return ParsingResult {
+                context: context_so_far.clone(),
+                errors: std::iter::once((node, error)).collect(),
+                reader: original_reader.clone_into_owned(),
+            };
+        }
         let source = context_so_far.source.clone();
         let mut errors: FxHashMap<NodeId, CommandSyntaxError> = FxHashMap::default();
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
@@ -466,7 +577,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                     };
                     let child_context =
                         CommandContextBuilder::new(self, source, redirect, reader.cursor());
-                    let parsed = self.parse_nodes(redirect, &mut reader, &child_context);
+                    let parsed = self.parse_nodes(redirect, &mut reader, &child_context, depth + 1);
                     context.with_child(parsed.context);
                     return ParsingResult {
                         context,
@@ -474,7 +585,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
                         reader: parsed.reader,
                     };
                 }
-                let parsed = self.parse_nodes(child, &mut reader, &context);
+                let parsed = self.parse_nodes(child, &mut reader, &context, depth + 1);
                 potentials.push(parsed);
             } else {
                 potentials.push(ParsingResult {
@@ -553,6 +664,10 @@ impl<S: CommandSource> CommandDispatcher<S> {
         error: CommandSyntaxError,
         command: &str,
     ) {
+        // The command itself told why it failed.
+        if error.is_reported() {
+            return;
+        }
         source.send_error(error.message.color(Color::Named(NamedColor::Red)));
 
         if let Some(context) = error.context {
@@ -978,10 +1093,10 @@ mod test {
         ArgumentBuilder, CommandArgumentBuilder, LiteralArgumentBuilder, RequiredArgumentBuilder,
     };
     use crate::argument_types::core::{integer::IntegerArgumentType, string::StringArgumentType};
-    use crate::context::command_context::CommandContext;
+    use crate::context::command_context::{CommandContext, FORK_LIMIT_REACHED};
     use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
     use crate::node::dispatcher::CommandDispatcher;
-    use crate::node::{CommandExecutor, CommandExecutorResult};
+    use crate::node::{CommandExecutor, CommandExecutorResult, RedirectModifier};
     use crate::source::{CommandSource, DummySource};
 
     #[test]
@@ -1025,6 +1140,55 @@ mod test {
             assert_eq!(java["translate"], "command.unknown.command");
             assert_eq!(java["with"][0]["text"], "x");
             assert_eq!(error.context.expect("error context").input, input);
+        }
+    }
+
+    /// A command that returns this number.
+    fn numbered(name: &'static str, number: i32) -> CommandArgumentBuilder {
+        CommandArgumentBuilder::new(name, "numbered").executes(move |_: &CommandContext| Ok(number))
+    }
+
+    #[test]
+    fn a_plugin_takes_a_name_and_gives_it_back() {
+        let source = DummySource::dummy();
+        let mut dispatcher = CommandDispatcher::new();
+        let own = dispatcher.register(numbered("give", 1).build());
+        dispatcher.alias("minecraft:give".to_owned(), own);
+        let run =
+            |dispatcher: &mut CommandDispatcher, name| dispatcher.execute_input(name, &source);
+
+        assert!(dispatcher.take_over(numbered("give", 2).build()));
+        assert!(dispatcher.take_over(numbered("GIVE", 3).build()));
+        assert_eq!(run(&mut dispatcher, "give"), Ok(2));
+        assert_eq!(run(&mut dispatcher, "GIVE"), Ok(3));
+        assert_eq!(run(&mut dispatcher, "minecraft:give"), Ok(1));
+        dispatcher.give_back("give");
+        assert_eq!(run(&mut dispatcher, "give"), Ok(1));
+
+        assert!(dispatcher.take_over(numbered("new", 4).build()));
+        dispatcher.give_back("new");
+        assert!(run(&mut dispatcher, "new").is_err());
+
+        assert!(dispatcher.take_over(numbered("Late", 5).build()));
+        assert_eq!(run(&mut dispatcher, "Late"), Ok(5));
+        assert!(dispatcher.take_over(numbered("late", 6).build()));
+        dispatcher.register(numbered("late", 7).build());
+        assert_eq!(run(&mut dispatcher, "late"), Ok(6));
+        dispatcher.give_back("late");
+        assert_eq!(run(&mut dispatcher, "late"), Ok(7));
+    }
+
+    #[test]
+    fn plugins_leave_a_protected_command_alone() {
+        let source = DummySource::dummy();
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register_with_aliases(numbered("phynix", 1), &["version"]);
+        dispatcher.protect("phynix");
+        for name in ["phynix", "version"] {
+            assert!(!dispatcher.take_over(numbered(name, 2).build()));
+            dispatcher.register(numbered(name, 3).build());
+            dispatcher.deactivate_plugin_command(name);
+            assert_eq!(dispatcher.execute_input(name, &source), Ok(1), "{name}");
         }
     }
 
@@ -1323,6 +1487,22 @@ mod test {
             dispatcher.execute_input("recurse 1 2 4 8 16 32 64 128 256 512", &source),
             Ok(1)
         );
+
+        // As much as fits into a chat command, on a thread as small as those of the server.
+        std::thread::scope(|scope| {
+            let long = || {
+                let input = |numbers| format!("recurse{}", " 1".repeat(numbers));
+                assert_eq!(dispatcher.execute_input(&input(500), &source), Ok(1));
+                let error = dispatcher.execute_input(&input(16_000), &source);
+                let error = error.expect_err("too long").message.get_text();
+                assert_eq!(error, "Too many arguments");
+                assert!(dispatcher.suggest(&input(16_000), &source).is_empty());
+            };
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn_scoped(scope, long)
+                .expect("a thread");
+        });
     }
 
     #[test]
@@ -1339,5 +1519,28 @@ mod test {
         assert_eq!(dispatcher.execute_input("//set", &source), Ok(42));
         // Execution via /set alias (as sent by Java client for //set)
         assert_eq!(dispatcher.execute_input("/set", &source), Ok(42));
+    }
+
+    #[test]
+    fn forks_stop_at_the_limit() {
+        let mut dispatcher = CommandDispatcher::new();
+        let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
+        let twice = RedirectModifier::Custom(std::sync::Arc::new(|context: &CommandContext| {
+            Ok(vec![context.source.clone(); 2])
+        }));
+        let builder = CommandArgumentBuilder::new("fork", "Doubles the sources");
+        let id = builder.id();
+        dispatcher.register(
+            builder
+                .then(LiteralArgumentBuilder::new("twice").fork(id, twice))
+                .then(LiteralArgumentBuilder::new("run").executes(executor)),
+        );
+
+        let source = DummySource::dummy();
+        let input = |forks| format!("fork{} run", " twice".repeat(forks));
+        assert_eq!(dispatcher.execute_input(&input(16), &source), Ok(65536));
+        // Without the limit this needs more memory than there is.
+        let error = dispatcher.execute_input(&input(60), &source);
+        assert!(error.expect_err("too many").is(&FORK_LIMIT_REACHED));
     }
 }

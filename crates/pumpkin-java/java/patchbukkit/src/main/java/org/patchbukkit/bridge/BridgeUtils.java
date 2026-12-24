@@ -37,9 +37,7 @@ public class BridgeUtils {
             if (org.patchbukkit.bootstrap.HeadlessPaperServer.isBooted()) {
                 var server = org.patchbukkit.bootstrap.HeadlessPaperServer.get();
                 world = server.server.getWorld(worldUid);
-                if (world == null && server.overworld() != null) {
-                    world = server.overworld().getWorld();
-                }
+                if (world == null) throw new IllegalArgumentException("There is no world " + worldUid);
             }
         }
         double x = location.hasPosition() ? location.getPosition().getX() : 0.0;

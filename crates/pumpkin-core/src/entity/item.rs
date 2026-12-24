@@ -451,7 +451,7 @@ impl ItemEntity {
                 && !container.items.is_empty()
             {
                 contents.extend(container.items.iter().map(|(_, item)| item.clone()));
-                stack.set_data_component(ContainerImpl { items: Vec::new() });
+                stack.set_data_component(ContainerImpl::EMPTY);
             }
             if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>()
                 && !bundle.items.is_empty()
@@ -813,8 +813,8 @@ impl EntityBase for ItemEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
@@ -845,6 +845,7 @@ impl EntityBase for ItemEntity {
                 damage_type,
                 amount,
             )
+            .with_source(source, cause, position)
         }) {
             Some(event) if event.cancelled => return false,
             Some(event) => event.damage,
@@ -1005,7 +1006,11 @@ impl EntityBase for ItemEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn bedrock_y_offset(&self) -> f64 {

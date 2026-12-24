@@ -1,5 +1,6 @@
 use super::{Entity, EntityBase, living::LivingEntity};
 use crate::block::blocks::bubble_column;
+use crate::containment::IgnorePoison;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
 use crate::server::Server;
 use crate::world::World;
@@ -12,7 +13,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::CEntityVelocity;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3, wrap_degrees};
 use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 use std::sync::{
     Arc,
@@ -510,6 +511,7 @@ impl HurtingProjectile {
     fn read_nbt_with_default(&self, nbt: &NbtCompound, default_power: f64) {
         self.set_acceleration_power(
             nbt.get_double("acceleration_power")
+                .filter(|power| power.is_finite())
                 .unwrap_or(default_power),
         );
     }
@@ -607,14 +609,11 @@ fn rotate_towards_movement(entity: &Entity, speed: f32) {
 }
 
 /// Shifts `previous` by whole turns until it is within half a turn of `rotation`.
-fn wrap_towards(mut previous: f32, rotation: f32) -> f32 {
-    while rotation - previous < -180.0 {
-        previous -= 360.0;
+fn wrap_towards(previous: f32, rotation: f32) -> f32 {
+    if (-180.0..180.0).contains(&(rotation - previous)) {
+        return previous;
     }
-    while rotation - previous >= 180.0 {
-        previous += 360.0;
-    }
-    previous
+    rotation - wrap_degrees(rotation - previous)
 }
 
 /// Knocks `hurt` straight away from the projectile instead of along its flight, for projectiles
@@ -647,6 +646,7 @@ pub fn may_interact(projectile: &dyn EntityBase, world: &World, pos: &BlockPos) 
             && world
                 .worldborder
                 .lock()
+                .ignore_poison()
                 .is_ok_and(|border| border.is_within_bounds(x, z, 0.0));
     }
     owner.uuid().is_none()
@@ -679,13 +679,14 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
             server
                 .defaultgamemode
                 .lock()
+                .ignore_poison()
                 .is_ok_and(|default| default.gamemode == GameMode::Adventure)
         }),
     }
 }
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.
-fn compute_margin(entity: &Entity) -> f64 {
+pub(super) fn compute_margin(entity: &Entity) -> f64 {
     let ticks = entity.tick_count.load(Ordering::Relaxed);
     f64::from(((ticks - 2) as f32 / 20.0).clamp(0.0, 0.3))
 }
@@ -734,7 +735,7 @@ pub fn get_hit_result_on_move_vector(
 }
 
 /// Every entity and player whose box touches `search_box`.
-fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+pub(crate) fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
     candidates.extend(
         world
@@ -901,5 +902,12 @@ mod tests {
         entity.set_pos(start.add_raw(4.0, 0.0, 0.0));
         assert!(catch().is_none());
         Ok(())
+    }
+
+    #[test]
+    fn a_rotation_of_many_turns_is_wrapped_at_once() {
+        assert_eq!(wrap_towards(350.0, 10.0), -10.0);
+        assert_eq!(wrap_towards(-170.0, 180.0), 190.0);
+        assert!((wrap_towards(1.0e30, 0.0)).abs() <= 180.0);
     }
 }

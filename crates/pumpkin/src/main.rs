@@ -25,12 +25,12 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::signal::windows;
 
 use pumpkin_core::{
-    CRASH_REPORT, SERVER_IS_STOPPING, SHOULD_STOP,
+    CRASH_REPORT, SERVER_IS_STOPPING, SHOULD_STOP, containment,
     crash::{CrashReport, FullBacktrace},
     stop_or_exit_server, stop_server,
 };
 
-use pumpkin::{StartupCommand, parse_startup_command};
+use pumpkin::{StartupCommand, benchmark, parse_startup_command};
 use pumpkin_util::text::TextComponent;
 use tracing::warn;
 
@@ -93,6 +93,8 @@ async fn main() {
                 exit(1);
             }
         }
+        StartupCommand::Benchmark(options) => exit(benchmark::run(options).await),
+        StartupCommand::BenchmarkServer => benchmark::server::run().await,
     }
 }
 
@@ -171,6 +173,10 @@ fn handle_signal(action: SignalAction) {
 }
 
 fn handle_panic(panic_info: &PanicHookInfo<'_>) {
+    if containment::on_panic(panic_info) {
+        return;
+    }
+
     // Generate a crash report.
     let crash_report = {
         // We capture the backtraces here, and not in the

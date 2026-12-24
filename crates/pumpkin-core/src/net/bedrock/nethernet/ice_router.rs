@@ -15,7 +15,8 @@ use super::discovery::{
     encode_message, encode_reliable_message,
 };
 use super::ice_socket::IceSocket;
-use crate::net::logged;
+use crate::containment::{contain, contain_future};
+use crate::net::{PacketRateLimiter, logged};
 use crate::server::Server;
 
 enum Command {
@@ -30,10 +31,26 @@ enum Command {
     },
 }
 
+/// Addresses of a client that lead to its route. It gets a new one when its network changes.
+const MAX_REMOTES: usize = 8;
+
 struct Route {
     ufrag: String,
-    remote: Option<SocketAddr>,
+    /// The newest one is where packets are sent.
+    remotes: Vec<SocketAddr>,
     candidates: Vec<SocketAddr>,
+}
+
+impl Route {
+    /// Returns the address that is forgotten for the new one.
+    fn set_remote(&mut self, remote: SocketAddr) -> Option<SocketAddr> {
+        if self.remotes.last() == Some(&remote) {
+            return None;
+        }
+        self.remotes.retain(|known| *known != remote);
+        self.remotes.push(remote);
+        (self.remotes.len() > MAX_REMOTES).then(|| self.remotes.remove(0))
+    }
 }
 
 /// Routes every direct-IP peer through Pumpkin's one public Bedrock UDP socket.
@@ -116,17 +133,20 @@ async fn run(
     let mut routes = HashMap::<SocketAddr, Route>::new();
     let mut by_ufrag = HashMap::<String, SocketAddr>::new();
     let mut by_remote = HashMap::<SocketAddr, SocketAddr>::new();
+    // Senders can be forged and an answer is longer than its question.
+    let answers = PacketRateLimiter::new(true, 50.0, 50.0);
     let mut public_buffer = vec![0; u16::MAX as usize];
     let mut internal_buffer = vec![0; u16::MAX as usize];
 
     loop {
         tokio::select! {
-            () = stop.cancelled() => break,
+            // The players still get the reason of the stop through here.
+            () = stop.cancelled(), if routes.is_empty() => break,
             Some(command) = commands.recv() => match command {
                 Command::Register { ufrag, internal, candidates } => {
                     if let Some(old) = routes.insert(internal, Route {
                         ufrag: ufrag.clone(),
-                        remote: None,
+                        remotes: Vec::new(),
                         candidates,
                     }) {
                         by_ufrag.remove(&old.ufrag);
@@ -145,7 +165,9 @@ async fn run(
             result = public.recv_from(&mut public_buffer) => match result {
                 Ok((length, remote)) => {
                     let packet = &public_buffer[..length];
-                    let route = stun_username(packet)
+                    let route = contain("a NetherNet ICE packet", || stun_username(packet))
+                        .ok()
+                        .flatten()
                         .and_then(|username| {
                             username
                                 .split(':')
@@ -154,22 +176,27 @@ async fn run(
                         .or_else(|| by_remote.get(&remote).copied());
                     if let Some(internal) = route {
                         if let Some(route) = routes.get_mut(&internal) {
-                            route.remote = Some(remote);
+                            if let Some(dropped) = route.set_remote(remote)
+                                && by_remote.get(&dropped) == Some(&internal)
+                            {
+                                by_remote.remove(&dropped);
+                            }
+                            by_remote.insert(remote, internal);
                         }
-                        by_remote.insert(remote, internal);
                         if let Err(error) = internal_socket.send_to(packet, internal).await {
                             trace!(remote = %logged(remote), %internal, %error, "Failed to route inbound NetherNet ICE packet");
                         }
                     } else {
-                        handle_unroutable(
+                        let answer = handle_unroutable(
                             packet,
                             remote,
+                            &answers,
                             &public,
                             &server,
                             server_guid,
                             advertisement_id,
-                        )
-                        .await;
+                        );
+                        let _ = contain_future("a NetherNet ICE packet", answer).await;
                     }
                 }
                 Err(error) => trace!(%error, "Failed to receive NetherNet ICE packet"),
@@ -177,7 +204,7 @@ async fn run(
             result = internal_socket.recv_from(&mut internal_buffer) => match result {
                 Ok((length, internal)) => {
                     let target = routes.get(&internal).and_then(|route| {
-                        route.remote.or_else(|| route.candidates.first().copied())
+                        route.remotes.last().or_else(|| route.candidates.first()).copied()
                     });
                     if let Some(target) = target {
                         if let Err(error) = public.send_to(&internal_buffer[..length], target).await {
@@ -196,6 +223,7 @@ async fn run(
 async fn handle_unroutable(
     packet: &[u8],
     remote: SocketAddr,
+    answers: &PacketRateLimiter,
     public: &IceSocket,
     server: &Weak<Server>,
     server_guid: u64,
@@ -205,6 +233,9 @@ async fn handle_unroutable(
         trace!(remote = %logged(remote), length = packet.len(), "Dropped unroutable NetherNet ICE packet");
         return;
     };
+    if !answers.check_packet() {
+        return;
+    }
     match discovery_packet {
         DiscoveryPacket::Request => {
             if let Some(server) = server.upgrade()
@@ -360,6 +391,8 @@ fn candidate_address(fields: &[String]) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
     #[test]
     fn reads_stun_username() {
@@ -392,5 +425,61 @@ mod tests {
         assert!(answer.contains("203.0.113.7 19132 typ host"));
         assert_eq!(ufrag, "server");
         assert_eq!(internal, "127.0.0.1:51000".parse::<SocketAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn routes_outlive_the_stop() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let stop = CancellationToken::new();
+        let public = IceSocket::bind(loopback).await.unwrap();
+        let router = IceRouter::bind(public, Weak::new(), 1, stop.clone())
+            .await
+            .unwrap();
+        let client = UdpSocket::bind(loopback).await.unwrap();
+        let peer = UdpSocket::bind(loopback).await.unwrap();
+        let candidates = vec![client.local_addr().unwrap()];
+        let route = router.register("server".into(), peer.local_addr().unwrap(), candidates);
+        let relays = || async {
+            let mut buffer = [0; 8];
+            let relayed = async {
+                loop {
+                    let _ = peer.send_to(b"bye", router.internal_addr()).await;
+                    let answer = client.recv_from(&mut buffer);
+                    if timeout(Duration::from_millis(50), answer).await.is_ok() {
+                        break;
+                    }
+                }
+            };
+            timeout(Duration::from_secs(5), relayed).await.is_ok()
+        };
+        assert!(relays().await);
+
+        stop.cancel();
+        // The answers that were still under way come first.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        while client.try_recv(&mut [0; 8]).is_ok() {}
+        assert!(relays().await);
+
+        drop(route);
+        let ended = router.commands.closed();
+        assert!(timeout(Duration::from_secs(5), ended).await.is_ok());
+    }
+
+    #[test]
+    fn a_client_keeps_only_its_newest_addresses() {
+        let mut route = Route {
+            ufrag: "server".into(),
+            remotes: Vec::new(),
+            candidates: Vec::new(),
+        };
+        let address = |port: usize| SocketAddr::from(([192, 0, 2, 1], port as u16));
+        for port in 1..=MAX_REMOTES {
+            assert_eq!(route.set_remote(address(port)), None);
+        }
+        // Packets from a known address make it the newest again.
+        assert_eq!(route.set_remote(address(1)), None);
+
+        assert_eq!(route.set_remote(address(100)), Some(address(2)));
+        assert_eq!(route.remotes.len(), MAX_REMOTES);
     }
 }

@@ -1,6 +1,7 @@
 use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
+use std::panic::Location;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use std::{io::Write, sync::Arc};
@@ -64,6 +65,8 @@ mod outgoing;
 pub mod pending;
 pub mod play;
 pub mod recipe_helper;
+#[cfg(test)]
+mod robustness;
 pub mod status;
 pub mod versions;
 
@@ -87,6 +90,8 @@ pub enum Enqueued {
 use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
+use crate::command::{commands::phynix, context::command_source::Origin};
+use crate::containment::{contain_job, contain_task};
 use crate::entity::player::Player;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
@@ -96,6 +101,7 @@ use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::player::player_custom_payload::PlayerCustomPayloadEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::{error::PumpkinError, server::Server};
+use pumpkin_protocol::java::server::play::SCustomClickAction;
 
 /// Packet id followed by its payload, as the outgoing writer expects it.
 fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
@@ -236,16 +242,47 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
+    suggesting: std::sync::Mutex<play::command_suggestion::Suggesting>,
+}
+
+/// Whether plugins must not see a packet: a click in the menu of `/phynix`, whose form can contain a
+/// password, or a command with one.
+fn has_secret(packet: &RawPacket) -> bool {
+    let version = CURRENT_MC_VERSION;
+    let mut payload = &packet.payload[..];
+    if packet.id == SCustomClickAction::to_id(version) {
+        return SCustomClickAction::read(&mut payload, &version)
+            .is_ok_and(|click| click.action_id == phynix::menu::ACTION);
+    }
+    let line = if packet.id == SChatMessage::to_id(version) {
+        SChatMessage::read(&mut payload, &version)
+            .ok()
+            .and_then(|chat| chat.message.strip_prefix('/'))
+    } else if packet.id == SChatCommandSigned::to_id(version) {
+        SChatCommandSigned::read(&mut payload, &version)
+            .ok()
+            .map(|signed| signed.command)
+    } else if packet.id == SChatCommand::to_id(version) {
+        SChatCommand::read(&mut payload, &version)
+            .ok()
+            .map(|chat| chat.command)
+    } else {
+        None
+    };
+    line.is_some_and(|line| phynix::hide_secret(line) != line)
 }
 
 impl JavaClient {
     #[must_use]
     pub fn from_pending(
-        pending: PendingConnection,
+        mut pending: PendingConnection,
         gameprofile: GameProfile,
         config: PlayerConfig,
     ) -> Self {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        pending
+            .network_reader
+            .set_max_packet_size(pumpkin_protocol::MAX_PACKET_SIZE);
 
         Self {
             id: pending.id,
@@ -283,6 +320,7 @@ impl JavaClient {
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
+            suggesting: std::sync::Mutex::default(),
         }
     }
 
@@ -404,7 +442,7 @@ impl JavaClient {
                     };
                     self.last_packet_time.store(Instant::now());
 
-                    if !self.packet_limiter.check_packet() {
+                    if !self.packet_limiter.wait_for_packet().await {
                         warn!(
                             "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
                             self.id,
@@ -424,7 +462,11 @@ impl JavaClient {
                         break;
                     }
 
-                    player.inbound_packets.push(packet);
+                    if !player.queue_inbound(packet) {
+                        warn!("{} sent more than the server can handle", self.gameprofile.name);
+                        self.try_kick(&TextComponent::text("Too many packets"));
+                        break;
+                    }
                 }
             }
         }
@@ -440,6 +482,7 @@ impl JavaClient {
     /// on `Self::await_close_interrupt` to cancel the task when the client is closed
     ///
     /// Returns an `Option<JoinHandle<F::Output>>`. If the client is closed, this returns `None`.
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -448,6 +491,13 @@ impl JavaClient {
         if self.close_token.is_cancelled() {
             None
         } else {
+            let cause = format!(
+                "a task of {} ({})",
+                self.gameprofile.name,
+                Location::caller()
+            );
+            let close_token = self.close_token.clone();
+            let task = contain_task(cause, move || close_token.cancel(), task);
             Some(self.tasks.spawn_on(task, &self.rt_handle))
         }
     }
@@ -483,7 +533,8 @@ impl JavaClient {
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
-        server.compute_pool.spawn(move || {
+        let cause = format!("the chunks for {}", self.gameprofile.name);
+        server.compute_pool.spawn(contain_job(cause, move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
@@ -498,7 +549,7 @@ impl JavaClient {
                 serialized.push((pos, Some(Bytes::from(buf))));
             }
             let _ = tx.send(serialized);
-        });
+        }));
 
         let Ok(serialized) = rx.await else {
             // Encoding task died -> counts as an encode failure for every chunk
@@ -1189,11 +1240,13 @@ impl JavaClient {
         // The multiversion plugin has converted older clients' packets to 26.3 by now.
         let version = CURRENT_MC_VERSION;
 
+        let mut sent_by = Origin::Typed;
         let event_payload;
         let (packet_id, mut payload) = if server
             .plugin_manager
             .has_handlers::<crate::plugin::server::packet::PacketReceivedEvent>(
-        ) {
+        ) && !has_secret(packet)
+        {
             let mut event = crate::plugin::server::packet::PacketReceivedEvent::new(
                 player.clone(),
                 packet.id,
@@ -1202,6 +1255,10 @@ impl JavaClient {
             event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
                 return Ok(());
+            }
+            if event.packet_id != packet.id || event.payload != packet.payload {
+                // A plugin has made something else of it.
+                sent_by = Origin::Program;
             }
             event_payload = event.payload;
             (event.packet_id, &event_payload[..])
@@ -1236,7 +1293,7 @@ impl JavaClient {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
-                            .handle_chat_command(&player_c, &server_c, &packet)
+                            .handle_chat_command(&player_c, &server_c, &packet, sent_by)
                             .await;
                     }
                 });
@@ -1258,7 +1315,7 @@ impl JavaClient {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
                         client
-                            .handle_chat_command(&player_c, &server_c, &packet)
+                            .handle_chat_command(&player_c, &server_c, &packet, sent_by)
                             .await;
                     }
                 });
@@ -1288,14 +1345,14 @@ impl JavaClient {
                             checksum,
                         };
                         client
-                            .handle_chat_message(&server_c, &player_c, packet)
+                            .handle_chat_message(&server_c, &player_c, packet, sent_by)
                             .await;
                     }
                 };
                 if is_command {
                     server.run_player_command(player, handle);
                 } else {
-                    server.spawn_task(handle);
+                    server.spawn_task(player.contained("a chat message", handle));
                 }
             }
             id if id == SClientInformationPlay::to_id(version) => {
@@ -1484,6 +1541,10 @@ impl JavaClient {
                 );
             }
             id if id == SSetCreativeSlot::to_id(version) => {
+                // Before reading the item, which is much more work than any other packet.
+                if player.gamemode.load() != pumpkin_util::GameMode::Creative {
+                    return Err(pumpkin_inventory::InventoryError::PermissionError.into());
+                }
                 self.handle_set_creative_slot(
                     player,
                     SSetCreativeSlot::read(&mut payload, &version)?,
@@ -1530,13 +1591,13 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                server.spawn_task(async move {
+                server.spawn_task(player.contained("a chat session", async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         client
                             .handle_chat_session_update(&player_c, &server_c, session)
                             .await;
                     }
-                });
+                }));
             }
             id if id == SCustomPayload::to_id(version) => {
                 let payload = SCustomPayload::read(&mut payload, &version)?;
@@ -1607,16 +1668,13 @@ impl JavaClient {
                 let packet = SPlaceRecipe::read(&mut payload, &version)?;
                 self.handle_place_recipe(server, player, &packet);
             }
-            id if id
-                == pumpkin_protocol::java::server::play::SCustomClickAction::to_id(version) =>
-            {
-                let packet = pumpkin_protocol::java::server::play::SCustomClickAction::read(
-                    &mut payload,
-                    &version,
-                )?;
+            id if id == SCustomClickAction::to_id(version) => {
+                let packet = SCustomClickAction::read(&mut payload, &version)?;
                 // Plugins don't get these. The form of a menu can contain a password.
-                if packet.action_id == crate::command::commands::phynix::menu::ACTION {
-                    crate::command::commands::phynix::menu::clicked(server, player, packet.payload);
+                if packet.action_id == phynix::menu::ACTION {
+                    if sent_by == Origin::Typed {
+                        phynix::menu::clicked(server, player, packet.payload);
+                    }
                     return Ok(());
                 }
                 let event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(

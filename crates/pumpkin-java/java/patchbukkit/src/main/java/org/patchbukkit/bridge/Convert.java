@@ -7,7 +7,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -15,15 +14,13 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
-import org.patchbukkit.network.VirtualChannelManager;
-import patchbukkit.player.PlayerCalls;
-import patchbukkit.player.PlayerProfile;
+import org.patchbukkit.network.ShadowPlayers;
 
 /** What the messages of the server stand for in Bukkit. Nothing here makes up a value. */
 public final class Convert {
@@ -36,15 +33,23 @@ public final class Convert {
         return world;
     }
 
+    public static Location location(patchbukkit.common.Location location) {
+        patchbukkit.common.Vec3 position = location.getPosition();
+        return new Location(world(location.getWorld().getUuid()),
+            position.getX(), position.getY(), position.getZ(), location.getYaw(), location.getPitch());
+    }
+
     public static Player player(patchbukkit.common.UUID id) {
-        UUID uuid = BridgeUtils.convertUuid(id);
-        Player online = Bukkit.getPlayer(uuid);
-        if (online != null) return online;
-        PlayerProfile profile = PlayerCalls.getPlayerProfile(id);
-        ServerPlayer player = VirtualChannelManager.getInstance()
-            .getOrCreateServerPlayer(uuid, profile.getName(), profile.getEntityId());
-        if (player == null) throw new IllegalStateException("Java has no player " + profile.getName());
-        return player.getBukkitEntity();
+        return ShadowPlayers.get(BridgeUtils.convertUuid(id));
+    }
+
+    public static patchbukkit.common.Location location(Location location) {
+        return patchbukkit.common.Location.newBuilder()
+            .setWorld(patchbukkit.common.World.newBuilder().setUuid(BridgeUtils.convertUuid(location.getWorld().getUID())))
+            .setPosition(patchbukkit.common.Vec3.newBuilder().setX(location.getX()).setY(location.getY()).setZ(location.getZ()))
+            .setYaw(location.getYaw())
+            .setPitch(location.getPitch())
+            .build();
     }
 
     public static Component text(String json) {
@@ -60,7 +65,9 @@ public final class Convert {
         if (item.getItemNbt().isEmpty()) return ItemStack.EMPTY;
         try {
             CompoundTag tag = NbtIo.read(new DataInputStream(new ByteArrayInputStream(item.getItemNbt().toByteArray())));
-            return ItemStack.CODEC.parse(itemOps(), tag).getOrThrow();
+            ItemStack stack = ItemStack.CODEC.parse(itemOps(), tag).getOrThrow();
+            stack.setCount(item.getAmount());
+            return stack;
         } catch (IOException e) {
             throw new IllegalArgumentException("The item " + item.getType() + " can't be read", e);
         }
@@ -70,7 +77,8 @@ public final class Convert {
         if (item.isEmpty()) return patchbukkit.itemstack.ItemStack.getDefaultInstance();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
-            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item).getOrThrow(), new DataOutputStream(bytes));
+            // The codec takes up to 99. The count is `amount`, on both sides.
+            NbtIo.write((CompoundTag) ItemStack.CODEC.encodeStart(itemOps(), item.copyWithCount(1)).getOrThrow(), new DataOutputStream(bytes));
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

@@ -1,5 +1,4 @@
 #![allow(clippy::print_stderr)]
-#![allow(clippy::print_stdout)]
 
 use flate2::write::GzEncoder;
 use pumpkin_util::text::{
@@ -114,7 +113,14 @@ fn paint_line(line: &str) -> Cow<'_, str> {
         };
         return format!("{before}{name}{}\n", text.to_pretty_console()).into();
     }
-    line.into()
+    // Without a colored level the console shall have no colors at all.
+    if ["\x1b[34mDEBUG", "\x1b[35mTRACE"]
+        .iter()
+        .any(|level| line.contains(level))
+    {
+        return line.into();
+    }
+    strip_ansi(line).into()
 }
 
 /// A wrapper for our logger to hold the terminal input while no input is expected in order to
@@ -123,56 +129,17 @@ pub struct ReadlineLogWrapper {
     readline: std::sync::Mutex<Option<Editor<PumpkinCommandCompleter, FileHistory>>>,
 }
 
-pub struct ConsoleWriter {
-    printer: Option<Box<dyn rustyline::ExternalPrinter + Send>>,
-    buffer: Vec<u8>,
-}
-
-impl ConsoleWriter {
-    #[must_use]
-    pub fn new(printer: Option<Box<dyn rustyline::ExternalPrinter + Send>>) -> Self {
-        Self {
-            printer,
-            buffer: Vec::new(),
-        }
-    }
-}
+pub struct ConsoleWriter;
 
 impl Write for ConsoleWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(ref mut printer) = self.printer {
-            self.buffer.extend_from_slice(buf);
-            while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = self.buffer.drain(..=pos).collect();
-                let msg = String::from_utf8_lossy(&line_bytes);
-                if printer.print(paint_line(&msg).into_owned()).is_err() {
-                    let mut stdout = io::stdout().lock();
-                    let _ = stdout.write_all(line_bytes.as_slice());
-                    let _ = stdout.flush();
-                }
-            }
-        } else {
-            let line = String::from_utf8_lossy(buf);
-            io::stdout().write_all(paint_line(&line).as_bytes())?;
-        }
+        let line = String::from_utf8_lossy(buf);
+        crate::console_output::print(paint_line(&line).into_owned());
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if let Some(ref mut printer) = self.printer {
-            if !self.buffer.is_empty() {
-                let buffer = std::mem::take(&mut self.buffer);
-                let msg = String::from_utf8_lossy(&buffer).into_owned();
-                if printer.print(msg).is_err() {
-                    let mut stdout = io::stdout().lock();
-                    let _ = stdout.write_all(buffer.as_slice());
-                    let _ = stdout.flush();
-                }
-            }
-            Ok(())
-        } else {
-            io::stdout().flush()
-        }
+        Ok(())
     }
 }
 
@@ -314,24 +281,39 @@ impl GzipRollingLogger {
     }
 }
 
-/// Removes ANSI colour codes and control characters so a message cannot corrupt the log file or
-/// start a record of its own.
-fn sanitize_log_message(s: &str) -> String {
+/// Removes ANSI colour codes and links.
+fn strip_ansi(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut it = s.chars();
 
     while let Some(c) = it.next() {
-        if c == '\x1b' {
-            for c_seq in it.by_ref() {
-                if c_seq.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else if c.is_control() {
-            result.push(' ');
-        } else {
+        if c != '\x1b' {
             result.push(c);
+            continue;
         }
+        if it.clone().next() == Some(']') {
+            // A link ends with a bell or with an escape and a backslash.
+            let end = it.find(|c| matches!(c, '\x07' | '\x1b'));
+            if end == Some('\x1b') {
+                it.next();
+            }
+        } else {
+            it.find(char::is_ascii_alphabetic);
+        }
+    }
+    result
+}
+
+/// Removes ANSI colour codes and control characters so a message cannot corrupt the log file or
+/// start a record of its own. A line that starts with a tab, as in a stack trace, stays a line.
+fn sanitize_log_message(s: &str) -> String {
+    let text = strip_ansi(s);
+    let mut result = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+
+    while let Some(c) = it.next() {
+        let is_kept = c == '\t' || c == '\n' && it.peek() == Some(&'\t');
+        result.push(if c.is_control() && !is_kept { ' ' } else { c });
     }
     result
 }
@@ -582,10 +564,18 @@ mod tests {
             "waves [INFO] forged record"
         );
         assert_eq!(sanitize_log_message("waves\r\nrecord"), "waves  record");
+        assert_eq!(
+            sanitize_log_message("Error\n\tat A.b\nat"),
+            "Error\n\tat A.b at"
+        );
     }
 
     #[test]
     fn ansi_colour_codes_are_removed() {
         assert_eq!(sanitize_log_message("\x1b[32mgreen\x1b[0m"), "green");
+        assert_eq!(
+            sanitize_log_message("a \x1b]8;id=1;https://a.b\x1b\\link\x1b]8;;\x1b\\ here"),
+            "a link here"
+        );
     }
 }

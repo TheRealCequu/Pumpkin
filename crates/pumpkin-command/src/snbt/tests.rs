@@ -3,6 +3,7 @@ use pumpkin_nbt::{compound::NbtCompound, nbt_compound_tag, tag::NbtTag};
 const BUILT_IN_LIKE_SUGGESTIONS: &[&str] = &["(", "bool", "false", "true", "uuid"];
 
 use crate::{
+    argument_types::nbt_path::ERROR_DATA_TOO_DEEP,
     errors::command_syntax_error::CommandSyntaxError, snbt::SnbtParser,
     string_reader::StringReader, suggestion::suggestions::SuggestionsBuilder,
 };
@@ -488,4 +489,28 @@ fn arrays() {
         24,
         []
     );
+}
+
+/// A stack overflow would end the test process, like the server.
+#[test]
+fn deep_nesting_is_an_error() {
+    const STACK_OF_A_WORKER: usize = 2 << 20;
+    let parse_all = || {
+        for (open, close) in [("[", "]"), ("{a:", "}"), ("a(", ")")] {
+            let nested = |depth| open.repeat(depth) + "1" + &close.repeat(depth);
+            for depth in [257, 10_000] {
+                let error = parse(&nested(depth)).expect_err("too deep");
+                assert!(error.is(&ERROR_DATA_TOO_DEEP));
+            }
+            if open != "a(" {
+                assert!(parse(&nested(256)).is_ok());
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(STACK_OF_A_WORKER)
+        .spawn(parse_all)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
 }

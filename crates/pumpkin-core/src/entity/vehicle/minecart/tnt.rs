@@ -139,7 +139,6 @@ impl TntMinecart {
         );
         let pos = entity.pos.load();
         let primed = self.is_primed();
-        entity.remove();
         let mut explosion = Explosion::new(
             power,
             pos,
@@ -153,6 +152,8 @@ impl TntMinecart {
             explosion = explosion.preserving_rails();
         }
         world.run_explosion(&explosion);
+        // Vanilla removes it first, but then the events of the explosion have no source.
+        entity.remove();
     }
 
     pub(super) fn set_fuse(&self, fuse: i32) {

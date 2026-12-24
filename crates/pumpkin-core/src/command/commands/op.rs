@@ -1,12 +1,15 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::game_profile::GameProfileArgumentType;
 use crate::command::context::command_context::CommandContext;
-use crate::command::errors::error_types::CommandErrorType;
+use crate::command::context::command_source::CommandSource;
+use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
+use crate::containment::IgnorePoison;
 use crate::data::SaveJSONConfiguration;
+use crate::data::op::OperatorConfig;
 use pumpkin_config::op::Op;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
@@ -22,64 +25,82 @@ const DESCRIPTION: &str = "Grants operator status to a player.";
 const PERMISSION: &str = "minecraft:command.op";
 const ARG_TARGETS: &str = "targets";
 
+const NO_OPERATOR: LiteralCommandErrorType =
+    LiteralCommandErrorType::new("Only an operator can make somebody an operator.");
+
 struct OpCommandExecutor;
+
+/// A player can have a higher level from a plugin or from `commands.default_op_level`, and that
+/// makes nobody an operator.
+fn own_level(source: &CommandSource, operators: &OperatorConfig) -> PermissionLvl {
+    let level = source.output.permission_lvl();
+    source.output.as_player().map_or(level, |player| {
+        operators
+            .get_entry(&player.gameprofile.id)
+            .map_or(PermissionLvl::Zero, |operator| operator.level.min(level))
+    })
+}
 
 impl CommandExecutor for OpCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let server = context.server();
-        let profiles = GameProfileArgumentType::get(context, ARG_TARGETS)?;
+        GameProfileArgumentType::with_profiles(context, ARG_TARGETS, move |source, profiles| {
+            let server = source.server();
 
-        let mut config = server.data.operator_config.write().unwrap();
-        let mut opped = Vec::new();
-        // Nobody makes somebody more powerful than they are.
-        let new_level = server
-            .basic_config
-            .op_permission_level
-            .min(context.source.output.permission_lvl());
+            let mut config = server.data.operator_config.write().ignore_poison().unwrap();
+            let mut opped = Vec::new();
+            // Nobody makes somebody more powerful than they are.
+            let new_level = server
+                .basic_config
+                .op_permission_level
+                .min(own_level(source, &config));
+            if new_level == PermissionLvl::Zero {
+                return Err(NO_OPERATOR.create_without_context());
+            }
 
-        for profile in profiles {
-            let maybe_existing_entry = config.ops.iter_mut().find(|o| o.uuid == profile.id);
+            for profile in profiles {
+                let maybe_existing_entry = config.ops.iter_mut().find(|o| o.uuid == profile.id);
 
-            if let Some(op) = maybe_existing_entry {
-                if op.level >= new_level && new_level < server.basic_config.op_permission_level
-                    || op.level == new_level
-                {
-                    continue;
+                if let Some(op) = maybe_existing_entry {
+                    if op.level >= new_level && new_level < server.basic_config.op_permission_level
+                        || op.level == new_level
+                    {
+                        continue;
+                    }
+
+                    op.level = new_level;
+                    op.name.clone_from(&profile.name);
+                } else {
+                    let op_entry = Op::new(profile.id, profile.name.clone(), new_level, false);
+                    config.ops.push(op_entry);
+                }
+                opped.push(profile);
+            }
+
+            if opped.is_empty() {
+                return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
+            }
+            config.save();
+            // The new level fires events, and a listener may ask for the operators.
+            drop(config);
+
+            for profile in &opped {
+                if let Some(player) = server.get_player_by_uuid(profile.id) {
+                    let command_dispatcher = server.command_dispatcher.load();
+                    player.set_permission_lvl(server, new_level, &command_dispatcher);
                 }
 
-                op.level = new_level;
-                op.name.clone_from(&profile.name);
-            } else {
-                let op_entry = Op::new(profile.id, profile.name.clone(), new_level, false);
-                config.ops.push(op_entry);
-            }
-            opped.push(profile);
-        }
-
-        if opped.is_empty() {
-            return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
-        }
-        config.save();
-        // The new level fires events, and a listener may ask for the operators.
-        drop(config);
-
-        for profile in &opped {
-            if let Some(player) = server.get_player_by_uuid(profile.id) {
-                let command_dispatcher = server.command_dispatcher.load();
-                player.set_permission_lvl(server, new_level, &command_dispatcher);
+                source.send_feedback(
+                    TextComponent::translate_cross(
+                        translation::java::COMMANDS_OP_SUCCESS,
+                        translation::bedrock::COMMANDS_OP_SUCCESS,
+                        [TextComponent::text(profile.name.clone())],
+                    ),
+                    true,
+                );
             }
 
-            context.source.send_feedback(
-                TextComponent::translate_cross(
-                    translation::java::COMMANDS_OP_SUCCESS,
-                    translation::bedrock::COMMANDS_OP_SUCCESS,
-                    [TextComponent::text(profile.name.clone())],
-                ),
-                true,
-            );
-        }
-
-        Ok(opped.len() as i32)
+            Ok(opped.len() as i32)
+        })
     }
 }
 
@@ -92,7 +113,13 @@ impl SuggestionProvider for OpSuggestionProvider {
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
         // Suggest every non-opped player.
-        let ops = context.server().data.operator_config.read().unwrap();
+        let ops = context
+            .server()
+            .data
+            .operator_config
+            .read()
+            .ignore_poison()
+            .unwrap();
         for player in context.source.server().get_all_players() {
             if ops.ops.iter().all(|op| op.uuid != player.gameprofile.id) {
                 builder = builder.suggest(player.gameprofile.name.clone());

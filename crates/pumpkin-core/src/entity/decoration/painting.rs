@@ -234,6 +234,7 @@ impl EntityBase for PaintingEntity {
                     self.variant().asset_id().to_string()
                 });
         nbt.put_string("variant", variant_str);
+        super::write_block_pos(nbt, self.hanging_block(self.entity.pos.load()));
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {

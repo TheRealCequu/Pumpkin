@@ -10,8 +10,8 @@ pub struct PacketLimiterConfig {
     /// Whether the packet rate limiter is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// How many messages a player's game may send per second. Players over it are kicked. 0 turns
-    /// the limit off.
+    /// How many messages a player's game may send per second. The server makes players over it wait
+    /// and kicks them if it doesn't stop. 0 turns the limit off.
     #[serde(alias = "max-packet-rate")]
     #[toml(default = Self::default().max_packet_rate, alias = "max-packet-rate")]
     #[setting(range = 0..)]

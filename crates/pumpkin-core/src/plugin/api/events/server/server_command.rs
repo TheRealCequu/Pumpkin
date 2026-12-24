@@ -1,6 +1,11 @@
-use pumpkin_macros::{Event, cancellable};
+use std::sync::Arc;
 
-/// An event that occurs when a command is sent to the server console.
+use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::math::position::BlockPos;
+
+use crate::world::World;
+
+/// An event that occurs when the console or a command block runs a command.
 ///
 /// This event contains information about the command being executed.
 #[cancellable]
@@ -8,6 +13,8 @@ use pumpkin_macros::{Event, cancellable};
 pub struct ServerCommandEvent {
     /// The command being executed.
     pub command: String,
+    /// The command block, if it is not the console.
+    pub block: Option<(Arc<World>, BlockPos)>,
 }
 
 impl ServerCommandEvent {
@@ -22,6 +29,7 @@ impl ServerCommandEvent {
     pub const fn new(command: String) -> Self {
         Self {
             command,
+            block: None,
             cancelled: false,
         }
     }

@@ -13,6 +13,7 @@ use pumpkin_util::{Difficulty, math::vector2::Vector2};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::chunk::io::write_file_atomically;
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
 };
@@ -557,6 +558,30 @@ fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound
     }
 }
 
+/// A crash in the middle of the write leaves the file as it was.
+fn write_whole(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
+    let mut bytes = Vec::new();
+    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut bytes)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    write_file_atomically(path, &bytes, true)?;
+    Ok(())
+}
+
+/// Fails if a file is damaged whose default values would change the world for good.
+pub(super) fn check_world_files(level_folder: &Path) -> Result<(), WorldInfoError> {
+    for name in ["world_gen_settings.dat", "game_rules.dat"] {
+        if let Some(path) = find_overworld_data_file(level_folder, name) {
+            read_gzip_compound_tag(File::open(&path)?).map_err(|error| {
+                WorldInfoError::DeserializationError(format!(
+                    "{} is damaged: {error}",
+                    path.display()
+                ))
+            })?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_world_gen_settings(
     level_folder: &Path,
     settings: &WorldGenSettings,
@@ -564,7 +589,6 @@ pub fn write_world_gen_settings(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
-    let file = File::create(&path)?;
     let mut inner = NbtCompound::new();
     inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
@@ -612,8 +636,7 @@ pub fn write_world_gen_settings(
 
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 #[must_use]
@@ -778,23 +801,8 @@ pub fn write_game_rules(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("game_rules.dat");
 
-    // Written aside, as a broken file would reset all rules.
-    let temporary = dir.join(format!("game_rules.dat.{}.tmp", uuid::Uuid::new_v4()));
-    let result = write_compound(&temporary, game_rules_to_nbt(level, data_version))
-        .and_then(|()| Ok(fs::rename(&temporary, &path)?));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-fn write_compound(path: &Path, compound: NbtCompound) -> Result<(), WorldInfoError> {
-    let mut writer = BufWriter::new(File::create(path)?);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(compound, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    Ok(())
+    let compound = game_rules_to_nbt(level, data_version);
+    write_whole(&path, compound)
 }
 
 pub fn read_world_clocks(level_folder: &Path) -> WorldClocksData {
@@ -1154,6 +1162,40 @@ pub fn read_saved_data(
     Ok(Some(data.clone()))
 }
 
+/// Like [`read_saved_data`], but a damaged file is kept under another name, so that the next save
+/// doesn't replace it.
+#[must_use]
+pub fn take_saved_data<T>(
+    dimension_folder: &Path,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
+    let error = match read_saved_data(dimension_folder, name) {
+        Ok(None) => return None,
+        Ok(Some(data)) => match parse(&data) {
+            Some(value) => return Some(value),
+            None => WorldInfoError::DeserializationError("a value is missing or wrong".into()),
+        },
+        Err(error) => error,
+    };
+    let path = minecraft_data_dir(dimension_folder).join(name);
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let kept = path.with_extension(format!("corrupted_{seconds}.dat"));
+    if fs::rename(&path, &kept).is_ok() {
+        tracing::error!(
+            "{} is damaged ({error}) and was kept as {}",
+            path.display(),
+            kept.display()
+        );
+    } else {
+        tracing::error!("Can't read {}: {error}", path.display());
+    }
+    None
+}
+
 fn get_lenient_i32(compound: &NbtCompound, key: &str) -> Option<i32> {
     match compound.get(key)? {
         NbtTag::Byte(v) => Some(i32::from(*v)),
@@ -1442,18 +1484,11 @@ pub fn write_saved_data(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = directory.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
 
-    let write_result =
-        write_compound(&temporary, root).and_then(|()| Ok(fs::rename(&temporary, &path)?));
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result
+    write_whole(&path, root)
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.TagValueInput;
 import org.bukkit.Bukkit;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.inventory.Mirrors;
 import patchbukkit.world.GetBlockEntityNbtRequest;
 import patchbukkit.world.GetBlockEntityNbtResponse;
 import patchbukkit.world.SetBlockEntityNbtRequest;
@@ -193,7 +194,7 @@ public final class ShadowBlockEntities {
                 // Loading is no change of a plugin.
                 BASES.remove(live);
                 load(level, live, data);
-                BASES.put(live, new Base(data, live.saveWithFullMetadata(level.registryAccess())));
+                BASES.put(live, new Base(data, save(level, live)));
             }
             return live;
         }
@@ -209,7 +210,9 @@ public final class ShadowBlockEntities {
         blockEntity.setLevel(level);
         blockEntity.clearRemoved();
         LIVE.put(place, blockEntity);
-        BASES.put(blockEntity, new Base(server, blockEntity.saveWithFullMetadata(level.registryAccess())));
+        // What a plugin has put into a block entity of its own goes to the server.
+        Mirrors.adopt(blockEntity, place.world());
+        BASES.put(blockEntity, new Base(server, save(level, blockEntity)));
         return blockEntity;
     }
 
@@ -224,6 +227,15 @@ public final class ShadowBlockEntities {
         try (var problems = new ProblemReporter.ScopedCollector(blockEntity.problemPath(), LogUtils.getLogger())) {
             blockEntity.loadWithComponents(TagValueInput.create(problems, level.registryAccess(), data));
         }
+        // Loading has given it a list of its own.
+        Mirrors.attach(blockEntity, level.getWorld().getUID());
+    }
+
+    private static CompoundTag save(ServerLevel level, BlockEntity blockEntity) {
+        CompoundTag data = blockEntity.saveWithFullMetadata(level.registryAccess());
+        // They go their own way, slot by slot.
+        if (Mirrors.isAttached(blockEntity)) data.remove("Items");
+        return data;
     }
 
     /** A plugin puts a block entity of its own into the world. */
@@ -232,7 +244,7 @@ public final class ShadowBlockEntities {
         BlockEntity previous = LIVE.get(place);
         if (previous != null && previous != blockEntity) drop(place, previous);
         register(level, place, blockEntity, null);
-        store(place, blockEntity.saveWithFullMetadata(level.registryAccess()));
+        store(place, save(level, blockEntity));
         accept(level, place, blockEntity);
     }
 
@@ -264,7 +276,8 @@ public final class ShadowBlockEntities {
         boolean outer = busy;
         busy = true;
         try {
-            CompoundTag own = live.saveWithFullMetadata(server.registryAccess());
+            Mirrors.adopt(live, place.world());
+            CompoundTag own = save(server, live);
             if (own.equals(base.own())) return;
 
             GetBlockEntityNbtResponse answer = fetch(place);
@@ -285,7 +298,7 @@ public final class ShadowBlockEntities {
     private static void accept(ServerLevel level, Place place, BlockEntity blockEntity) {
         GetBlockEntityNbtResponse answer = fetch(place);
         CompoundTag data = answer.getExists() ? read(answer.getNbt()) : null;
-        BASES.put(blockEntity, new Base(data, blockEntity.saveWithFullMetadata(level.registryAccess())));
+        BASES.put(blockEntity, new Base(data, save(level, blockEntity)));
     }
 
     /** Applies the difference between two versions of the object to the data of the server. */

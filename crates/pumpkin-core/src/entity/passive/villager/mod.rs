@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use uuid::Uuid;
@@ -37,6 +38,8 @@ use crate::entity::{
     experience_orb::ExperienceOrbEntity,
     mob::{Mob, MobEntity},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use rand::RngExt;
 
@@ -578,7 +581,7 @@ impl VillagerEntity {
             let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
             stack.patch.push((
                 DataComponent::ItemName,
-                Some(ItemNameImpl { name: name.into() }.to_dyn()),
+                Some(ItemNameImpl::translate(name.into()).to_dyn()),
             ));
             stack
         } else {
@@ -1319,6 +1322,7 @@ impl ScreenHandlerFactory for VillagerEntity {
         let profession = self
             .villager_data
             .try_lock()
+            .ignore_poison()
             .map_or(VillagerProfession::None, |data| data.profession_enum());
         TextComponent::translate(profession.translation_key(), [])
     }
@@ -1364,15 +1368,18 @@ impl VillagerEntity {
             .swap(false, Ordering::Relaxed)
         {
             self.increase_merchant_career();
-            self.mob_entity.living_entity.add_effect(Effect {
-                effect_type: &StatusEffect::REGENERATION,
-                duration: 200,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            self.mob_entity.living_entity.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::REGENERATION,
+                    duration: 200,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::VillagerTrade,
+            );
         }
 
         let last_traded_player = self
@@ -1664,7 +1671,7 @@ impl Mob for VillagerEntity {
             self.last_restock_time.store(restock, Ordering::Relaxed);
         }
         if let Some(today) = nbt.get_int("RestocksToday") {
-            self.restocks_today.store(today, Ordering::Relaxed);
+            self.restocks_today.store(today.max(0), Ordering::Relaxed);
         }
         if let Some(last_decay) = nbt.get_long("LastGossipDecay") {
             self.last_gossip_decay_time
@@ -1878,7 +1885,7 @@ impl Mob for VillagerEntity {
                 convert_to(
                     self,
                     &pumpkin_data::entity::EntityType::WITCH,
-                    ConversionParams::single(false, false),
+                    ConversionParams::single(false, false, CreatureSpawnReason::Lightning),
                     |witch| {
                         witch.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
                         witch

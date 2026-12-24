@@ -48,6 +48,8 @@ import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.patchbukkit.log.LogBridge;
+import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
 import org.patchbukkit.world.WorldSettings;
 import org.spigotmc.WatchdogThread;
@@ -89,6 +91,7 @@ public final class HeadlessPaperServer {
         ServerBridge.patch();
         EventBridge.patch();
         CommandBridge.patch();
+        ExitBridge.patch(new File(cache, "bridge"));
         BridgePatcher.applyAll();
 
         server = create(createOptions(relative(plugins), relative(cache)));
@@ -124,10 +127,13 @@ public final class HeadlessPaperServer {
         stopped.setAccessible(true);
         stopped.setBoolean(server, true);
 
+        Mirrors.begin();
         server.server.disablePlugins();
         WorldSettings.saveValues();
         server.server.waitForAsyncTasksShutdown();
-        VirtualChannelManager.getInstance().shutdown();
+        ShadowPlayers.leaveAll();
+        Mirrors.flushAll();
+        Mirrors.end();
     }
 
     /** Plugins show such paths and take them apart, and on Paper they start with "plugins". */

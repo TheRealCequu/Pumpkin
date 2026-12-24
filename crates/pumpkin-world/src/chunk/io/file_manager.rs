@@ -27,7 +27,9 @@ use crate::{
     level::LevelFolder,
 };
 
-use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io};
+use super::{
+    FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io, write_failed,
+};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -406,7 +408,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
         join_all(entries.iter().map(|entry| async {
             if let Err(err) = entry.save_pending(self.config.clone()).await {
-                error!("Failed saving pending chunks: {err}");
+                write_failed(format_args!("Failed saving pending chunks: {err}"));
             }
         }))
         .await;
@@ -414,7 +416,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             entries.retain(|entry| match entry.flush(sync, !sync) {
                 Ok(()) => sync,
                 Err(err) => {
-                    error!("Failed writing region file: {err}");
+                    write_failed(format_args!("Failed writing region file: {err}"));
                     false
                 }
             });
@@ -422,7 +424,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         })
         .await
         .unwrap_or_else(|_| {
-            error!("Region flush task failed");
+            write_failed(format_args!("Region flush task failed"));
             Vec::new()
         })
     }

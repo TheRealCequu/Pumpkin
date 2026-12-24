@@ -38,7 +38,7 @@ pub struct JavaConfig {
     /// How many chunks around each player mobs, plants and redstone run in, for Bedrock players
     /// too. Higher values cost a lot of performance.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
-    #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
+    #[setting(live, range = 2..=crate::MAX_SIMULATION_DISTANCE)]
     pub simulation_distance: NonZero<u8>,
     /// Seconds between two checks whether a player is still there. Who doesn't answer for twice as
     /// long is kicked.
@@ -53,7 +53,7 @@ pub struct JavaConfig {
     /// Java Edition packet compression settings.
     #[toml(default = Self::default().compression)]
     pub compression: CompressionConfig,
-    /// Message of the Day; the server's description displayed on the status screen.
+    /// The text below the name of the server in the list of servers, with at most 2000 characters.
     #[toml(default = Self::default().motd)]
     #[setting(live, multiline)]
     pub motd: String,
@@ -73,8 +73,8 @@ impl Default for JavaConfig {
         let address = "0.0.0.0:25565"
             .parse()
             .unwrap_or_else(|_| std::net::SocketAddr::from(([0, 0, 0, 0], 25565)));
-        let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
-        let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
+        let view_distance = NonZero::new(10).unwrap_or(NonZero::<u8>::MIN);
+        let simulation_distance = NonZero::new(10).unwrap_or(NonZero::<u8>::MIN);
         Self {
             enabled: true,
             address,

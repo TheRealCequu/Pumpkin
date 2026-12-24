@@ -1,3 +1,5 @@
+use std::sync::MutexGuard;
+
 use uuid::Uuid;
 
 use pumpkin_data::translation;
@@ -22,8 +24,10 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::containment::IgnorePoison;
+use crate::server::Server;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
-use crate::world::custom_bossbar::BossbarUpdateError;
+use crate::world::custom_bossbar::{BossbarUpdateError, CustomBossbars};
 
 const DESCRIPTION: &str = "Creates and modifies boss bars";
 const PERMISSION: &str = "minecraft:command.bossbar";
@@ -37,6 +41,10 @@ const ERROR_CREATE_FAILED: CommandErrorType<1> = CommandErrorType::new(
     translation::java::COMMANDS_BOSSBAR_CREATE_FAILED,
     translation::bedrock::COMMANDS_BOSSBAR_ADD_FAILURE_EXISTS,
 );
+
+fn lock_bossbars(server: &Server) -> MutexGuard<'_, CustomBossbars> {
+    server.bossbars.lock().ignore_poison().unwrap()
+}
 
 #[derive(Clone, Copy)]
 pub struct BossbarIdArgumentType;
@@ -58,7 +66,7 @@ impl ArgumentType<CommandSource> for BossbarIdArgumentType {
         context: &CommandContext,
         builder: SuggestionsBuilder,
     ) -> Suggestions {
-        let bossbars = context.source.server().bossbars.lock().unwrap();
+        let bossbars = lock_bossbars(context.source.server());
         builder
             .filter_and_suggest_iter(bossbars.custom_bossbars.keys().cloned())
             .build()
@@ -158,12 +166,12 @@ impl CommandExecutor for AddExecutor {
         let text_component = ComponentArgumentType::get(context, "name")?;
         let server = context.source.server();
 
-        if server.bossbars.lock().unwrap().has_bossbar(&namespace) {
+        if lock_bossbars(server).has_bossbar(&namespace) {
             return Err(ERROR_CREATE_FAILED.create_without_context(TextComponent::text(namespace)));
         }
 
         let bossbar = Bossbar::new(text_component);
-        let mut bossbars = server.bossbars.lock().unwrap();
+        let mut bossbars = lock_bossbars(server);
 
         bossbars.create_bossbar(namespace.clone(), bossbar.clone());
         let new_size = bossbars.get_bossbars_len();
@@ -189,7 +197,7 @@ impl CommandExecutor for GetExecutor {
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = lock_bossbars(server).get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -296,7 +304,7 @@ struct ListExecutor;
 impl CommandExecutor for ListExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
-        let bossbars = server.bossbars.lock().unwrap().get_all_bossbars();
+        let bossbars = lock_bossbars(server).get_all_bossbars();
 
         if bossbars.is_empty() {
             context.source.send_feedback(
@@ -349,7 +357,7 @@ impl CommandExecutor for RemoveExecutor {
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = lock_bossbars(server).get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -367,13 +375,9 @@ impl CommandExecutor for RemoveExecutor {
             true,
         );
 
-        let res = server
-            .bossbars
-            .lock()
-            .unwrap()
-            .remove_bossbar(server, namespace);
+        let res = lock_bossbars(server).remove_bossbar(server, namespace);
         match res {
-            Ok(()) => Ok(server.bossbars.lock().unwrap().get_bossbars_len() as i32),
+            Ok(()) => Ok(lock_bossbars(server).get_bossbars_len() as i32),
             Err(error) => Err(handle_bossbar_error(error)),
         }
     }
@@ -387,7 +391,7 @@ impl CommandExecutor for SetExecutor {
         let namespace = BossbarIdArgumentType::get(context, "id")?;
         let server = context.source.server();
 
-        let Some(bossbar) = server.bossbars.lock().unwrap().get_bossbar(&namespace) else {
+        let Some(bossbar) = lock_bossbars(server).get_bossbar(&namespace) else {
             return Err(handle_bossbar_error(
                 BossbarUpdateError::InvalidResourceLocation(namespace),
             ));
@@ -395,10 +399,7 @@ impl CommandExecutor for SetExecutor {
 
         match self.0 {
             CommandValueSet::Color(color) => {
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_color(server, &namespace, color)
                     .map_err(handle_bossbar_error)?;
 
@@ -416,10 +417,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Max => {
                 let max_value = IntegerArgumentType::get(context, "max")?;
 
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_max(server, namespace.clone(), max_value)
                     .map_err(handle_bossbar_error)?;
 
@@ -439,10 +437,7 @@ impl CommandExecutor for SetExecutor {
             }
             CommandValueSet::Name => {
                 let name = ComponentArgumentType::get(context, "name")?;
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_name(server, &namespace, &name)
                     .map_err(handle_bossbar_error)?;
 
@@ -459,10 +454,7 @@ impl CommandExecutor for SetExecutor {
             }
             CommandValueSet::Players(has_players) => {
                 if !has_players {
-                    server
-                        .bossbars
-                        .lock()
-                        .unwrap()
+                    lock_bossbars(server)
                         .set_players(server, namespace.clone(), vec![])
                         .map_err(handle_bossbar_error)?;
 
@@ -483,10 +475,7 @@ impl CommandExecutor for SetExecutor {
                     targets.iter().map(|player| player.gameprofile.id).collect();
                 let count = players.len();
 
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .set_players(server, namespace.clone(), players)
                     .map_err(handle_bossbar_error)?;
 
@@ -512,10 +501,7 @@ impl CommandExecutor for SetExecutor {
                 Ok(count as i32)
             }
             CommandValueSet::Style(style) => {
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_style(server, &namespace, style)
                     .map_err(handle_bossbar_error)?;
 
@@ -532,10 +518,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Value => {
                 let value = IntegerArgumentType::get(context, "value")?;
 
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_value(server, namespace.clone(), value)
                     .map_err(handle_bossbar_error)?;
 
@@ -556,10 +539,7 @@ impl CommandExecutor for SetExecutor {
             CommandValueSet::Visible => {
                 let visibility = BoolArgumentType::get(context, "visible")?;
 
-                server
-                    .bossbars
-                    .lock()
-                    .unwrap()
+                lock_bossbars(server)
                     .update_visibility(server, namespace.clone(), visibility)
                     .map_err(handle_bossbar_error)?;
 

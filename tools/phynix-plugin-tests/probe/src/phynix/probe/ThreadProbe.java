@@ -27,6 +27,14 @@ record ThreadProbe(Probe probe) {
             probe.disableMillis = call.number(0);
             return "set";
         });
+        actions.put("exit", call -> {
+            System.exit(3);
+            return "still there";
+        });
+        actions.put("shutdown", call -> {
+            Bukkit.shutdown();
+            return "asked";
+        });
         actions.put("fire", call -> {
             Bukkit.getPluginManager().callEvent(new ProbeEvent(0));
             return "fired";

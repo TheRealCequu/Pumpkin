@@ -6,8 +6,7 @@ use std::{
     process::Command,
 };
 
-use anyhow::{Context, anyhow, bail};
-use tracing::debug;
+use anyhow::{Context, anyhow, ensure};
 
 /// Paper 26.4.1 is compiled for it.
 const OLDEST: u32 = 25;
@@ -34,7 +33,7 @@ impl JavaHome {
             .iter()
             .map(|[folder, kind]| self.home.join(folder).join(kind).join(name))
             .find(|path| path.is_file())
-            .ok_or_else(|| anyhow!("There is no {name} in {}", self.home.display()))
+            .ok_or_else(|| anyhow!("there is no {name} in {}", self.home.display()))
     }
 }
 
@@ -43,42 +42,67 @@ fn executable(home: &Path) -> PathBuf {
         .join(if cfg!(windows) { "java.exe" } else { "java" })
 }
 
-/// `JAVA_HOME` first, then the `java` of the command line, then the usual folder.
-pub fn find() -> anyhow::Result<JavaHome> {
-    let home = env::var_os("JAVA_HOME").map(|home| executable(Path::new(&home)));
-    let installed = fs::read_dir("/usr/lib/jvm")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| executable(&entry.path()));
-    let mut too_old = None;
-    for java in home
-        .into_iter()
-        .chain([PathBuf::from("java")])
-        .chain(installed)
-    {
-        match ask(&java) {
-            Ok(found) if found.version >= OLDEST => return Ok(found),
-            Ok(found) => too_old = Some(found),
-            Err(error) => debug!("{} is no Java: {error:#}", java.display()),
+/// Folders in which systems and containers keep their Javas, or a single one.
+const USUAL: &[&str] = &[
+    "/opt/java",
+    "/usr/lib/jvm",
+    "/usr/java",
+    "/Library/Java/JavaVirtualMachines",
+    "C:\\Program Files\\Eclipse Adoptium",
+    "C:\\Program Files\\Java",
+    "C:\\Program Files\\Microsoft",
+];
+
+/// Only `chosen` if there is one. Otherwise the first that fits of `PHYNIX_JAVA_HOME`,
+/// `JAVA_HOME`, the `java` of the command line and the usual folders.
+pub fn find(chosen: Option<&str>) -> anyhow::Result<JavaHome> {
+    let mut rejected = Vec::new();
+    let mut check = |source: &str, java: PathBuf| match ask(&java) {
+        Ok(found) => Some(found),
+        Err(error) => {
+            rejected.push(format!("{source} ({}): {error:#}", java.display()));
+            None
         }
-    }
-    match too_old {
-        Some(old) => bail!(
-            "They need Java {OLDEST} or newer, only Java {} was found in {}",
-            old.version,
-            old.home.display()
-        ),
-        None => bail!("They need Java {OLDEST} or newer, and no Java was found"),
-    }
+    };
+    let found = if let Some(chosen) = chosen {
+        check("plugins.java.java_home", executable(Path::new(chosen)))
+    } else {
+        ["PHYNIX_JAVA_HOME", "JAVA_HOME"]
+            .into_iter()
+            .filter_map(|name| Some((name, env::var_os(name)?)))
+            .find_map(|(name, home)| check(name, executable(Path::new(&home))))
+            .or_else(|| check("the command line", PathBuf::from("java")))
+            .or_else(|| installed().find_map(|java| check("installed", java)))
+    };
+    found.ok_or_else(|| {
+        anyhow!(
+            "Java plugins need Java {OLDEST} or newer. None of these fits:\n{}",
+            rejected.join("\n")
+        )
+    })
+}
+
+fn installed() -> impl Iterator<Item = PathBuf> {
+    USUAL
+        .iter()
+        .filter_map(|folder| fs::read_dir(folder).ok())
+        .flatten()
+        .flatten()
+        .flat_map(|entry| [entry.path(), entry.path().join("Contents").join("Home")])
+        .map(|home| executable(&home))
+        .filter(|java| java.is_file())
 }
 
 fn ask(java: &Path) -> anyhow::Result<JavaHome> {
     let output = Command::new(java)
         .args(["-XshowSettings:properties", "-version"])
         .output()
-        .context("It could not be started")?;
-    parse(&String::from_utf8_lossy(&output.stderr)).context("It did not tell its version")
+        .context("it could not be started")?;
+    let java =
+        parse(&String::from_utf8_lossy(&output.stderr)).context("it did not tell its version")?;
+    ensure!(java.version >= OLDEST, "it is Java {}", java.version);
+    java.library()?;
+    Ok(java)
 }
 
 fn parse(settings: &str) -> Option<JavaHome> {

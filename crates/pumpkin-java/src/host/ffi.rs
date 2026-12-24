@@ -4,6 +4,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::HashSet,
+    ffi::c_int,
     panic::{AssertUnwindSafe, catch_unwind},
     slice,
     sync::{LazyLock, Mutex},
@@ -53,7 +54,8 @@ impl From<String> for CallError {
 pub type CallResult<T> = Result<T, CallError>;
 
 thread_local! {
-    /// The last answer. Java copies it before it can make the next call.
+    /// The last answer or the text of the last error. Java copies it before it can make the next
+    /// call.
     static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -91,9 +93,26 @@ pub unsafe fn serve<I: Message + Default, O: Message>(
     })
 }
 
+/// Runs a call that answers with a number, which is negative for an error. Java asks for the
+/// text of the error afterwards.
+pub fn serve_number(name: &'static str, handler: impl FnOnce() -> CallResult<c_int>) -> c_int {
+    guarded(name, handler).unwrap_or_else(|error| {
+        ANSWER.set(error.to_string().into_bytes());
+        -1
+    })
+}
+
+pub extern "C" fn error_text() -> *const u8 {
+    ANSWER.with_borrow(Vec::as_ptr)
+}
+
+pub extern "C" fn error_length() -> usize {
+    ANSWER.with_borrow(Vec::len)
+}
+
 /// Runs the handler of a call. A panic becomes an error, and the first error of every call ends
 /// up in the log.
-pub fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -> CallResult<T> {
+fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -> CallResult<T> {
     static LOGGED: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
 
     // The server starts tasks for some changes.
@@ -109,6 +128,7 @@ pub fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "one test needs a panic")]
 mod tests {
     use super::*;
     use crate::proto::patchbukkit::common;

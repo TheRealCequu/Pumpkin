@@ -142,7 +142,9 @@ macro_rules! impl_cooking_block_entity_base {
                 max_count: u8,
             ) -> bool {
                 let Some(recipe) = recipe else { return false };
-                let Ok(items) = self.items.try_read() else {
+                let Ok(items) =
+                    $crate::containment::IgnorePoison::ignore_poison(self.items.try_read())
+                else {
                     return false;
                 };
 
@@ -173,7 +175,9 @@ macro_rules! impl_cooking_block_entity_base {
                     self.can_accept_recipe_output(recipe, self.get_max_count_per_stack());
                 if let Some(recipe) = recipe {
                     if can_accept_output {
-                        let Ok(mut items) = self.items.try_write() else {
+                        let Ok(mut items) = $crate::containment::IgnorePoison::ignore_poison(
+                            self.items.try_write(),
+                        ) else {
                             return false;
                         };
                         let Some(output_item) = pumpkin_data::item::Item::from_registry_key(
@@ -477,7 +481,7 @@ macro_rules! impl_block_entity_for_cooking {
                     self.lit_time_remaining.fetch_sub(1, Ordering::Relaxed);
                 }
 
-                let (top_item, bottom_item) = if let Ok(items_guard) = self.items.try_read() {
+                let (top_item, bottom_item) = if let Ok(items_guard) = $crate::containment::IgnorePoison::ignore_poison(self.items.try_read()) {
                     (items_guard[0].clone(), items_guard[1].clone())
                 } else {
                     return;
@@ -527,7 +531,7 @@ macro_rules! impl_block_entity_for_cooking {
                             if self.is_burning() {
                                 is_dirty = true;
                                 let mut dropped_remainder = None;
-                                if let Ok(mut items_guard) = self.items.try_write() {
+                                if let Ok(mut items_guard) = $crate::containment::IgnorePoison::ignore_poison(self.items.try_write()) {
                                     if !items_guard[1].is_empty() {
                                         let remainder = items_guard[1].item.crafting_remainder;
                                         items_guard[1].decrement(1);
@@ -679,8 +683,10 @@ macro_rules! impl_block_entity_for_cooking {
                 let mut recipes_used_map = HashMap::new();
                 if let Some(recipes_compound) = nbt.get_compound("RecipesUsed") {
                     for (recipe_id, tag) in &recipes_compound.child_tags {
-                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag {
-                            recipes_used_map.insert(recipe_id.to_string(), *count as u32);
+                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag
+                            && let Ok(count) = u32::try_from(*count)
+                        {
+                            recipes_used_map.insert(recipe_id.to_string(), count);
                         }
                     }
                 }
@@ -791,7 +797,7 @@ macro_rules! impl_block_entity_for_cooking {
                     nbt.put_short(name, value);
                 }
 
-                if let Ok(recipes) = self.recipes_used.lock() {
+                if let Ok(recipes) = $crate::containment::IgnorePoison::ignore_poison(self.recipes_used.lock()) {
                     if !recipes.is_empty() {
                         let mut recipes_compound = pumpkin_nbt::compound::NbtCompound::new();
                         for (recipe_id, count) in recipes.iter() {
@@ -807,7 +813,7 @@ macro_rules! impl_block_entity_for_cooking {
                     }
                 }
 
-                if let Ok(guard) = self.items.try_read() {
+                if let Ok(guard) = $crate::containment::IgnorePoison::ignore_poison(self.items.try_read()) {
                     pumpkin_inventory::sync_write_items_to_nbt(&*guard, &mut nbt);
                 }
                 Some(nbt)

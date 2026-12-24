@@ -303,8 +303,14 @@ impl ToFromWasmEvent for ServerCommandEvent {
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             command: data.command,
+            block: None,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.command = data.command;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -368,6 +374,12 @@ impl ToFromWasmEvent for ServerListPingEvent {
             max_players: data.max_players,
             num_players: data.num_players,
             favicon: data.favicon,
+            port: 0,
+            client_protocol: -1,
+            version: None,
+            sample: Vec::new(),
+            hides_players: false,
+            cancelled: false,
         }
     }
 

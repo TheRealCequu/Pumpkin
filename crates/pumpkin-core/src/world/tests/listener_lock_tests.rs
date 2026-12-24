@@ -4,7 +4,9 @@
 use std::sync::{
     Arc, Mutex, TryLockError,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
+use std::time::Duration;
 
 use pumpkin_data::{
     Block, BlockStateId, Enchantment,
@@ -20,16 +22,19 @@ use pumpkin_data::{
 };
 use pumpkin_inventory::{
     Inventory, SimpleInventory,
+    crafting::crafting_screen_handler::CraftingTableScreenHandler,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
-    screen_handler::InventoryPlayer,
+    generic_container_screen_handler::create_generic_9x6,
+    screen_handler::{InventoryPlayer, ScreenHandler, SharedScreenHandler},
 };
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
-    java::server::play::{SClickSlot, SContainerButtonClick, SlotActionType},
+    java::server::play::{SClickSlot, SContainerButtonClick, SPlaceRecipe, SlotActionType},
 };
 use pumpkin_util::{
     Difficulty, PermissionLvl,
     math::{position::BlockPos, vector2::Vector2},
+    text::TextComponent,
 };
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
@@ -47,6 +52,7 @@ use crate::{
         ai::test_support,
         player::{Player, held_calls::HeldCalls},
     },
+    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler, Payload,
         api::events::{
@@ -55,7 +61,9 @@ use crate::{
             entity::{entity_spawn::EntitySpawnEvent, trial_spawner_spawn::TrialSpawnerSpawnEvent},
             world::generic_game::GenericGameEvent,
         },
+        api::gui::{PluginInventory, PluginScreenHandler},
         player::{
+            inventory_close::InventoryCloseEvent, inventory_interact::InventoryClickEvent,
             player_command_send::PlayerCommandSendEvent,
             player_level_change::PlayerLevelChangeEvent,
             player_statistic_increment::PlayerStatisticIncrementEvent,
@@ -75,7 +83,7 @@ impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> 
     }
 }
 
-fn listen<E: Payload + 'static>(
+pub(super) fn listen<E: Payload + 'static>(
     server: &Server,
     listener: impl Fn(&mut E) + Send + Sync + 'static,
 ) {
@@ -347,7 +355,7 @@ async fn a_page_and_new_boots_change_blocks_with_the_screen_unlocked() -> TestRe
             DataComponent::WritableBookContent,
             Some(
                 WritableBookContentImpl {
-                    pages: vec![String::new(); 2],
+                    pages: vec![String::new().into(); 2],
                 }
                 .to_dyn(),
             ),
@@ -494,5 +502,155 @@ async fn a_listener_may_change_the_trial_spawner_that_spawns() -> TestResult {
         assert_eq!(spawner.data.total_mobs_spawned, 0);
     };
     server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_is_dropped_when_a_listener_closed_the_window() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let screen = create_generic_9x6(
+        1,
+        player.inventory(),
+        Arc::new(SimpleInventory::new(54)),
+        player.as_ref(),
+    );
+    player.open_handled_screen_direct(Arc::new(Mutex::new(screen)), &TextComponent::text("Menu"));
+    player
+        .inventory()
+        .set_stack(9, ItemStack::new(3, &Item::STONE));
+    listen(&server, {
+        let player = player.clone();
+        move |_: &mut InventoryClickEvent| player.close_handled_screen()
+    });
+    // Slot 9 is a chest slot in the menu, but the stone in the inventory that is open afterwards.
+    click(&player, &server, 9, SlotActionType::Throw);
+    assert_eq!(player.inventory().get_stack(9).item_count, 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_menu_that_closes_takes_no_more_items() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let table = CraftingTableScreenHandler::new(1, player.inventory(), None);
+    player.open_handled_screen_direct(Arc::new(Mutex::new(table)), &TextComponent::text("Menu"));
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(3, &Item::STONE));
+
+    // Another thread closes the menu during the click and is not done with it before the end.
+    let (closing, is_closing) = mpsc::channel();
+    let (clicked, is_clicked) = mpsc::channel();
+    let (is_closing, is_clicked) = (Mutex::new(is_closing), Mutex::new(is_clicked));
+    let patience = Duration::from_secs(10);
+    listen(&server, move |_: &mut InventoryCloseEvent| {
+        let _ = closing.send(());
+        let _ = is_clicked.lock().unwrap().recv_timeout(patience);
+    });
+    let closer = Arc::new(Mutex::new(None));
+    listen(&server, {
+        let (player, closer) = (player.clone(), closer.clone());
+        move |_: &mut InventoryClickEvent| {
+            let player = player.clone();
+            *closer.lock().unwrap() =
+                Some(std::thread::spawn(move || player.close_handled_screen()));
+            is_closing.lock().unwrap().recv_timeout(patience).unwrap();
+        }
+    });
+    // The first slot of the hotbar.
+    click(&player, &server, 37, SlotActionType::QuickMove);
+    clicked.send(())?;
+    let closer = closer.lock().unwrap().take().ok_or("nobody closed it")?;
+    closer.join().map_err(|_| "closing failed")?;
+
+    assert_eq!(player.inventory().count_item(&Item::STONE), 3);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_menu_stays_open_that_a_listener_opens_while_another_closes() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let menu = |sync_id| -> SharedScreenHandler {
+        let table = CraftingTableScreenHandler::new(sync_id, player.inventory(), None);
+        Arc::new(Mutex::new(table))
+    };
+    let (first, second) = (menu(1), menu(2));
+    let next = Arc::new(Mutex::new(vec![first.clone(), second.clone()]));
+    listen(&server, {
+        let (player, next) = (player.clone(), next.clone());
+        move |_: &mut InventoryCloseEvent| {
+            let next = next.lock().unwrap().pop();
+            if let Some(next) = next {
+                player.open_handled_screen_direct(next, &TextComponent::text("Next"));
+            }
+        }
+    });
+    player.open_handled_screen_direct(first.clone(), &TextComponent::text("Menu"));
+
+    // The first menu comes back after the second one.
+    for open in [second, first] {
+        player.close_handled_screen();
+        let current = player.current_screen_handler.lock().unwrap().clone();
+        assert!(Arc::ptr_eq(&current, &open));
+        assert!(open.lock().unwrap().can_use(player.as_ref()));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_player_drops_what_was_in_a_menu() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Dead")?;
+    let table = CraftingTableScreenHandler::new(1, player.inventory(), None);
+    table.get_behaviour().slots[1].set_stack(ItemStack::new(3, &Item::DIAMOND));
+    player.open_handled_screen_direct(Arc::new(Mutex::new(table)), &TextComponent::text("Menu"));
+
+    player.living_entity.health.store(0.0);
+    player.close_handled_screen();
+
+    assert_eq!(player.inventory().count_item(&Item::DIAMOND), 0);
+    let dropped = world.entities.load();
+    let dropped: Vec<_> = dropped
+        .iter()
+        .filter_map(|entity| entity.get_item_entity())
+        .map(|item| item.get_item_stack().lock().unwrap().item_count)
+        .collect();
+    assert_eq!(dropped, [3]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recipe_book_takes_nothing_from_the_menu_of_a_plugin() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Clicker")?;
+    let items = Arc::new(PluginInventory::new(10));
+    items.set_stack(1, ItemStack::new(1, &Item::DIAMOND));
+    let crafting = WindowType::Crafting;
+    let menu = PluginScreenHandler::new(1, crafting, player.inventory(), &items, false, false);
+    player.open_handled_screen_direct(Arc::new(Mutex::new(menu)), &TextComponent::text("Menu"));
+
+    let ClientPlatform::Java(client) = player.client.as_ref() else {
+        return Err("not a Java player".into());
+    };
+    let packet = SPlaceRecipe {
+        container_id: 1,
+        recipe_display_id: VarInt(0),
+        use_max_items: false,
+    };
+    client.handle_place_recipe(&server, &player, &packet);
+
+    assert_eq!(player.inventory().count_item(&Item::DIAMOND), 0);
     Ok(())
 }

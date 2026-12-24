@@ -17,6 +17,9 @@ pub struct PlayerLeaveEvent {
 
     /// The message to display when the player leaves.
     pub leave_message: TextComponent,
+
+    /// Whether the player was kicked.
+    pub kicked: bool,
 }
 
 impl PlayerLeaveEvent {
@@ -32,6 +35,7 @@ impl PlayerLeaveEvent {
         Self {
             player,
             leave_message,
+            kicked: false,
             cancelled: false,
         }
     }

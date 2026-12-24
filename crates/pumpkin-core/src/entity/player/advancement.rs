@@ -658,17 +658,28 @@ impl PlayerAdvancement {
             return;
         }
 
+        let player_name = player.get_display_name();
+        let announcement = advancement
+            .display
+            .filter(|display| display.announce_to_chat)
+            .map(|display| {
+                TextComponent::translate(
+                    display.frame_type.get_translation(),
+                    [player_name.clone(), advancement.name()],
+                )
+            });
+        let mut message = announcement.clone();
         if let Some(server) = player.world().server.upgrade() {
             let event =
                 crate::plugin::api::events::player::player_advancement_done::PlayerAdvancementDoneEvent::new(
                     player.clone(),
                     advancement.id.to_string(),
+                    message,
                 );
-            server.plugin_manager.fire_blocking(&server, event);
+            message = server.plugin_manager.fire_blocking(&server, event).message;
         }
         Self::grant_reward(player, advancement.reward);
-        if let Some(display) = advancement.display
-            && display.announce_to_chat
+        if let Some(je_component) = message
             && player
                 .world()
                 .level_info
@@ -676,18 +687,17 @@ impl PlayerAdvancement {
                 .game_rules
                 .show_advancement_messages
         {
-            let player_name = player.get_display_name();
-            let je_component = TextComponent::translate(
-                display.frame_type.get_translation(),
-                [player_name.clone(), advancement.name()],
-            );
-            let be_packet = SText::translation(
-                translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
-                vec![
-                    player_name.0.to_bedrock_string(),
-                    format!("{}§r", advancement.name().0.to_bedrock_legacy(Locale::EnUs)),
-                ],
-            );
+            let be_packet = if announcement.as_ref() == Some(&je_component) {
+                SText::translation(
+                    translation::bedrock::CHAT_TYPE_ACHIEVEMENT.to_string(),
+                    vec![
+                        player_name.0.to_bedrock_string(),
+                        format!("{}§r", advancement.name().0.to_bedrock_legacy(Locale::EnUs)),
+                    ],
+                )
+            } else {
+                SText::system_message(je_component.0.to_bedrock_legacy(Locale::EnUs))
+            };
 
             let world = player.world();
             let players = world.players.load();

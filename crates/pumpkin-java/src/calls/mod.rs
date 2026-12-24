@@ -1,6 +1,12 @@
 //! What plugins ask of the server. `rpc GetBiome` of the service `WorldCalls` in `proto/` ends
 //! up in `world::get_biome`; the build script writes everything in between.
 
+#![allow(
+    clippy::needless_pass_by_value,
+    clippy::unnecessary_wraps,
+    reason = "the code of the build script calls all of them in the same way"
+)]
+
 use uuid::Uuid;
 
 use crate::{host::ffi::CallResult, proto::patchbukkit::common};
@@ -15,7 +21,6 @@ macro_rules! not_connected {
     )*};
 }
 
-pub mod abilities;
 pub mod command;
 pub mod config;
 pub mod entity;
@@ -26,10 +31,12 @@ pub mod itemstack;
 pub mod location;
 pub mod log;
 pub mod message;
+pub mod nbt;
 pub mod player;
+pub mod plugin_data;
 pub mod scheduler;
+pub mod screen;
 pub mod server;
-pub mod sound;
 pub mod world;
 
 /// How often a chunk that nobody else needs may unload between loading and using it.

@@ -130,7 +130,7 @@ pub async fn run(options: GameTestOptions) -> Result<(), String> {
             enabled: false,
             ..Default::default()
         },
-        VanillaData::load(),
+        VanillaData::load()?,
         Vec::new(),
     )
     .await

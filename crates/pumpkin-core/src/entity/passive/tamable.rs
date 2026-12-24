@@ -10,6 +10,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::Mob;
 use crate::entity::passive::animal::Animal;
 use crate::entity::player::Player;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::plugin::api::events::entity::entity_toggle_sit::EntityToggleSitEvent;
 
 /// Gate for goals vanilla runs only on wild animals.
@@ -177,7 +178,9 @@ pub trait TamableAnimal: Animal {
             .get_data_component::<FoodImpl>()
             .map_or(default_heal, |food| healing_factor * food.nutrition as f32);
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-        self.get_mob_entity().living_entity.heal_naturally(heal);
+        self.get_mob_entity()
+            .living_entity
+            .heal_naturally(heal, HealReason::Eating);
         self.play_eating_sound();
     }
 

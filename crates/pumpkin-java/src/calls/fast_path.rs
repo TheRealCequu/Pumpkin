@@ -1,10 +1,12 @@
 //! Calls that plugins make thousands of times in a tick. They take and return numbers instead of
 //! messages. `NativeFastPathFfi.java` is the other half.
 //!
-//! A negative answer stands for an error, whose text is in the log.
+//! A negative answer stands for an error. Java asks for its text then.
 
 use std::{ffi::c_int, slice};
 
+use bytes::Bytes;
+use pumpkin_core::net::ClientPlatform;
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
     biome::Biome,
@@ -27,39 +29,40 @@ use uuid::Uuid;
 
 use super::while_loaded;
 use crate::host::{
-    access::{Access, claim_block, claim_chunk, claim_world},
-    ffi::{CallError, CallResult, guarded},
+    access::{Access, claim_block, claim_chunk, claim_entity, claim_player, claim_world},
+    ffi::{CallError, CallResult, error_length, error_text, serve_number},
     lock,
 };
 
 const SECTION_BLOCKS: usize = BlockPalette::SIZE * BlockPalette::SIZE * BlockPalette::SIZE;
 
-/// In the order in which `NativeFastPathFfi.init` reads them.
-pub fn addresses() -> [i64; 18] {
+/// The calls by the name under which `NativeFastPathFfi.init` binds them.
+pub fn functions() -> [(&'static str, *const ()); 20] {
     [
-        get_block_state_id as *const () as i64,
-        set_block_state_id as *const () as i64,
-        teleport_entity as *const () as i64,
-        set_entity_velocity as *const () as i64,
-        set_packet_interception as *const () as i64,
-        sync_entity_state as *const () as i64,
-        send_raw_packet as *const () as i64,
-        load_chunk as *const () as i64,
-        is_chunk_generated as *const () as i64,
-        is_chunk_loaded as *const () as i64,
-        read_section_blocks as *const () as i64,
-        read_section_biomes as *const () as i64,
-        read_section_light as *const () as i64,
-        get_biome_id as *const () as i64,
-        set_biome_id as *const () as i64,
-        get_light as *const () as i64,
-        get_height as *const () as i64,
-        update_block as *const () as i64,
+        ("errorText", error_text as *const ()),
+        ("errorLength", error_length as *const ()),
+        ("getBlockStateId", get_block_state_id as *const ()),
+        ("setBlockStateId", set_block_state_id as *const ()),
+        ("teleportEntity", teleport_entity as *const ()),
+        ("setEntityVelocity", set_entity_velocity as *const ()),
+        (
+            "setPacketInterception",
+            set_packet_interception as *const (),
+        ),
+        ("syncEntityState", sync_entity_state as *const ()),
+        ("sendRawPacket", send_raw_packet as *const ()),
+        ("loadChunk", load_chunk as *const ()),
+        ("isChunkGenerated", is_chunk_generated as *const ()),
+        ("isChunkLoaded", is_chunk_loaded as *const ()),
+        ("readSectionBlocks", read_section_blocks as *const ()),
+        ("readSectionBiomes", read_section_biomes as *const ()),
+        ("readSectionLight", read_section_light as *const ()),
+        ("getBiomeId", get_biome_id as *const ()),
+        ("setBiomeId", set_biome_id as *const ()),
+        ("getLight", get_light as *const ()),
+        ("getHeight", get_height as *const ()),
+        ("updateBlock", update_block as *const ()),
     ]
-}
-
-fn answer(name: &'static str, call: impl FnOnce() -> CallResult<c_int>) -> c_int {
-    guarded(name, call).unwrap_or(-1)
 }
 
 const fn uuid(high: i64, low: i64) -> Uuid {
@@ -68,7 +71,7 @@ const fn uuid(high: i64, low: i64) -> Uuid {
 
 /// Block states have the same numbers as in Minecraft, so Java can use them as they are.
 extern "C" fn get_block_state_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.getBlockStateId", || {
+    serve_number("NativeFastPathFfi.getBlockStateId", || {
         let position = BlockPos::new(x, y, z);
         while_loaded(|| {
             let world = claim_block(uuid(high, low), &position, Access::Read)?;
@@ -92,7 +95,7 @@ extern "C" fn set_block_state_id(
     state: c_int,
     flags: c_int,
 ) -> c_int {
-    answer("NativeFastPathFfi.setBlockStateId", || {
+    serve_number("NativeFastPathFfi.setBlockStateId", || {
         let position = BlockPos::new(x, y, z);
         let state = u16::try_from(state)
             .ok()
@@ -138,29 +141,75 @@ extern "C" fn teleport_entity(
     _yaw: f32,
     _pitch: f32,
 ) -> c_int {
-    answer("NativeFastPathFfi.teleportEntity", not_connected)
+    serve_number("NativeFastPathFfi.teleportEntity", not_connected)
 }
 
 extern "C" fn set_entity_velocity(_high: i64, _low: i64, _x: f64, _y: f64, _z: f64) -> c_int {
-    answer("NativeFastPathFfi.setEntityVelocity", not_connected)
+    serve_number("NativeFastPathFfi.setEntityVelocity", not_connected)
 }
 
 extern "C" fn set_packet_interception(_enabled: c_int) -> c_int {
-    answer("NativeFastPathFfi.setPacketInterception", not_connected)
+    serve_number("NativeFastPathFfi.setPacketInterception", not_connected)
 }
 
 /// `state` has room for x, y, z, the velocity, yaw and pitch.
-extern "C" fn sync_entity_state(_high: i64, _low: i64, _state: *mut f64) -> c_int {
-    answer("NativeFastPathFfi.syncNmsEntityState", not_connected)
+///
+/// # Safety
+///
+/// Java passes memory of this size.
+unsafe extern "C" fn sync_entity_state(high: i64, low: i64, state: *mut f64) -> c_int {
+    serve_number("NativeFastPathFfi.syncEntityState", || {
+        let claimed = claim_entity(uuid(high, low), Access::Read)?;
+        let entity = claimed.get_entity();
+        let position = entity.pos.load();
+        let velocity = entity.velocity.load();
+        let values = [
+            position.x,
+            position.y,
+            position.z,
+            velocity.x,
+            velocity.y,
+            velocity.z,
+            entity.yaw.load().into(),
+            entity.pitch.load().into(),
+        ];
+        // SAFETY: the caller has room for these values.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), state, values.len()) };
+        Ok(1)
+    })
 }
 
-extern "C" fn send_raw_packet(_high: i64, _low: i64, _packet: *const u8, _length: c_int) -> c_int {
-    answer("NativeFastPathFfi.sendRawPacket", not_connected)
+/// Queues a packet with its id and without its length. Returns 0 if the player is gone.
+///
+/// # Safety
+///
+/// `packet` must point to `length` bytes.
+unsafe extern "C" fn send_raw_packet(
+    high: i64,
+    low: i64,
+    packet: *const u8,
+    length: c_int,
+) -> c_int {
+    serve_number("NativeFastPathFfi.sendRawPacket", || {
+        let length = usize::try_from(length).map_err(|_| "a packet has no length")?;
+        // SAFETY: the caller keeps the packet until this returns.
+        let packet = unsafe { std::slice::from_raw_parts(packet, length) };
+        let Ok(player) = claim_player(uuid(high, low), Access::Read) else {
+            return Ok(0);
+        };
+        Ok(match player.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_enqueue_packet_data(Bytes::copy_from_slice(packet))
+            }
+            ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => false,
+        }
+        .into())
+    })
 }
 
 /// Returns 0 if the chunk was never generated and must not be generated now.
 extern "C" fn load_chunk(high: i64, low: i64, x: c_int, z: c_int, generate: c_int) -> c_int {
-    answer("NativeFastPathFfi.loadChunk", || {
+    serve_number("NativeFastPathFfi.loadChunk", || {
         if generate == 0 && !is_generated(uuid(high, low), x, z)? {
             return Ok(0);
         }
@@ -170,7 +219,7 @@ extern "C" fn load_chunk(high: i64, low: i64, x: c_int, z: c_int, generate: c_in
 }
 
 extern "C" fn is_chunk_generated(high: i64, low: i64, x: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.isChunkGenerated", || {
+    serve_number("NativeFastPathFfi.isChunkGenerated", || {
         is_generated(uuid(high, low), x, z).map(Into::into)
     })
 }
@@ -181,7 +230,7 @@ fn is_generated(world: Uuid, x: i32, z: i32) -> CallResult<bool> {
 }
 
 extern "C" fn is_chunk_loaded(high: i64, low: i64, x: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.isChunkLoaded", || {
+    serve_number("NativeFastPathFfi.isChunkLoaded", || {
         let world = claim_world(uuid(high, low), Access::Read)?;
         Ok(world.level.is_chunk_loaded(&Vector2::new(x, z)).into())
     })
@@ -211,7 +260,7 @@ extern "C" fn read_section_blocks(
     z: c_int,
     states: *mut u16,
 ) -> c_int {
-    answer("NativeFastPathFfi.readSectionBlocks", || {
+    serve_number("NativeFastPathFfi.readSectionBlocks", || {
         let palette = read_chunk(uuid(high, low), x, z, |chunk| {
             chunk
                 .section
@@ -243,7 +292,7 @@ extern "C" fn read_section_biomes(
     z: c_int,
     biomes: *mut u8,
 ) -> c_int {
-    answer("NativeFastPathFfi.readSectionBiomes", || {
+    serve_number("NativeFastPathFfi.readSectionBiomes", || {
         let chunk = Vector2::new(x, z);
         // Nothing may unload the chunk before it is read.
         let found = claim_world(uuid(high, low), Access::Read)?;
@@ -290,7 +339,7 @@ extern "C" fn read_section_light(
     sky: c_int,
     light: *mut u8,
 ) -> c_int {
-    answer("NativeFastPathFfi.readSectionLight", || {
+    serve_number("NativeFastPathFfi.readSectionLight", || {
         let found = read_chunk(uuid(high, low), x, z, |chunk| {
             let all = lock(&chunk.light_engine);
             let layer = if sky == 0 {
@@ -317,7 +366,7 @@ extern "C" fn read_section_light(
 }
 
 extern "C" fn get_biome_id(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.getBiomeId", || {
+    serve_number("NativeFastPathFfi.getBiomeId", || {
         let position = BlockPos::new(x, y, z);
         while_loaded(|| {
             Ok(
@@ -339,7 +388,7 @@ extern "C" fn set_biome_id(
     z: c_int,
     biome: c_int,
 ) -> c_int {
-    answer("NativeFastPathFfi.setBiomeId", || {
+    serve_number("NativeFastPathFfi.setBiomeId", || {
         let biome = u8::try_from(biome)
             .ok()
             .and_then(Biome::from_id)
@@ -357,7 +406,7 @@ extern "C" fn set_biome_id(
 
 /// Returns the sky light in the upper four bits and the block light in the lower ones.
 extern "C" fn get_light(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.getLight", || {
+    serve_number("NativeFastPathFfi.getLight", || {
         let position = BlockPos::new(x, y, z);
         // Nothing may unload the chunk before it is read.
         let found = claim_world(uuid(high, low), Access::Read)?;
@@ -373,7 +422,7 @@ extern "C" fn get_light(high: i64, low: i64, x: c_int, y: c_int, z: c_int) -> c_
 /// How many blocks above the bottom of the world the first free place of a column is. `kind`
 /// is the number of Minecraft's `Heightmap.Types`.
 extern "C" fn get_height(high: i64, low: i64, kind: c_int, x: c_int, z: c_int) -> c_int {
-    answer("NativeFastPathFfi.getHeight", || {
+    serve_number("NativeFastPathFfi.getHeight", || {
         // The kinds with "WG" in their name look for the same blocks as those without.
         let (kind, only_solid) = match kind {
             0 | 1 => (ChunkHeightmapType::WorldSurface, false),
@@ -417,7 +466,7 @@ extern "C" fn update_block(
     argument: c_int,
     more: c_int,
 ) -> c_int {
-    answer("NativeFastPathFfi.updateBlock", || {
+    serve_number("NativeFastPathFfi.updateBlock", || {
         let position = BlockPos::new(x, y, z);
         let world = claim_block(uuid(high, low), &position, Access::Write)?;
         if !world.is_in_build_limit(position) {
@@ -476,7 +525,7 @@ extern "C" fn update_block(
     })
 }
 
-fn not_connected() -> CallResult<c_int> {
+const fn not_connected() -> CallResult<c_int> {
     Err(CallError::NotConnected)
 }
 

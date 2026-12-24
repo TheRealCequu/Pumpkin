@@ -8,7 +8,11 @@ import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
+import org.patchbukkit.inventory.Mirrors;
 
 /**
  * Calls that plugins make thousands of times in a tick. They pass numbers instead of messages. The
@@ -38,6 +42,8 @@ public final class NativeFastPathFfi {
         ThreadLocal.withInitial(() -> Arena.ofAuto().allocate(PACKET_SCRATCH_SIZE, 8));
 
     private static volatile boolean initialized;
+    private static MethodHandle errorText;
+    private static MethodHandle errorLength;
     private static MethodHandle getBlockStateId;
     private static MethodHandle setBlockStateId;
     private static MethodHandle teleportEntity;
@@ -59,31 +65,42 @@ public final class NativeFastPathFfi {
 
     private NativeFastPathFfi() {}
 
-    /** Gets the addresses in the order of fast_path::addresses. */
-    public static void init(long[] addresses) {
-        getBlockStateId = bind(addresses[0], LONG, LONG, INT, INT, INT);
-        setBlockStateId = bind(addresses[1], LONG, LONG, INT, INT, INT, INT, INT);
-        teleportEntity = bind(addresses[2], LONG, LONG, LONG, LONG, DOUBLE, DOUBLE, DOUBLE, FLOAT, FLOAT);
-        setEntityVelocity = bind(addresses[3], LONG, LONG, DOUBLE, DOUBLE, DOUBLE);
-        setPacketInterception = bind(addresses[4], INT);
-        syncEntityState = bind(addresses[5], LONG, LONG, POINTER);
-        sendRawPacket = bind(addresses[6], LONG, LONG, POINTER, INT);
-        loadChunk = bind(addresses[7], LONG, LONG, INT, INT, INT);
-        isChunkGenerated = bind(addresses[8], LONG, LONG, INT, INT);
-        isChunkLoaded = bind(addresses[9], LONG, LONG, INT, INT);
-        readSectionBlocks = bind(addresses[10], LONG, LONG, INT, INT, INT, POINTER);
-        readSectionBiomes = bind(addresses[11], LONG, LONG, INT, INT, INT, POINTER);
-        readSectionLight = bind(addresses[12], LONG, LONG, INT, INT, INT, INT, POINTER);
-        getBiomeId = bind(addresses[13], LONG, LONG, INT, INT, INT);
-        setBiomeId = bind(addresses[14], LONG, LONG, INT, INT, INT, INT);
-        getLight = bind(addresses[15], LONG, LONG, INT, INT, INT);
-        getHeight = bind(addresses[16], LONG, LONG, INT, INT, INT);
-        updateBlock = bind(addresses[17], LONG, LONG, INT, INT, INT, INT, INT, INT);
+    /** Gets fast_path::functions, the names separated by commas. */
+    public static void init(String names, long[] addresses) {
+        Map<String, Long> functions = new HashMap<>();
+        for (String name : names.split(",")) functions.put(name, addresses[functions.size()]);
+        errorText = bind(functions, "errorText", POINTER);
+        errorLength = bind(functions, "errorLength", LONG);
+        getBlockStateId = bind(functions, "getBlockStateId", INT, LONG, LONG, INT, INT, INT);
+        setBlockStateId = bind(functions, "setBlockStateId", INT, LONG, LONG, INT, INT, INT, INT, INT);
+        teleportEntity = bind(functions, "teleportEntity", INT, LONG, LONG, LONG, LONG, DOUBLE, DOUBLE, DOUBLE, FLOAT, FLOAT);
+        setEntityVelocity = bind(functions, "setEntityVelocity", INT, LONG, LONG, DOUBLE, DOUBLE, DOUBLE);
+        setPacketInterception = bind(functions, "setPacketInterception", INT, INT);
+        syncEntityState = bind(functions, "syncEntityState", INT, LONG, LONG, POINTER);
+        sendRawPacket = bind(functions, "sendRawPacket", INT, LONG, LONG, POINTER, INT);
+        loadChunk = bind(functions, "loadChunk", INT, LONG, LONG, INT, INT, INT);
+        isChunkGenerated = bind(functions, "isChunkGenerated", INT, LONG, LONG, INT, INT);
+        isChunkLoaded = bind(functions, "isChunkLoaded", INT, LONG, LONG, INT, INT);
+        readSectionBlocks = bind(functions, "readSectionBlocks", INT, LONG, LONG, INT, INT, INT, POINTER);
+        readSectionBiomes = bind(functions, "readSectionBiomes", INT, LONG, LONG, INT, INT, INT, POINTER);
+        readSectionLight = bind(functions, "readSectionLight", INT, LONG, LONG, INT, INT, INT, INT, POINTER);
+        getBiomeId = bind(functions, "getBiomeId", INT, LONG, LONG, INT, INT, INT);
+        setBiomeId = bind(functions, "setBiomeId", INT, LONG, LONG, INT, INT, INT, INT);
+        getLight = bind(functions, "getLight", INT, LONG, LONG, INT, INT, INT);
+        getHeight = bind(functions, "getHeight", INT, LONG, LONG, INT, INT, INT);
+        updateBlock = bind(functions, "updateBlock", INT, LONG, LONG, INT, INT, INT, INT, INT, INT);
+        if (!functions.isEmpty()) throw different(functions.keySet().toString());
         initialized = true;
     }
 
-    private static MethodHandle bind(long address, MemoryLayout... arguments) {
-        return LINKER.downcallHandle(MemorySegment.ofAddress(address), FunctionDescriptor.of(ValueLayout.JAVA_INT, arguments));
+    private static MethodHandle bind(Map<String, Long> functions, String name, MemoryLayout answer, MemoryLayout... arguments) {
+        Long address = functions.remove(name);
+        if (address == null) throw different(name);
+        return LINKER.downcallHandle(MemorySegment.ofAddress(address), FunctionDescriptor.of(answer, arguments));
+    }
+
+    private static IllegalArgumentException different(String name) {
+        return new IllegalArgumentException("The jar of the bridge and the server have different calls in NativeFastPathFfi: " + name);
     }
 
     /** Whether there is a server. Only tests run without one. */
@@ -91,9 +108,10 @@ public final class NativeFastPathFfi {
         return initialized;
     }
 
-    private static int check(String name, int answer) {
-        if (answer < 0) throw new NativeCallException(name, "failed, the log says why");
-        return answer;
+    private static int check(String name, int answer) throws Throwable {
+        if (answer >= 0) return answer;
+        MemorySegment text = ((MemorySegment) errorText.invokeExact()).reinterpret((long) errorLength.invokeExact());
+        throw new NativeCallException(name, new String(text.toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_8));
     }
 
     /** A handle only throws if its signature is wrong. */
@@ -118,11 +136,16 @@ public final class NativeFastPathFfi {
      * @return whether there is a different block now
      */
     public static boolean setBlockStateId(UUID world, int x, int y, int z, int state, int flags) {
+        // The block can be a chest.
+        Mirrors.flushSlots();
         try {
             return check("setBlockStateId", (int) setBlockStateId.invokeExact(
                 world.getMostSignificantBits(), world.getLeastSignificantBits(), x, y, z, state, flags)) != 0;
         } catch (Throwable t) {
             throw broken("setBlockStateId", t);
+        } finally {
+            NativeCall.changed();
+            Mirrors.expire();
         }
     }
 
@@ -134,6 +157,8 @@ public final class NativeFastPathFfi {
                 x, y, z, yaw, pitch)) != 0;
         } catch (Throwable t) {
             throw broken("teleportEntity", t);
+        } finally {
+            NativeCall.changed();
         }
     }
 
@@ -143,6 +168,8 @@ public final class NativeFastPathFfi {
                 entity.getMostSignificantBits(), entity.getLeastSignificantBits(), x, y, z)) != 0;
         } catch (Throwable t) {
             throw broken("setEntityVelocity", t);
+        } finally {
+            NativeCall.changed();
         }
     }
 
@@ -160,11 +187,11 @@ public final class NativeFastPathFfi {
         UUID id = entity.getUUID();
         MemorySegment state = ENTITY_STATE.get();
         try {
-            int found = check("syncNmsEntityState", (int) syncEntityState.invokeExact(
+            int found = check("syncEntityState", (int) syncEntityState.invokeExact(
                 id.getMostSignificantBits(), id.getLeastSignificantBits(), state));
             if (found == 0) return false;
         } catch (Throwable t) {
-            throw broken("syncNmsEntityState", t);
+            throw broken("syncEntityState", t);
         }
         entity.setPosRaw(at(state, 0), at(state, 1), at(state, 2));
         entity.setDeltaMovement(at(state, 3), at(state, 4), at(state, 5));

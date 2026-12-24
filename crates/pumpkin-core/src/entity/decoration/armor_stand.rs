@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
@@ -296,11 +297,8 @@ impl EntityBase for ArmorStandEntity {
         let mut flags = 0u8;
         // ...
 
-        if let Some(invisible) = nbt.get_bool("Invisible")
-            && invisible
-        {
-            self.get_entity().set_invisible(invisible);
-        }
+        self.get_entity()
+            .set_invisible(nbt.get_bool("Invisible").unwrap_or(false));
 
         if let Some(small) = nbt.get_bool("Small")
             && small
@@ -314,15 +312,10 @@ impl EntityBase for ArmorStandEntity {
             flags |= ArmorStandFlags::ShowArms as u8;
         }
 
-        if let Some(disabled_slots) = nbt.get_int("DisabledSlots") {
-            self.disabled_slots.store(disabled_slots, Ordering::Relaxed);
-        }
+        self.disabled_slots
+            .store(nbt.get_int("DisabledSlots").unwrap_or(0), Ordering::Relaxed);
 
-        if let Some(no_base_plate) = nbt.get_bool("NoBasePlate") {
-            if !no_base_plate {
-                flags |= ArmorStandFlags::HideBasePlate as u8;
-            }
-        } else {
+        if nbt.get_bool("NoBasePlate").unwrap_or(false) {
             flags |= ArmorStandFlags::HideBasePlate as u8;
         }
 
@@ -425,6 +418,7 @@ impl EntityBase for ArmorStandEntity {
             if !player
                 .abilities
                 .try_lock()
+                .ignore_poison()
                 .is_ok_and(|a| a.allow_modify_world)
             {
                 return false;

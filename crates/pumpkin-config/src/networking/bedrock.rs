@@ -153,7 +153,8 @@ mod tests {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
 pub struct BedrockConfig {
-    /// Whether players with Minecraft Bedrock Edition can join.
+    /// Whether players with Minecraft Bedrock Edition can join. This is work in progress, so don't
+    /// turn it on for a public server.
     #[toml(default = Self::default().enabled)]
     #[setting(restart)]
     pub enabled: bool,
@@ -173,7 +174,7 @@ pub struct BedrockConfig {
     /// Only a hint for the game of Bedrock players. How far the world really runs is up to
     /// `networking.java.simulation_distance`.
     #[toml(default = Self::default().simulation_distance, with = crate::toml_adapters::serde_value)]
-    #[setting(range = 2..=crate::MAX_VIEW_DISTANCE)]
+    #[setting(range = 2..=crate::MAX_SIMULATION_DISTANCE)]
     pub simulation_distance: NonZero<u8>,
     /// Bedrock Edition packet compression settings.
     #[toml(default = Self::default().compression)]
@@ -206,10 +207,10 @@ pub struct BedrockConfig {
 
 impl Default for BedrockConfig {
     fn default() -> Self {
-        let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
-        let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
+        let view_distance = NonZero::new(10).unwrap_or(NonZero::<u8>::MIN);
+        let simulation_distance = NonZero::new(10).unwrap_or(NonZero::<u8>::MIN);
         Self {
-            enabled: true,
+            enabled: false,
             online_mode: true,
             max_players: 1000,
             view_distance,

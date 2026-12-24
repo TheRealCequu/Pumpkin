@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::resource_pack::BedrockPack;
+use std::sync::atomic::Ordering;
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
@@ -28,7 +29,10 @@ impl BedrockClient {
         packet: SResourcePackClientResponse,
         server: &Arc<Server>,
     ) {
-        // TODO: warn & ignore if the player is already spawned in
+        if self.entered_world.load(Ordering::Acquire) {
+            debug!("Ignored a resource pack response of a player in the world");
+            return;
+        }
 
         match packet.response {
             SResourcePackClientResponse::STATUS_REFUSED => {
@@ -41,9 +45,8 @@ impl BedrockClient {
             }
             SResourcePackClientResponse::STATUS_SEND_PACKS => {
                 debug!(
-                    "Bedrock: SResourcePackResponse::STATUS_SEND_PACKS for {} packs: {:?}",
-                    packet.pack_ids.len(),
-                    packet.pack_ids
+                    "Bedrock: SResourcePackResponse::STATUS_SEND_PACKS for {} packs",
+                    packet.pack_ids.len()
                 );
                 self.handle_status_send_packs(&packet.pack_ids, server)
                     .await;
@@ -82,12 +85,19 @@ impl BedrockClient {
                 debug!("Bedrock: SResourcePackResponse::STATUS_COMPLETED");
                 let player = self.player.load_full();
                 if let Some(player) = player.as_ref() {
+                    if self.entered_world.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    self.streaming_packs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
                     player
                         .world()
                         .spawn_bedrock_player(&server.basic_config, player.clone(), server)
                         .await;
                 } else {
-                    tracing::error!(
+                    debug!(
                         "Got SResourcePackResponse::STATUS_COMPLETED before authentication was completed."
                     );
                     self.kick(DisconnectReason::Disconnected, String::new())
@@ -95,7 +105,7 @@ impl BedrockClient {
                 }
             }
             _ => {
-                tracing::error!("Bedrock: SResourcePackResponse bad response type");
+                debug!("Bedrock: SResourcePackResponse bad response type");
                 self.kick(DisconnectReason::Disconnected, String::new())
                     .await;
             }
@@ -105,12 +115,14 @@ impl BedrockClient {
     async fn handle_status_send_packs(self: &Arc<Self>, pack_ids: &[String], server: &Arc<Server>) {
         let br_config = &server.advanced_config.resource_pack.bedrock;
         if !br_config.enabled {
-            tracing::warn!(
-                "Bedrock: Client requested packs but Bedrock resource packs are disabled"
-            );
+            debug!("Bedrock: Client requested packs but Bedrock resource packs are disabled");
             return;
         }
 
+        let _staging = self.staging_packs.lock().await;
+        if self.entered_world.load(Ordering::Acquire) {
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         for requested_id in pack_ids {
             if !seen.insert(requested_id.to_ascii_lowercase()) {
@@ -122,10 +134,7 @@ impl BedrockClient {
             });
 
             let Some(pack) = matching_pack else {
-                tracing::warn!(
-                    "Bedrock: Client requested unknown resource pack: {}",
-                    requested_id
-                );
+                debug!("Bedrock: Client requested an unknown resource pack");
                 if br_config.force {
                     self.kick(
                         DisconnectReason::ResourcePackProblem,
@@ -246,10 +255,6 @@ impl BedrockClient {
         packet: SResourcePackChunkRequest,
         _server: &Arc<Server>,
     ) {
-        debug!(
-            "Bedrock: SResourcePackChunkRequest for pack {} chunk {}",
-            packet.pack_id, packet.chunk_index
-        );
         let streaming_pack = {
             let guard = self
                 .streaming_packs
@@ -259,20 +264,15 @@ impl BedrockClient {
         };
 
         let Some(pack) = streaming_pack else {
-            tracing::warn!(
-                "Bedrock: Received chunk request for unknown or unqueued pack {}",
-                packet.pack_id
-            );
+            debug!("Bedrock: Received chunk request for an unknown or unqueued pack");
             return;
         };
 
         let offset = u64::from(packet.chunk_index) * u64::from(pack.chunk_size);
-        if offset >= pack.total_size && pack.total_size > 0 {
-            tracing::warn!(
+        if offset >= pack.total_size {
+            debug!(
                 "Bedrock: Chunk request out of bounds: chunk {} offset {} size {}",
-                packet.chunk_index,
-                offset,
-                pack.total_size
+                packet.chunk_index, offset, pack.total_size
             );
             return;
         }

@@ -607,7 +607,8 @@ impl SnbtParser<'_, '_> {
     }
 
     fn arguments(&mut self) -> Vec<NbtTag> {
-        self.repeated_with_trailing_comma_vec(Self::literal)
+        self.nested(|parser| Some(parser.repeated_with_trailing_comma_vec(Self::literal)))
+            .unwrap_or_default()
     }
 
     fn unquoted_string_or_built_in(&mut self) -> Option<NbtTag> {
@@ -820,8 +821,8 @@ impl SnbtParser<'_, '_> {
         } else {
             match self.reader.peek() {
                 Some('"' | '\'') => Literal::String(self.quoted_string_literal()?),
-                Some('{') => Literal::Tag(self.map_literal()?),
-                Some('[') => Literal::Tag(self.list_literal()?),
+                Some('{') => Literal::Tag(self.nested(Self::map_literal)?),
+                Some('[') => Literal::Tag(self.nested(Self::list_literal)?),
                 _ => Literal::Tag(self.unquoted_string_or_built_in()?),
             }
         };

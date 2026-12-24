@@ -486,17 +486,25 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+/// Vanilla `MapDecorations`, kept as it was given: names to `type`, `x`, `z` and `rotation`.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MapDecorationsImpl {
+    pub decorations: Option<NbtCompound>,
+}
+/// No decorations, for the generated item defaults.
+#[allow(non_upper_case_globals)]
+pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl { decorations: None };
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let decorations = data.extract_compound()?;
+        Some(Self {
+            decorations: (!decorations.is_empty()).then(|| decorations.clone()),
+        })
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        NbtTag::Compound(self.decorations.clone().unwrap_or_default())
     }
     default_impl!(MapDecorations);
 }
@@ -583,17 +591,18 @@ impl DataComponentImpl for ChargedProjectilesImpl {
 
 #[derive(Clone)]
 pub struct BundleContentsImpl {
-    pub items: Vec<crate::item_stack::ItemStack>,
+    pub items: super::SharedList<crate::item_stack::ItemStack>,
     pub selected_item: i32,
 }
 impl PartialEq for BundleContentsImpl {
     fn eq(&self, other: &Self) -> bool {
-        self.items.len() == other.items.len()
-            && self
-                .items
-                .iter()
-                .zip(&other.items)
-                .all(|(a, b)| a.are_equal(b))
+        self.items.is_same(&other.items)
+            || self.items.len() == other.items.len()
+                && self
+                    .items
+                    .iter()
+                    .zip(&other.items)
+                    .all(|(a, b)| a.are_equal(b))
     }
 }
 impl Eq for BundleContentsImpl {}
@@ -658,14 +667,14 @@ impl WeightFraction {
 impl BundleContentsImpl {
     pub const NO_SELECTED_ITEM_INDEX: i32 = -1;
     pub const EMPTY: Self = Self {
-        items: Vec::new(),
+        items: super::SharedList::new(),
         selected_item: Self::NO_SELECTED_ITEM_INDEX,
     };
 
     #[must_use]
-    pub const fn new(items: Vec<crate::item_stack::ItemStack>) -> Self {
+    pub fn new(items: Vec<crate::item_stack::ItemStack>) -> Self {
         Self {
-            items,
+            items: items.into(),
             selected_item: Self::NO_SELECTED_ITEM_INDEX,
         }
     }
@@ -750,11 +759,11 @@ impl BundleContentsImpl {
     }
 
     #[must_use]
-    pub const fn index_is_outside_allowed_bounds(&self, index: i32) -> bool {
+    pub fn index_is_outside_allowed_bounds(&self, index: i32) -> bool {
         index < 0 || (index as usize) >= self.items.len()
     }
 
-    pub const fn toggle_selected_item(&mut self, index: i32) {
+    pub fn toggle_selected_item(&mut self, index: i32) {
         self.selected_item =
             if self.selected_item != index && !self.index_is_outside_allowed_bounds(index) {
                 index
@@ -764,7 +773,7 @@ impl BundleContentsImpl {
     }
 
     #[must_use]
-    pub const fn get_selected_item_index(&self) -> i32 {
+    pub fn get_selected_item_index(&self) -> i32 {
         if self.index_is_outside_allowed_bounds(self.selected_item) {
             Self::NO_SELECTED_ITEM_INDEX
         } else {
@@ -921,6 +930,15 @@ pub struct FireworkExplosionImpl {
     pub has_trail: bool,
     pub has_twinkle: bool,
 }
+/// Vanilla writes the colors as a list of numbers and also reads an int array.
+fn read_colors(compound: &NbtCompound, key: &str) -> Option<Vec<i32>> {
+    match compound.get(key) {
+        None => Some(Vec::new()),
+        Some(NbtTag::IntArray(colors)) => Some(colors.clone()),
+        Some(NbtTag::List(colors)) => colors.iter().map(NbtTag::as_numeric_int).collect(),
+        Some(_) => None,
+    }
+}
 impl FireworkExplosionImpl {
     pub fn new(
         shape: FireworkExplosionShape,
@@ -940,14 +958,8 @@ impl FireworkExplosionImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let shape = FireworkExplosionShape::from_name(compound.get_string("shape")?)?;
-        let colors = compound
-            .get_int_array("colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let fade_colors = compound
-            .get_int_array("fade_colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
+        let colors = read_colors(compound, "colors")?;
+        let fade_colors = read_colors(compound, "fade_colors")?;
         let has_trail = compound.get_bool("has_trail").unwrap_or(false);
         let has_twinkle = compound.get_bool("has_twinkle").unwrap_or(false);
         Some(Self {
@@ -963,8 +975,9 @@ impl DataComponentImpl for FireworkExplosionImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("shape", self.shape.to_name().to_string());
-        compound.put("colors", NbtTag::IntArray(self.colors.clone()));
-        compound.put("fade_colors", NbtTag::IntArray(self.fade_colors.clone()));
+        let list = |colors: &[i32]| colors.iter().copied().map(NbtTag::Int).collect();
+        compound.put_list("colors", list(&self.colors));
+        compound.put_list("fade_colors", list(&self.fade_colors));
         compound.put_bool("has_trail", self.has_trail);
         compound.put_bool("has_twinkle", self.has_twinkle);
         NbtTag::Compound(compound)
@@ -1002,19 +1015,14 @@ impl FireworksImpl {
     }
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
-        let flight_duration = compound
-            .get_byte("flight_duration")
-            .map(i32::from)
-            .or_else(|| compound.get_int("flight_duration"))
-            .unwrap_or(1);
-        let mut explosions = Vec::new();
-        if let Some(list) = compound.get_list("explosions") {
-            for item in list {
-                if let Some(explosion) = FireworkExplosionImpl::read_data(item) {
-                    explosions.push(explosion);
-                }
-            }
-        }
+        // The tag is a signed byte, the value goes up to 255.
+        let flight_duration = compound.get_numeric_int("flight_duration").unwrap_or(0) & 0xFF;
+        let explosions = compound
+            .get_list("explosions")
+            .unwrap_or_default()
+            .iter()
+            .map(FireworkExplosionImpl::read_data)
+            .collect::<Option<_>>()?;
         Some(Self {
             flight_duration,
             explosions,
@@ -1024,7 +1032,7 @@ impl FireworksImpl {
 impl DataComponentImpl for FireworksImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_int("flight_duration", self.flight_duration);
+        compound.put_byte("flight_duration", self.flight_duration as u8 as i8);
         let explosions_list: Vec<NbtTag> = self.explosions.iter().map(|e| e.write_data()).collect();
         compound.put_list("explosions", explosions_list);
         NbtTag::Compound(compound)

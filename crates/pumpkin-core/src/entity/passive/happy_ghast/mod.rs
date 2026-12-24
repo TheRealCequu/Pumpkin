@@ -33,6 +33,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 
 const LEASH_SNAP_DISTANCE: f64 = 16.0;
 const LEASH_ELASTIC_DISTANCE: f64 = 10.0;
@@ -222,7 +223,7 @@ impl HappyGhastEntity {
                     Self::SLOW_HEALING_TICKS
                 };
                 if entity.tick_count.load(Ordering::Relaxed) % interval == 0 {
-                    living.heal(1.0);
+                    living.heal(1.0, HealReason::Regen);
                 }
             }
         }

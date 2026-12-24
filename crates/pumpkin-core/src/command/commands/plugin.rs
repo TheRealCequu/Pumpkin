@@ -6,9 +6,13 @@ use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_util::text::hover::HoverEvent;
 
-use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+use crate::command::argument_builder::{
+    ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
+};
 use crate::command::argument_types::core::string::StringArgumentType;
+use crate::command::commands::phynix::may_change_plugins;
 use crate::command::context::command_context::CommandContext;
+use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 
@@ -209,6 +213,11 @@ impl CommandExecutor for HotReloadExecutor {
     }
 }
 
+/// A subcommand that loads or stops plugins.
+fn change(name: &'static str) -> LiteralArgumentBuilder {
+    literal(name).requires(|source: &CommandSource| may_change_plugins(source, PERMISSION))
+}
+
 pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistry) {
     registry.register_permission_or_panic(Permission::new(
         PERMISSION,
@@ -221,17 +230,17 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .requires(PERMISSION)
             .then(literal("list").executes(ListExecutor))
             .then(
-                literal("load").then(
+                change("load").then(
                     argument("plugin", StringArgumentType::SingleWord).executes(LoadExecutor),
                 ),
             )
             .then(
-                literal("unload").then(
+                change("unload").then(
                     argument("plugin", StringArgumentType::SingleWord).executes(UnloadExecutor),
                 ),
             )
             .then(
-                literal("hotreload")
+                change("hotreload")
                     .then(literal("enable").executes(HotReloadExecutor(true)))
                     .then(literal("disable").executes(HotReloadExecutor(false))),
             ),

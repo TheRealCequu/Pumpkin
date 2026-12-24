@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor"]
 members = [
     "crates/pumpkin",
     "crates/pumpkin-core",
@@ -317,6 +318,7 @@ toml-spanner = { version = "1.0.3", default-features = false, features = [
     "serde",
     "to-toml",
 ] }
+yaml-rust2 = { version = "0.13", default-features = false }
 toml = { version = "1.2", default-features = false, features = [
     "parse",
     "display",
@@ -410,3 +412,7 @@ rustls = { version = "0.23.49", default-features = false, features = [
 zip = { version = "9.9", default-features = false, features = [
     "deflate-flate2",
 ] }
+
+# Limits how many stream resets a peer can queue, see vendor/rtc-sctp/README.md.
+[patch.crates-io]
+rtc-sctp = { path = "vendor/rtc-sctp" }

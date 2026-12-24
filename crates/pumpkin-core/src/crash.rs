@@ -4,6 +4,7 @@ use std::{
     fs::{File, create_dir_all},
     panic::{Location as PanicLocation, PanicHookInfo},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     thread::{self, Thread},
 };
 
@@ -71,6 +72,7 @@ pub struct CrashReport {
     panic_location: Option<Location>,
     full_backtrace: FullBacktrace,
     captured_backtrace: Backtrace,
+    cause: Option<String>,
 }
 
 impl CrashReport {
@@ -94,12 +96,12 @@ impl CrashReport {
             full_backtrace,
             captured_backtrace,
             panic_location: panic_info.location().map(Into::into),
+            cause: None,
         }
     }
 
     /// Prints information about the crash to the console,
     /// but not the full report.
-    #[allow(clippy::print_stderr)]
     pub fn print_to_console(&self) {
         let red = |text: &str| {
             TextComponent::text(text.to_owned())
@@ -150,7 +152,11 @@ impl CrashReport {
                 );
 
                 if self.captured_backtrace.status() == BacktraceStatus::Captured {
-                    eprintln!("{}\n{}", red("Backtrace:"), self.captured_backtrace);
+                    crate::console_output::print(format!(
+                        "{}\n{}\n",
+                        red("Backtrace:"),
+                        self.captured_backtrace
+                    ));
                 }
             }
             _ => {
@@ -180,6 +186,11 @@ impl CrashReport {
 
         if let Some(panic_location) = &self.panic_location {
             writeln_output!(&mut output, "Panic Location: {}", panic_location);
+        }
+
+        if let Some(cause) = &self.cause {
+            writeln_output!(&mut output, "Caused by: {}", cause);
+            writeln_output!(&mut output, "The server went on without this client.");
         }
 
         writeln_output!(&mut output);
@@ -296,10 +307,25 @@ impl CrashReport {
     ///
     /// Returns a `Result` containing a path if successful.
     pub fn save(&self) -> std::io::Result<PathBuf> {
+        self.save_as("crash", "")
+    }
+
+    /// Saves the report of a panic that ended no more than the connection of a client.
+    pub fn save_contained(mut self, cause: &str) {
+        static SAVED: AtomicU32 = AtomicU32::new(0);
+        self.cause = Some(cause.to_owned());
+        let number = format!("-{}", SAVED.fetch_add(1, Ordering::Relaxed) + 1);
+        match self.save_as("crash-client", &number) {
+            Ok(path) => tracing::info!("Saved the crash report to file: {}", path.display()),
+            Err(error) => error!("Could not save the crash report: {error}"),
+        }
+    }
+
+    fn save_as(&self, prefix: &str, suffix: &str) -> std::io::Result<PathBuf> {
         const CRASH_REPORTS_DIR: &str = "./crash-reports";
 
         let file_name = format!(
-            "crash-{}-{:02}-{:02}_{:02}.{:02}.{:02}.txt",
+            "{prefix}-{}-{:02}-{:02}_{:02}.{:02}.{:02}{suffix}.txt",
             self.utc_time.year(),
             self.utc_time.month() as u8,
             self.utc_time.day(),

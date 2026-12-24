@@ -1,11 +1,14 @@
+use crate::containment::IgnorePoison;
 use std::sync::atomic::Ordering;
 
+use pumpkin_config::settings::{Actor, Change, To};
 use pumpkin_config::whitelist::WhitelistEntry;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 
+use crate::command::CommandSender;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::game_profile::GameProfileArgumentType;
 use crate::command::context::command_context::CommandContext;
@@ -42,11 +45,11 @@ const ERROR_REMOVE_FAILED: CommandErrorType<0> = CommandErrorType::new(
 );
 
 pub fn kick_non_whitelisted_players(server: &Server) {
-    if server.basic_config.enforce_whitelist && server.white_list.load(Ordering::Relaxed) {
+    if server.enforces_whitelist() && server.white_list.load(Ordering::Relaxed) {
         let mut players = server.get_all_players();
         {
-            let whitelist = server.data.whitelist_config.read().unwrap();
-            let ops = server.data.operator_config.read().unwrap();
+            let whitelist = server.data.whitelist_config.read().ignore_poison().unwrap();
+            let ops = server.data.operator_config.read().ignore_poison().unwrap();
             players.retain(|player| {
                 ops.get_entry(&player.gameprofile.id).is_none()
                     && !whitelist.is_whitelisted(&player.gameprofile)
@@ -61,6 +64,21 @@ pub fn kick_non_whitelisted_players(server: &Server) {
                 ),
             );
         }
+    }
+}
+
+/// Writes the switch into the settings file, so that it outlasts a restart. That also kicks.
+fn keep(context: &CommandContext, on: bool) {
+    let source = &context.source;
+    let who = Actor {
+        name: source.name.clone(),
+        console: matches!(source.output, CommandSender::Console),
+    };
+    let change = Change::new("white_list", To::Value(on.to_string()));
+    if let Err(error) = source.server().change_settings(&who, &[change]) {
+        let text = format!("This only counts until the server restarts. {error}");
+        source.send_error(TextComponent::text(text));
+        kick_non_whitelisted_players(source.server());
     }
 }
 
@@ -80,7 +98,7 @@ impl CommandExecutor for OnExecutor {
                 ),
                 true,
             );
-            kick_non_whitelisted_players(server);
+            keep(context, true);
             Ok(1)
         }
     }
@@ -100,6 +118,7 @@ impl CommandExecutor for OffExecutor {
                 ),
                 true,
             );
+            keep(context, false);
             Ok(1)
         } else {
             Err(ERROR_ALREADY_OFF.create_without_context())
@@ -112,7 +131,7 @@ struct ListExecutor;
 impl CommandExecutor for ListExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
-        let whitelist_guard = server.data.whitelist_config.read().unwrap();
+        let whitelist_guard = server.data.whitelist_config.read().ignore_poison().unwrap();
         let whitelist = &whitelist_guard.whitelist;
         if whitelist.is_empty() {
             context.source.send_feedback(
@@ -155,7 +174,19 @@ struct ReloadExecutor;
 impl CommandExecutor for ReloadExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server = context.source.server();
-        *server.data.whitelist_config.write().unwrap() = WhitelistConfig::load();
+        let whitelist = match WhitelistConfig::load() {
+            Ok(whitelist) => whitelist,
+            Err(error) => {
+                context.source.send_error(TextComponent::text(error));
+                return Ok(0);
+            }
+        };
+        *server
+            .data
+            .whitelist_config
+            .write()
+            .ignore_poison()
+            .unwrap() = whitelist;
         context.source.send_feedback(
             pumpkin_macros::translate_cross!(
                 translation::java::COMMANDS_WHITELIST_RELOADED,
@@ -176,7 +207,13 @@ impl SuggestionProvider for AddSuggestionProvider {
         context: &CommandContext,
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
-        let whitelist = context.server().data.whitelist_config.read().unwrap();
+        let whitelist = context
+            .server()
+            .data
+            .whitelist_config
+            .read()
+            .ignore_poison()
+            .unwrap();
         for player in context.server().get_all_players() {
             if !whitelist.is_whitelisted(&player.gameprofile) {
                 builder = builder.suggest(player.gameprofile.name.clone());
@@ -190,48 +227,54 @@ struct AddExecutor;
 
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut whitelist = server.data.whitelist_config.write().unwrap();
-        let mut successes: i32 = 0;
-        let mut modified = false;
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut whitelist = server
+                .data
+                .whitelist_config
+                .write()
+                .ignore_poison()
+                .unwrap();
+            let mut successes: i32 = 0;
+            let mut modified = false;
 
-        for profile in &targets {
-            if let Some(existing_entry) = whitelist
-                .whitelist
-                .iter_mut()
-                .find(|entry| entry.uuid == profile.id)
-            {
-                if existing_entry.name != profile.name {
-                    existing_entry.name.clone_from(&profile.name);
-                    modified = true;
+            for profile in targets {
+                if let Some(existing_entry) = whitelist
+                    .whitelist
+                    .iter_mut()
+                    .find(|entry| entry.uuid == profile.id)
+                {
+                    if existing_entry.name != profile.name {
+                        existing_entry.name.clone_from(&profile.name);
+                        modified = true;
+                    }
+                    continue;
                 }
-                continue;
+                whitelist
+                    .whitelist
+                    .push(WhitelistEntry::new(profile.id, profile.name.clone()));
+                source.send_feedback(
+                    pumpkin_macros::translate_cross!(
+                        translation::java::COMMANDS_WHITELIST_ADD_SUCCESS,
+                        translation::bedrock::COMMANDS_ALLOWLIST_ADD_SUCCESS,
+                        TextComponent::text(profile.name.clone())
+                    ),
+                    true,
+                );
+                successes += 1;
+                modified = true;
             }
-            whitelist
-                .whitelist
-                .push(WhitelistEntry::new(profile.id, profile.name.clone()));
-            context.source.send_feedback(
-                pumpkin_macros::translate_cross!(
-                    translation::java::COMMANDS_WHITELIST_ADD_SUCCESS,
-                    translation::bedrock::COMMANDS_ALLOWLIST_ADD_SUCCESS,
-                    TextComponent::text(profile.name.clone())
-                ),
-                true,
-            );
-            successes += 1;
-            modified = true;
-        }
 
-        if modified {
-            whitelist.save();
-        }
+            if modified {
+                whitelist.save();
+            }
 
-        if successes == 0 {
-            Err(ERROR_ADD_FAILED.create_without_context())
-        } else {
-            Ok(successes)
-        }
+            if successes == 0 {
+                Err(ERROR_ADD_FAILED.create_without_context())
+            } else {
+                Ok(successes)
+            }
+        })
     }
 }
 
@@ -243,7 +286,13 @@ impl SuggestionProvider for RemoveSuggestionProvider {
         context: &CommandContext,
         mut builder: SuggestionsBuilder,
     ) -> SuggestionProviderResult {
-        let whitelist = context.server().data.whitelist_config.read().unwrap();
+        let whitelist = context
+            .server()
+            .data
+            .whitelist_config
+            .read()
+            .ignore_poison()
+            .unwrap();
         for entry in &whitelist.whitelist {
             builder = builder.suggest(entry.name.clone());
         }
@@ -255,40 +304,46 @@ struct RemoveExecutor;
 
 impl CommandExecutor for RemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let targets = GameProfileArgumentType::get(context, "targets")?;
-        let server = context.source.server();
-        let mut whitelist = server.data.whitelist_config.write().unwrap();
-        let mut successes: i32 = 0;
-        for player in &targets {
-            let i = whitelist
-                .whitelist
-                .iter()
-                .position(|entry| entry.uuid == player.id);
+        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
+            let server = source.server();
+            let mut whitelist = server
+                .data
+                .whitelist_config
+                .write()
+                .ignore_poison()
+                .unwrap();
+            let mut successes: i32 = 0;
+            for player in targets {
+                let i = whitelist
+                    .whitelist
+                    .iter()
+                    .position(|entry| entry.uuid == player.id);
 
-            if let Some(i) = i {
-                whitelist.whitelist.remove(i);
-                context.source.send_feedback(
-                    pumpkin_macros::translate_cross!(
-                        translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
-                        translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
-                        TextComponent::text(player.name.clone())
-                    ),
-                    true,
-                );
-                successes += 1;
+                if let Some(i) = i {
+                    whitelist.whitelist.remove(i);
+                    source.send_feedback(
+                        pumpkin_macros::translate_cross!(
+                            translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
+                            translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
+                            TextComponent::text(player.name.clone())
+                        ),
+                        true,
+                    );
+                    successes += 1;
+                }
             }
-        }
 
-        if successes == 0 {
-            Err(ERROR_REMOVE_FAILED.create_without_context())
-        } else {
-            whitelist.save();
-            drop(whitelist);
+            if successes == 0 {
+                Err(ERROR_REMOVE_FAILED.create_without_context())
+            } else {
+                whitelist.save();
+                drop(whitelist);
 
-            kick_non_whitelisted_players(server);
+                kick_non_whitelisted_players(server);
 
-            Ok(successes)
-        }
+                Ok(successes)
+            }
+        })
     }
 }
 
@@ -321,4 +376,41 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             )
             .then(literal("reload").executes(ReloadExecutor)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    #[tokio::test]
+    async fn the_switch_outlasts_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "# Mine\nwhite_list = false\n")?;
+        server.use_settings_file(file.clone(), Vec::new());
+        let run = |line: &str| {
+            let source = CommandSender::Console.into_source(&server);
+            let dispatcher = server.command_dispatcher.load();
+            dispatcher.handle_command(&source, line);
+            server.white_list.load(Ordering::Relaxed)
+        };
+
+        assert!(run("whitelist on"));
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "# Mine\nwhite_list = true\n"
+        );
+        assert!(!run("whitelist off"));
+        assert_eq!(
+            std::fs::read_to_string(&file)?,
+            "# Mine\nwhite_list = false\n"
+        );
+
+        // It still counts now if the file can't be changed.
+        std::fs::write(&file, "white_list = false\ntps = [\n")?;
+        assert!(run("whitelist on"));
+        Ok(())
+    }
 }

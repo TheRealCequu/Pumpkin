@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 use super::BlockEntity;
 use crate::entity::EntityBase;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::{World, game_event::GameEventContext};
 
@@ -391,7 +393,9 @@ impl TrialSpawnerConfig {
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
         let mut cfg = Self::default();
 
-        if let Some(v) = nbt.get_int("spawn_range") {
+        if let Some(v) = nbt.get_int("spawn_range")
+            && (1..=128).contains(&v)
+        {
             cfg.spawn_range = v;
         }
         if let Some(v) = nbt
@@ -966,16 +970,19 @@ impl TrialSpawner {
                 if has_bad_omen && let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) {
                     let amplifier = i32::from(bad_omen.amplifier) + 1;
                     let duration = 18000 * amplifier;
-                    player.remove_effect(&StatusEffect::BAD_OMEN);
-                    player.add_effect(Effect {
-                        effect_type: &StatusEffect::TRIAL_OMEN,
-                        duration,
-                        amplifier: 0,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: true,
-                    });
+                    player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Unknown);
+                    player.add_effect(
+                        Effect {
+                            effect_type: &StatusEffect::TRIAL_OMEN,
+                            duration,
+                            amplifier: 0,
+                            ambient: false,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: true,
+                        },
+                        EffectCause::Unknown,
+                    );
                 }
                 let eye_pos = player.eye_position();
                 let eye_block_pos = BlockPos::floored(eye_pos.x, eye_pos.y, eye_pos.z);
@@ -1663,17 +1670,21 @@ impl BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(spawner) = self.trial_spawner.lock() {
+        if let Ok(spawner) = self.trial_spawner.lock().ignore_poison() {
             spawner.store(nbt);
         }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        self.trial_spawner.try_lock().ok().map(|spawner| {
-            let mut nbt = NbtCompound::new();
-            spawner.store(&mut nbt);
-            nbt
-        })
+        self.trial_spawner
+            .try_lock()
+            .ignore_poison()
+            .ok()
+            .map(|spawner| {
+                let mut nbt = NbtCompound::new();
+                spawner.store(&mut nbt);
+                nbt
+            })
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

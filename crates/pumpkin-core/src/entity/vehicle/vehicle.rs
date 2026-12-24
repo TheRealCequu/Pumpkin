@@ -1,4 +1,8 @@
+use crate::plugin::api::events::vehicle::{
+    vehicle_damage::VehicleDamageEvent, vehicle_destroy::VehicleDestroyEvent,
+};
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::damage::DamageType;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use crate::entity::player::Player;
@@ -175,19 +179,24 @@ impl VehicleEntity {
         }
     }
 
-    pub fn damage_with_context(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
+    pub fn damage_with_context(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
         if !self.entity.is_alive() {
             return true;
         }
-        if !self.damage_event_allows(amount, source) {
+        let Some(amount) = self.fire_damage_event(amount, damage_type, source, cause) else {
             return false;
-        }
+        };
         // TODO: vanilla also checks `isInvulnerableToBase` and reads the creative attacker from
-        // `source.getEntity()`; boats don't pass the damage type or the cause yet.
-        let cause = source;
-        let destroys = self.hurt(amount, cause, false);
-        if destroys || creative_attacker(cause) {
-            if !self.destroy_event_allows(source) {
+        // `source.getEntity()`.
+        let destroys = self.hurt(amount, source, false);
+        if destroys || creative_attacker(source) {
+            if !self.destroy_event_allows(damage_type, source, cause) {
                 return false;
             }
             if destroys {
@@ -199,33 +208,44 @@ impl VehicleEntity {
         true
     }
 
-    /// Fires `VehicleDamageEvent`, `false` when a plugin cancelled the hit.
-    pub fn damage_event_allows(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
-        let attacker_id = source.map(|s| s.get_entity().entity_id);
-        let mut damage_event =
-            crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent::new(
-                self.entity.entity_id,
-                amount,
-                attacker_id,
-            );
+    /// Fires `VehicleDamageEvent`. The damage as the plugins left it, `None` when one cancelled it.
+    pub fn fire_damage_event(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<f32> {
+        let mut event = VehicleDamageEvent::new(
+            self.entity.entity_id,
+            amount,
+            source.map(|source| source.get_entity().entity_id),
+            cause.map(|cause| cause.get_entity().entity_id),
+            Some(damage_type),
+        );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
-        !damage_event.cancelled
+        (!event.cancelled).then_some(event.damage)
     }
 
     /// Fires `VehicleDestroyEvent`, `false` when a plugin kept the vehicle.
-    pub fn destroy_event_allows(&self, source: Option<&dyn EntityBase>) -> bool {
-        let attacker_id = source.map(|s| s.get_entity().entity_id);
-        let mut destroy_event =
-            crate::plugin::api::events::vehicle::vehicle_destroy::VehicleDestroyEvent::new(
-                self.entity.entity_id,
-                attacker_id,
-            );
+    pub fn destroy_event_allows(
+        &self,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let mut event = VehicleDestroyEvent::new(
+            self.entity.entity_id,
+            source.map(|source| source.get_entity().entity_id),
+            cause.map(|cause| cause.get_entity().entity_id),
+            Some(damage_type),
+        );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            destroy_event = server.plugin_manager.fire_blocking(&server, destroy_event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
-        !destroy_event.cancelled
+        !event.cancelled
     }
 
     /// Vanilla `VehicleEntity.hurtServer` after the invulnerability check: the wobble, then

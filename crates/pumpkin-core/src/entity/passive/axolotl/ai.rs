@@ -26,6 +26,7 @@ use crate::entity::ai::brain::{
     sensing::SensorType,
 };
 use crate::entity::mob::Mob;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 
 use super::AxolotlEntity;
 
@@ -340,7 +341,7 @@ impl Behavior for PlayDead {
         tick.state.erase(types::WALK_TARGET.id());
         tick.state.erase(types::LOOK_TARGET.id());
         tick.defer(|mob| {
-            mob.get_mob_entity().living_entity.add_effect(Effect {
+            let effect = Effect {
                 effect_type: &StatusEffect::REGENERATION,
                 duration: PLAY_DEAD_REGENERATION_DURATION,
                 amplifier: 0,
@@ -348,7 +349,10 @@ impl Behavior for PlayDead {
                 show_particles: true,
                 show_icon: true,
                 blend: false,
-            });
+            };
+            mob.get_mob_entity()
+                .living_entity
+                .add_effect(effect, EffectCause::Unknown);
         });
     }
 

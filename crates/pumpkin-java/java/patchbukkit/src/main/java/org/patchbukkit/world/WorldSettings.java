@@ -204,6 +204,15 @@ public final class WorldSettings {
         syncBorder(level, level.getWorldBorder());
     }
 
+    /** The end of {@link #attach}, before the server unloads the world. */
+    public static void detach(ServerLevel level) {
+        if (!LIVE.remove(level)) return;
+        saveValues(level);
+        SAVED_VALUES.remove(level);
+        KNOWN_RULES.remove(level.getGameRules());
+        KNOWN_BORDERS.remove(level.getWorldBorder());
+    }
+
     /** What stays the same for plugins during a tick of Java. */
     public static void tick() {
         if (++ticks % SAVE_EVERY == 0) LIVE.forEach(WorldSettings::saveValues);

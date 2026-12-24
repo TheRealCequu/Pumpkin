@@ -947,16 +947,33 @@ fn update_cursor_stack(
     player: &pumpkin_core::entity::player::Player,
     stack: &pumpkin_data::item_stack::ItemStack,
 ) {
-    let screen_handler_arc = player
+    use pumpkin_inventory::screen_handler::ScreenHandler;
+
+    let current = player
         .current_screen_handler
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    let mut handler = screen_handler_arc
+    {
+        let handler = current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !handler.get_behaviour().is_closed {
+            *handler
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.clone();
+            return;
+        }
+    }
+    // The menu has given back its cursor, the player's own one comes next.
+    let handler = player
+        .player_screen_handler
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *handler
-        .get_behaviour_mut()
+        .get_behaviour()
         .cursor_stack
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.clone();

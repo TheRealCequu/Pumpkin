@@ -14,6 +14,7 @@ use rand::RngExt;
 use uuid::Uuid;
 
 use crate::entity::{Entity, EntityBase, mob::Mob};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 #[derive(Clone, Copy)]
@@ -68,6 +69,7 @@ pub fn try_spawn_mob<T: Mob + 'static>(
     spawn_range_y: i32,
     strategy: SpawnStrategy,
     check_collisions: bool,
+    reason: CreatureSpawnReason,
 ) -> Option<Arc<T>> {
     for _ in 0..spawn_attempts {
         let (dx, dz) = {
@@ -125,7 +127,7 @@ pub fn try_spawn_mob<T: Mob + 'static>(
             continue;
         }
         return world
-            .spawn_entity(mob.clone() as Arc<dyn EntityBase>)
+            .spawn_entity_for(mob.clone() as Arc<dyn EntityBase>, reason)
             .then_some(mob);
     }
 

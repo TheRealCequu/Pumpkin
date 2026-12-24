@@ -1,7 +1,7 @@
 use crate::identifier::Identifier;
 use crate::text::color::{ARGBColor, hsv_to_rgb};
 use crate::translation::{
-    Locale, get_bedrock_translation, get_translation, get_translation_text,
+    Locale, SubstitutionScope, get_bedrock_translation, get_translation, get_translation_text,
     has_bedrock_translation, reorder_substitutions, substitute_translation, translation_to_pretty,
 };
 use crate::version::JavaMinecraftVersion;
@@ -84,9 +84,15 @@ impl TextComponentBase {
                 compound.put_string("text", text.to_string());
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 compound.put_string("translate", translate.to_string());
+                if let Some(fallback) = fallback {
+                    compound.put_string("fallback", fallback.to_string());
+                }
                 if !with.is_empty() {
                     let list = with
                         .iter()
@@ -117,7 +123,11 @@ impl TextComponentBase {
                     compound.put_list("with", list);
                 }
             }
-            TextContent::PlayerSprite { profile, hat } => {
+            TextContent::PlayerSprite {
+                profile,
+                hat,
+                fallback,
+            } => {
                 if *version >= JavaMinecraftVersion::V_26_1 {
                     // Like vanilla: no `type`, the client finds the object by its
                     // `player` key, and `hat` only when it is off.
@@ -125,9 +135,17 @@ impl TextComponentBase {
                     if !hat {
                         compound.put_bool("hat", false);
                     }
+                    if let Some(fallback) = fallback {
+                        compound.put("fallback", fallback.to_nbt_tag_for_version(version));
+                    }
                 } else {
                     let name = profile.0.get_string("name").unwrap_or("player_sprite");
                     compound.put_string("text", name.to_string());
+                }
+            }
+            TextContent::Other(other) => {
+                for (key, value) in &other.0 {
+                    compound.put(key, hover::json_to_nbt(value));
                 }
             }
         }
@@ -437,12 +455,21 @@ impl TextComponentBase {
                 );
             }
             TextContent::Translate {
-                translate, with, ..
+                translate,
+                with,
+                fallback,
+                ..
             } => {
                 map.insert(
                     "translate".to_string(),
                     serde_json::Value::String(translate.to_string()),
                 );
+                if let Some(fallback) = fallback {
+                    map.insert(
+                        "fallback".to_string(),
+                        serde_json::Value::String(fallback.to_string()),
+                    );
+                }
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
@@ -485,11 +512,21 @@ impl TextComponentBase {
                     map.insert("with".to_string(), serde_json::Value::Array(list));
                 }
             }
-            TextContent::PlayerSprite { profile, hat } => {
+            TextContent::PlayerSprite {
+                profile,
+                hat,
+                fallback,
+            } => {
                 if *version >= JavaMinecraftVersion::V_26_1 {
                     map.insert("player".to_string(), nbt_compound_to_json(&profile.0));
                     if !hat {
                         map.insert("hat".to_string(), serde_json::Value::Bool(false));
+                    }
+                    if let Some(fallback) = fallback {
+                        map.insert(
+                            "fallback".to_string(),
+                            fallback.to_json_value_for_version(version),
+                        );
                     }
                 } else {
                     let name = profile.0.get_string("name").unwrap_or("player_sprite");
@@ -499,6 +536,7 @@ impl TextComponentBase {
                     );
                 }
             }
+            TextContent::Other(other) => map.extend(other.0.clone()),
         }
 
         if let Some(ref color) = self.style.color {
@@ -996,6 +1034,7 @@ impl TextComponentBase {
             style
         }
 
+        let _scope = SubstitutionScope::enter();
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
@@ -1011,6 +1050,7 @@ impl TextComponentBase {
                 .0
                 .get_string("name")
                 .map_or_else(|| "player_sprite".to_string(), ToString::to_string),
+            TextContent::Other(other) => other.text().to_string(),
         };
         let style = combine_styles(*self.style, current_styles);
         let color = style.color;
@@ -1046,6 +1086,7 @@ impl TextComponentBase {
     /// Translations are emitted as `%translation.key` so Bedrock evaluates them natively.
     #[must_use]
     pub fn to_bedrock_string(&self) -> String {
+        let _scope = SubstitutionScope::enter();
         let mut text = String::new();
 
         match &*self.content {
@@ -1054,6 +1095,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 if with.is_empty() && has_bedrock_translation(key) {
@@ -1079,6 +1121,7 @@ impl TextComponentBase {
                     text.push_str(name);
                 }
             }
+            TextContent::Other(other) => text.push_str(other.text()),
         }
 
         for child in &self.extra {
@@ -1142,6 +1185,7 @@ impl TextComponentBase {
 
     #[must_use]
     pub fn to_bedrock_legacy(&self, locale: Locale) -> String {
+        let _scope = SubstitutionScope::enter();
         // 1. Inject Bedrock formatting codes
         let mut text = self.to_bedrock_style_codes();
 
@@ -1152,6 +1196,7 @@ impl TextComponentBase {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let translation =
                     get_bedrock_translation(translate, bedrock_translate.as_deref(), locale);
@@ -1175,6 +1220,7 @@ impl TextComponentBase {
                     text.push_str(name);
                 }
             }
+            TextContent::Other(other) => text.push_str(other.text()),
         }
 
         // 3. Recursively append extra components
@@ -1197,12 +1243,14 @@ impl TextComponentBase {
     /// The plain text content of the component.
     #[must_use]
     pub fn get_text(self, locale: Locale) -> String {
+        let _scope = SubstitutionScope::enter();
         let mut text = match *self.content {
             TextContent::Text { text } => text.into_owned(),
             TextContent::Translate {
                 translate,
                 bedrock_translate,
                 with,
+                ..
             } => {
                 let key = bedrock_translate.as_ref().unwrap_or(&translate);
                 get_translation_text(format!("minecraft:{key}"), locale, with)
@@ -1218,6 +1266,7 @@ impl TextComponentBase {
                 .get_string("name")
                 .map(ToString::to_string)
                 .unwrap_or_default(),
+            TextContent::Other(other) => other.text().to_string(),
         };
 
         // Recursively append the text of all child components
@@ -1315,12 +1364,14 @@ impl TextComponentBase {
     /// A new component with all translations resolved.
     #[must_use]
     pub fn to_translated(self) -> Self {
+        let _scope = SubstitutionScope::enter();
         // NOTE: Divide the translation into slices and inserts the substitutions.
         let component = match *self.content {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
                 with,
+                fallback,
             } => {
                 let mut translated_with = vec![];
                 for w in with {
@@ -1331,6 +1382,7 @@ impl TextComponentBase {
                         translate,
                         bedrock_translate,
                         with: translated_with,
+                        fallback,
                     }),
                     style: self.style,
                     extra: self.extra,
@@ -1395,6 +1447,9 @@ impl TextComponent {
     /// Returns None for malformed components when a codec must reject the enclosing value.
     #[must_use]
     pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if !nbt_de::is_affordable(tag) {
+            return None;
+        }
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 
@@ -1433,6 +1488,7 @@ impl TextComponent {
                 translate: key.into(),
                 bedrock_translate: None,
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -1467,6 +1523,7 @@ impl TextComponent {
                 translate: java_key.into(),
                 bedrock_translate: Some(bedrock_key.into()),
                 with: with.into().into_iter().map(|x| x.0).collect(),
+                fallback: None,
             }),
             style: Box::new(Style::default()),
             extra: vec![],
@@ -1648,6 +1705,7 @@ impl TextComponent {
             content: Box::new(TextContent::PlayerSprite {
                 profile: ProfileNbt(profile),
                 hat,
+                fallback: None,
             }),
             style: Box::default(),
             extra: vec![],
@@ -2071,6 +2129,9 @@ impl Serialize for ProfileNbt {
 impl ProfileNbt {
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if !nbt_de::is_affordable(tag) {
+            return None;
+        }
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 }
@@ -2101,11 +2162,6 @@ impl<'de> Deserialize<'de> for ProfileNbt {
                 }
             }
             _ => return Err(serde::de::Error::custom("expected a name or a compound")),
-        }
-        // The profile is sent on as it is, and NBT can't hold a string over 65535 bytes.
-        let mut writer = pumpkin_nbt::serializer::NbtWriteHelperJava::new(std::io::sink());
-        if profile.clone().serialize_content(&mut writer).is_err() {
-            return Err(serde::de::Error::custom("the profile doesn't fit in NBT"));
         }
         Ok(Self(profile))
     }
@@ -2143,7 +2199,11 @@ const MAX_PROPERTIES: usize = 16;
 fn is_valid_property_map(properties: &serde_json::Value) -> bool {
     use serde_json::Value;
     // Vanilla counts a string's length in UTF-16 units.
-    let fits = |text: &str, max| text.encode_utf16().nth(max).is_none();
+    let fits = |text: &str, max| {
+        text.encode_utf16().nth(max).is_none()
+            // NBT writes a string over 65535 bytes as an empty one.
+            && u16::try_from(pumpkin_nbt::cesu8::to_java_cesu8(text).len()).is_ok()
+    };
     let string_fits = |text: &Value, max| text.as_str().is_some_and(|text| fits(text, max));
     match properties {
         Value::Array(list) => {
@@ -2188,6 +2248,9 @@ pub enum TextContent {
             deserialize_with = "short_form::arguments"
         )]
         with: Vec<TextComponentBase>,
+        /// Shown by a client that doesn't know the translation key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<Cow<'static, str>>,
     },
     /// Displays the name of one or more entities found by a selector.
     EntityNames {
@@ -2225,7 +2288,75 @@ pub enum TextContent {
         /// Whether the hat layer is drawn over the head.
         #[serde(default = "default_hat", deserialize_with = "bool_or_byte")]
         hat: bool,
+        /// Shown where a sprite can't be drawn.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "short_form::fallback"
+        )]
+        fallback: Option<Box<TextComponentBase>>,
     },
+    /// Content that Pumpkin keeps but doesn't interpret.
+    Other(OtherContent),
+}
+
+/// The fields of a `score`, `nbt` or atlas sprite component, or of a selector
+/// with a formatted separator, as they were given.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct OtherContent(serde_json::Map<String, serde_json::Value>);
+
+impl OtherContent {
+    /// Fields that make a component one of these.
+    const KINDS: [&str; 4] = ["score", "selector", "nbt", "sprite"];
+    const DETAILS: [&str; 10] = [
+        "separator",
+        "interpret",
+        "plain",
+        "block",
+        "entity",
+        "storage",
+        "source",
+        "atlas",
+        "object",
+        "fallback",
+    ];
+
+    /// The selector is all of these that can be read without the world.
+    fn text(&self) -> &str {
+        self.0
+            .get("selector")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+    }
+}
+
+impl std::hash::Hash for OtherContent {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Equal maps may be in a different order.
+        self.0.len().hash(state);
+        self.text().hash(state);
+    }
+}
+
+impl<'de> Deserialize<'de> for OtherContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields = serde_json::Map::deserialize(deserializer)?;
+        if !Self::KINDS.iter().any(|kind| fields.contains_key(*kind)) {
+            return Err(serde::de::Error::custom("unknown component content"));
+        }
+        // The style and `extra` are in here too, `flatten` hands over everything.
+        fields.retain(|key, value| {
+            // NBT has no booleans.
+            if matches!(key.as_str(), "interpret" | "plain")
+                && let Some(byte) = value.as_i64()
+            {
+                *value = serde_json::Value::Bool(byte != 0);
+            }
+            Self::KINDS.contains(&key.as_str()) || Self::DETAILS.contains(&key.as_str())
+        });
+        Ok(Self(fields))
+    }
 }
 
 /// Vanilla draws the hat layer unless `hat` turns it off.
@@ -2682,6 +2813,24 @@ mod custom_name_nbt_tests {
         assert_eq!(TextComponent(name[0].clone()).get_text(), "Piggy");
     }
 
+    /// `UUIDUtil.LENIENT_CODEC`: NBT has the UUID as four ints.
+    #[test]
+    fn hover_entity_uuid_is_read_from_ints() {
+        let mut hover = pumpkin_nbt::compound::NbtCompound::new();
+        hover.put_string("action", "show_entity".to_string());
+        hover.put_string("id", "minecraft:pig".to_string());
+        hover.put("uuid", NbtTag::IntArray(vec![1, -2, 3, 4]));
+        let mut name = pumpkin_nbt::compound::NbtCompound::new();
+        name.put_string("text", "pig".to_string());
+        name.put_compound("hover_event", hover);
+        let component = TextComponent::try_from_nbt(&NbtTag::Compound(name)).unwrap();
+        let Some(super::hover::HoverEvent::ShowEntity { uuid, .. }) = component.0.style.hover_event
+        else {
+            panic!("no entity hover");
+        };
+        assert_eq!(uuid, "00000001-ffff-fffe-0000-000300000004");
+    }
+
     #[test]
     fn a_number_is_not_a_component() {
         assert_eq!(
@@ -2765,6 +2914,16 @@ mod custom_name_nbt_tests {
         name.put("extra", NbtTag::List(vec![NbtTag::Compound(inner)]));
         let component = TextComponent::from_nbt(&NbtTag::Compound(name));
         assert_eq!(component.get_text(), "Navigator");
+    }
+
+    #[test]
+    fn hovered_entity_has_its_id_as_integers() {
+        let json = r#"{"text":"Bob","hover_event":{"action":"show_entity","id":"minecraft:player","uuid":[-2020942377,1549614210,-2070107321,1194603729]}}"#;
+        let component: TextComponent = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            &component.0.style.hover_event,
+            Some(super::hover::HoverEvent::ShowEntity { uuid, .. }) if uuid == "878addd7-5c5d-3c82-849c-ab47473434d1"
+        ));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use pumpkin_data::{
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, OnPlaceArgs, PlacedArgs,
@@ -136,9 +137,18 @@ impl SummonPattern {
                 });
             }
         };
+        let reason = if kind == &EntityType::SNOW_GOLEM {
+            CreatureSpawnReason::BuildSnowman
+        } else if kind == &EntityType::IRON_GOLEM {
+            CreatureSpawnReason::BuildIrongolem
+        } else if kind == &EntityType::COPPER_GOLEM {
+            CreatureSpawnReason::BuildCoppergolem
+        } else {
+            CreatureSpawnReason::BuildWither
+        };
         let mut cleared = None;
         // Consuming after the spawn event also catches listeners that changed the structure.
-        if !world.spawn_entity_with(entity, || {
+        if !world.spawn_entity_with(entity, reason, || {
             let Some(cells) = self.consume(world, &cell_matches) else {
                 return false;
             };

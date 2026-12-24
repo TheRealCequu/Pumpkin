@@ -12,6 +12,9 @@ use std::{fs, path::Path};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+/// Longer descriptions have one color.
+const MAX_GRADIENT_LENGTH: usize = 256;
+
 const DEFAULT_ICON: &[u8] = include_bytes!("../../../../assets/phynix/server_icon.png");
 const MAX_SAMPLE_PLAYERS: usize = 12;
 
@@ -83,6 +86,21 @@ impl CachedBranding {
 
 impl CachedStatus {
     #[must_use]
+    pub const fn description(&self) -> &TextComponent {
+        &self.status_response.description
+    }
+
+    pub fn set_description(&mut self, description: TextComponent) {
+        self.status_response.description = description;
+    }
+
+    pub const fn set_max_players(&mut self, max_players: u32) {
+        if let Some(players) = &mut self.status_response.players {
+            players.max = max_players;
+        }
+    }
+
+    #[must_use]
     pub fn new(config: &BasicConfiguration, motd: &str, max_players: u32) -> Self {
         let status_response = Self::build_response(config, motd, max_players);
 
@@ -122,6 +140,18 @@ impl CachedStatus {
         let response = self.get_status_response(client_protocol);
         let json = serde_json::to_string(&response).unwrap_or_default();
         CStatusResponse::new(json)
+    }
+
+    /// The text of the server in the list. One without colors gets those of a fire.
+    #[must_use]
+    pub fn describe(motd: &str) -> TextComponent {
+        let description = TextComponent::text(motd.to_owned());
+        // The gradient takes about 40 characters for each one, of the 32767 that a client allows.
+        if motd.contains('§') || motd.chars().count() > MAX_GRADIENT_LENGTH {
+            description
+        } else {
+            description.flame()
+        }
     }
 
     fn build_sample_list(&self) -> Vec<Sample> {
@@ -212,13 +242,6 @@ impl CachedStatus {
             None
         };
 
-        let description = TextComponent::text(motd.to_string());
-        let description = if motd.contains('§') {
-            description
-        } else {
-            description.flame()
-        };
-
         StatusResponse {
             version: Some(Version {
                 name: if LOWEST_SUPPORTED_MC_VERSION == CURRENT_MC_VERSION {
@@ -233,7 +256,7 @@ impl CachedStatus {
                 online: 0,
                 sample: vec![],
             }),
-            description,
+            description: Self::describe(motd),
             favicon,
             // This should stay true even when reports are disabled.
             // It prevents the annoying popup when joining the server.

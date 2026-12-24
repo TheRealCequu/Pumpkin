@@ -54,7 +54,7 @@ import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
-import org.patchbukkit.bootstrap.EntityBridge;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
@@ -403,7 +403,7 @@ final class BlockEvents {
     /** The entity, or one that is like it: it may be gone already, or not in Java's world yet. */
     private static Entity entity(EntityAt data) {
         if (data.getType().equals("player")) return Convert.player(data.getUuid());
-        Entity known = EntityBridge.getOrMirrorEntityById(data.getId());
+        Entity known = ShadowEntities.named(data.getId());
         if (known != null) return known;
         ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
         net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getType()))

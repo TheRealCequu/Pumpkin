@@ -10,7 +10,7 @@
 use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
-use crate::inventory::{Clearable, Inventory};
+use crate::inventory::{Clearable, Inventory, update_locked_stack};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -130,6 +130,28 @@ impl PlayerInventory {
                     .put(slot, stack);
             }
         }
+    }
+
+    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
+        if let Some(slot) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_unchanged = equipment.get(slot).are_equal(expected);
+            if is_unchanged {
+                equipment.put(slot, stack);
+            }
+            return is_unchanged;
+        }
+        update_locked_stack(&self.main_inventory, slot, &mut |current| {
+            let is_unchanged = current.are_equal(expected);
+            if is_unchanged {
+                *current = stack.clone();
+            }
+            is_unchanged
+        })
     }
 
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
@@ -283,9 +305,14 @@ impl PlayerInventory {
 
         if self_stack.is_empty() {
             *self_stack = stack.copy_with_count(0);
+        } else if !self_stack.are_items_and_components_equal(&stack) {
+            // Another thread was faster than the search for a slot.
+            return stack.item_count as usize;
         }
 
-        let count_left = self_stack.get_max_stack_size() - self_stack.item_count;
+        let count_left = self_stack
+            .get_max_stack_size()
+            .saturating_sub(self_stack.item_count);
         let count_min = stack_count.min(count_left);
 
         if count_min != 0 {
@@ -522,9 +549,23 @@ impl PlayerInventory {
                 break;
             }
 
-            let items_fit =
-                stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            let present = self.get_stack(room_for_stack as usize);
+            // Air can have a count, too.
+            let present = if present.is_empty() {
+                0
+            } else {
+                present.item_count
+            };
+            let items_fit = stack.get_max_stack_size().saturating_sub(present);
+            if items_fit == 0 {
+                player.drop_item(stack, false);
+                break;
+            }
+            let mut part = stack.copy_with_count(items_fit.min(stack.item_count));
+            let before = part.item_count;
+            let is_inserted = self.insert_stack(room_for_stack, &mut part);
+            stack.decrement(before - part.item_count);
+            if is_inserted && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),
@@ -548,6 +589,8 @@ impl Clearable for PlayerInventory {
     }
 }
 
+// `update_stack` must not hold a lock here: `ScreenHandler::move_from_slot` moves stacks within this
+// inventory while it runs.
 impl Inventory for PlayerInventory {
     fn size(&self) -> usize {
         Self::MAIN_SIZE + self.equipment_slots.len()
@@ -762,6 +805,14 @@ mod tests {
         let off_hand = inv.off_hand_item();
         assert_eq!(off_hand.item.id, Item::SHIELD.id);
         assert_eq!(off_hand.item_count, 1);
+    }
+
+    #[test]
+    fn add_stack_to_slot_rejects_a_slot_that_another_item_took() {
+        let inv = create_test_inventory();
+        inv.set_stack(5, ItemStack::new(10, &Item::DIRT));
+        let leftover = inv.add_stack_to_slot(5, ItemStack::new(3, &Item::DIAMOND));
+        assert_eq!((leftover, inv.get_stack(5).item_count), (3, 10));
     }
 
     #[test]

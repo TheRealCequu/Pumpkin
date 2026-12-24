@@ -1,11 +1,13 @@
+use crate::containment::IgnorePoison;
 use core::f32;
 use std::sync::{
     Arc,
     atomic::{AtomicI32, AtomicU32, Ordering},
 };
 
-use pumpkin_data::{damage::DamageType, entity::EntityType};
+use pumpkin_data::{damage::DamageType, entity::EntityType, tracked_data};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     vector3::{Axis, Vector3},
@@ -24,7 +26,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    amount: AtomicU32,
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
@@ -32,18 +34,20 @@ pub struct ExperienceOrbEntity {
 
 impl ExperienceOrbEntity {
     #[cfg(test)]
-    pub(crate) const fn experience_amount(&self) -> u32 {
-        self.amount
+    pub(crate) fn experience_amount(&self) -> u32 {
+        self.amount.load(Ordering::Relaxed)
     }
 
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
+    const LARGEST_ORB: u32 = 2477;
+    const MAX_ORBS_PER_SIZE: u32 = 40;
 
     pub fn new(entity: Entity, amount: u32) -> Self {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount,
+            amount: AtomicU32::new(amount),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
@@ -136,8 +140,13 @@ impl ExperienceOrbEntity {
         amount: u32,
     ) {
         let mut amount = amount;
+        // Vanilla merges further orbs of a size into the ones already there.
+        let share = amount / Self::MAX_ORBS_PER_SIZE;
         while amount > 0 {
-            let i = Self::round_to_orb_size(amount);
+            let mut i = Self::round_to_orb_size(amount);
+            if i == Self::LARGEST_ORB {
+                i = share.clamp(i, amount);
+            }
             amount -= i;
             let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
             world.spawn_entity(orb);
@@ -181,8 +190,8 @@ impl ExperienceOrbEntity {
     }
 
     const fn round_to_orb_size(value: u32) -> u32 {
-        if value >= 2477 {
-            2477
+        if value >= Self::LARGEST_ORB {
+            Self::LARGEST_ORB
         } else if value >= 1237 {
             1237
         } else if value >= 617 {
@@ -282,6 +291,8 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
+        nbt.put_int("Value", self.amount.load(Ordering::Relaxed).cast_signed());
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -290,6 +301,10 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        let age = nbt.get_numeric_short("Age").unwrap_or(0);
+        self.orb_age.store(age.max(0) as u32, Ordering::Relaxed);
+        let value = nbt.get_numeric_int("Value").unwrap_or(0);
+        self.amount.store(value.max(0) as u32, Ordering::Relaxed);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -339,6 +354,13 @@ impl EntityBase for ExperienceOrbEntity {
         }
     }
 
+    fn init_data_tracker(&self) {
+        self.entity.set_synced_data(
+            tracked_data::experience_orb::DATA_VALUE,
+            VarInt(self.amount.load(Ordering::Relaxed).cast_signed()),
+        );
+    }
+
     fn get_entity(&self) -> &Entity {
         &self.entity
     }
@@ -352,8 +374,8 @@ impl EntityBase for ExperienceOrbEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
@@ -366,7 +388,8 @@ impl EntityBase for ExperienceOrbEntity {
             self.entity.entity_id,
             damage_type,
             amount,
-        );
+        )
+        .with_source(source, cause, position);
         if let Some(server) = event_world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
@@ -399,7 +422,8 @@ impl EntityBase for ExperienceOrbEntity {
     }
 
     fn on_player_collision(&self, player: &Arc<Player>) {
-        let can_pickup = if let Ok(mut delay) = player.experience_pick_up_delay.try_lock()
+        let can_pickup = if let Ok(mut delay) =
+            player.experience_pick_up_delay.try_lock().ignore_poison()
             && *delay == 0
         {
             *delay = 2;
@@ -410,7 +434,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
+            let amount = i32::try_from(self.amount.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);
@@ -422,7 +446,11 @@ impl EntityBase for ExperienceOrbEntity {
         None
     }
     fn get_gravity(&self) -> f64 {
-        0.03
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.03
+        }
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

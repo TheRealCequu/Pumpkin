@@ -1,10 +1,11 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, mem};
 
 use super::Player;
+use crate::containment::contain;
 
-type Call = Box<dyn FnOnce(&Player)>;
+type Call = Box<dyn FnOnce(&Player) + Send>;
 
-struct Held {
+pub(crate) struct Held {
     player: i32,
     levels: i32,
     calls: Vec<Call>,
@@ -48,9 +49,19 @@ impl Drop for HeldCalls<'_> {
         let Some(player) = self.player else { return };
         let held = HELD.take();
         for call in held.into_iter().flat_map(|held| held.calls) {
-            call(player);
+            // A second panic that leaves this while the first one unwinds would abort the process.
+            if std::thread::panicking() {
+                let _ = contain("a held back call after a panic", || call(player));
+            } else {
+                call(player);
+            }
         }
     }
+}
+
+/// Exchanges what this thread holds back, for a thread that lends its work to another one.
+pub(crate) fn swap(other: &mut Option<Held>) {
+    HELD.with_borrow_mut(|held| mem::swap(held, other));
 }
 
 /// Whether the calls of `player` are held back on this thread.
@@ -62,7 +73,7 @@ pub(super) fn is_held(player: &Player) -> bool {
 }
 
 /// Runs `call` at once, or later when the calls of `player` are held back.
-pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + 'static) {
+pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + Send + 'static) {
     if !is_held(player) {
         call(player);
         return;

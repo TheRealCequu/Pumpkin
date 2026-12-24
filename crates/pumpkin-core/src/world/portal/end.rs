@@ -168,7 +168,7 @@ impl EndPortal {
 
     pub(crate) const END_SPAWN_POINT: BlockPos = BlockPos::new(100, 50, 0);
 
-    pub(crate) fn platform_chunks() -> [Vector2<i32>; 2] {
+    pub(crate) const fn platform_chunks() -> [Vector2<i32>; 2] {
         let spawn = Self::END_SPAWN_POINT;
         [spawn.chunk_position(), spawn.add(0, 0, -2).chunk_position()]
     }

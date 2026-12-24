@@ -10,6 +10,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::
 use rand::RngExt;
 
 use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::entities::BlockEntity, entity::EntityBase, entity::mob::spawn::finalize_spawn,
     world::World,
@@ -106,6 +107,9 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
     }
 }
 
+/// Attempts of one tick. More can't find room around one spawner, and vanilla saves this as a short.
+const MAX_SPAWN_ATTEMPTS: i32 = i16::MAX as i32;
+
 fn reset_spawner_delay<F: FnOnce()>(
     delay: &AtomicI32,
     min_delay: i32,
@@ -116,7 +120,7 @@ fn reset_spawner_delay<F: FnOnce()>(
         if max_delay <= min_delay {
             min_delay
         } else {
-            min_delay + rand::random_range(0..max_delay - min_delay)
+            rand::random_range(min_delay..max_delay)
         },
         Ordering::Relaxed,
     );
@@ -171,7 +175,7 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
         world
             .get_entity_by_uuid(entity.get_entity().entity_uuid)
             .is_some()
-    }) || !world.spawn_entity(root.clone())
+    }) || !world.spawn_entity_for(root.clone(), CreatureSpawnReason::Spawner)
     {
         return false;
     }
@@ -183,7 +187,7 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
         let parent = vehicle.get_entity();
         if world.get_entity_by_id(parent.entity_id).is_some() {
             let id = passenger.get_entity().entity_id;
-            if !world.spawn_entity(passenger.clone()) {
+            if !world.spawn_entity_for(passenger.clone(), CreatureSpawnReason::Spawner) {
                 parent.remove_passenger_sync(id);
             }
         }
@@ -221,7 +225,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
     let search_box = BoundingBox::from_block(&position).expand_all(f64::from(params.spawn_range));
     let entity_nbt = params.entity_nbt.as_deref();
     let mut reset_delay = false;
-    for _ in 0..params.spawn_count {
+    for _ in 0..params.spawn_count.min(MAX_SPAWN_ATTEMPTS) {
         let spawn_pos = spawn_position(entity_nbt, position, params.spawn_range);
         let spawn_block_pos = BlockPos::floored_v(spawn_pos);
         if !World::is_valid(spawn_block_pos) {
@@ -269,6 +273,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         let mut event = crate::plugin::api::events::entity::spawner_spawn::SpawnerSpawnEvent::new(
             entity.get_entity().entity_id,
             position,
+            Some(Arc::clone(&entity)),
         );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
@@ -500,5 +505,12 @@ mod tests {
         assert_eq!(slime.get_entity().pos.load(), Vector3::new(10.5, 64.0, 8.5));
         server.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn delays_as_far_apart_as_possible_are_drawn_from() {
+        let delay = AtomicI32::new(0);
+        reset_spawner_delay(&delay, -2_000_000_000, 2_000_000_000, || {});
+        assert_ne!(delay.load(Ordering::Relaxed), 0);
     }
 }

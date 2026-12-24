@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use crate::entity::Entity;
 use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
@@ -186,7 +187,7 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        if let Ok(adv) = self.advancements.try_lock() {
+        if let Ok(adv) = self.advancements.try_lock().ignore_poison() {
             Self::evaluate_criteria(adv, trigger_type, predicate_matcher);
         }
     }
@@ -380,7 +381,7 @@ impl Player {
                 let mut slots_empty = 0;
                 let mut slots_occupied = 0;
 
-                if let Ok(main_inv) = self.inventory.main_inventory.try_read() {
+                if let Ok(main_inv) = self.inventory.main_inventory.try_read().ignore_poison() {
                     for stack in main_inv.iter() {
                         if stack.is_empty() {
                             slots_empty += 1;
@@ -397,7 +398,7 @@ impl Player {
                         }
                     }
                 }
-                if let Ok(equipment) = self.inventory.entity_equipment.try_lock() {
+                if let Ok(equipment) = self.inventory.entity_equipment.try_lock().ignore_poison() {
                     for stack in equipment.equipment.values() {
                         if !stack.is_empty() {
                             inventory_items.push((
@@ -443,6 +444,7 @@ impl Player {
                     .living_entity
                     .entity_equipment
                     .try_lock()
+                    .ignore_poison()
                     .ok()
                     .and_then(|guard| {
                         guard

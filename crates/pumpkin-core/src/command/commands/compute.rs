@@ -1,3 +1,4 @@
+use crate::containment::IgnorePoison;
 use pumpkin_data::command_registry::context_key_set;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -214,7 +215,7 @@ fn evaluate_score_provider_int(
         .and_then(|t| resolve_target_name(t, ctx));
 
     if let (Some(target), Some(world)) = (target_name, ctx.source.world.as_ref()) {
-        let scoreboard = world.scoreboard.lock().unwrap();
+        let scoreboard = world.scoreboard.lock().ignore_poison().unwrap();
         if let Some(score) = scoreboard.get_score(&target, score_name) {
             return Ok(i64::from(score.value.0));
         }
@@ -237,7 +238,7 @@ fn evaluate_score_provider_float(
         .and_then(|t| resolve_target_name(t, ctx));
 
     if let (Some(target), Some(world)) = (target_name, ctx.source.world.as_ref()) {
-        let scoreboard = world.scoreboard.lock().unwrap();
+        let scoreboard = world.scoreboard.lock().ignore_poison().unwrap();
         if let Some(score) = scoreboard.get_score(&target, score_name) {
             return Ok(f64::from(score.value.0));
         }

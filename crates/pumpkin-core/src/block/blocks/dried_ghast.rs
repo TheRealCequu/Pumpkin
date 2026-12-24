@@ -11,6 +11,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use uuid::Uuid;
 
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::{
     block::{
         BlockBehaviour, GetStateForNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
@@ -135,7 +136,8 @@ impl BlockBehaviour for DriedGhastBlock {
                     &entity.pos.load(),
                 );
                 let _exempt = ExemptionScope::enter(Exemption::All);
-                args.world.spawn_entity(ghastling);
+                args.world
+                    .spawn_entity_for(ghastling, CreatureSpawnReason::Rehydration);
             }
         } else if props.hydration > 0 {
             props.hydration -= 1;

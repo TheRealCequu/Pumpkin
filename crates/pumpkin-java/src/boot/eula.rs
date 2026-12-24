@@ -1,17 +1,22 @@
-//! Paper contains Minecraft's server, which nobody may use without accepting its licence.
+//! Paper contains Minecraft's server, which nobody may use without accepting its license.
 
 use std::{fs, path::Path};
 
 use anyhow::bail;
 
+/// Says the same as `eula.txt`, among the arguments for Java.
+const ARGUMENT: &str = "-Dcom.mojang.eula.agree=true";
+
 /// Only the owner of the server can accept it. Nothing here ever writes the file.
-pub fn check(server_folder: &Path) -> anyhow::Result<()> {
+pub fn check(server_folder: &Path, arguments: &[String]) -> anyhow::Result<()> {
     let file = server_folder.join("eula.txt");
-    if fs::read_to_string(&file).is_ok_and(|text| is_accepted(&text)) {
+    if arguments.iter().any(|argument| argument == ARGUMENT)
+        || fs::read_to_string(&file).is_ok_and(|text| is_accepted(&text))
+    {
         return Ok(());
     }
     bail!(
-        "They need parts of Minecraft's own server. Read https://aka.ms/MinecraftEULA and, if you \
+        "Java plugins need parts of Minecraft's own server. Read https://aka.ms/MinecraftEULA and, if you \
          agree, write eula=true into {}",
         file.display()
     )

@@ -1,6 +1,7 @@
 use super::{NBTStorage, NBTStorageInit, player::Player};
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::damage::DamageType;
+use pumpkin_data::{damage::DamageType, item_stack::ItemStack};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
 
@@ -41,6 +42,7 @@ impl HungerManager {
 
         let mut needs_sync = false;
         let mut heal_amount = 0.0;
+        let mut heal_reason = HealReason::Satiated;
         let mut damage_amount = 0.0;
 
         if exhaustion > EXHAUSTION_COST {
@@ -48,7 +50,12 @@ impl HungerManager {
             if saturation > 0.0 {
                 saturation = (saturation - 1.0).max(0.0);
             } else if difficulty != Difficulty::Peaceful {
-                level = level.saturating_sub(1);
+                self.exhaustion.store(exhaustion);
+                let changed = player.food_level_event(level.saturating_sub(1), None);
+                // Listeners may have fed the player.
+                level = changed.unwrap_or_else(|| self.level.load());
+                saturation = self.saturation.load();
+                exhaustion = self.exhaustion.load();
             }
             needs_sync = true;
         }
@@ -58,6 +65,7 @@ impl HungerManager {
             if timer >= 10 {
                 let cost = saturation.min(6.0);
                 heal_amount = cost / 6.0;
+                heal_reason = HealReason::FastSatiated;
                 exhaustion = (exhaustion + cost).min(MAX_EXHAUSTION);
                 timer = 0;
                 needs_sync = true;
@@ -98,7 +106,7 @@ impl HungerManager {
             player.send_health();
         }
         if heal_amount > 0.0 {
-            player.heal_naturally(heal_amount);
+            player.heal_naturally(heal_amount, heal_reason);
         }
         if damage_amount > 0.0 {
             player
@@ -107,8 +115,12 @@ impl HungerManager {
         }
     }
 
-    pub fn eat(&self, player: &Player, food: u8, saturation: f32) {
-        let new_level = self.level.load().saturating_add(food).min(MAX_FOOD);
+    pub fn eat(&self, player: &Player, food: u8, saturation: f32, item: Option<&ItemStack>) {
+        let level = self.level.load().saturating_add(food).min(MAX_FOOD);
+        let Some(new_level) = player.food_level_event(level, item) else {
+            player.send_health();
+            return;
+        };
         let new_sat = (self.saturation.load() + saturation).clamp(0.0, f32::from(new_level));
 
         self.level.store(new_level);

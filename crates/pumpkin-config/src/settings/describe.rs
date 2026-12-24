@@ -355,6 +355,7 @@ const fn integer(min: i64, max: i64) -> Shape {
 values! {
     bool => Shape::Switch,
     u16 => integer(0, u16::MAX as i64),
+    i32 => integer(0, i32::MAX as i64),
     u32 => integer(0, u32::MAX as i64),
     // TOML has no larger numbers.
     u64 => integer(0, i64::MAX),

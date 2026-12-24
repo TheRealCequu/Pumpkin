@@ -7,7 +7,12 @@
 //! changes anything else, it stops all other ticks until the job ends. Other Java threads are not
 //! held back by anything: plugins may not change the world there.
 
-use std::{cell::RefCell, marker::PhantomData, ops::Deref, sync::Arc};
+use std::{
+    cell::RefCell,
+    marker::PhantomData,
+    ops::Deref,
+    sync::{Arc, Mutex},
+};
 
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
@@ -15,9 +20,10 @@ use pumpkin_core::{
 };
 use pumpkin_region::Stopped;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::level::ChunkHold;
 use uuid::Uuid;
 
-use super::{ffi::CallResult, server_thread};
+use super::{ffi::CallResult, lock, players, server_thread};
 
 /// What a call does with the thing it asks for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,6 +43,7 @@ pub enum Access {
 pub struct Claim<T: ?Sized> {
     found: Arc<T>,
     _scope: Option<Scope>,
+    _chunk: Option<ChunkHold>,
 }
 
 impl<T: ?Sized> Deref for Claim<T> {
@@ -127,9 +134,9 @@ fn find_world(id: Uuid) -> CallResult<Arc<World>> {
         .ok_or_else(|| format!("there is no world {id}").into())
 }
 
-fn load(world: &World, chunk: Vector2<i32>) -> CallResult<()> {
+fn load(world: &World, chunk: Vector2<i32>) -> CallResult<ChunkHold> {
     // Without a chunk a block reads as air, and one that is set is lost.
-    crate::wait(world.level.try_get_or_fetch_chunk(chunk, |_| ()))?
+    crate::wait(world.level.hold_chunk(chunk))?
         .ok_or_else(|| format!("chunk {}, {} could not be loaded", chunk.x, chunk.y).into())
 }
 
@@ -144,6 +151,7 @@ fn claim<T: ?Sized>(
         return Ok(Claim {
             found,
             _scope: None,
+            _chunk: None,
         });
     }
     stop_others()?;
@@ -151,6 +159,7 @@ fn claim<T: ?Sized>(
     Ok(Claim {
         found,
         _scope: Some(Scope::enter(&world, chunk)),
+        _chunk: None,
     })
 }
 
@@ -162,12 +171,16 @@ pub fn claim_world(id: Uuid, access: Access) -> CallResult<Claim<World>> {
     })
 }
 
-/// The world, for everything that is in this chunk. Loads the chunk if it is not there.
+/// The world, for everything that is in this chunk. The chunk stays loaded as long as the claim.
 pub fn claim_chunk(world: Uuid, chunk: Vector2<i32>, access: Access) -> CallResult<Claim<World>> {
-    claim(access, || {
+    let held = load(&*find_world(world)?, chunk)?;
+    let claimed = claim(access, || {
         let world = find_world(world)?;
-        load(&world, chunk)?;
         Ok((Arc::clone(&world), world, Some(chunk)))
+    })?;
+    Ok(Claim {
+        _chunk: Some(held),
+        ..claimed
     })
 }
 
@@ -181,16 +194,41 @@ pub fn claim_block(world: Uuid, block: &BlockPos, access: Access) -> CallResult<
         Ok(Claim {
             found,
             _scope: None,
+            _chunk: None,
         })
     }
+}
+
+/// The entities that a spawn event is about: plugins already use them, but no world has them yet.
+static SPAWNING: Mutex<Vec<Arc<dyn EntityBase>>> = Mutex::new(Vec::new());
+
+pub fn start_spawning(entity: Arc<dyn EntityBase>) {
+    lock(&SPAWNING).push(entity);
+}
+
+pub fn finish_spawning(entity: &dyn EntityBase) {
+    let id = entity.get_entity().entity_uuid;
+    lock(&SPAWNING).retain(|other| other.get_entity().entity_uuid != id);
+}
+
+#[must_use]
+pub fn find_spawning(id: Uuid) -> Option<Arc<dyn EntityBase>> {
+    lock(&SPAWNING)
+        .iter()
+        .find(|entity| entity.get_entity().entity_uuid == id)
+        .cloned()
 }
 
 /// An entity or a player.
 pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase>> {
     claim(access, || {
         let worlds = crate::server()?.worlds.load();
-        let entity = worlds.iter().find_map(|world| world.get_entity_by_uuid(id));
-        let entity = entity.ok_or_else(|| format!("there is no entity {id}"))?;
+        let entity = worlds
+            .iter()
+            .find_map(|world| world.get_entity_by_uuid(id))
+            .or_else(|| players::find(id).map(|player| player as Arc<dyn EntityBase>))
+            .or_else(|| find_spawning(id))
+            .ok_or_else(|| format!("there is no entity {id}"))?;
         let (world, chunk) = place(entity.as_ref());
         Ok((entity, world, chunk))
     })
@@ -198,7 +236,9 @@ pub fn claim_entity(id: Uuid, access: Access) -> CallResult<Claim<dyn EntityBase
 
 pub fn claim_player(id: Uuid, access: Access) -> CallResult<Claim<Player>> {
     claim(access, || {
-        let player = crate::server()?.get_player_by_uuid(id);
+        let player = crate::server()?
+            .get_player_by_uuid(id)
+            .or_else(|| players::find(id));
         let player = player.ok_or_else(|| format!("player {id} is not online"))?;
         let (world, chunk) = place(player.as_ref());
         Ok((player, world, chunk))

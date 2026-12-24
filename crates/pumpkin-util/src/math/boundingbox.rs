@@ -192,10 +192,11 @@ impl BoundingBox {
 
     #[must_use]
     pub const fn closest_point_to(&self, point: Vector3<f64>) -> Vector3<f64> {
+        // Unlike `clamp` this takes a box with NaN.
         Vector3::new(
-            point.x.clamp(self.min.x, self.max.x),
-            point.y.clamp(self.min.y, self.max.y),
-            point.z.clamp(self.min.z, self.max.z),
+            point.x.max(self.min.x).min(self.max.x),
+            point.y.max(self.min.y).min(self.max.y),
+            point.z.max(self.min.z).min(self.max.z),
         )
     }
 
@@ -465,6 +466,21 @@ impl BoundingBox {
             && self.max.z > other.min.z
     }
 
+    /// The squared distance between the nearest points of two boxes, `0` if they touch.
+    #[must_use]
+    pub const fn squared_distance(&self, other: &Self) -> f64 {
+        let x = (self.min.x - other.max.x)
+            .max(other.min.x - self.max.x)
+            .max(0.0);
+        let y = (self.min.y - other.max.y)
+            .max(other.min.y - self.max.y)
+            .max(0.0);
+        let z = (self.min.z - other.max.z)
+            .max(other.min.z - self.max.z)
+            .max(0.0);
+        x * x + y * y + z * z
+    }
+
     /// Computes the squared magnitude from a point to the nearest point on this bounding box.
     ///
     /// # Arguments
@@ -617,6 +633,13 @@ mod tests {
             Vector3::new(min.0, min.1, min.2),
             Vector3::new(max.0, max.1, max.2),
         )
+    }
+
+    #[test]
+    fn the_closest_point_to_a_box_at_nan_does_not_panic() {
+        let nan = bb((0.0, f64::NAN, 0.0), (1.0, f64::NAN, 1.0));
+        let point = nan.closest_point_to(Vector3::new(5.0, 5.0, 5.0));
+        assert_eq!((point.x, point.z), (1.0, 1.0));
     }
 
     #[test]

@@ -15,6 +15,7 @@ use pumpkin_util::{
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use rand::RngExt;
 
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
@@ -126,7 +127,7 @@ impl BlockBehaviour for EyeblossomBlock {
             && let Some(living_entity) = args.entity.get_living_entity()
             && !living_entity.has_effect(&StatusEffect::POISON)
         {
-            living_entity.add_effect(Self::bee_interaction_effect());
+            living_entity.add_effect(Self::bee_interaction_effect(), EffectCause::Unknown);
         }
     }
 }

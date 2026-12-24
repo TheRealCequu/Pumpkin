@@ -1,12 +1,20 @@
+use crate::containment::contain_future;
 use crate::{
     entity::player::{ChatMode, Player},
     net::{
         bedrock::BedrockClient,
         java::{Enqueued, JavaClient},
     },
+    plugin::player::player_server_full_check::PlayerServerFullCheckEvent,
     server::Server,
 };
 use arc_swap::ArcSwap;
+use axum::{
+    extract::Request,
+    http::StatusCode,
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 use bytes::Bytes;
 use pumpkin_world::level::SyncChunk;
 use std::{
@@ -43,6 +51,8 @@ pub mod java;
 pub mod lan_broadcast;
 pub mod packet_limiter;
 pub use packet_limiter::PacketRateLimiter;
+mod pending_slots;
+pub use pending_slots::{PendingSlot, PendingSlots};
 pub mod management;
 mod proxy;
 pub mod query;
@@ -233,6 +243,15 @@ impl ClientPlatform {
         None
     }
 
+    /// Closes the connection without a word to the client.
+    pub fn cancel(&self) {
+        match self {
+            Self::Java(java) => java.close(),
+            Self::Bedrock(bedrock) => bedrock.close_token.cancel(),
+            Self::SimulatedPlayer(_) => {}
+        }
+    }
+
     #[must_use]
     pub fn closed(&self) -> bool {
         match self {
@@ -315,6 +334,7 @@ impl ClientPlatform {
         }
     }
 
+    #[track_caller]
     pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
@@ -489,7 +509,58 @@ impl ClientPlatform {
     }
 }
 
+/// An HTTP request of somebody who may not have logged in.
+pub(crate) async fn contained_request(request: Request, next: Next) -> Response {
+    contain_future("an HTTP request", next.run(request))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Why somebody may not join, if so.
 pub async fn can_not_join(
+    profile: &GameProfile,
+    address: &SocketAddr,
+    server: &Arc<Server>,
+    limit: Option<u32>,
+) -> Option<(DisconnectReason, TextComponent)> {
+    if let Some(reason) = is_kept_out(profile, address, server) {
+        return Some((DisconnectReason::NotAllowed, reason));
+    }
+    let event = full_check(profile, server, limit);
+    let event = server.plugin_manager.fire(server, event).await;
+    event
+        .cancelled
+        .then_some((DisconnectReason::ServerFull, event.kick_message))
+}
+
+/// The event that decides whether there is room for a player. It is cancelled if the server is full.
+pub fn full_check(
+    profile: &GameProfile,
+    server: &Server,
+    limit: Option<u32>,
+) -> PlayerServerFullCheckEvent {
+    let is_full = limit.is_some_and(|limit| server.get_player_count() >= limit as usize)
+        && !server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_entry(&profile.id)
+            .is_some_and(|op| op.bypasses_player_limit);
+    PlayerServerFullCheckEvent {
+        player_uuid: profile.id,
+        player_name: profile.name.clone(),
+        kick_message: TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
+            translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
+            [],
+        ),
+        cancelled: is_full,
+    }
+}
+
+/// Looks at the bans and the whitelist.
+pub fn is_kept_out(
     profile: &GameProfile,
     address: &SocketAddr,
     server: &Server,

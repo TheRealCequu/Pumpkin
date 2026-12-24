@@ -23,8 +23,10 @@ type Follow = fn(&Server);
 /// comes later doesn't belong here.
 ///
 /// Something runs once per change, even if several of its settings have changed. It runs too if a
-/// setting gets the value it had, because `/whitelist`, `/tick rate`, `/defaultgamemode` and the
+/// setting gets the value it had, because `/tick rate`, `/defaultgamemode` and the
 /// management interface change the copy alone.
+///
+/// The next change waits for these, so none of them may fire an event.
 const FOLLOWERS: &[(&[&str], Follow)] = &[
     (&["tps"], |server| {
         server
@@ -44,13 +46,11 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
     (&["white_list"], |server| {
         let on = server.basic_config.white_list;
         server.white_list.store(on, Ordering::Relaxed);
-        kick_non_whitelisted_players(server);
     }),
     (&["enforce_whitelist"], |server| {
         let on = server.basic_config.enforce_whitelist;
         let management = &server.management_hub.settings;
         management.enforce_allowlist.store(on, Ordering::Relaxed);
-        kick_non_whitelisted_players(server);
     }),
     (
         &[
@@ -176,8 +176,11 @@ impl Server {
         who: &Actor,
         changes: &[Change],
     ) -> Result<Vec<Changed>, SettingsError> {
-        self.settings()
-            .change(who, changes, |paths| self.follow_settings(paths))
+        let changed = self
+            .settings()
+            .change(who, changes, |paths| self.follow_settings(paths))?;
+        self.fire_events_of(&changed);
+        Ok(changed)
     }
 
     /// Takes over what somebody has changed in the file. It doesn't belong into a tick either.
@@ -185,12 +188,27 @@ impl Server {
     /// # Errors
     /// If there is a mistake in the file. Nothing has changed then.
     pub fn reload_settings(&self, who: &Actor) -> Result<Vec<Changed>, SettingsError> {
-        self.settings()
-            .reload(who, |paths| self.follow_settings(paths))
+        let changed = self
+            .settings()
+            .reload(who, |paths| self.follow_settings(paths))?;
+        self.fire_events_of(&changed);
+        Ok(changed)
+    }
+
+    /// What plugins hear of. A follower must not do that: a listener can change settings itself,
+    /// and that waits until all followers are done.
+    fn fire_events_of(&self, changed: &[Changed]) {
+        let whitelist = ["white_list", "enforce_whitelist"];
+        if changed
+            .iter()
+            .any(|change| whitelist.contains(&change.path.as_str()))
+        {
+            kick_non_whitelisted_players(self);
+        }
     }
 
     /// What a command has set in place of a setting until the server restarts, if it did:
-    /// `/whitelist`, `/tick rate`, `/defaultgamemode`, or the management interface.
+    /// `/tick rate`, `/defaultgamemode`, or the management interface.
     #[must_use]
     pub fn setting_until_restart(&self, path: &str) -> Option<String> {
         let basic = &self.basic_config;
@@ -234,6 +252,9 @@ mod tests {
         java_sound_recipient, read_java_packets_through_marker, server,
     };
     use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
+    use crate::plugin::api::events::player::player_kick::PlayerKickEvent;
+    use crate::plugin::{EventPriority, EventRwHandler};
+    use crate::server::Server;
     use pumpkin_config::settings::{Actor, Change, To};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_data::{damage::DamageType, entity::EntityType};
@@ -246,6 +267,7 @@ mod tests {
         },
     };
     use pumpkin_util::{GameMode, Hand};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -429,6 +451,51 @@ mod tests {
         server.change_settings(&console(), &[set("pvp.enabled", "true")])?;
         assert!(shot());
         assert!(health(victim.as_ref()) < before);
+        Ok(())
+    }
+
+    /// Turns the whitelist off again, like a plugin could.
+    struct Forgiving;
+
+    impl EventRwHandler<PlayerKickEvent> for Forgiving {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerKickEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.cancelled = server
+                    .change_settings(&console(), &[set("white_list", "false")])
+                    .is_ok();
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_plugin_can_change_settings_while_somebody_is_kicked() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let _player = java_sound_recipient(&server, &world, "stranger")?;
+        server
+            .plugin_manager
+            .register_blocking(Arc::new(Forgiving), EventPriority::Normal, None);
+
+        // Its own thread, because one that hangs would keep the runtime from ending.
+        let (done, changing) = tokio::sync::oneshot::channel();
+        std::thread::spawn({
+            let server = server.clone();
+            move || {
+                let on = [set("enforce_whitelist", "true"), set("white_list", "true")];
+                let _ = done.send(server.change_settings(&console(), &on).is_ok());
+            }
+        });
+        let changed = tokio::time::timeout(std::time::Duration::from_secs(10), changing).await??;
+        assert!(changed);
+        assert!(!server.basic_config.white_list);
         Ok(())
     }
 }

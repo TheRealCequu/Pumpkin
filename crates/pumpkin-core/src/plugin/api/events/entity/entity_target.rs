@@ -25,6 +25,16 @@ pub enum TargetReason {
     ForgotTarget,
     /// Dropped while fleeing.
     Fleeing,
+    /// Iron golem protecting a villager.
+    DefendVillage,
+    /// Iron golem that touched a monster.
+    Collision,
+    /// Zombie called by one that was hurt.
+    Reinforcement,
+    /// The old target died.
+    TargetDied,
+    /// The mob may no longer attack the old target.
+    TargetInvalid,
     Unknown,
 }
 

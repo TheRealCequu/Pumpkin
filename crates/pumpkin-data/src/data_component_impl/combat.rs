@@ -245,7 +245,12 @@ impl DataComponentImpl for AttributeModifiersImpl {
                 ModifierDisplay::Override(text) => {
                     let mut disp = NbtCompound::new();
                     disp.put_string("type", "override".to_string());
-                    disp.put_string("value", text.clone().get_text());
+                    disp.put(
+                        "value",
+                        text.0.to_nbt_tag_for_version(
+                            &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
+                        ),
+                    );
                     comp.put_compound("display", disp);
                 }
             }
@@ -281,9 +286,30 @@ fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i
     Some(enchantments)
 }
 
-#[derive(Clone, Hash, PartialEq, Eq, Default)]
+/// Vanilla compares the levels as a map, so the order doesn't count.
+fn same_levels(a: &[(&'static Enchantment, i32)], b: &[(&'static Enchantment, i32)]) -> bool {
+    a.len() == b.len() && a.iter().all(|entry| b.contains(entry))
+}
+
+fn hash_levels<H: std::hash::Hasher>(levels: &[(&'static Enchantment, i32)], state: &mut H) {
+    let mut levels: Vec<_> = levels.iter().map(|(enc, level)| (enc.id, *level)).collect();
+    levels.sort_unstable();
+    levels.hash(state);
+}
+
+#[derive(Clone, Eq, Default)]
 pub struct EnchantmentsImpl {
     pub enchantment: Cow<'static, [(&'static Enchantment, i32)]>,
+}
+impl PartialEq for EnchantmentsImpl {
+    fn eq(&self, other: &Self) -> bool {
+        same_levels(&self.enchantment, &other.enchantment)
+    }
+}
+impl Hash for EnchantmentsImpl {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_levels(&self.enchantment, state);
+    }
 }
 impl EnchantmentsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -656,14 +682,29 @@ pub struct AttackRangeImpl {
 impl AttackRangeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        Some(Self {
+        Self {
             min_reach: compound.get_float("min_reach").unwrap_or(0.0),
             max_reach: compound.get_float("max_reach").unwrap_or(3.0),
             min_creative_reach: compound.get_float("min_creative_reach").unwrap_or(0.0),
             max_creative_reach: compound.get_float("max_creative_reach").unwrap_or(5.0),
             hitbox_margin: compound.get_float("hitbox_margin").unwrap_or(0.3),
             mob_factor: compound.get_float("mob_factor").unwrap_or(1.0),
-        })
+        }
+        .validated()
+    }
+    /// `None` if a value is outside of the range that vanilla's codec allows.
+    #[must_use]
+    pub fn validated(self) -> Option<Self> {
+        let reaches = [
+            self.min_reach,
+            self.max_reach,
+            self.min_creative_reach,
+            self.max_creative_reach,
+        ];
+        (reaches.iter().all(|reach| (0.0..=64.0).contains(reach))
+            && (0.0..=1.0).contains(&self.hitbox_margin)
+            && (0.0..=2.0).contains(&self.mob_factor))
+        .then_some(self)
     }
     fn values(&self) -> [f32; 6] {
         [
@@ -914,12 +955,10 @@ impl DeathProtectionImpl {
         };
         let death_effects = compound
             .get_list("death_effects")
-            .map(|list| {
-                list.iter()
-                    .filter_map(crate::data_component_impl::food::ConsumeEffect::read_data)
-                    .collect::<Vec<_>>()
-            })
-            .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
+            .unwrap_or_default()
+            .iter()
+            .map(crate::data_component_impl::food::ConsumeEffect::read_data)
+            .collect::<Option<_>>()?;
         Some(Self { death_effects })
     }
 }
@@ -967,15 +1006,20 @@ impl DamageReduction {
         factor: 1.0,
     };
 
+    /// Whether it works against damage of this type that comes from this angle.
+    #[must_use]
+    pub fn applies(&self, damage_type: &DamageType, angle_rad: f64) -> bool {
+        let max_rad = f64::from((std::f32::consts::PI / 180.0) * self.horizontal_blocking_angle);
+        angle_rad <= max_rad
+            && self
+                .damage_type
+                .as_ref()
+                .is_none_or(|types| types.contains(damage_type))
+    }
+
     #[must_use]
     pub fn resolve(&self, damage_type: &DamageType, dealt_damage: f32, angle_rad: f64) -> f32 {
-        let max_rad = f64::from((std::f32::consts::PI / 180.0) * self.horizontal_blocking_angle);
-        if angle_rad > max_rad {
-            return 0.0;
-        }
-        if let Some(types) = &self.damage_type
-            && !types.contains(damage_type)
-        {
+        if !self.applies(damage_type, angle_rad) {
             return 0.0;
         }
         (self.base + self.factor * dealt_damage).clamp(0.0, dealt_damage)
@@ -1384,18 +1428,18 @@ impl Hash for KineticWeaponImpl {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum SwingAnimationType {
     #[default]
-    Whack = 0,
-    Stab = 1,
-    None = 2,
+    Whack = 1,
+    Stab = 2,
+    None = 0,
 }
 
 impl SwingAnimationType {
     #[must_use]
     pub fn from_id(id: i32) -> Option<Self> {
         match id {
-            0 => Some(Self::Whack),
-            1 => Some(Self::Stab),
-            2 => Some(Self::None),
+            0 => Some(Self::None),
+            1 => Some(Self::Whack),
+            2 => Some(Self::Stab),
             _ => None,
         }
     }
@@ -1588,9 +1632,19 @@ impl DataComponentImpl for MobVisibilityImpl {
     default_impl!(MobVisibility);
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct StoredEnchantmentsImpl {
     pub enchantment: Cow<'static, [(&'static Enchantment, i32)]>,
+}
+impl PartialEq for StoredEnchantmentsImpl {
+    fn eq(&self, other: &Self) -> bool {
+        same_levels(&self.enchantment, &other.enchantment)
+    }
+}
+impl Hash for StoredEnchantmentsImpl {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_levels(&self.enchantment, state);
+    }
 }
 impl StoredEnchantmentsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {

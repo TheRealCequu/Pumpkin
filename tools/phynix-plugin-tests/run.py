@@ -102,11 +102,12 @@ class Runner:
             path: text(jars) if callable(text) else text for path, text in settings["files"].items()
         }
         directory = Path(tempfile.mkdtemp(prefix=f"{runs[0].name}-", dir=self.work)) / "server"
-        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"],
-                        settings["nether"])
+        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"])
         if not server.start():
             server.kill()
             return None, "the server did not start: " + " | ".join(server.said(-5))
+        if not plugins:
+            return server, server.bad_lines()
         enabled = server.probe("plugins", seconds=60)
         if not isinstance(enabled, dict) or not all(enabled.get(name) for name in plugin_names(jars.values())):
             bad = server.bad_lines()[:3]
@@ -155,7 +156,7 @@ class Runner:
         if server.starts == 1:
             bad = server.bad_lines(since)
             t.check("nothing bad in the log", "no bad line", bad[:3], not bad)
-        if server.running() and "no answer" in str(server.probe("primary")):
+        if server.running() and not server.answers():
             server.kill()
             t.check("the server answers after the test", "an answer", "none", False)
         run.result = {"rows": t.rows, "facts": t.facts, "seconds": round(time.monotonic() - started, 1)}
@@ -208,13 +209,16 @@ def main():
         return 0
     if options.server == "bridge" and not options.bridge:
         sys.exit("--server bridge needs --bridge")
-    for name in ("binary", "bots", "probe", "paper_cache"):
+    needed = [function for function in functions if function.settings["plugins"] is not None]
+    for name in ("binary", "bots", *(("probe", "paper_cache") if needed else ())):
         if not getattr(options, name):
             sys.exit(f"--{name.replace('_', '-')} is missing")
-    everything = {name for function in functions for name in function.settings["plugins"]}
+    everything = {name for function in needed for name in function.settings["plugins"]}
     runs = []
     for function in functions:
-        plugins = {PROBE, *(everything if options.together else function.settings["plugins"])}
+        plugins = ()
+        if function in needed:
+            plugins = {PROBE, *(everything if options.together else function.settings["plugins"])}
         cases = [None, *(function.settings["broken"] if options.prove else [])]
         for case in cases:
             runs.append(Run(function, len(runs), case, plugins))
@@ -248,10 +252,15 @@ def prove(runs):
             rows = [row["ok"] for row in result["rows"] if row["step"] == step]
             return all(rows) if rows else None
 
-        if passed(whole[run.name].result) is not True:
+        normal = whole[run.name].result
+        if passed(normal) is not True:
             result = "says nothing, the step fails without it too"
+        elif passed(run.result) is False:
+            result = "noticed"
+        elif not all(row["ok"] for row in normal["rows"]):
+            result = "says nothing, the test fails without it too"
         else:
-            result = "noticed" if passed(run.result) is False else "NOT noticed"
+            result = "NOT noticed"
         proofs.append({"test": run.name, "broken": run.case, "step": step, "result": result})
         print(f"{result:12} {run.name}: {run.case} -> {step}")
     return proofs

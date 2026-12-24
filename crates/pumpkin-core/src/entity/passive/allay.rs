@@ -36,6 +36,8 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     player::{Player, advancement::trigger::AdvancementTrigger},
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 
 use crate::world::game_event::GameEventListener;
 
@@ -165,7 +167,7 @@ impl AllayEntity {
             .persistence_required
             .store(true, Ordering::Relaxed);
         child.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
-        if !world.spawn_entity(child) {
+        if !world.spawn_entity_for(child, CreatureSpawnReason::Duplication) {
             return false;
         }
         self.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
@@ -520,7 +522,9 @@ impl Mob for AllayEntity {
             stack.item_count.min(if stored.is_empty() {
                 stack.get_max_stack_size()
             } else {
-                stored.get_max_stack_size() - stored.item_count
+                stored
+                    .get_max_stack_size()
+                    .saturating_sub(stored.item_count)
             })
         };
         self.mob_entity
@@ -533,7 +537,9 @@ impl Mob for AllayEntity {
         let entity = self.get_entity();
         let tick = entity.tick_count.load(Ordering::Relaxed);
         if !self.mob_entity.living_entity.is_dead_or_dying() && tick % 10 == 0 {
-            self.mob_entity.living_entity.heal_naturally(1.0);
+            self.mob_entity
+                .living_entity
+                .heal_naturally(1.0, HealReason::Regen);
         }
         if self.is_dancing()
             && tick % 20 == 0
@@ -617,18 +623,12 @@ impl Mob for AllayEntity {
             ItemStack::EMPTY.clone(),
         );
         if !stack.is_empty() {
-            self.get_entity()
-                .world
-                .load()
-                .drop_stack(&self.get_entity().block_pos.load(), stack);
+            self.get_entity().drop_at_block(stack);
         }
         let sample = self.sample();
         if !sample.is_empty() {
             if !prevents_equipment_drop(&sample) {
-                self.get_entity()
-                    .world
-                    .load()
-                    .drop_stack(&self.get_entity().block_pos.load(), sample);
+                self.get_entity().drop_at_block(sample);
             }
             self.set_sample(ItemStack::EMPTY.clone());
         }
