@@ -14,6 +14,7 @@ use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
+use pumpkin_java_versions::{Change, Malformed, ToClient, from_client};
 use pumpkin_protocol::java::server::play::{
     SAttack, SBlockEntityTagQuery, SBundleItemSelected, SChangeDifficulty, SChangeGameMode,
     SChatAck, SChatCommand, SChatCommandSigned, SChatMessage, SChunkBatch, SClickSlot,
@@ -114,13 +115,13 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     Some(framed.into())
 }
 
-fn can_bundle_motion_extras(version: JavaMinecraftVersion, extras: &[Bytes]) -> bool {
+fn can_bundle_motion_extras(current_version: bool, extras: &[Bytes]) -> bool {
     use pumpkin_data::packet::clientbound::play::{
         BUNDLE_DELIMITER, DISCONNECT, START_CONFIGURATION, TRANSFER,
     };
     // Vanilla BundlerInfo limits the contents to 4096 packets including both primaries.
     extras.is_empty()
-        || (version == CURRENT_MC_VERSION
+        || (current_version
             && extras.len() <= 4096 - 2
             && extras.iter().all(|extra| {
                 extra.as_ref().get_var_int().is_ok_and(|id| {
@@ -172,9 +173,14 @@ fn finish_outgoing_event(
 pub struct JavaClient {
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
-    /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
-    /// for a plugin that converts them.
+    /// `CURRENT_MC_VERSION`. For an older client either `translator` or a plugin with the packet
+    /// events changes them.
     pub version: AtomicCell<JavaMinecraftVersion>,
+    /// Whether the writer and the reader translate for this client. Everything else, plugins too,
+    /// sees the packets of `CURRENT_MC_VERSION` then.
+    is_translated: bool,
+    /// Until the writer starts.
+    translator: Option<ToClient>,
     /// The client's game profile information. Direct field (lock-free).
     pub gameprofile: GameProfile,
     /// The client's configuration settings. Lock-free `ArcSwap`.
@@ -306,6 +312,8 @@ impl JavaClient {
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             version: pending.version,
+            is_translated: pending.translator.is_some(),
+            translator: pending.translator,
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
             brand: ArcSwap::from_pointee(pending.brand),
@@ -331,6 +339,24 @@ impl JavaClient {
             writer_in_transform: Arc::new(AtomicBool::new(false)),
             suggesting: std::sync::Mutex::default(),
         }
+    }
+
+    /// Whether the packets of this client are, for everything but the connection itself, those of
+    /// `CURRENT_MC_VERSION`.
+    pub(crate) fn has_current_packets(&self) -> bool {
+        self.is_translated || self.version.load() == CURRENT_MC_VERSION
+    }
+
+    /// The packet as a client of `CURRENT_MC_VERSION` sends it, `None` if that has nothing like it.
+    fn current_packet(&self, mut packet: RawPacket) -> Result<Option<RawPacket>, Malformed> {
+        if self.is_translated {
+            match from_client(self.version.load(), packet.id, &packet.payload)? {
+                Change::Same => {}
+                Change::To(payload) => packet.payload = payload,
+                Change::Drop => return Ok(None),
+            }
+        }
+        Ok(Some(packet))
     }
 
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
@@ -493,6 +519,17 @@ impl JavaClient {
                 break;
             }
 
+            let packet = match self.current_packet(packet) {
+                Ok(Some(packet)) => packet,
+                Ok(None) => continue,
+                Err(error) => {
+                    debug!("Failed to decode packet from client {}: {error}", self.id);
+                    let text = format!("Error while reading incoming packet {error}");
+                    self.kick(TextComponent::text(text)).await;
+                    break;
+                }
+            };
+
             if !player.queue_inbound(packet) {
                 warn!(
                     "{} sent more than the server can handle",
@@ -604,7 +641,7 @@ impl JavaClient {
     /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
     /// `false` for packets a plugin injected itself, to avoid echoing them back.
     fn outgoing_event(&self, observe: bool) -> Option<OutgoingEvent> {
-        let current_version = self.version.load() == CURRENT_MC_VERSION;
+        let current_version = self.has_current_packets();
         if current_version
             && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
         {
@@ -665,6 +702,7 @@ impl JavaClient {
             return;
         }
         let version = self.version.load();
+        let current_version = self.has_current_packets();
         let second = power.as_ref().and_then(|_| self.outgoing_transform(true));
         let group = if power.is_some() {
             PacketGroup::Bundle {
@@ -700,7 +738,7 @@ impl JavaClient {
                     // can stay outside the closing delimiter.
                     bundle &= result.packet.is_some()
                         && (!packets.is_empty()
-                            || can_bundle_motion_extras(version, &result.extras));
+                            || can_bundle_motion_extras(current_version, &result.extras));
                     packets.extend(result.packet);
                     bundle_end = packets.len();
                     packets.extend(result.extras.iter().cloned());
@@ -709,12 +747,8 @@ impl JavaClient {
                 if !current() {
                     return Transformed {
                         packet: None,
-                        extras: super::stale_tracking_extras(
-                            version == CURRENT_MC_VERSION,
-                            extras,
-                            filter_stale,
-                        )
-                        .collect(),
+                        extras: super::stale_tracking_extras(current_version, extras, filter_stale)
+                            .collect(),
                     };
                 }
                 if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
@@ -1153,6 +1187,7 @@ impl JavaClient {
         let id = self.id;
         let suspend_flushing = self.suspend_flushing.clone();
         let in_transform = self.writer_in_transform.clone();
+        let translator = self.translator.take();
         self.spawn_task(async move {
             run_outgoing_packet_writer(
                 packet_receiver,
@@ -1162,6 +1197,7 @@ impl JavaClient {
                 pending_bytes,
                 id,
                 in_transform,
+                translator,
             )
             .await;
         });
@@ -1192,7 +1228,7 @@ impl JavaClient {
         server: &Arc<Server>,
         packet: &RawPacket,
     ) -> Result<(), Box<dyn PumpkinError>> {
-        // The multiversion plugin has converted older clients' packets to 26.3 by now.
+        // The packets of older clients have the current layout by now.
         let version = CURRENT_MC_VERSION;
 
         let mut sent_by = Origin::Typed;

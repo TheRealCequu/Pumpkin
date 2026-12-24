@@ -15,6 +15,7 @@ members = [
     "crates/pumpkin-gametest",
     "crates/pumpkin-inventory",
     "crates/pumpkin-java",
+    "crates/pumpkin-java-versions",
     "crates/pumpkin-macros",
     "crates/pumpkin-nbt",
     "crates/pumpkin-native-wit",
@@ -257,6 +258,7 @@ pumpkin-datafix = { path = "crates/pumpkin-datafix", default-features = false }
 pumpkin-gametest = { path = "crates/pumpkin-gametest", default-features = false }
 pumpkin-inventory = { path = "crates/pumpkin-inventory", default-features = false }
 pumpkin-java = { path = "crates/pumpkin-java", default-features = false }
+pumpkin-java-versions = { path = "crates/pumpkin-java-versions" }
 pumpkin-macros = { path = "crates/pumpkin-macros", default-features = false }
 pumpkin-nbt = { path = "crates/pumpkin-nbt", default-features = false }
 pumpkin-native-wit = { path = "crates/pumpkin-native-wit", default-features = false }

@@ -3387,6 +3387,7 @@ dependencies = [
  "pumpkin-data",
  "pumpkin-gametest",
  "pumpkin-inventory",
+ "pumpkin-java-versions",
  "pumpkin-macros",
  "pumpkin-nbt",
  "pumpkin-protocol",
@@ -3539,6 +3540,16 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "pumpkin-java-versions"
+version = "0.3.0+26.4.1-26.70"
+dependencies = [
+ "bytes",
+ "pumpkin-data",
+ "pumpkin-util",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

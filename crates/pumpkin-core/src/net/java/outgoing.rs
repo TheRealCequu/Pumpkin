@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_java_versions::{Change, Phase, ToClient};
 use pumpkin_protocol::{
     MAX_PACKET_SIZE, PacketEncodeError,
     java::{
@@ -539,7 +540,7 @@ macro_rules! flush_or_exit {
     };
 }
 
-/// Write state between two TCP flushes.
+/// What the writer keeps from one batch to the next.
 struct FlushState {
     /// Written to the `BufWriter`, not flushed yet.
     unflushed: bool,
@@ -547,6 +548,8 @@ struct FlushState {
     last_tcp_flush: Instant,
     /// `Completion::Flushed` of written frames. Sent after the next successful flush.
     on_flush: Vec<oneshot::Sender<bool>>,
+    /// For a client with another version.
+    translator: Option<ToClient>,
 }
 
 impl FlushState {
@@ -555,6 +558,7 @@ impl FlushState {
             unflushed: false,
             last_tcp_flush: Instant::now(),
             on_flush: Vec::new(),
+            translator: None,
         }
     }
 
@@ -694,6 +698,40 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     write_ready_frames(writer, &mut ready, state, ctx).await
 }
 
+/// Turns the packets into the ones of the client's version. All of them pass here in the order
+/// in which they are written.
+fn translate(translator: &mut ToClient, packets: &mut VecDeque<FramePacket>, ctx: &WriterCtx) {
+    for mut packet in std::mem::take(packets) {
+        match translator.change(Phase::Play, &packet.data) {
+            Ok(Change::Same) => packets.push_back(packet),
+            Ok(Change::To(data)) => {
+                packet.data = data;
+                // The shared frame is the one of the current version.
+                packet.frame = None;
+                packets.push_back(packet);
+                packets.extend(translator.following().map(|data| FramePacket {
+                    data,
+                    reserved: 0,
+                    group: PacketGroup::Single,
+                    transform: None,
+                    completion: None,
+                    chunk_batch: None,
+                    frame: None,
+                }));
+            }
+            Ok(Change::Drop) => packet.discard(ctx),
+            Err(error) => {
+                warn!(
+                    "Failed to translate a packet for client {} (it starts with {:02x?}): {error}",
+                    ctx.id,
+                    &packet.data[..packet.data.len().min(8)]
+                );
+                packet.discard(ctx);
+            }
+        }
+    }
+}
+
 async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
     mut writer: TCPNetworkEncoder<W>,
     ready: &mut VecDeque<FramePacket>,
@@ -701,6 +739,9 @@ async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
     ctx: &WriterCtx,
 ) -> Option<TCPNetworkEncoder<W>> {
     let (close_token, id) = (&ctx.close_token, ctx.id);
+    if let Some(translator) = &mut state.translator {
+        translate(translator, ready, ctx);
+    }
     while !ready.is_empty() {
         let frame_batch = take_frame_batch(ready);
         let (returned_writer, returned_batch, mut frame, frame_err) =
@@ -773,6 +814,7 @@ async fn write_or_close<W: AsyncWrite + Unpin + Send + 'static>(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "the parts of one connection")]
 pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
     mut packet_receiver: UnboundedReceiver<OutgoingPacket>,
     mut writer: TCPNetworkEncoder<W>,
@@ -781,6 +823,7 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
     pending_bytes: Arc<AtomicUsize>,
     id: u64,
     in_transform: Arc<AtomicBool>,
+    translator: Option<ToClient>,
 ) {
     let ctx = WriterCtx {
         close_token,
@@ -790,6 +833,7 @@ pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 's
         id,
     };
     let mut state = FlushState::new();
+    state.translator = translator;
 
     let mut flush_interval = tokio::time::interval(TICK_FLUSH_INTERVAL);
     flush_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1022,6 +1066,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
     }
@@ -1040,6 +1085,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         ))
     }
 
@@ -1093,6 +1139,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1157,6 +1204,7 @@ mod tests {
                 Arc::new(AtomicUsize::new(4)),
                 0,
                 in_transform.clone(),
+                None,
             ));
 
             entered_rx.await.unwrap();
@@ -1222,6 +1270,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1276,6 +1325,7 @@ mod tests {
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
+                None,
             )
             .await;
 
@@ -1323,6 +1373,7 @@ mod tests {
             Arc::new(AtomicUsize::new(3 * data.len())),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1384,6 +1435,7 @@ mod tests {
                 pending.clone(),
                 0,
                 Arc::new(AtomicBool::new(false)),
+                None,
             )
             .await;
 
@@ -1421,6 +1473,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1458,6 +1511,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
         assert!(close.is_cancelled());
@@ -1498,6 +1552,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1534,6 +1589,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1564,6 +1620,7 @@ mod tests {
             pending.clone(),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
         .await;
 
@@ -1609,6 +1666,7 @@ mod tests {
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
+            None,
         ));
 
         // The writer is now running this packet's own transform.
@@ -1665,6 +1723,7 @@ mod tests {
             Arc::new(AtomicUsize::new(1)),
             0,
             in_transform.clone(),
+            None,
         )
         .await;
 
@@ -1805,6 +1864,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         ));
 
         let (done_tx, done_rx) = oneshot::channel();
@@ -1847,6 +1907,7 @@ mod tests {
             Arc::new(AtomicUsize::new(0)),
             0,
             Arc::new(AtomicBool::new(false)),
+            None,
         ));
 
         let (done_tx, mut done_rx) = oneshot::channel();

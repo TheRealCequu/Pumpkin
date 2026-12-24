@@ -2,6 +2,7 @@ use pumpkin_data::{
     packet::{CURRENT_MC_VERSION, LOWEST_SUPPORTED_MC_VERSION},
     translation,
 };
+use pumpkin_java_versions::ToClient;
 use pumpkin_protocol::{ConnectionState, java::server::handshake::SHandShake};
 use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
 use tracing::debug;
@@ -17,6 +18,13 @@ impl PendingConnection {
         self.client_protocol = handshake.protocol_version.0;
         self.version
             .store(JavaMinecraftVersion::from_protocol(version));
+
+        // A plugin that translates this version goes first.
+        if server.advanced_config.networking.java.older_versions
+            && !server.plugin_manager.java_versions.admits_protocol(version)
+        {
+            self.translator = ToClient::new(self.version.load());
+        }
 
         debug!("Handshake: next state is {:?}", &handshake.next_state);
         self.connection_state.store(handshake.next_state);
@@ -34,10 +42,11 @@ impl PendingConnection {
         if self.connection_state.load() != ConnectionState::Status {
             let protocol = version;
             // A plugin translating this version (see `register_java_versions`) admits it.
-            if server
-                .plugin_manager
-                .java_versions
-                .admits_protocol(protocol)
+            if self.translator.is_some()
+                || server
+                    .plugin_manager
+                    .java_versions
+                    .admits_protocol(protocol)
             {
                 return;
             }

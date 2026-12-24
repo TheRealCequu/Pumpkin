@@ -31,6 +31,10 @@ pub struct JavaConfig {
     #[toml(default = Self::default().max_players)]
     #[setting(live)]
     pub max_players: u32,
+    /// Whether players with Minecraft 26.3 and 26.4 can join too. They see something similar in
+    /// place of what their version doesn't have.
+    #[toml(default = Self::default().older_versions)]
+    pub older_versions: bool,
     /// How many chunks far players can see.
     #[toml(default = Self::default().view_distance, with = crate::toml_adapters::serde_value)]
     #[setting(live, range = 2..=crate::MAX_VIEW_DISTANCE)]
@@ -81,6 +85,7 @@ impl Default for JavaConfig {
             encryption: true,
             online_mode: true,
             max_players: 1000,
+            older_versions: true,
             view_distance,
             simulation_distance,
             keep_alive_time: 15,
