@@ -79,6 +79,7 @@ impl ThreadContext {
     pub fn capture() -> Self {
         let mut context = Self::default();
         context.swap();
+        context.containment = Lent::of_this_thread();
         context
     }
 
@@ -88,10 +89,12 @@ impl ThreadContext {
         impl Drop for Entered<'_> {
             fn drop(&mut self) {
                 self.0.swap();
+                self.0.containment.swap();
             }
         }
 
         self.swap();
+        self.containment.swap();
         let _entered = Entered(self);
         work()
     }
@@ -99,6 +102,7 @@ impl ThreadContext {
     /// Puts the context on this thread.
     pub fn restore(mut self) {
         self.swap();
+        std::mem::take(&mut self.containment).give_back();
     }
 
     #[must_use]
@@ -118,7 +122,6 @@ impl ThreadContext {
         set_entity_order(self.entity_order);
         self.entity_order = order;
         loot::swap_active_predicates(&mut self.predicates);
-        self.containment.swap();
         held_calls::swap(&mut self.held_calls);
     }
 }
@@ -148,6 +151,10 @@ mod tests {
         };
         assert!(!on_helper()?);
         assert!(matches!(contain("a client", on_helper), Ok(Ok(true))));
+
+        let context = contain("a client", ThreadContext::capture);
+        context.map(ThreadContext::restore).ok();
+        assert!(!is_contained(), "the client is gone, its thread goes on");
         Ok(())
     }
 

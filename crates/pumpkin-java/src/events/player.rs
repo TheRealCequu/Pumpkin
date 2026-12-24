@@ -976,6 +976,9 @@ impl JavaEvent for PlayerResourcePackStatusEvent {
 
 impl JavaEvent for PlayerAdvancementDoneEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerAdvancementDone(
@@ -1004,6 +1007,9 @@ impl JavaEvent for PlayerAdvancementDoneEvent {
 
 impl JavaEvent for PlayerBedEnterEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         let BlockPos(position) = self.bed_pos;
         Some(Event {
             cancelled: self.cancelled,
@@ -1024,6 +1030,9 @@ impl JavaEvent for PlayerBedEnterEvent {
 
 impl JavaEvent for PlayerEggThrowEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerEggThrow(events::PlayerEggThrowEvent {
@@ -1050,6 +1059,9 @@ impl JavaEvent for PlayerEggThrowEvent {
 
 impl JavaEvent for PlayerFishEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         let state = match self.state {
             PlayerFishState::Fishing => "FISHING",
             PlayerFishState::CaughtFish => "CAUGHT_FISH",

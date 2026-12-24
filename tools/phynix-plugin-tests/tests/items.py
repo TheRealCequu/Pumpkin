@@ -94,9 +94,10 @@ class Trader:
 
     def swap(self):
         """With the number keys."""
-        if self.bot.open(*self.where, seconds=3) is None:
+        window = self.bot.open(*self.where, seconds=3)
+        if window is None:
             return
-        empty = [n for n, item in enumerate(self.bot.window()["slots"][-9:]) if item is None]
+        empty = [n for n, item in enumerate(window["slots"][-9:]) if item is None]
         if empty:
             self.click(range(CHEST_SLOTS), mode=SWAP, button=empty[0])
         self.bot.close()
@@ -190,7 +191,7 @@ class Traffic:
 
     def watch_regions(self):
         while not self.t.server.is_paper and not self.stop.wait(1):
-            line = self.t.server.ask("tps", r"Regions: \d+", 5)
+            line = self.t.query("tps", r"Regions: \d+", 5)
             if found := re.search(r"Regions: (\d+)", line):
                 self.regions.append(int(found[1]))
 

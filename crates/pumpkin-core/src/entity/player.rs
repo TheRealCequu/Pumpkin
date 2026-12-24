@@ -6,7 +6,7 @@ use crate::plugin::api::events::entity::{
     entity_death::PlayerDeathEvent, food_level_change::FoodLevelChangeEvent,
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
-use crate::world::entity_consent::Hit;
+use crate::world::entity_consent;
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -70,7 +70,7 @@ use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk_system::ChunkLoading;
-use tokio::task::JoinHandle;
+use tokio::{task::JoinHandle, time::timeout};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -418,7 +418,9 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason, TickClaim,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -458,6 +460,9 @@ fn now_millis() -> i64 {
 /// How long the save of a leaving player waits for the tick that still has them. Shorter than
 /// `SESSION_END_TIMEOUT`, so that the player can rejoin.
 const LAST_TICK_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a respawn and a world change of one player wait for each other.
+const TRANSFER_WAIT: Duration = Duration::from_secs(10);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
@@ -806,6 +811,29 @@ impl Drop for Respawning {
     }
 }
 
+/// In [`Player::hits`]: the player leaves, and nothing hits them any more.
+const LEAVING: u32 = 1 << 31;
+
+struct RespawnMoves<'a>(&'a AtomicBool);
+
+impl Drop for RespawnMoves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// See [`Player::run_in_tick`].
+type TickWork = Box<dyn FnOnce(&Player) + Send>;
+
+/// Ends when it is dropped, see [`Player::begin_hit`].
+pub(crate) struct Hit<'a>(&'a AtomicU32);
+
+impl Drop for Hit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -932,6 +960,8 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    /// Vanilla `totalExperience`: all points since the last death. Levels don't change it.
+    pub total_experience: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -947,6 +977,10 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    /// Plugins may still save the player, whose client must not hear of the death before.
+    pub(crate) death_undecided: AtomicBool,
+    /// A plugin wants the dead player back. The next tick does it, the death may still be going on.
+    pub respawn_requested: AtomicBool,
     /// What the player file has under [`PLAYED`].
     played: std::sync::Mutex<NbtCompound>,
     /// When the player first came here, in milliseconds since 1970.
@@ -993,12 +1027,20 @@ pub struct Player {
     pub won_game: AtomicBool,
     /// See [`Self::begin_respawn`].
     respawning: AtomicBool,
+    /// The hits that are dealt to the player right now, and [`LEAVING`].
+    hits: AtomicU32,
+    /// Held during a respawn or a world change: both move the player and tell the client.
+    moving: tokio::sync::Mutex<()>,
+    /// Whether it is a respawn that holds `moving`.
+    respawn_moves: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     inbound_packets: SegQueue<RawPacket>,
+    /// See [`Self::run_in_tick`].
+    pub(crate) tick_work: SegQueue<TickWork>,
     /// What the packets in `inbound_packets` take in memory.
     inbound_bytes: AtomicUsize,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1314,6 +1356,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            total_experience: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1329,6 +1372,8 @@ impl Player {
             joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            death_undecided: AtomicBool::new(false),
+            respawn_requested: AtomicBool::new(false),
             played: std::sync::Mutex::default(),
             first_played: AtomicI64::new(now_millis()),
             last_played: AtomicI64::new(0),
@@ -1362,11 +1407,15 @@ impl Player {
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             respawning: AtomicBool::new(false),
+            hits: AtomicU32::new(0),
+            moving: tokio::sync::Mutex::new(()),
+            respawn_moves: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            tick_work: SegQueue::new(),
             inbound_bytes: AtomicUsize::new(0),
         }
     }
@@ -1801,6 +1850,9 @@ impl Player {
         {
             return Ok(());
         }
+        if persist {
+            self.end_ticks().await;
+        }
         // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
         let result = if persist {
@@ -1824,13 +1876,22 @@ impl Player {
         }
     }
 
-    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
-    /// player could pick up an item after the save, or a stack in a container that is closed
-    /// already, and it would be gone.
+    /// Waits for the tick that still has the player and for the hits that others deal to them, and
+    /// lets no other one begin. Otherwise the player could pick up an item after the save, or a
+    /// stack in a container that is closed already, and it would be gone. A killing blow drops the
+    /// inventory only while the player is still in the world. A world change that goes on after the
+    /// removal would list the player again for good.
     pub(crate) async fn end_ticks(&self) {
+        self.hits.fetch_or(LEAVING, Ordering::AcqRel);
         let claimed = async {
+            // Leaves time for the tick.
+            let _ = timeout(LAST_TICK_WAIT / 2, self.moving.lock()).await;
+            while self.hits.load(Ordering::Acquire) != LEAVING {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
+                    self.run_tick_work();
                     std::mem::forget(claim);
                     return;
                 }
@@ -1843,6 +1904,17 @@ impl Player {
                 self.gameprofile.name
             );
         }
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & LEAVING != 0
+    }
+
+    /// `None` if the player leaves and can't be hit any more, see [`Self::end_ticks`].
+    pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
+        let hits = self.hits.fetch_add(1, Ordering::AcqRel);
+        let hit = Hit(&self.hits);
+        (hits & LEAVING == 0).then_some(hit)
     }
 
     async fn save_with_kills(
@@ -2045,7 +2117,7 @@ impl Player {
     fn deflect_projectile(&self, victim: &dyn EntityBase, amount: f32) -> bool {
         if !crate::entity::projectile::is_redirectable(victim.get_entity())
             || victim.get_projectile_owner().is_none()
-            || (Hit {
+            || (entity_consent::Hit {
                 amount,
                 damage_type: DamageType::PLAYER_ATTACK,
                 position: None,
@@ -3784,6 +3856,47 @@ impl Player {
         size_of::<RawPacket>() + packet.payload.len()
     }
 
+    /// Runs `work` while nobody else ticks the player, so that it can't get between a tick that
+    /// reads the inventory and writes it back. That is at once, or in the next tick of the player
+    /// if another thread has them.
+    pub(crate) fn run_in_tick(&self, work: impl FnOnce(&Self) + Send + 'static) {
+        if self.get_entity().is_claimed_here() {
+            work(self);
+            return;
+        }
+        self.tick_work.push(Box::new(work));
+        if let Some(_claim) = self.get_entity().claim_tick() {
+            self.run_tick_work();
+        }
+    }
+
+    /// Claims the tick of the player and does the work that waits for it. `None` in a tick of the
+    /// player on this thread, or if another one takes too long.
+    pub(crate) fn wait_for_tick(&self, limit: Duration) -> Option<TickClaim<'_>> {
+        let entity = self.get_entity();
+        let end = Instant::now() + limit;
+        while !entity.is_claimed_here() {
+            if let Some(claim) = entity.claim_tick() {
+                self.run_tick_work();
+                return Some(claim);
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    /// Only with a claim on the tick, see [`Self::run_in_tick`].
+    pub(crate) fn run_tick_work(&self) {
+        while let Some(work) = self.tick_work.pop() {
+            let _ = contain(format_args!("work for {}", self.gameprofile.name), || {
+                work(self);
+            });
+        }
+    }
+
     /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
     /// caller. The rest waits for the player's new region.
     pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
@@ -4413,6 +4526,11 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
+        if self.respawn_requested.swap(false, Ordering::Relaxed)
+            && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            player.respawn_after_death();
+        }
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -6234,7 +6352,8 @@ impl Player {
         }
     }
 
-    /// The request counts from this call on, not from the first poll of the future.
+    /// The request counts from this call on, not from the first poll of the future. During a
+    /// respawn, `true` only means that the change follows it.
     pub(crate) fn teleport_world_with_vehicle(
         self: &Arc<Self>,
         transition: TeleportTransition,
@@ -6244,6 +6363,18 @@ impl Player {
         let request = self.count_teleport_request();
         let player = self.clone();
         async move {
+            // The respawn can wait for whoever asks, a listener of its events.
+            if player.respawn_moves.load(Ordering::Acquire) {
+                let after = player.clone();
+                player.spawn_task(async move {
+                    drop(after.moving.lock().await);
+                    let request = after.count_teleport_request();
+                    after
+                        .change_world(transition, cause, mount_vehicle_id, request, false)
+                        .await
+                });
+                return true;
+            }
             player
                 .change_world(transition, cause, mount_vehicle_id, request, false)
                 .await
@@ -6328,9 +6459,13 @@ impl Player {
                 let Some(_entering) = new_world.can_enter_chunk(self, position).await else {
                     return false;
                 };
+                let Ok(moving) = timeout(TRANSFER_WAIT, self.moving.lock()).await else {
+                    return false;
+                };
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if self.teleport_requests.load(Ordering::Acquire) != request
+                    || self.is_leaving()
                     || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
                     || current_world
                         .get_online_player_by_uuid(self.gameprofile.id)
@@ -6394,6 +6529,10 @@ impl Player {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
+                // At once: what the player does meanwhile must not happen at the old position.
+                player.get_entity().set_pos(position);
+                player.get_entity().set_rotation(yaw, pitch);
+                player.get_entity().last_pos.store(position);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6458,10 +6597,6 @@ impl Player {
 
                 self.send_permission_lvl_update();
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
-
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
 
@@ -6497,6 +6632,7 @@ impl Player {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
                 }
 
+                drop(moving);
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
@@ -6723,6 +6859,23 @@ impl Player {
         self.count_teleport_request();
         self.send_teleport(position, yaw, pitch, cause);
         true
+    }
+
+    /// Puts the client at the place of a respawn, which counted as a teleport when it began.
+    pub(crate) fn finish_respawn(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        let cause = TeleportCause::Spawn;
+        let world = self.world();
+        let Some((to_world, position, yaw, pitch)) =
+            self.fire_teleport_event(&world, position, Some(yaw), Some(pitch), cause)
+        else {
+            return;
+        };
+        if Arc::ptr_eq(&to_world, &world) {
+            self.send_teleport(position, yaw, pitch, cause);
+        } else {
+            let transition = TeleportTransition::absolute(to_world, position, yaw, pitch);
+            self.redirect_teleport(transition, cause);
+        }
     }
 
     /// Moves the player and sends the position packet, without firing an event.
@@ -7257,6 +7410,10 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        // Already here, because a parrot leaves the shoulder below.
+        let Some(_hit) = self.begin_hit() else {
+            return false;
+        };
         if self
             .abilities
             .lock()
@@ -7407,8 +7564,50 @@ impl Player {
         }
     }
 
+    /// Brings a dead player back, as the button on the death screen does.
+    pub fn respawn_after_death(self: &Arc<Self>) {
+        let Some(respawning) = self.begin_respawn() else {
+            return;
+        };
+        if self.living_entity.health.load() > 0.0 {
+            return;
+        }
+        let player = self.clone();
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let hardcore = server.basic_config.hardcore;
+        self.spawn_task(async move {
+            player.respawn_in_world(respawning).await;
+            if hardcore {
+                player.set_gamemode(GameMode::Spectator);
+            }
+
+            {
+                let screen_handler = player
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut screen_handler = screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                screen_handler.sync_state();
+            };
+
+            // Restore abilities based on gamemode after respawn
+            {
+                let mut abilities = player
+                    .abilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                abilities.set_for_gamemode(player.gamemode.load());
+            };
+            player.send_abilities_update();
+        });
+    }
+
     pub fn tick_health(&self) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.death_undecided.load(Ordering::Relaxed) {
             return;
         }
 
@@ -7622,12 +7821,26 @@ impl Player {
         (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
     }
 
+    /// Respawns the player from the world of a world change that still runs.
+    pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
+        // Whoever waits for this respawn can hold it. A late respawn is better than none.
+        let _moving = timeout(TRANSFER_WAIT, self.moving.lock()).await;
+        if self.is_leaving() {
+            return;
+        }
+        // A world change that already waits is older. One requested from now on comes after this.
+        self.count_teleport_request();
+        self.respawn_moves.store(true, Ordering::Release);
+        let _moves = RespawnMoves(&self.respawn_moves);
+        self.world().respawn_player(self, false, respawning).await;
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
         self.reset_mining();
-        self.world().respawn_player(self, false, respawning).await;
+        self.respawn_in_world(respawning).await;
         // The client rebuilt its attribute state on respawn, so send the held
         // weapon modifiers again.
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -7931,15 +8144,16 @@ impl Player {
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);
 
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
-        }
         if death.show_message {
             self.send_combat_death(&death.death_message);
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
+        // A client that is not loaded gets no health.
         self.send_health();
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+            self.set_client_loaded(false);
+        }
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
@@ -8180,6 +8394,16 @@ impl Player {
             sender_name,
             target_name,
         ));
+    }
+
+    /// Puts the stack into the inventory and drops what has no room there.
+    pub(crate) fn give_or_drop(&self, mut stack: ItemStack) {
+        self.run_in_tick(move |player| {
+            player.inventory().insert_stack_anywhere(&mut stack);
+            if !stack.is_empty() {
+                player.drop_item(stack);
+            }
+        });
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
@@ -8746,6 +8970,9 @@ impl Player {
 
     /// Add experience points to the player.
     pub fn add_experience_points(self: &Arc<Self>, mut added_points: i32) {
+        if added_points == 0 {
+            return;
+        }
         let server = self.world().server.upgrade();
         if let Some(server) = server {
             let mut event = PlayerExpChangeEvent::new(self.clone(), added_points);
@@ -8760,6 +8987,9 @@ impl Player {
         let current_level = self.experience_level.load(Ordering::Relaxed);
         let current_points = self.experience_points.load(Ordering::Relaxed);
 
+        let total = self.total_experience.load(Ordering::Relaxed);
+        self.total_experience
+            .store(total.saturating_add(added_points).max(0), Ordering::Relaxed);
         let (new_level, new_points) =
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
@@ -8941,9 +9171,10 @@ impl Player {
                     reason,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-            self.closing_screen.store(0, Ordering::Relaxed);
+            // An opened screen takes the address away, even if it is this one again.
+            let is_opened = self.closing_screen.swap(0, Ordering::Relaxed) != address;
             // A listener has closed this one already, and may have opened another.
-            if !self.is_current_screen(&current_screen_handler) {
+            if is_opened || !self.is_current_screen(&current_screen_handler) {
                 return;
             }
         }
@@ -9046,6 +9277,7 @@ impl Player {
 
         // Plugins can open the same menu more than once.
         screen_handler.get_behaviour_mut().is_closed = false;
+        self.closing_screen.store(0, Ordering::Relaxed);
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }
@@ -10668,11 +10900,9 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_float("XpP", self.experience_progress.load());
         nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        nbt.put_int("XpTotal", self.total_experience.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -10815,6 +11045,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.total_experience.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);

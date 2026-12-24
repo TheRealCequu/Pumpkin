@@ -35,6 +35,9 @@ pub const SERVER_TICK: u64 = 0;
 /// waiting for the thread that wants to stop it.
 pub const STOP_LIMIT: Duration = Duration::from_secs(10);
 
+/// How long commands of the console and functions wait for the ticks in progress.
+pub const PAUSE_LIMIT: Duration = Duration::from_secs(5);
+
 /// Not a number of any tick.
 const NO_TICK: u64 = 0;
 
@@ -98,6 +101,8 @@ struct Entry {
     /// [`SERVER_TICK`] or the id of a tick handle.
     owner: u64,
     phase: Phase,
+    /// A pause gave up waiting for it, so the next one doesn't wait again.
+    hangs: bool,
 }
 
 #[derive(Default)]
@@ -203,6 +208,7 @@ impl Gate {
             number,
             owner,
             phase,
+            hangs: false,
         });
         Tick {
             gate: self,
@@ -346,36 +352,86 @@ impl Gate {
     /// means that this failed.
     #[must_use]
     pub fn pause(self: &Arc<Self>) -> Option<Pause> {
+        match self.pause_until(None) {
+            Ok(pause) => Some(pause),
+            Err(StopError::InRegion) => None,
+            Err(err) => {
+                tracing::error!("Can't pause: {err}");
+                None
+            }
+        }
+    }
+
+    /// Like [`Self::pause`], but gives up after `limit`. While the tick that it waited for in vain
+    /// still runs, the next call gives up at once, but not where [`Self::pause`] stops the others.
+    pub fn pause_within(self: &Arc<Self>, limit: Duration) -> Result<Pause, StopError> {
+        self.pause_until(Some(limit))
+    }
+
+    fn pause_until(self: &Arc<Self>, limit: Option<Duration>) -> Result<Pause, StopError> {
         let mut state = self.lock();
         let number = CURRENT_TICK.get();
         let me = std::thread::current().id();
         if SERVES_TICKS.get() || state.holder.is_some_and(|(thread, _)| thread == me) {
             drop(state);
-            let stopped = self.stop_others();
-            let stopped = stopped.inspect_err(|err| tracing::error!("Can't pause: {err}"));
-            return stopped.ok().map(|stopped| Pause(Held::Stopped(stopped)));
+            let stopped = self.stop_others_within(limit.unwrap_or(STOP_LIMIT))?;
+            return Ok(Pause(Held::Stopped(stopped)));
         }
         let is_region = |tick: &Entry| tick.number == number && tick.owner != SERVER_TICK;
         if state.ticks.iter().any(is_region) {
-            return None;
+            return Err(StopError::InRegion);
         }
+        let end = limit.map(|limit| Instant::now() + limit);
         state.pauses += 1;
         state.note_closed();
         // The ticks that this waits for can wait for somebody who stops the others.
-        self.park(&mut state, number);
-        while state.holder.is_some()
-            || state
-                .ticks
-                .iter()
-                .any(|tick| tick.number != number && tick.phase != Phase::Waiting)
-        {
-            state = self.sleep(state);
+        let parks = self.park(&mut state, number);
+        loop {
+            let busy = |tick: &Entry| tick.number != number && tick.phase != Phase::Waiting;
+            if state.holder.is_none() && !state.ticks.iter().any(busy) {
+                break;
+            }
+            let Some(end) = end else {
+                state = self.sleep(state);
+                continue;
+            };
+            let mut in_time = !state.ticks.iter().any(|tick| tick.hangs && busy(tick));
+            if in_time {
+                (state, in_time) = self.sleep_until(state, end);
+                // Whoever stopped the others keeps their ticks from ending.
+                if !in_time && state.holder.is_none() {
+                    for tick in state.ticks.iter_mut().filter(|tick| busy(tick)) {
+                        tick.hangs = true;
+                    }
+                }
+            }
+            if !in_time {
+                // A tick that began a moment ago is not to blame.
+                let late: Vec<_> = state
+                    .ticks
+                    .iter()
+                    .filter(|tick| tick.hangs && busy(tick))
+                    .map(|tick| tick.owner)
+                    .collect();
+                state.pauses -= 1;
+                state.note_closed();
+                state.let_through();
+                self.notify(&state);
+                drop(state);
+                // Waits until this tick may go on.
+                drop(parks.then(|| Parked { gate: self, number }));
+                return Err(if late.is_empty() {
+                    StopError::Taken
+                } else {
+                    StopError::StillRunning(late)
+                });
+            }
         }
         if let Some(phase) = state.phase(number) {
             *phase = Phase::Running;
         }
         drop(state);
-        Some(Pause(Held::Paused(self.clone())))
+        Ok(Pause(Held::Paused(self.clone())))
     }
 }
 
@@ -489,6 +545,8 @@ impl Drop for Pause {
 /// Why the others could not be stopped in time.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StopError {
+    /// The tick of a region can't wait for the others.
+    InRegion,
     /// Another thread has stopped them and goes on with its work.
     Taken,
     /// These ticks neither ended nor stood still. See [`SERVER_TICK`].
@@ -498,6 +556,7 @@ pub enum StopError {
 impl fmt::Display for StopError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InRegion => f.write_str("the tick of a region can't pause the others"),
             Self::Taken => f.write_str("another thread keeps the ticks stopped"),
             Self::StillRunning(ticks) => write!(f, "{} ticks don't end", ticks.len()),
         }
@@ -646,6 +705,42 @@ mod tests {
             });
             assert!(paused.load(Ordering::SeqCst));
             drop(pause);
+        });
+    }
+
+    #[test]
+    fn a_pause_gives_up_on_a_tick_that_hangs() {
+        let gate = Arc::new(Gate::default());
+        scope(|scope| {
+            let of_ticks = &gate;
+            // Ends when the sender is dropped, also by an assertion that fails.
+            let run = |owner| {
+                let (end, wait) = channel::<()>();
+                let ticks = phases(of_ticks).len();
+                scope.spawn(move || {
+                    let _tick = begin(of_ticks, owner);
+                    let _ = wait.recv();
+                });
+                wait_until("a tick", || phases(of_ticks).len() > ticks);
+                end
+            };
+            let hanging = run(1);
+            let server_tick = begin(&gate, SERVER_TICK);
+            let late = StopError::StillRunning(vec![1]);
+            assert_eq!(gate.pause_within(SHORT).err(), Some(late));
+            assert_eq!(phases(&gate), [Phase::Running; 2]);
+            // Others go on, and nobody waits for the same tick again.
+            let healthy = run(2);
+            let start = Instant::now();
+            let late = StopError::StillRunning(vec![1]);
+            assert_eq!(gate.pause_within(STOP_LIMIT).err(), Some(late));
+            assert!(start.elapsed() < STOP_LIMIT / 2);
+            drop(hanging);
+            wait_until("its end", || phases(&gate).len() == 2);
+            assert!(!gate.lock().ticks.iter().any(|tick| tick.hangs));
+            drop(healthy);
+            assert!(gate.pause_within(STOP_LIMIT).is_ok());
+            drop(server_tick);
         });
     }
 

@@ -5021,6 +5021,10 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let hit = caller.get_player().map(super::player::Player::begin_hit);
+        if matches!(hit, Some(None)) {
+            return false;
+        }
         if caller.is_invulnerable_to(&damage_type, source, cause)
             || self.health.load() <= 0.0
             || self.dead.load(Relaxed)
@@ -5228,15 +5232,22 @@ impl LivingEntity {
         }
 
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
-            if let Some(player) = caller.get_player() {
-                player.set_health(0.0);
-            } else {
+            // The client of a player shows the death at once, and a plugin may still cancel it.
+            if caller.get_player().is_none() {
                 self.set_health(0.0);
             }
             if took_full_damage {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
+            if let Some(player) = caller.get_player()
+                && self.health.load() <= 0.0
+            {
+                player.set_health(0.0);
+            }
+        }
+        if let Some(player) = caller.get_player() {
+            player.death_undecided.store(false, Relaxed);
         }
 
         if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
@@ -5324,6 +5335,9 @@ impl LivingEntity {
             } else {
                 // Defer network sync of `0.0` until `check_totem_death_protection` runs, so a
                 // Totem rescue sends `1.0` directly without a spurious `0.0` death packet.
+                if let Some(player) = caller.get_player() {
+                    player.death_undecided.store(true, Relaxed);
+                }
                 self.health.store(0.0);
             }
 

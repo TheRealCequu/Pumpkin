@@ -159,16 +159,16 @@ pub const EVENTS: &[Connection] = &[
         listen::<SpawnerSpawnEvent>,
     ),
     ("org.bukkit.event.entity.CreatureSpawnEvent", || {
-        listen_to_spawns(Kind::Creature as u8)
+        listen_to_spawns(Kind::Creature as u8);
     }),
     ("org.bukkit.event.entity.ItemSpawnEvent", || {
-        listen_to_spawns(Kind::Item as u8)
+        listen_to_spawns(Kind::Item as u8);
     }),
     ("org.bukkit.event.entity.ProjectileLaunchEvent", || {
-        listen_to_spawns(Kind::Other as u8)
+        listen_to_spawns(Kind::Other as u8);
     }),
     ("org.bukkit.event.vehicle.VehicleCreateEvent", || {
-        listen_to_spawns(Kind::Vehicle as u8)
+        listen_to_spawns(Kind::Vehicle as u8);
     }),
     // All but the vehicles are one of these too.
     ("org.bukkit.event.entity.EntitySpawnEvent", || {
