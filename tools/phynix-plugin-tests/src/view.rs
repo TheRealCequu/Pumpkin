@@ -19,12 +19,13 @@ use pumpkin_protocol::{
         play::{
             CAcknowledgeBlockChange, CActionBar, CAddResourcePack, CBlockUpdate, CChunkData,
             CCloseContainer, CCommands, CCustomPayload, CDisguisedChatMessage, CEntityPositionSync,
-            CGameEvent, CLogin, CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities,
-            CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn,
-            CSetContainerContent, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
-            CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage,
-            CTabList, CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos,
-            CUpdateEntityPosRot, CUpdateObjectives, PlayerInfoFlags,
+            CGameEvent, CLogin, CMultiBlockUpdate, COpenMountScreen, COpenScreen, CPlayShowDialog,
+            CPlayerAbilities, CPlayerChatMessage, CPlayerInfoUpdate, CRecipeBookAdd,
+            CRemoveEntities, CRemovePlayerInfo, CRespawn, CSetContainerContent, CSetContainerSlot,
+            CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot,
+            CSpawnEntity, CSubtitle, CSystemChatMessage, CTabList, CTeleportEntity, CTitleText,
+            CUnloadChunk, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateObjectives,
+            PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -42,6 +43,8 @@ use crate::{chunk::Chunk, commands};
 /// Slots of `InventoryMenu`.
 const INVENTORY_SLOTS: usize = 46;
 const HOTBAR_SLOT: usize = 36;
+/// Not one of Minecraft's menu types.
+const MOUNT_WINDOW: i32 = -1;
 /// The main inventory and the hotbar, the last slots of every window that shows them.
 const CARRIED_SLOTS: usize = 36;
 const FIRST_CARRIED_SLOT: usize = 9;
@@ -103,6 +106,8 @@ pub struct View {
     commands: Vec<String>,
     /// The packets that this bot could not read.
     unreadable: Vec<String>,
+    /// The first one that the recipe book got last, by the number of the server.
+    recipe: Option<i32>,
 }
 
 type Events<'a> = &'a mut dyn FnMut(Value);
@@ -130,6 +135,7 @@ impl View {
             chat_types: Vec::new(),
             dimension_types: Vec::new(),
             commands: Vec::new(),
+            recipe: None,
             unreadable: Vec::new(),
         }
     }
@@ -153,6 +159,7 @@ impl View {
                 "slots": window.slots,
             })),
             "commands": self.commands,
+            "recipe": self.recipe,
             "unreadable": self.unreadable,
         })
     }
@@ -432,6 +439,21 @@ impl View {
             }
             id if id == CSetSelectedSlot::to_id(*version) => {
                 self.held = read.get_var_int()?.0 as u8;
+            }
+            id if id == CRecipeBookAdd::to_id(*version) => {
+                if read.get_var_int()?.0 > 0 {
+                    self.recipe = Some(read.get_var_int()?.0);
+                }
+            }
+            id if id == COpenMountScreen::to_id(*version) => {
+                let id = read.get_var_int()?.0;
+                events(json!({"event": "window_opened", "id": id}));
+                self.window = Some(Window {
+                    id,
+                    kind: MOUNT_WINDOW,
+                    title: String::new(),
+                    slots: Vec::new(),
+                });
             }
             id if id == COpenScreen::to_id(*version) => {
                 let id = read.get_var_int()?.0;

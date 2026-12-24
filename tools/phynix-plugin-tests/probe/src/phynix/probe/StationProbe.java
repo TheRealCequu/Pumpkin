@@ -15,6 +15,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.CrafterCraftEvent;
 import org.bukkit.event.enchantment.EnchantItemEvent;
 import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.inventory.BrewEvent;
@@ -27,8 +28,11 @@ import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.inventory.PrepareGrindstoneEvent;
+import org.bukkit.event.inventory.PrepareInventoryResultEvent;
 import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.inventory.PrepareSmithingEvent;
+import org.bukkit.event.inventory.TradeSelectEvent;
+import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.Recipe;
@@ -107,6 +111,52 @@ final class StationProbe implements Listener {
     public void onSmithing(PrepareSmithingEvent event) {
         Action.Call rule = rule(event.getView().getPlayer().getName(), "smithing", text(event.getResult()));
         if (rule != null) event.setResult(stack(rule));
+    }
+
+    /** The other menus have an event of their own below this one. */
+    @EventHandler
+    public void onResult(PrepareInventoryResultEvent event) {
+        String kind = switch (event.getInventory().getType()) {
+            case STONECUTTER -> "stonecutter";
+            case LOOM -> "loom";
+            case CARTOGRAPHY -> "cartography";
+            default -> null;
+        };
+        if (kind == null) return;
+        Action.Call rule = rule(event.getView().getPlayer().getName(), kind, text(event.getResult()));
+        if (rule == null || event.getResult() == null) return;
+        event.setResult(rule.word(0).equals("double") ? event.getResult().asQuantity(event.getResult().getAmount() * 2) : stack(rule));
+    }
+
+    @EventHandler
+    public void onTrade(TradeSelectEvent event) {
+        Action.Call rule = rule(event.getWhoClicked().getName(), "trade", event.getIndex() + " of "
+            + event.getMerchant().getRecipeCount() + ", " + event.getInventory().getType());
+        if (rule != null) cancelled(event, rule);
+    }
+
+    @EventHandler
+    public void onBook(PlayerTakeLecternBookEvent event) {
+        Action.Call rule = rule(event.getPlayer().getName(), "book", text(event.getBook()) + " at " + place(event.getLectern().getBlock()));
+        if (rule != null) cancelled(event, rule);
+    }
+
+    @EventHandler
+    public void onRecipe(com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent event) {
+        Action.Call rule = rule(event.getPlayer().getName(), "recipe", event.getRecipe() + (event.isMakeAll() ? ", all" : ""));
+        if (rule == null || cancelled(event, rule)) return;
+        event.setMakeAll(rule.word(0).equals("all"));
+    }
+
+    @EventHandler
+    public void onRecipe(org.bukkit.event.player.PlayerRecipeBookClickEvent event) {
+        rule(event.getPlayer().getName(), "old-recipe", text(event.getRecipe().getResult()) + (event.isShiftClick() ? ", all" : ""));
+    }
+
+    @EventHandler
+    public void onCrafter(CrafterCraftEvent event) {
+        Action.Call rule = rule(place(event.getBlock()), "crafter", text(event.getResult()) + " with " + event.getRecipe().getKey());
+        if (rule != null && !cancelled(event, rule)) event.setResult(stack(rule));
     }
 
     @EventHandler
