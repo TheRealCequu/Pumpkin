@@ -22,6 +22,7 @@ use pumpkin_core::{
     },
     world::World,
 };
+use pumpkin_data::item_stack::keep_unread_aside;
 use pumpkin_data::{
     attributes::Attributes,
     damage::DamageType,
@@ -353,7 +354,7 @@ pub fn get_entity_data(request: common::Uuid) -> CallResult<EntityData> {
         data.child_tags
             .retain(|key, _| PLAYER_KEYS.contains(&key.as_ref()) || Entity::is_bukkit_key(key));
     } else {
-        entity.write_nbt(&mut data);
+        keep_unread_aside(|| entity.write_nbt(&mut data));
         // The last is the pause after a hit here, which is in the state.
         for key in ["Passengers", "attributes", "invulnerable_time"] {
             data.child_tags.remove(key);

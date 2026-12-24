@@ -997,8 +997,8 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let stack = stack.lock().await;
         Ok(stack
-            .get_data_component::<pumpkin_data::data_component_impl::CustomDataImpl>()
-            .map(|c| to_wit_nbt_tree(NbtTag::Compound(c.data.clone()))))
+            .raw_custom_data()
+            .map(|data| to_wit_nbt_tree(NbtTag::Compound(data))))
     }
 
     async fn set_raw_custom_data(
@@ -1017,9 +1017,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         };
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        stack.set_data_component(pumpkin_data::data_component_impl::CustomDataImpl::new(
-            compound,
-        ));
+        stack.set_raw_custom_data(compound);
         Ok(Ok(()))
     }
 }
