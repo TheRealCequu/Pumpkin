@@ -14,6 +14,7 @@ use pumpkin_core::{
     block::entities::BlockEntity,
     entity::{
         EntityBase,
+        living::LivingEntity,
         player::{Player, held_calls::HeldCalls},
     },
 };
@@ -287,7 +288,7 @@ impl Source {
                 .map(|entity| Slots::Equipment(Arc::clone(&entity))),
             Self::Entity(id) => claim_entity(*id, Access::Write)
                 .ok()
-                .and_then(|entity| entity.get_container_inventory())
+                .and_then(|entity| carried(entity.as_ref()))
                 .map(Slots::Inventory),
             Self::Block {
                 world,
@@ -332,14 +333,22 @@ impl Source {
             }
             Self::Entity(id) => {
                 let id = *id;
+                let find = move || {
+                    let worlds = crate::server().ok()?.worlds.load();
+                    let entity = worlds
+                        .iter()
+                        .find_map(|world| world.get_entity_by_uuid(id))?;
+                    entity
+                        .get_living_entity()
+                        .is_none_or(LivingEntity::is_alive)
+                        .then(|| carried(entity.as_ref()))?
+                };
+                let opened = find().map(|inventory| Arc::downgrade(&inventory));
                 Box::new(move |_| {
-                    crate::server().is_ok_and(|server| {
-                        server
-                            .worlds
-                            .load()
-                            .iter()
-                            .any(|world| world.get_entity_by_uuid(id).is_some())
-                    })
+                    let opened = opened.as_ref().and_then(Weak::upgrade);
+                    opened
+                        .zip(find())
+                        .is_some_and(|(opened, live)| Arc::ptr_eq(&opened, &live))
                 })
             }
             Self::Block {
@@ -362,6 +371,14 @@ impl Source {
             Self::Equipment(_) | Self::Screen { .. } | Self::Plugin(_) => Box::new(|_| true),
         }
     }
+}
+
+/// What a minecart, a boat or a donkey carries.
+fn carried(entity: &dyn EntityBase) -> Option<Arc<dyn Inventory>> {
+    entity.get_container_inventory().or_else(|| {
+        let inventory = entity.get_mob()?.as_abstract_horse()?.inventory();
+        Some(inventory as Arc<dyn Inventory>)
+    })
 }
 
 /// More than any screen can show.

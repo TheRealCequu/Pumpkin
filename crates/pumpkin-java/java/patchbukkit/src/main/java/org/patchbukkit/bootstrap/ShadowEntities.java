@@ -49,9 +49,7 @@ import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.animal.equine.AbstractHorse;
-import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.vehicle.ContainerEntity;
 import net.minecraft.world.item.Item;
@@ -670,7 +668,6 @@ public final class ShadowEntities {
             tag.store("Pos", Vec3.CODEC, entity.position());
             // Paper fires events for some setters, but not while a world is generated.
             boolean generation = entity.generation;
-            SimpleContainer inventory = container(entity);
             boolean valid = entity.valid;
             entity.valid = false;
             entity.generation = true;
@@ -688,7 +685,7 @@ public final class ShadowEntities {
                 entity.valid = valid;
             }
             if (container != null) container.isKnown();
-            keepGiven(shadow, inventory);
+            keepGiven(shadow);
             if (problems.hasAnyProblems()) {
                 LOGGER.debug("Paper does not read all of {}: {}", entity.getType(), problems.getReport());
             }
@@ -697,24 +694,9 @@ public final class ShadowEntities {
         return true;
     }
 
-    /** The one that is made anew when the entity is loaded. */
-    private static SimpleContainer container(Entity entity) {
-        return switch (entity) {
-            case AbstractHorse horse -> horse.inventory;
-            case AbstractNautilus nautilus -> nautilus.inventory;
-            default -> null;
-        };
-    }
-
-    /** Plugins go on with the item and the inventory that they got before the entity was loaded again. */
-    private static void keepGiven(Shadow shadow, SimpleContainer before) {
+    /** Plugins go on with the item that they got before the entity was loaded again. */
+    private static void keepGiven(Shadow shadow) {
         Entity entity = shadow.entity;
-        SimpleContainer now = container(entity);
-        if (before != now && before.getContainerSize() == now.getContainerSize()) {
-            for (int slot = 0; slot < now.getContainerSize(); slot++) before.setItem(slot, now.getItem(slot));
-            if (entity instanceof AbstractHorse horse) horse.inventory = before;
-            if (entity instanceof AbstractNautilus nautilus) nautilus.inventory = before;
-        }
         if (!Bukkit.isPrimaryThread()) return;
         Lent lent = LENT.get(shadow);
         if (lent == null) return;
@@ -861,8 +843,9 @@ public final class ShadowEntities {
             if (stack.isEmpty() || stack == lent.item) return;
             lent.item = stack;
             lent.itemBefore = stack.copy();
-        } else if (given instanceof org.bukkit.inventory.Inventory inventory && !(entity instanceof ContainerEntity)) {
-            // Mirrors has those of the vehicles and all equipment.
+        } else if (given instanceof org.bukkit.inventory.Inventory inventory
+            && !(entity instanceof ContainerEntity) && !(entity instanceof AbstractHorse)) {
+            // Mirrors has those of the vehicles and horses and all equipment.
             Lent lent = LENT.computeIfAbsent(shadow, key -> new Lent());
             if (lent.inventory != null) return;
             lent.inventory = inventory;

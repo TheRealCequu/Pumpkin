@@ -92,6 +92,8 @@ message Window {
   optional uint32 type = 2;
   // Of the block that it belongs to.
   patchbukkit.inventory.BlockPlace place = 3;
+  // The mount or merchant that it belongs to.
+  patchbukkit.common.UUID entity = 4;
 }
 
 message InventoryInteractEvent {
@@ -166,5 +168,6 @@ message SmithItemEvent {
 
 message TradeSelectEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  uint32 slot_index = 2;
+  Window window = 2;
+  uint32 index = 3;
 }

@@ -72,9 +72,8 @@ pub fn open_screen(request: OpenScreenRequest) -> CallResult<OpenScreenResponse>
             let before = current(&player);
             entity
                 .get_mob()
-                .and_then(|mob| mob.as_abstract_horse())
                 .ok_or("this has no inventory that could be opened")?
-                .open_custom_inventory_screen(&player);
+                .mob_open_custom_inventory_screen(&player);
             !Arc::ptr_eq(&before, &current(&player))
         }
     };
