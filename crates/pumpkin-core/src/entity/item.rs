@@ -921,6 +921,7 @@ impl EntityBase for ItemEntity {
         true
     }
 
+    #[expect(clippy::too_many_lines)]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0
