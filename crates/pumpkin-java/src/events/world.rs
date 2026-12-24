@@ -74,7 +74,8 @@ pub fn always_listen() {
 /// knows.
 pub async fn tell_all(bridge: &Bridge) {
     for world in bridge.server.worlds.load().iter() {
-        if let Some(event) = WorldInitEvent::new(world.clone()).to_java() {
+        let event = WorldInitEvent::new(world.clone()).to_java();
+        if let Some(event) = event {
             fire(
                 bridge,
                 WorldInitEvent::get_name_static(),
