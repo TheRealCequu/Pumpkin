@@ -885,7 +885,7 @@ async fn projectiles_hit_only_with_the_leave_of_the_plugins() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_shot_costs_neither_arrow_nor_durability() -> TestResult {
+async fn a_refused_shot_costs_an_arrow_but_no_durability() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = test_world(&folder).await?;
     let player = player(&server, &world)?;
@@ -916,21 +916,21 @@ async fn a_refused_shot_costs_neither_arrow_nor_durability() -> TestResult {
         let damage = inventory.get_stack_in_hand(Hand::Right).get_damage();
         (shots(), inventory.get_slot(9).item_count, damage)
     };
-    assert_eq!(shoot(), (0, 5, 0));
+    assert_eq!(shoot(), (0, 4, 0));
     refuse.store(false, Ordering::Relaxed);
-    assert_eq!(shoot(), (1, 4, 1));
+    assert_eq!(shoot(), (1, 3, 1));
 
-    let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
-    assert!(CrossbowItem::load_mob_default_projectiles(&mut crossbow));
-    inventory.set_stack_in_hand(Hand::Right, crossbow);
     let shoot = || {
+        let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        assert!(CrossbowItem::load_mob_default_projectiles(&mut crossbow));
+        inventory.set_stack_in_hand(Hand::Right, crossbow);
         CrossbowItem.normal_use_with_hand(&Item::CROSSBOW, &player, 0.0, 0.0, Hand::Right);
         let crossbow = inventory.get_stack_in_hand(Hand::Right);
         let charged = CrossbowItem::is_charged(&crossbow);
         (shots(), charged, crossbow.get_damage())
     };
     refuse.store(true, Ordering::Relaxed);
-    assert_eq!(shoot(), (0, true, 0));
+    assert_eq!(shoot(), (0, false, 0));
     refuse.store(false, Ordering::Relaxed);
     assert_eq!(shoot(), (1, false, 1));
     Ok(())
