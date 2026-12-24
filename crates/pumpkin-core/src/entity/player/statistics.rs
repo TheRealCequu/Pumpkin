@@ -94,7 +94,7 @@ impl Statistics {
             let known = category.and_then(|category| Some((category, stat_id(category, name)?)));
             match (known, value) {
                 (Some((category, stat)), NbtTag::Int(value)) => {
-                    self.add(category as i32, stat, *value)
+                    self.add(category as i32, stat, *value);
                 }
                 _ => unknown.put(name, value.clone()),
             }
