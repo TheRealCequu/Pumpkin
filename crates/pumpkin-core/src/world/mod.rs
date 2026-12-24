@@ -920,6 +920,7 @@ impl World {
         drop(chunk_loading);
 
         let is_overworld = dimension == Dimension::OVERWORLD;
+        let weather = Weather::load(&folder.root_folder, is_overworld);
         let uuid = uid::world_uid(&folder.root_folder, dimension_folder, is_overworld);
 
         let regions = region::WorldRegions::new(level_time.world_age);
@@ -939,7 +940,7 @@ impl World {
             worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
-            weather: std::sync::Mutex::new(Weather::new()),
+            weather: std::sync::Mutex::new(weather),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level,
@@ -12130,9 +12131,16 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .to_nbt();
+        let weather = (self.dimension == Dimension::OVERWORLD).then(|| {
+            self.weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_save_data()
+        });
         let snapshot = self.snapshot_dragon_fight().await;
         self.level.save_entity_chunks().await;
         let folder = self.level.level_folder.dim_folder.clone();
+        let root_folder = self.level.level_folder.root_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
                 .map_err(|err| format!("Failed to save raids: {err}"));
@@ -12142,6 +12150,10 @@ impl World {
                 worldborder,
             )
             .map_err(|err| format!("Failed to save the world border: {err}"));
+            let weather = weather.map_or(Ok(()), |weather| {
+                pumpkin_world::world_info::data_files::write_weather(&root_folder, &weather)
+                    .map_err(|err| format!("Failed to save the weather: {err}"))
+            });
             if let Some(data) = snapshot? {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -12150,7 +12162,7 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            raids.and(border)
+            raids.and(border).and(weather)
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?

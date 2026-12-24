@@ -1,5 +1,9 @@
+use std::path::Path;
+
 use crate::world::World;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
+use pumpkin_world::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION;
+use pumpkin_world::world_info::data_files::{WeatherData, read_weather};
 use rand::RngExt;
 
 // Weather timing constants
@@ -49,6 +53,40 @@ impl Weather {
             thunder_level: 0.0,
             old_thunder_level: 0.0,
             weather_cycle_enabled: true,
+        }
+    }
+
+    /// What was saved for the Overworld. As in vanilla it rains at once, not slowly more and more.
+    #[must_use]
+    pub fn load(world_folder: &Path, is_overworld: bool) -> Self {
+        if !is_overworld {
+            return Self::new();
+        }
+        let saved = read_weather(world_folder);
+        let level = |on| if on { 1.0 } else { 0.0 };
+        Self {
+            clear_weather_time: saved.clear_weather_time,
+            raining: saved.raining,
+            rain_time: saved.rain_time,
+            thundering: saved.thundering,
+            thunder_time: saved.thunder_time,
+            rain_level: level(saved.raining),
+            old_rain_level: level(saved.raining),
+            thunder_level: level(saved.raining && saved.thundering),
+            old_thunder_level: level(saved.raining && saved.thundering),
+            ..Self::new()
+        }
+    }
+
+    #[must_use]
+    pub const fn to_save_data(&self) -> WeatherData {
+        WeatherData {
+            clear_weather_time: self.clear_weather_time,
+            rain_time: self.rain_time,
+            thunder_time: self.thunder_time,
+            raining: self.raining,
+            thundering: self.thundering,
+            data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
         }
     }
 

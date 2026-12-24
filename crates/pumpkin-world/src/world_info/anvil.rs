@@ -657,12 +657,17 @@ impl WorldInfoWriter for AnvilLevelInfo {
             write_failed(format_args!("Failed to write world_clocks.dat: {e}"));
         }
 
-        // weather.dat
-        let mut weather = read_weather(level_folder);
-        weather.clear_weather_time = info.clear_weather_time;
-        weather.data_version = data_version;
-        if let Err(e) = write_weather(level_folder, &weather) {
-            write_failed(format_args!("Failed to write weather.dat: {e}"));
+        // weather.dat, which the loaded Overworld saves from then on
+        if !minecraft_data_dir(level_folder)
+            .join("weather.dat")
+            .exists()
+        {
+            let mut weather = read_weather(level_folder);
+            weather.clear_weather_time = info.clear_weather_time;
+            weather.data_version = data_version;
+            if let Err(e) = write_weather(level_folder, &weather) {
+                write_failed(format_args!("Failed to write weather.dat: {e}"));
+            }
         }
 
         // wandering_trader.dat
