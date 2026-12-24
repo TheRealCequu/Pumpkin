@@ -1,22 +1,18 @@
-use bytes::Bytes;
 use dashmap::DashMap;
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::num::NonZero;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use tracing::warn;
 
-use crate::net::java::chunk_data::CChunkData;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
-use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
+use crate::net::chunk_cache::EncodedChunk;
 use crate::net::java::{Enqueued, JavaClient};
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
@@ -27,6 +23,10 @@ const MAX_CONCURRENT_BATCHES: u16 = 10;
 const MAX_ENCODE_ATTEMPTS: u8 = 3;
 /// Ticks a chunk cancelled by `ChunkSend` waits before it is offered again.
 const CANCELLED_RETRY_TICKS: u64 = 20;
+/// How many ticks a chunk waits for its packet to be made in the background.
+const MAX_WAITS: u8 = 20;
+/// Most chunks of one tick that waited longer.
+const MAX_OVERDUE_CHUNKS: usize = 2;
 
 pub struct PreparedChunk {
     pub position: Vector2<i32>,
@@ -122,24 +122,6 @@ pub struct PreparedBatch {
     pub target_version: JavaMinecraftVersion,
 }
 
-#[derive(Clone)]
-pub struct EncodedChunk {
-    pub position: Vector2<i32>,
-    pub payload: Bytes,
-    pub chunk_ref: Weak<ChunkData>,
-}
-
-impl EncodedChunk {
-    #[must_use]
-    pub fn is_fresh_for(&self, candidate: &PreparedChunk) -> bool {
-        let Some(held) = self.chunk_ref.upgrade() else {
-            return false;
-        };
-
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
-    }
-}
-
 /// A committed Bedrock dispatch whose packet is still being encoded.
 #[derive(Debug)]
 struct AwaitingDelivery {
@@ -161,6 +143,8 @@ pub struct ChunkSender {
     /// Chunks cancelled by `ChunkSend`, by the tick they become pending again.
     /// Kept out of `pending_chunks` so they take no batch slots meanwhile.
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
+    /// How many times a chunk that is due had to wait for its packet.
+    waited: FxHashMap<Vector2<i32>, u8>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
     park_queue: VecDeque<(u64, Vector2<i32>)>,
     /// Counts `prepare_batch` calls.
@@ -184,6 +168,7 @@ impl ChunkSender {
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
+            waited: FxHashMap::default(),
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
@@ -201,6 +186,7 @@ impl ChunkSender {
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
+        self.waited.clear();
         self.park_queue.clear();
         self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
@@ -352,15 +338,6 @@ impl ChunkSender {
             .saturating_sub(self.awaiting_delivery.len())
     }
 
-    /// Records a chunk sent outside the batch path as held.
-    pub fn mark_sent_out_of_band(&mut self, pos: Vector2<i32>) {
-        self.pending_chunks.remove(&pos);
-        self.parked_chunks.remove(&pos);
-        self.awaiting_delivery.remove(&pos);
-        self.encode_failures.remove(&pos);
-        self.sent_chunks.insert(pos);
-    }
-
     pub const fn on_batch_acknowledged(&mut self, client_requested_rate: f32) -> bool {
         if self.in_flight_batches == 0 {
             return false;
@@ -406,8 +383,8 @@ impl ChunkSender {
         level: &Level,
         center: Vector2<i32>,
         view_distance: NonZero<u8>,
+        quota_limit: usize,
     ) -> Vec<PreparedChunk> {
-        let quota_limit = self.send_quota.floor() as usize;
         let mut ready = Vec::with_capacity(quota_limit);
 
         // If pending_chunks is small, sorting it directly avoids scanning offsets.
@@ -476,6 +453,7 @@ impl ChunkSender {
         view_distance: NonZero<u8>,
         epoch: u32,
         version: JavaMinecraftVersion,
+        mut is_ready: impl FnMut(&PreparedChunk, u8) -> bool,
     ) -> Option<PreparedBatch> {
         self.batch_tick += 1;
         self.release_parked();
@@ -492,7 +470,27 @@ impl ChunkSender {
             return None;
         }
 
-        let candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        let quota = self.send_quota.floor() as usize;
+        // The second half gets ready for the next batch meanwhile.
+        let mut candidates =
+            self.collect_sorted_candidates(level, player_chunk, view_distance, 2 * quota);
+        let mut overdue = 0;
+        candidates.retain(|chunk| {
+            let waited = self.waited.entry(chunk.position).or_default();
+            let ready = is_ready(chunk, *waited);
+            *waited = waited.saturating_add(1);
+            // Out of patience: the tick makes a few packets itself.
+            ready
+                || *waited > MAX_WAITS && overdue < MAX_OVERDUE_CHUNKS && {
+                    overdue += 1;
+                    true
+                }
+        });
+        candidates.truncate(quota);
+        if self.waited.len() > 2 * self.pending_chunks.len() {
+            let pending = &self.pending_chunks;
+            self.waited.retain(|pos, _| pending.contains(pos));
+        }
         if candidates.is_empty() {
             return None;
         }
@@ -507,87 +505,7 @@ impl ChunkSender {
         })
     }
 
-    pub fn encode_batch(
-        batch: &PreparedBatch,
-        cache: &mut FxHashMap<Vector2<i32>, EncodedChunk>,
-    ) -> Vec<EncodedChunk> {
-        let cached_map = &*cache;
-
-        let encoded_results: Vec<Option<EncodedChunk>> = batch
-            .chunks
-            .par_iter()
-            .map(|candidate| {
-                let pos = candidate.position;
-                if let Some(cached) = cached_map.get(&pos)
-                    && cached.is_fresh_for(candidate)
-                {
-                    return Some(cached.clone());
-                }
-
-                let chunk = &candidate.chunk;
-                let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
-                let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-                JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-                Some(EncodedChunk {
-                    position: pos,
-                    payload: Bytes::from(chunk_buf),
-                    chunk_ref: Arc::downgrade(chunk),
-                })
-            })
-            .collect();
-
-        let mut output = Vec::with_capacity(encoded_results.len());
-        for encoded in encoded_results.into_iter().flatten() {
-            cache.insert(encoded.position, encoded.clone());
-            output.push(encoded);
-        }
-
-        output
-    }
-
-    /// Encodes one chunk of `batch`, or takes it from the cache of the region.
-    #[must_use]
-    pub fn encode_shared(
-        batch: &PreparedBatch,
-        candidate: &PreparedChunk,
-        cache: &dashmap::DashMap<Vector2<i32>, EncodedChunk>,
-        cacheable: bool,
-    ) -> Option<EncodedChunk> {
-        let pos = candidate.position;
-        if cacheable
-            && let Some(cached) = cache.get(&pos)
-            && cached.is_fresh_for(candidate)
-        {
-            return Some(cached.value().clone());
-        }
-
-        let chunk = &candidate.chunk;
-        let mut chunk_buf = Vec::with_capacity(32 * 1024);
-        let biomes =
-            CachedChunkBiomeResolver::new(chunk, &batch.loaded_chunks, batch.biome_zoom_seed)
-                .fill_sections();
-        let packet = CChunkData::new(chunk, &biomes, batch.has_skylight);
-        JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
-
-        let encoded = EncodedChunk {
-            position: pos,
-            payload: Bytes::from(chunk_buf),
-            chunk_ref: Arc::downgrade(chunk),
-        };
-        if cacheable {
-            cache.insert(pos, encoded.clone());
-        }
-        Some(encoded)
-    }
-
-    /// Chunks `encode_batch` dropped stay pending, retried a bounded number of times.
+    /// Chunks that could not be encoded stay pending, retried a bounded number of times.
     fn settle_unencoded(&mut self, batch: &PreparedBatch, encoded_chunks: &[EncodedChunk]) {
         for candidate in &batch.chunks {
             let pos = candidate.position;
@@ -636,35 +554,19 @@ impl ChunkSender {
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
             }
+            self.waited.remove(&chunk.position);
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => java_client
-                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
+                ClientPlatform::Java(java_client) => {
+                    java_client.try_enqueue_chunk(chunk, batch_start.as_ref())
+                }
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
                 }
                 ClientPlatform::SimulatedPlayer(_) => Enqueued::Queued,
             };
-            match enqueued {
-                Enqueued::Queued => {
-                    self.encode_failures.remove(&chunk.position);
-                    // This copy reaches the client, whatever an earlier tracked one does.
-                    self.awaiting_delivery.remove(&chunk.position);
-                    self.sent_chunks.insert(chunk.position);
-                    commit.sent.push(chunk.position);
-                }
-                Enqueued::Tracked(written) => {
-                    let delivery_token = self.begin_delivery(chunk.position);
-                    commit.awaiting.push(JavaDelivery {
-                        position: chunk.position,
-                        delivery_token,
-                        written,
-                    });
-                }
-                // Not queued (closed, buffer full) -> offered again later
-                Enqueued::Dropped => self.park(chunk.position),
-            }
+            self.record_chunk(chunk.position, enqueued, &mut commit);
         }
 
         let queued_count = commit.sent.len() + commit.awaiting.len();
@@ -679,6 +581,59 @@ impl ChunkSender {
         self.send_quota -= queued_count as f32;
 
         commit
+    }
+
+    /// Queues a chunk ahead of the batches, as a batch of its own.
+    pub fn commit_out_of_band(&mut self, chunk: &EncodedChunk, client: &JavaClient) -> JavaCommit {
+        let mut commit = JavaCommit::default();
+        let batch_start = if client.version.load() >= JavaMinecraftVersion::V_1_20_2 {
+            let Some(start) = client.try_enqueue_chunk_batch_start() else {
+                return commit;
+            };
+            Some(start)
+        } else {
+            None
+        };
+        let pos = chunk.position;
+        self.pending_chunks.remove(&pos);
+        self.parked_chunks.remove(&pos);
+        let enqueued = client.try_enqueue_chunk(chunk, batch_start.as_ref());
+        self.record_chunk(pos, enqueued, &mut commit);
+        if let Some(start) = batch_start {
+            let queued = commit.sent.len() + commit.awaiting.len();
+            // Not counted as in flight, or the first real batch would wait for the client.
+            client.try_enqueue_chunk_batch_end(&start, queued as u16);
+        }
+        commit
+    }
+
+    fn record_chunk(&mut self, pos: Vector2<i32>, enqueued: Enqueued, commit: &mut JavaCommit) {
+        match enqueued {
+            Enqueued::Queued => {
+                // This copy reaches the client, whatever an earlier tracked one does.
+                self.mark_sent(pos);
+                commit.sent.push(pos);
+            }
+            Enqueued::Tracked(written) => {
+                let delivery_token = self.begin_delivery(pos);
+                commit.awaiting.push(JavaDelivery {
+                    position: pos,
+                    delivery_token,
+                    written,
+                });
+            }
+            // Not queued (closed, buffer full) -> offered again later
+            Enqueued::Dropped => self.park(pos),
+        }
+    }
+
+    /// Records a chunk that surely reaches the client as held.
+    pub(crate) fn mark_sent(&mut self, pos: Vector2<i32>) {
+        self.pending_chunks.remove(&pos);
+        self.parked_chunks.remove(&pos);
+        self.awaiting_delivery.remove(&pos);
+        self.encode_failures.remove(&pos);
+        self.sent_chunks.insert(pos);
     }
 
     fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
@@ -767,6 +722,7 @@ impl Default for ChunkSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_world::chunk::ChunkData;
 
     #[test]
     fn bedrock_batch_moves_pending_chunks_to_sent() {
@@ -1148,7 +1104,7 @@ mod tests {
         sender.enqueue_chunk(position);
         sender.cancel_pending(&batch_for(position, 0), 0, &[position]);
 
-        sender.mark_sent_out_of_band(position);
+        sender.mark_sent(position);
         sender.batch_tick += CANCELLED_RETRY_TICKS;
         sender.release_parked();
 

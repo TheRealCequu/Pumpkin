@@ -5,8 +5,9 @@ use std::sync::{
     atomic::{AtomicI32, AtomicU32, Ordering},
 };
 
-use pumpkin_data::{damage::DamageType, entity::EntityType};
+use pumpkin_data::{damage::DamageType, entity::EntityType, tracked_data};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     vector3::{Axis, Vector3},
@@ -291,7 +292,7 @@ impl EntityBase for ExperienceOrbEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
         nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
-        nbt.put_short("Value", self.amount.load(Ordering::Relaxed) as i16);
+        nbt.put_int("Value", self.amount.load(Ordering::Relaxed).cast_signed());
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -300,13 +301,10 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
-        let positive = |key| {
-            nbt.get_numeric_short(key)
-                .and_then(|value| u32::try_from(value).ok())
-                .unwrap_or(0)
-        };
-        self.orb_age.store(positive("Age"), Ordering::Relaxed);
-        self.amount.store(positive("Value"), Ordering::Relaxed);
+        let age = nbt.get_numeric_short("Age").unwrap_or(0);
+        self.orb_age.store(age.max(0) as u32, Ordering::Relaxed);
+        let value = nbt.get_numeric_int("Value").unwrap_or(0);
+        self.amount.store(value.max(0) as u32, Ordering::Relaxed);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -356,6 +354,13 @@ impl EntityBase for ExperienceOrbEntity {
         }
     }
 
+    fn init_data_tracker(&self) {
+        self.entity.set_synced_data(
+            tracked_data::experience_orb::DATA_VALUE,
+            VarInt(self.amount.load(Ordering::Relaxed).cast_signed()),
+        );
+    }
+
     fn get_entity(&self) -> &Entity {
         &self.entity
     }
@@ -369,8 +374,8 @@ impl EntityBase for ExperienceOrbEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
@@ -383,11 +388,15 @@ impl EntityBase for ExperienceOrbEntity {
             self.entity.entity_id,
             damage_type,
             amount,
-        );
+        )
+        .with_source(source, cause, position);
         if let Some(server) = event_world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
+            self.entity
+                .last_damage_cancelled
+                .store(true, Ordering::Relaxed);
             return false;
         }
         if !event.damage.is_finite() || event.damage <= 0.0 {
@@ -440,7 +449,11 @@ impl EntityBase for ExperienceOrbEntity {
         None
     }
     fn get_gravity(&self) -> f64 {
-        0.03
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.03
+        }
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

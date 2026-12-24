@@ -11,7 +11,6 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
-use pumpkin_protocol::bedrock::client::CSetActorMotion;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
     CMoveActorDelta, MOVE_ACTOR_DELTA_FLAG_HAS_HEAD_YAW, MOVE_ACTOR_DELTA_FLAG_HAS_PITCH,
@@ -23,6 +22,7 @@ use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CSetActorData, PropertySyncData, SyncedActorDataList,
 };
+use pumpkin_protocol::bedrock::client::{CMovePlayer, CSetActorMotion};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
@@ -58,6 +58,10 @@ use crate::world::region::{RegionJobs, RegionState};
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 /// Ticks until the root region looked at every player.
 const ROOT_VIEWER_TURNS: i32 = 10;
+/// A player that moved this far (8 blocks) at once appears there for Bedrock viewers.
+const BEDROCK_TELEPORT_DISTANCE_SQUARED: f64 = 64.0;
+/// Updates until a client gets the absolute position again.
+const MAX_TELEPORT_DELAY: u32 = 400;
 /// Stands for the region of an entity that no region updated yet.
 const NO_REGION: u64 = u64::MAX;
 
@@ -369,9 +373,11 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
-    /// Vanilla `ServerEntity.sendChanges`. Non-player entities only.
+    /// Vanilla `ServerEntity.sendChanges`. The motion of a player that doesn't glide goes out in
+    /// `Player::send_velocity_changes`.
     pub fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
+        let is_player = self.entity.get_player().is_some();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
         if tick.is_multiple_of(ITEM_FRAME_MAP_UPDATE_INTERVAL)
@@ -379,7 +385,7 @@ impl TrackedEntity {
         {
             frame.send_map_data(world);
         }
-        let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
+        let needs_sync = !is_player && entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
@@ -429,7 +435,7 @@ impl TrackedEntity {
 
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
-        if entity.sync_velocity.swap(false, Ordering::SeqCst) {
+        if !is_player && entity.sync_velocity.swap(false, Ordering::SeqCst) {
             self.send_motion(entity, world, None);
         }
 
@@ -472,7 +478,7 @@ impl TrackedEntity {
         match delta {
             Some(delta)
                 if !entity.requires_precise_position.load(Relaxed)
-                    && teleport_delay <= 400
+                    && teleport_delay <= MAX_TELEPORT_DELAY
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
             {
@@ -679,7 +685,23 @@ impl TrackedEntity {
         if !self.has_bedrock_watchers() {
             return;
         }
-        if entity.on_ground.load(Relaxed) {
+        let on_ground = entity.on_ground.load(Relaxed);
+        if let Some(player) = self.entity.get_player() {
+            // Bedrock moves other players with `MovePlayer` only.
+            if (pos - last_pos).length_squared() >= BEDROCK_TELEPORT_DISTANCE_SQUARED {
+                self.send_to_tracking_players_bedrock(
+                    &player.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
+                    world,
+                );
+            }
+            // It ignores the head yaw of a teleport, so a normal move always follows.
+            self.send_to_tracking_players_bedrock(
+                &player.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
+                world,
+            );
+            return;
+        }
+        if on_ground {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
         self.send_to_tracking_players_bedrock(
@@ -910,6 +932,11 @@ impl TrackedEntity {
     pub fn add_pairing(&self, player: &Arc<Player>) {
         if let Some(viewer) = self.insert_viewer(player) {
             self.send_pairing(&viewer);
+            if self.entity.get_player().is_some() {
+                // The region of the player can send a move before the spawn packet that came from
+                // another one. The next update corrects that.
+                self.teleport_delay.store(MAX_TELEPORT_DELAY, Relaxed);
+            }
         }
     }
 
@@ -1689,9 +1716,13 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if !self.is_seen_by(&player.gameprofile.id) {
-            return;
+        if self.is_seen_by(&player.gameprofile.id) {
+            self.hide_from(player);
         }
+    }
+
+    /// Like [`Self::remove_player`], but also waits for a pairing that has just begun.
+    pub(crate) fn hide_from(&self, player: &Player) {
         let transition = self.lock_pairing_transitions();
         if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
             drop(transition);
@@ -1736,6 +1767,10 @@ impl TrackedEntity {
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return None;
         };
+        // Asked under the lock that `hide_from` takes after the entity was hidden.
+        if !player.can_see(&self.entity.get_entity().entity_uuid) {
+            return None;
+        }
         // The caller's list can still have a player who left. `World::remove_player` takes them
         // off the list before it cleans up here, so either it or this check catches them.
         let world = self.entity.get_entity().world.load();
@@ -2267,11 +2302,7 @@ impl EntityTracker {
 
         jobs.batches(&tracked_entities, 64, 256, |batch| {
             for tracked in batch {
-                if tracked.entity.get_player().is_none() {
-                    tracked.send_changes(world);
-                } else if tracked.entity.get_entity().synched_data.is_dirty() {
-                    tracked.entity.get_entity().send_dirty_entity_data();
-                }
+                tracked.send_changes(world);
             }
         });
     }
@@ -2383,13 +2414,75 @@ mod tests {
             .ok_or_else(|| "Expected a tracker for the mob".into())
     }
 
+    /// Follows a player like a client does: relative moves add up, a sync replaces the position.
+    #[tokio::test]
+    async fn viewers_get_the_moves_of_a_player_every_second_tick() -> TestResult {
+        const TICKS: usize = 20;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (mover, _mover_peer) = java_sound_recipient(&server, &world, "Mover")?;
+        let (viewer, peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        let entity = mover.get_entity();
+        let player: Arc<dyn EntityBase> = mover.clone();
+        world.entity_tracker.add_entity(&player, &world);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Expected a tracker for the player")?;
+        tracked.add_pairing(&viewer);
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let version = CURRENT_MC_VERSION;
+        let mut seen = entity.last_sent_pos.load();
+        let step = Vector3::new(0.21585, 0.0, -0.1);
+        let far = Vector3::new(100.0, 3.0, 0.0);
+        for (jump, moves) in [(Vector3::default(), TICKS / 2), (far, TICKS / 2)] {
+            entity.set_pos(entity.pos.load() + jump);
+            for tick in 0..TICKS {
+                // Stops in the end, and the viewer has to see exactly where.
+                if tick < TICKS - 2 {
+                    entity.set_pos(entity.pos.load() + step);
+                }
+                tracked.send_changes(&world);
+            }
+            viewer.try_send_client_packet(&CKeepAlive::new(1));
+            let packets =
+                test_support::read_java_packets_through_marker(&mut decoder, version, 1).await?;
+            let mut got = 0;
+            for packet in packets {
+                let mut payload = packet.payload.as_ref();
+                let relative = packet.id == CUpdateEntityPos::to_id(version);
+                if !relative && packet.id != CEntityPositionSync::to_id(version) {
+                    continue;
+                }
+                assert_eq!(payload.get_var_int()?.0, entity.entity_id);
+                // On ground and the number of steps, or the kind of path.
+                payload.get_var_int()?;
+                got += 1;
+                for axis in [&mut seen.x, &mut seen.y, &mut seen.z] {
+                    if relative {
+                        *axis += f64::from(payload.get_i16_be()?) / 4096.0;
+                    } else {
+                        *axis = payload.get_f64_be()?;
+                    }
+                }
+            }
+            assert_eq!(got, moves);
+            let off = (entity.pos.load() - seen).length_squared().sqrt();
+            assert!(off < 0.001, "{off}");
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
     /// Lets the client of `player` have the chunk, as if its packet was sent.
     fn send_chunk(player: &Player, chunk: Vector2<i32>) {
         player
             .chunk_sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .mark_sent_out_of_band(chunk);
+            .mark_sent(chunk);
     }
 
     fn view_of(player: &Arc<Player>) -> PlayerViewSnapshot<'_> {

@@ -10,6 +10,8 @@ use pumpkin_util::Difficulty;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::mob::conversion::{self, ConversionParams};
 use crate::entity::mob::{Mob, MobEntity, MobMetadata};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use pumpkin_data::potion::Effect;
 
@@ -129,6 +131,9 @@ pub fn tick_overworld_conversion(
                 play_converted_sound();
             }
             finish_conversion();
+            if !mob_entity.living_entity.entity.is_removed() {
+                data.set_time_in_overworld(0);
+            }
         }
     } else {
         data.set_time_in_overworld(0);
@@ -139,17 +144,24 @@ pub fn finish_zombification(mob: &dyn Mob) {
     conversion::convert_to(
         mob,
         &EntityType::ZOMBIFIED_PIGLIN,
-        ConversionParams::single(true, true),
+        ConversionParams::single(true, true, CreatureSpawnReason::PiglinZombified),
+        |into| {
+            mob.get_entity()
+                .may_transform(std::slice::from_ref(into), "PIGLIN_ZOMBIFIED")
+        },
         |zombified| {
-            zombified.get_mob_entity().living_entity.add_effect(Effect {
-                effect_type: &StatusEffect::NAUSEA,
-                duration: NAUSEA_DURATION_TICKS,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+            zombified.get_mob_entity().living_entity.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::NAUSEA,
+                    duration: NAUSEA_DURATION_TICKS,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                EffectCause::Conversion,
+            );
         },
     );
 }

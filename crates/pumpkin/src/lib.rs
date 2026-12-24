@@ -64,7 +64,9 @@ struct GameTestArgs {
 #[command(after_help = "Without options it starts the server in this folder.\n\
     --benchmark measures how many players this machine can take, --benchmark --help says how.")]
 pub struct DedicatedServerOptions {
-    /// Convert the chunks of all worlds to this format (anvil, linear or pump) and exit.
+    /// Convert the chunks of the main world with its Nether and End to this format (anvil, linear
+    /// or pump) and exit. Set type under world.chunk in phynix.toml to the same format, or the next
+    /// start converts them back.
     #[arg(long = "convert-world")]
     pub convert_world: Option<String>,
     /// Write the settings files and exit.
@@ -118,6 +120,8 @@ fn parse_dedicated_args(
             | "--take-over" | "--help" | "--version" | "-V" => {
                 known.push(arg);
             }
+            // Without a window, the server has none anyway.
+            "nogui" | "--nogui" => {}
             _ => warn_unknown(&arg),
         }
     }
@@ -208,13 +212,16 @@ mod tests {
                     && options.host == Some([127, 0, 0, 2].into())
                     && options.init_settings
         ));
-        assert_eq!(reported, ["nogui", "--unknown-option"]);
+        assert_eq!(reported, ["--unknown-option"]);
     }
 
     #[test]
     fn benchmark_starts_with_the_start_command_of_a_server() {
         let parse = |args: &str| {
-            parse_startup_command(args.split(' ').map(str::to_owned), |arg| panic!("{arg}")).ok()
+            parse_startup_command(args.split(' ').map(str::to_owned), |arg| {
+                assert_eq!(arg, "");
+            })
+            .ok()
         };
         let plain = parse("--benchmark --players 5");
         assert!(matches!(plain, Some(StartupCommand::Benchmark(_))));

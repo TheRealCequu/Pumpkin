@@ -72,7 +72,7 @@ impl Default for SignText {
     }
 }
 
-fn component_to_json(component: &TextComponent) -> Box<str> {
+pub(crate) fn component_to_json(component: &TextComponent) -> Box<str> {
     Box::from(component.to_json_for_version(&CURRENT_MC_VERSION))
 }
 

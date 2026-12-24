@@ -19,11 +19,12 @@ use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
-        check_world_files, find_overworld_data_file, minecraft_data_dir, read_game_rules,
-        read_wandering_trader, read_weather, read_world_clocks, read_world_gen_settings,
-        write_custom_boss_events_stub, write_game_rules, write_random_sequences_stub,
-        write_scheduled_events_stub, write_scoreboard_stub, write_stopwatches_stub,
-        write_wandering_trader, write_weather, write_world_clocks, write_world_gen_settings,
+        adopt_dimension_rules, check_world_files, find_overworld_data_file, minecraft_data_dir,
+        read_foreign_difficulty, read_game_rules, read_wandering_trader, read_weather,
+        read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
+        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
+        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
+        write_world_clocks, write_world_gen_settings,
     },
     default_data_packs,
 };
@@ -191,6 +192,7 @@ fn update_world_border_from_nbt(level_data: &mut LevelData, data: &NbtCompound) 
 }
 
 fn update_spawn_from_nbt(level_data: &mut LevelData, data: &NbtCompound) {
+    level_data.spawn_is_open = data.get_bool("initialized") == Some(false);
     if let Some(spawn_comp) = data.get_compound("spawn") {
         if let Some(dimension) = spawn_comp.get_string("dimension") {
             level_data.spawn_dimension = dimension.to_string();
@@ -252,18 +254,10 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(data_version) = data.get_int("DataVersion") {
         level_data.data_version = data_version;
     }
-    if let Some(diff_comp) = data.get_compound("difficulty_settings") {
-        if let Some(diff_str) = diff_comp.get_string("difficulty") {
-            match diff_str {
-                "peaceful" => level_data.difficulty = Difficulty::Peaceful,
-                "easy" => level_data.difficulty = Difficulty::Easy,
-                "normal" => level_data.difficulty = Difficulty::Normal,
-                "hard" => level_data.difficulty = Difficulty::Hard,
-                _ => {}
-            }
-        }
-        if let Some(difficulty_locked) = diff_comp.get_bool("locked") {
-            level_data.difficulty_locked = difficulty_locked;
+    if let Some(settings) = data.get_compound("difficulty_settings") {
+        if let Some((difficulty, locked)) = difficulty_settings_from_nbt(settings) {
+            level_data.difficulty = difficulty;
+            level_data.difficulty_locked = locked;
         }
     } else {
         if let Some(difficulty) = data.get_byte("Difficulty").and_then(difficulty_from_id) {
@@ -324,21 +318,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_list("enabled_features", strings_to_nbt(&info.enabled_features));
     data.put_int("DataVersion", info.data_version);
 
-    // 26.2 difficulty_settings
-    let mut diff_comp = NbtCompound::new();
-    let diff_name = match info.difficulty {
-        Difficulty::Peaceful => "peaceful",
-        Difficulty::Easy => "easy",
-        Difficulty::Normal => "normal",
-        Difficulty::Hard => "hard",
-    };
-    diff_comp.put_string("difficulty", diff_name.to_string());
-    diff_comp.put_bool("hardcore", false);
-    diff_comp.put_bool("locked", info.difficulty_locked);
-    data.put_compound("difficulty_settings", diff_comp);
-
-    data.put_byte("Difficulty", info.difficulty as i8);
-    data.put_bool("DifficultyLocked", info.difficulty_locked);
+    put_difficulty(info, data);
     data.put_long("LastPlayed", info.last_played);
     data.put_string("LevelName", info.level_name.clone());
 
@@ -348,7 +328,44 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
+/// The difficulty and whether it is locked, if the first is known.
+pub(super) fn difficulty_settings_from_nbt(settings: &NbtCompound) -> Option<(Difficulty, bool)> {
+    let difficulty = match settings.get_string("difficulty")? {
+        "peaceful" => Difficulty::Peaceful,
+        "easy" => Difficulty::Easy,
+        "normal" => Difficulty::Normal,
+        "hard" => Difficulty::Hard,
+        _ => return None,
+    };
+    Some((difficulty, settings.get_bool("locked").unwrap_or(false)))
+}
+
+pub(super) fn difficulty_settings_to_nbt(difficulty: Difficulty, locked: bool) -> NbtCompound {
+    let name = match difficulty {
+        Difficulty::Peaceful => "peaceful",
+        Difficulty::Easy => "easy",
+        Difficulty::Normal => "normal",
+        Difficulty::Hard => "hard",
+    };
+    let mut settings = NbtCompound::new();
+    settings.put_string("difficulty", name.to_string());
+    settings.put_bool("hardcore", false);
+    settings.put_bool("locked", locked);
+    settings
+}
+
+fn put_difficulty(info: &LevelData, data: &mut NbtCompound) {
+    // 26.2 difficulty_settings
+    data.put_compound(
+        "difficulty_settings",
+        difficulty_settings_to_nbt(info.difficulty, info.difficulty_locked),
+    );
+    data.put_byte("Difficulty", info.difficulty as i8);
+    data.put_bool("DifficultyLocked", info.difficulty_locked);
+}
+
 fn put_spawn(info: &LevelData, data: &mut NbtCompound) {
+    data.put_bool("initialized", !info.spawn_is_open);
     // 26.2 spawn
     let mut spawn_comp = data.get_compound("spawn").cloned().unwrap_or_default();
     spawn_comp.put_string("dimension", info.spawn_dimension.clone());
@@ -440,6 +457,18 @@ impl WorldInfoReader for AnvilLevelInfo {
         // game_rules.dat – prefer the new file; fall back to level.dat values
         if find_overworld_data_file(level_folder, "game_rules.dat").is_some() {
             level_data.game_rules = read_game_rules(level_folder);
+        }
+        // This server always writes the file, others keep the rules in the dimensions.
+        if !minecraft_data_dir(level_folder)
+            .join("game_rules.dat")
+            .exists()
+        {
+            let overworld = level_folder.join("dimensions/minecraft/overworld");
+            if let Some((difficulty, locked)) = read_foreign_difficulty(&overworld) {
+                level_data.difficulty = difficulty;
+                level_data.difficulty_locked = locked;
+            }
+            adopt_dimension_rules(level_folder, &level_data)?;
         }
 
         if minecraft_data_dir(level_folder)
@@ -544,17 +573,44 @@ impl AnvilLevelInfo {
         })
     }
 
-    /// Persist mutable secondary world data without replacing imported generator settings or clocks.
-    pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+    /// Persist mutable secondary world data without replacing imported generator settings.
+    /// Without `day_time`, the clock in the files stays as it is.
+    pub fn write_spawn(
+        info: &LevelData,
+        day_time: Option<i64>,
+        level_folder: &Path,
+    ) -> Result<(), WorldInfoError> {
         update_level_dat(level_folder, |data| {
             if data.is_empty() {
                 level_data_to_nbt(info, data);
             } else {
                 put_spawn(info, data);
+                put_difficulty(info, data);
             }
         })?;
-        write_game_rules(level_folder, info, info.data_version)
+        write_game_rules(level_folder, info, info.data_version)?;
+        day_time.map_or(Ok(()), |day_time| {
+            write_day_time(level_folder, day_time, info.data_version)
+        })
     }
+}
+
+/// Sets the clock of the Overworld and keeps the others.
+fn write_day_time(
+    level_folder: &Path,
+    day_time: i64,
+    data_version: i32,
+) -> Result<(), WorldInfoError> {
+    let mut clocks = read_world_clocks(level_folder);
+    clocks.data_version = data_version;
+    clocks
+        .clocks
+        .entry("minecraft:overworld".to_string())
+        .or_insert(crate::world_info::data_files::DimensionClock {
+            total_ticks: day_time,
+        })
+        .total_ticks = day_time;
+    write_world_clocks(level_folder, &clocks)
 }
 
 impl WorldInfoWriter for AnvilLevelInfo {
@@ -591,17 +647,7 @@ impl WorldInfoWriter for AnvilLevelInfo {
         }
 
         // world_clocks.dat – persist the overworld day_time; preserve other
-        let mut clocks = read_world_clocks(level_folder);
-        clocks.data_version = data_version;
-        clocks
-            .clocks
-            .entry("minecraft:overworld".to_string())
-            .and_modify(|c| c.total_ticks = info.day_time)
-            .or_insert(crate::world_info::data_files::DimensionClock {
-                total_ticks: info.day_time,
-            });
-
-        if let Err(e) = write_world_clocks(level_folder, &clocks) {
+        if let Err(e) = write_day_time(level_folder, info.day_time, data_version) {
             write_failed(format_args!("Failed to write world_clocks.dat: {e}"));
         }
 
@@ -1247,6 +1293,7 @@ mod test {
             level_name: "New World".to_string(),
             spawn_dimension: "minecraft:overworld".to_string(),
             spawn_x: 160,
+            spawn_is_open: false,
             spawn_y: 70,
             spawn_z: 160,
             spawn_yaw: 0.0,

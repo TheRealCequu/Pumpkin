@@ -1,63 +1,103 @@
-use crate::data_component_impl::DataComponentImpl;
+use crate::data_component_impl::{DataComponentImpl, SharedList};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::version::JavaMinecraftVersion;
 
-/// Reads a filterable text, which vanilla stores either as a plain string or as
-/// a compound with a `raw` field, e.g. `{raw: "A Partner"}`. The raw value is a
-/// text component of its own, so it may also be a styled compound such as
-/// `{raw: {text: "A Partner", color: "red"}}`.
-pub(super) fn read_component(tag: &NbtTag) -> Option<TextComponent> {
-    match tag {
-        NbtTag::String(value) => Some(TextComponent::text(value.to_string())),
-        NbtTag::Compound(compound) => {
-            let component = compound.get("raw").unwrap_or(tag);
-            Some(TextComponent::from_nbt(component))
+/// Vanilla `Filterable`: a text and what players with a text filter see instead.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, Default)]
+pub struct Filterable<T> {
+    pub raw: T,
+    pub filtered: Option<T>,
+}
+impl<T> From<T> for Filterable<T> {
+    fn from(raw: T) -> Self {
+        Self {
+            raw,
+            filtered: None,
         }
-        _ => None,
+    }
+}
+impl<T> Filterable<T> {
+    /// Vanilla's codec takes `{raw: ..., filtered: ...}` or the text itself.
+    fn read(tag: &NbtTag, read: impl Fn(&NbtTag) -> Option<T>) -> Option<Self> {
+        let Some((raw, compound)) = tag
+            .extract_compound()
+            .and_then(|compound| Some((compound.get("raw")?, compound)))
+        else {
+            return Some(read(tag)?.into());
+        };
+        Some(Self {
+            raw: read(raw)?,
+            filtered: match compound.get("filtered") {
+                Some(filtered) => Some(read(filtered)?),
+                None => None,
+            },
+        })
+    }
+
+    fn write(&self, write: impl Fn(&T) -> NbtTag) -> NbtTag {
+        let mut compound = NbtCompound::new();
+        compound.put("raw", write(&self.raw));
+        if let Some(filtered) = &self.filtered {
+            compound.put("filtered", write(filtered));
+        }
+        NbtTag::Compound(compound)
     }
 }
 
-/// Reads a filterable text whose content is a plain string, like writable book
-/// pages and written book titles in vanilla.
+/// Plain text. Pumpkin used to save it as a text component, so that is read too.
 fn read_text(tag: &NbtTag) -> Option<String> {
-    read_component(tag).map(TextComponent::get_text)
+    match tag {
+        NbtTag::String(text) => Some(text.to_string()),
+        _ => TextComponent::try_from_nbt(tag).map(TextComponent::get_text),
+    }
 }
 
-fn text_tag(value: &str) -> NbtTag {
-    text_component_tag(&TextComponent::text(value.to_string()))
+fn write_text(text: &String) -> NbtTag {
+    NbtTag::String(text.as_str().into())
 }
 
-fn text_component_tag(component: &TextComponent) -> NbtTag {
-    let mut compound = NbtCompound::new();
-    compound.put("raw", NbtTag::Compound(component.0.to_nbt_compound()));
-    NbtTag::Compound(compound)
+fn write_component(component: &TextComponent) -> NbtTag {
+    component
+        .0
+        .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4)
+}
+
+/// `pages`, where a missing list is an empty book.
+fn read_pages<T>(
+    compound: &NbtCompound,
+    read: impl Fn(&NbtTag) -> Option<T>,
+) -> Option<Vec<Filterable<T>>> {
+    compound
+        .get_list("pages")
+        .unwrap_or_default()
+        .iter()
+        .map(|page| Filterable::read(page, &read))
+        .collect()
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct WritableBookContentImpl {
-    pub pages: Vec<String>,
+    pub pages: SharedList<Filterable<String>>,
 }
 impl WritableBookContentImpl {
+    pub const EMPTY: Self = Self {
+        pages: SharedList::new(),
+    };
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut pages = Vec::new();
-        if let NbtTag::Compound(c) = tag
-            && let Some(NbtTag::List(l)) = c.get("pages")
-        {
-            for item in l {
-                if let Some(page) = read_text(item) {
-                    pages.push(page);
-                }
-            }
-        }
-        Some(Self { pages })
+        let pages = read_pages(tag.extract_compound()?, read_text)?;
+        Some(Self {
+            pages: pages.into(),
+        })
     }
 }
 impl DataComponentImpl for WritableBookContentImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        let pages_tags: Vec<NbtTag> = self.pages.iter().map(|p| text_tag(p)).collect();
-        compound.put("pages", NbtTag::List(pages_tags));
+        let pages = self.pages.iter().map(|page| page.write(write_text));
+        compound.put_list("pages", pages.collect());
         NbtTag::Compound(compound)
     }
     default_impl!(WritableBookContent);
@@ -67,53 +107,42 @@ impl DataComponentImpl for WritableBookContentImpl {
 /// parsed component is kept instead of being flattened to plain text.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct WrittenBookContentImpl {
-    pub title: String,
+    pub title: Filterable<String>,
     pub author: String,
     pub generation: i32,
-    pub pages: Vec<TextComponent>,
+    pub pages: SharedList<Filterable<TextComponent>>,
     pub resolved: bool,
 }
 impl WrittenBookContentImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut pages = Vec::new();
-        let mut title = String::new();
-        let mut author = String::new();
-        let mut generation = 0;
-        let mut resolved = false;
-        if let NbtTag::Compound(c) = tag {
-            if let Some(value) = c.get("title").and_then(read_text) {
-                title = value;
-            }
-            if let Some(s) = c.get_string("author") {
-                author = s.to_string();
-            }
-            generation = c.get_int("generation").unwrap_or(0).clamp(0, 3);
-            if let Some(NbtTag::List(l)) = c.get("pages") {
-                for item in l {
-                    if let Some(page) = read_component(item) {
-                        pages.push(page);
-                    }
-                }
-            }
-            resolved = c.get_bool("resolved").unwrap_or(false);
-        }
+        let compound = tag.extract_compound()?;
+        let title = match compound.get("title") {
+            Some(title) => Filterable::read(title, read_text)?,
+            None => String::new().into(),
+        };
         Some(Self {
             title,
-            author,
-            generation,
-            pages,
-            resolved,
+            author: compound
+                .get_string("author")
+                .unwrap_or_default()
+                .to_string(),
+            generation: compound
+                .get_numeric_int("generation")
+                .unwrap_or(0)
+                .clamp(0, 3),
+            pages: read_pages(compound, TextComponent::try_from_nbt)?.into(),
+            resolved: compound.get_bool("resolved").unwrap_or(false),
         })
     }
 }
 impl DataComponentImpl for WrittenBookContentImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put("title", text_tag(&self.title));
+        compound.put("title", self.title.write(write_text));
         compound.put_string("author", self.author.clone());
         compound.put_int("generation", self.generation);
-        let pages_tags: Vec<NbtTag> = self.pages.iter().map(text_component_tag).collect();
-        compound.put("pages", NbtTag::List(pages_tags));
+        let pages = self.pages.iter().map(|page| page.write(write_component));
+        compound.put_list("pages", pages.collect());
         compound.put_bool("resolved", self.resolved);
         NbtTag::Compound(compound)
     }
@@ -157,8 +186,11 @@ mod tests {
     use super::*;
     use pumpkin_util::text::color::{Color, NamedColor};
 
-    fn page_texts(pages: &[TextComponent]) -> Vec<String> {
-        pages.iter().map(|page| page.clone().get_text()).collect()
+    fn page_texts(pages: &[Filterable<TextComponent>]) -> Vec<String> {
+        pages
+            .iter()
+            .map(|page| page.raw.clone().get_text())
+            .collect()
     }
 
     fn compound(values: &[(&str, NbtTag)]) -> NbtTag {
@@ -169,8 +201,12 @@ mod tests {
         NbtTag::Compound(compound)
     }
 
+    fn raw_text(text: &str) -> NbtTag {
+        Filterable::from(text.to_string()).write(write_text)
+    }
+
     fn raw_list(values: &[&str]) -> NbtTag {
-        NbtTag::List(values.iter().map(|v| text_tag(v)).collect())
+        NbtTag::List(values.iter().map(|v| raw_text(v)).collect())
     }
 
     #[test]
@@ -181,20 +217,20 @@ mod tests {
         let mut wrapper = NbtCompound::new();
         wrapper.put("raw", NbtTag::Compound(styled));
         let tag = compound(&[
-            ("title", text_tag("Styled")),
+            ("title", raw_text("Styled")),
             ("pages", NbtTag::List(vec![NbtTag::Compound(wrapper)])),
         ]);
         let content = WrittenBookContentImpl::read_data(&tag).unwrap();
         assert_eq!(page_texts(&content.pages), ["hi"]);
         assert_eq!(
-            content.pages[0].0.style.color,
+            content.pages[0].raw.0.style.color,
             Some(Color::Named(NamedColor::Red))
         );
 
         let read_back = WrittenBookContentImpl::read_data(&content.write_data()).unwrap();
         assert_eq!(page_texts(&read_back.pages), ["hi"]);
         assert_eq!(
-            read_back.pages[0].0.style.color,
+            read_back.pages[0].raw.0.style.color,
             Some(Color::Named(NamedColor::Red))
         );
     }
@@ -202,12 +238,12 @@ mod tests {
     #[test]
     fn written_book_reads_raw_pages_and_title() {
         let tag = compound(&[
-            ("title", text_tag("A Partner")),
+            ("title", raw_text("A Partner")),
             ("author", NbtTag::String("Dylan Collins".into())),
             ("pages", raw_list(&["first page", "second page"])),
         ]);
         let content = WrittenBookContentImpl::read_data(&tag).unwrap();
-        assert_eq!(content.title, "A Partner");
+        assert_eq!(content.title.raw, "A Partner");
         assert_eq!(content.author, "Dylan Collins");
         assert_eq!(page_texts(&content.pages), ["first page", "second page"]);
     }
@@ -222,7 +258,7 @@ mod tests {
             ),
         ]);
         let content = WrittenBookContentImpl::read_data(&tag).unwrap();
-        assert_eq!(content.title, "Plain");
+        assert_eq!(content.title.raw, "Plain");
         assert_eq!(page_texts(&content.pages), ["plain page"]);
     }
 
@@ -230,16 +266,20 @@ mod tests {
     fn writable_book_reads_raw_pages() {
         let tag = compound(&[("pages", raw_list(&["hello"]))]);
         let content = WritableBookContentImpl::read_data(&tag).unwrap();
-        assert_eq!(content.pages, ["hello"]);
+        assert_eq!(*content.pages, [Filterable::from("hello".to_string())]);
     }
 
     #[test]
     fn written_book_round_trip_keeps_pages() {
         let content = WrittenBookContentImpl {
-            title: "Title".to_string(),
+            title: "Title".to_string().into(),
             author: "Author".to_string(),
             generation: 1,
-            pages: vec![TextComponent::text("one"), TextComponent::text("two")],
+            pages: vec![
+                TextComponent::text("one").into(),
+                TextComponent::text("two").into(),
+            ]
+            .into(),
             resolved: true,
         };
         let tag = content.write_data();

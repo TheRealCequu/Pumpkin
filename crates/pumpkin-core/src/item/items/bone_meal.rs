@@ -4,6 +4,8 @@ use std::sync::Arc;
 use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::world::structure_grow::StructureGrowEvent;
+use crate::plugin::block::block_fertilize::BlockFertilizeEvent;
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::block_properties::{
@@ -69,10 +71,65 @@ fn pick_coral_growth(
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Fertilized {
+    /// Bone meal does nothing here.
+    Nothing,
+    /// Something had grown, and a plugin was against it.
+    Cancelled,
+    Grown,
+}
+
+/// Lets something grow and asks the plugins about it.
+pub(crate) fn fertilize(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    player: Option<&Player>,
+    grow: impl FnOnce() -> bool,
+) -> Fertilized {
+    let result = |grown| {
+        if grown {
+            Fertilized::Grown
+        } else {
+            Fertilized::Nothing
+        }
+    };
+    let Some(server) = world.server.upgrade().filter(|server| {
+        let plugins = &server.plugin_manager;
+        plugins.has_handlers::<BlockFertilizeEvent>()
+            || plugins.has_handlers::<StructureGrowEvent>()
+    }) else {
+        return result(grow());
+    };
+    world
+        .change_blocks_if_allowed(grow, |_, changed_blocks| {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                BlockFertilizeEvent::new(
+                    *pos,
+                    world.clone(),
+                    player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id)),
+                    std::mem::take(changed_blocks),
+                ),
+            );
+            *changed_blocks = event.changed_blocks;
+            !event.cancelled
+        })
+        .map_or(Fertilized::Cancelled, result)
+}
+
 impl BoneMealItem {
-    pub fn grow_crop(stack: &mut ItemStack, world: &Arc<World>, pos: &BlockPos) -> bool {
+    pub fn grow_crop(
+        stack: &mut ItemStack,
+        world: &Arc<World>,
+        pos: &BlockPos,
+        player: Option<&Player>,
+    ) -> bool {
         let (block, state) = world.get_block_and_state(pos);
-        if world.block_registry.bone_meal(block, world, pos, state.id) {
+        if world
+            .block_registry
+            .bone_meal(block, world, pos, state.id, player)
+        {
             stack.decrement(1);
             if stack.item_count == 0 {
                 stack.clear();
@@ -93,7 +150,16 @@ impl BoneMealItem {
         if !is_full_water_source(initial_block, initial_state) {
             return false;
         }
+        Self::grow_under_water(world, pos, clicked_face);
 
+        stack.decrement(1);
+        if stack.item_count == 0 {
+            stack.clear();
+        }
+        true
+    }
+
+    fn grow_under_water(world: &Arc<World>, pos: &BlockPos, clicked_face: Option<BlockDirection>) {
         let server = world.server.upgrade();
         let mut rng = rand::rng();
         let horizontal_facings = [
@@ -170,17 +236,15 @@ impl BoneMealItem {
             if is_full_water_source(test_block, test_state) {
                 world.set_block_state(&test_pos, state_id_to_grow, BlockFlags::NOTIFY_ALL);
             } else if test_block == &Block::SEAGRASS && rng.random_range(0..10u8) == 0 {
-                let _ = world
-                    .block_registry
-                    .bone_meal(test_block, world, &test_pos, test_state.id);
+                let _ = world.block_registry.bone_meal(
+                    test_block,
+                    world,
+                    &test_pos,
+                    test_state.id,
+                    None,
+                );
             }
         }
-
-        stack.decrement(1);
-        if stack.item_count == 0 {
-            stack.clear();
-        }
-        true
     }
 }
 
@@ -202,29 +266,29 @@ impl ItemBehaviour for BoneMealItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        let original = (player.gamemode.load() == GameMode::Creative).then(|| item.clone());
-        if Self::grow_crop(item, &world, &location) {
-            if let Some(original) = original {
-                *item = original;
-            }
-            world.emit_game_event(GameEvent::ItemInteractFinish.name(), player.position());
-            world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, location, 15);
-            return BlockActionResult::SuccessServer;
-        }
-
-        let clicked_state = world.get_block_state(&location);
+        let before = item.clone();
         let relative = location.offset(face.to_offset());
-        if clicked_state.is_side_solid(face)
-            && Self::grow_water_plant(item, &world, &relative, Some(face))
-        {
-            if let Some(original) = original {
-                *item = original;
+        let mut target = location;
+        let grown = fertilize(&world, &location, Some(player), || {
+            if Self::grow_crop(item, &world, &location, Some(player)) {
+                return true;
             }
-            world.emit_game_event(GameEvent::ItemInteractFinish.name(), player.position());
-            world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, relative, 15);
-            BlockActionResult::Success
+            target = relative;
+            world.get_block_state(&location).is_side_solid(face)
+                && Self::grow_water_plant(item, &world, &relative, Some(face))
+        });
+        if grown == Fertilized::Nothing {
+            return BlockActionResult::Pass;
+        }
+        if grown == Fertilized::Cancelled || player.gamemode.load() == GameMode::Creative {
+            *item = before;
+        }
+        world.emit_game_event(GameEvent::ItemInteractFinish.name(), player.position());
+        world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target, 15);
+        if target == location {
+            BlockActionResult::SuccessServer
         } else {
-            BlockActionResult::Pass
+            BlockActionResult::Success
         }
     }
 

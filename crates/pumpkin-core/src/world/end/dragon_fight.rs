@@ -7,6 +7,7 @@ use crate::entity::{
     ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
     player::advancement::trigger::AdvancementTrigger,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::generation_cache::WorldGenerationCache;
 use pumpkin_data::fluid::Fluid;
@@ -975,7 +976,7 @@ impl DragonFight {
         };
         let _exempt = ExemptionScope::enter(Exemption::All);
         // A spawn handler can destroy a crystal before the dragon is registered.
-        if !world.spawn_entity_with(dragon, || {
+        if !world.spawn_entity_with(dragon, CreatureSpawnReason::Default, || {
             let mut fight = lock();
             if !current(&fight) {
                 return false;
@@ -1289,7 +1290,7 @@ impl DragonFight {
                         world.explode_from(
                             *crystal,
                             crystal.get_entity().pos.load(),
-                            6.0,
+                            (6.0, false),
                             crate::world::ExplosionInteraction::None,
                         );
                         crystal.get_entity().remove();
@@ -1367,7 +1368,7 @@ impl DragonFight {
         crystal.get_entity().set_invulnerable(true);
         crystal.set_beam_target(Some(origin_target));
         let _exempt = ExemptionScope::enter(Exemption::All);
-        if world.spawn_entity_with(crystal, || {
+        if world.spawn_entity_with(crystal, CreatureSpawnReason::Default, || {
             if !current(&lock()) {
                 return false;
             }

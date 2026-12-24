@@ -1,10 +1,16 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::entity::player::Player;
+use super::{BlockAttached, Hanging};
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
-use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::entity::{MoverType, player::Player};
+use crate::plugin::api::events::player::{
+    player_item_frame_change::{ItemFrameChangeAction, PlayerItemFrameChangeEvent},
+    player_teleport::TeleportCause,
+};
+use crate::server::Server;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
@@ -46,6 +52,28 @@ pub struct ItemFrameEntity {
     item_drop_chance: AtomicCell<f32>,
     invisible: AtomicBool,
     fixed: AtomicBool,
+    ticks_since_last_check: AtomicI32,
+}
+
+impl BlockAttached for ItemFrameEntity {
+    fn last_damage(&self) -> &OnceLock<super::LastDamage> {
+        &self.last_damage
+    }
+
+    fn ticks_since_last_check(&self) -> &AtomicI32 {
+        &self.ticks_since_last_check
+    }
+
+    fn survives(&self, world: &World) -> bool {
+        self.is_fixed()
+            || Hanging::of(self).is_none_or(|place| place.survives(world, Some(&self.entity)))
+    }
+
+    fn drop_broken(&self, caused_by: Option<&dyn EntityBase>) {
+        self.entity.play_sound(self.get_break_sound());
+        self.drop_item(caused_by, true);
+        self.emit_block_change(caused_by);
+    }
 }
 
 impl ItemFrameEntity {
@@ -69,7 +97,13 @@ impl ItemFrameEntity {
             item_drop_chance: AtomicCell::new(1.0),
             invisible: AtomicBool::new(false),
             fixed: AtomicBool::new(false),
+            ticks_since_last_check: AtomicI32::new(0),
         }
+    }
+
+    /// Whether a frame can hang in `block`.
+    pub fn fits(world: &World, block: BlockPos, facing: BlockDirection) -> bool {
+        Hanging::frame(block, facing).survives(world, None)
     }
 
     pub const fn is_glow(&self) -> bool {
@@ -174,13 +208,7 @@ impl ItemFrameEntity {
         }
 
         let play_sound = !item_stack.is_empty();
-        let item_serializer = ItemStackSerializer::from(item_stack.clone());
-        self.replace_item(item_stack);
-
-        self.entity.set_synced_data(
-            pumpkin_data::tracked_data::item_frame::ITEM,
-            item_serializer,
-        );
+        self.show_item(item_stack);
 
         if play_sound {
             self.entity.play_sound(self.get_add_item_sound());
@@ -191,6 +219,55 @@ impl ItemFrameEntity {
             let pos = self.entity.block_pos.load();
             world.update_neighbors(&pos, None);
         }
+    }
+
+    /// Changes the item without a sound and without telling the blocks around. The old item.
+    fn show_item(&self, stack: ItemStack) -> ItemStack {
+        let serializer = ItemStackSerializer::from(stack.clone());
+        let old = self.replace_item(stack);
+        self.entity
+            .set_synced_data(pumpkin_data::tracked_data::item_frame::ITEM, serializer);
+        old
+    }
+
+    /// The item that the frame deals with once the plugins allowed the change, `None` if not.
+    fn changed_by(
+        &self,
+        player: &Player,
+        item: ItemStack,
+        action: ItemFrameChangeAction,
+    ) -> Option<ItemStack> {
+        let world = self.entity.world.load();
+        let event = world
+            .get_entity_by_id(self.entity.entity_id)
+            .zip(world.get_player_by_uuid(player.gameprofile.id))
+            .and_then(|(frame, player)| {
+                world.plugin_event(|| PlayerItemFrameChangeEvent {
+                    player,
+                    frame,
+                    item: item.clone(),
+                    action,
+                    cancelled: false,
+                })
+            });
+        let Some(event) = event else {
+            return Some(item);
+        };
+        // Somebody else may have broken the frame meanwhile, or changed what is in it.
+        let expected = match action {
+            ItemFrameChangeAction::Place => ItemStack::EMPTY.clone(),
+            ItemFrameChangeAction::Remove | ItemFrameChangeAction::Rotate => item,
+        };
+        (!event.cancelled && !self.entity.is_removed() && self.get_item().are_equal(&expected))
+            .then(|| event.item.copy_with_count(1))
+    }
+
+    fn emit_block_change(&self, caused_by: Option<&dyn EntityBase>) {
+        self.entity.world.load().emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            self.entity.pos.load(),
+            &crate::world::game_event::GameEventContext::new(caused_by, None),
+        );
     }
 
     pub fn get_rotation(&self) -> u8 {
@@ -350,12 +427,7 @@ impl ItemFrameEntity {
             return;
         }
 
-        let item_stack = self.replace_item(ItemStack::EMPTY.clone());
-        let item_serializer = ItemStackSerializer::from(ItemStack::EMPTY.clone());
-        self.entity.set_synced_data(
-            pumpkin_data::tracked_data::item_frame::ITEM,
-            item_serializer,
-        );
+        let item_stack = self.show_item(ItemStack::EMPTY.clone());
 
         let is_creative_player = caused_by.is_some_and(|s| {
             s.cast_any()
@@ -427,6 +499,8 @@ impl EntityBase for ItemFrameEntity {
         nbt.put_byte("Facing", self.facing.load(Ordering::Relaxed) as i8);
         nbt.put_bool("Invisible", self.invisible.load(Ordering::Relaxed));
         nbt.put_bool("Fixed", self.fixed.load(Ordering::Relaxed));
+        let position = self.entity.pos.load();
+        super::write_block_pos(nbt, super::hanging_block(position, self.get_facing(), 1, 1));
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -551,14 +625,25 @@ impl EntityBase for ItemFrameEntity {
         let has_held_item = !item_stack.is_empty();
 
         if frame_has_item {
+            let shown = self.get_item();
+            let Some(item) = self.changed_by(player, shown.clone(), ItemFrameChangeAction::Rotate)
+            else {
+                return false;
+            };
+            if !item.are_equal(&shown) {
+                self.show_item(item);
+            }
             let new_rot = self.get_rotation() + 1;
             self.set_rotation(new_rot, true);
             self.entity.play_sound(self.get_rotate_item_sound());
             true
         } else if has_held_item && !self.entity.removed.load(Ordering::Relaxed) {
-            let mut new_stack = item_stack.clone();
-            new_stack.item_count = 1;
-            self.set_item(new_stack, true);
+            let Some(item) =
+                self.changed_by(player, item_stack.clone(), ItemFrameChangeAction::Place)
+            else {
+                return false;
+            };
+            self.set_item(item, true);
 
             if !player.is_creative() {
                 item_stack.decrement(1);
@@ -572,10 +657,10 @@ impl EntityBase for ItemFrameEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
+        amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         let fixed = self.is_fixed();
@@ -591,26 +676,49 @@ impl EntityBase for ItemFrameEntity {
         let remove_item = !fixed
             && !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION)
             && !self.get_item().is_empty();
-        if remove_item {
-            self.drop_item(cause, false);
-        } else {
-            if super::mob_damage_blocked(&self.entity, cause)
-                || !super::kill_with_damage(self, &self.last_damage, cause)
-            {
-                return false;
+        if !remove_item {
+            return self.hurt_attached(damage_type, source, cause);
+        }
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        if hit.on(&self.entity, false).is_none() || self.entity.is_removed() {
+            return true;
+        }
+        if let Some(player) = cause.and_then(EntityBase::get_player) {
+            let shown = self.get_item();
+            let Some(item) = self.changed_by(player, shown.clone(), ItemFrameChangeAction::Remove)
+            else {
+                return true;
+            };
+            if !item.are_equal(&shown) {
+                self.show_item(item);
             }
-            self.entity.play_sound(self.get_break_sound());
-            self.drop_item(cause, true);
         }
-        self.entity.world.load().emit_game_event_with_context(
-            pumpkin_data::game_event::GameEvent::BlockChange.name(),
-            self.entity.pos.load(),
-            &crate::world::game_event::GameEventContext::new(cause, None),
-        );
-        if remove_item {
-            self.entity.play_sound(self.get_remove_item_sound());
-        }
+        self.drop_item(cause, false);
+        self.emit_block_change(cause);
+        self.entity.play_sound(self.get_remove_item_sound());
         true
+    }
+
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        self.entity.tick(caller, server);
+        self.check_survival();
+    }
+
+    fn move_by(&self, _caller: &dyn EntityBase, _mover: MoverType, motion: Vector3<f64>) {
+        if motion != Vector3::default() && !self.is_fixed() {
+            self.break_by_move();
+        }
+    }
+
+    fn skip_attack_interaction(&self, player: &Player) -> bool {
+        let place = super::hanging_block(self.entity.pos.load(), self.get_facing(), 1, 1);
+        self.skip_attack(player, &place)
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

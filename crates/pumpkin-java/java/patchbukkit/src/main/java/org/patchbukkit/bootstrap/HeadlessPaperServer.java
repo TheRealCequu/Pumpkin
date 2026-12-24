@@ -2,6 +2,7 @@ package org.patchbukkit.bootstrap;
 
 import com.destroystokyo.paper.profile.PaperServicesDiscoveryService;
 import io.papermc.paper.command.brigadier.PaperCommands;
+import io.papermc.paper.configuration.PaperConfigurationsInitializer;
 import io.papermc.paper.datapack.DynamicBuiltinPacks;
 import io.papermc.paper.plugin.PluginInitializerManager;
 import io.papermc.paper.plugin.lifecycle.event.LifecycleEventRunner;
@@ -48,7 +49,12 @@ import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.patchbukkit.log.LogBridge;
+import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.ChunkValues;
+import org.patchbukkit.world.ShadowBlockEntities;
+import org.patchbukkit.world.WorldSettings;
 import org.spigotmc.WatchdogThread;
 
 /**
@@ -124,9 +130,15 @@ public final class HeadlessPaperServer {
         stopped.setAccessible(true);
         stopped.setBoolean(server, true);
 
-        server.server.disablePlugins();
+        Mirrors.begin();
+        ShadowBlockEntities.job(server.server::disablePlugins);
         server.server.waitForAsyncTasksShutdown();
-        VirtualChannelManager.getInstance().shutdown();
+        WorldSettings.saveValues();
+        // A plugin may have kept the container of a chunk from earlier.
+        ChunkValues.flush();
+        ShadowPlayers.leaveAll();
+        Mirrors.flushAll();
+        Mirrors.end();
     }
 
     /** Plugins show such paths and take them apart, and on Paper they start with "plugins". */
@@ -140,6 +152,10 @@ public final class HeadlessPaperServer {
         org.bukkit.craftbukkit.Main.useConsole = false;
         org.bukkit.craftbukkit.Main.useJline = false;
         SharedConstants.tryDetectVersion();
+        // It names the folder that new versions of plugins come from.
+        PaperConfigurationsInitializer.load(options);
+        // Not the container of an old bukkit.yml: old settings are converted into this folder.
+        PaperConfigurationsInitializer.earlyGlobalConfig().misc.worldContainer = options.valueOf("world-dir").toString();
         PluginInitializerManager.load(options);
         Bootstrap.bootStrap();
         Bootstrap.validate();

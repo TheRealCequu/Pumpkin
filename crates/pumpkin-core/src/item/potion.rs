@@ -1,4 +1,5 @@
-use crate::entity::living::{EffectSource, LivingEntity};
+use crate::entity::living::{EffectSource, LivingEntity, ends_within};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
 
@@ -8,8 +9,10 @@ pub struct PotionContents;
 /// Source context for applying potion effects (affects scaling rules).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PotionApplicationSource {
-    /// Normal application (drinking / splash)
-    Normal,
+    Drink,
+    /// A witch drinks. Bukkit counts it as an attack.
+    Witch,
+    Splash,
     /// `AreaEffectCloud` application (shorter durations and weaker instant potency)
     AreaEffectCloud,
     Arrow,
@@ -20,7 +23,17 @@ impl PotionApplicationSource {
         match self {
             Self::AreaEffectCloud => Some(0.5),
             Self::Arrow => None,
-            Self::Normal => Some(scale),
+            Self::Drink | Self::Witch | Self::Splash => Some(scale),
+        }
+    }
+
+    const fn cause(self) -> EffectCause {
+        match self {
+            Self::AreaEffectCloud => EffectCause::AreaEffectCloud,
+            Self::Arrow => EffectCause::Arrow,
+            Self::Drink => EffectCause::PotionDrink,
+            Self::Witch => EffectCause::Attack,
+            Self::Splash => EffectCause::PotionSplash,
         }
     }
 }
@@ -101,6 +114,10 @@ impl PotionContents {
                 effect_source,
             ) {
                 let dur = scaled_duration(duration, scale);
+                // Vanilla `ThrownSplashPotion` drops what would end within a second.
+                if source == PotionApplicationSource::Splash && ends_within(dur, 20) {
+                    continue;
+                }
                 let eff = pumpkin_data::potion::Effect {
                     effect_type,
                     duration: dur,
@@ -110,7 +127,7 @@ impl PotionContents {
                     show_icon,
                     blend: false,
                 };
-                target.add_effect_with_source(eff, entity_source);
+                target.add_effect_with_source(eff, entity_source, source.cause());
             }
         }
     }

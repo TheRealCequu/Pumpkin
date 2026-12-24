@@ -12,6 +12,7 @@ use crate::block::{
     BlockBehaviour, OnPlaceArgs, OnScheduledTickArgs, PathComputationType, PlacedArgs,
 };
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
 #[pumpkin_block("minecraft:sniffer_egg")]
@@ -29,6 +30,13 @@ impl SnifferEggBlock {
 
     const fn get_hatch_delay(boosted: bool) -> u8 {
         if boosted { 100 } else { 200 }
+    }
+
+    fn schedule_hatch(args: &OnScheduledTickArgs<'_>) {
+        let boosted = Self::hatch_boost(args.world.as_ref(), args.position);
+        let delay = Self::get_hatch_delay(boosted);
+        args.world
+            .schedule_block_tick(args.block, *args.position, delay, TickPriority::Normal);
     }
 }
 
@@ -51,11 +59,14 @@ impl BlockBehaviour for SnifferEggBlock {
 
         if props.hatch < 2 {
             props.hatch += 1;
-            args.world.set_block_state(
+            if !args.world.grow_block(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
+            ) {
+                Self::schedule_hatch(&args);
+                return;
+            }
 
             args.world.play_sound(
                 Sound::BlockSnifferEggCrack,
@@ -63,11 +74,12 @@ impl BlockBehaviour for SnifferEggBlock {
                 &args.position.to_f64(),
             );
 
-            let boosted = Self::hatch_boost(args.world.as_ref(), args.position);
-            let delay = Self::get_hatch_delay(boosted);
-            args.world
-                .schedule_block_tick(args.block, *args.position, delay, TickPriority::Normal);
+            Self::schedule_hatch(&args);
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                Self::schedule_hatch(&args);
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 
@@ -87,7 +99,8 @@ impl BlockBehaviour for SnifferEggBlock {
                 mob.spawn_as_baby();
             }
             let _exempt = ExemptionScope::enter(Exemption::All);
-            args.world.spawn_entity(sniffer);
+            args.world
+                .spawn_entity_for(sniffer, CreatureSpawnReason::Egg);
         }
     }
 

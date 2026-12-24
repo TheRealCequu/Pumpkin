@@ -144,19 +144,22 @@ impl EntityBase for TNTEntity {
         );
 
         if fuse == 0 {
-            entity.remove();
             let world = entity.world.load_full();
-            if world.level_info.load().game_rules.tnt_explodes {
+            if world.level_info.load().game_rules.tnt_explodes
+                && let Some(blast) = entity.may_explode(self.power.load(), false)
+            {
                 // Vanilla `PrimedTnt.explode`: `getY(0.0625)`.
                 let pos = entity.pos.load();
                 let y = f64::from(entity.entity_type.dimension[1]).mul_add(0.0625, pos.y);
                 world.explode_from(
                     caller,
                     Vector3::new(pos.x, y, pos.z),
-                    self.power.load(),
+                    blast,
                     crate::world::ExplosionInteraction::Tnt,
                 );
             }
+            // Vanilla removes it first, but then the events of the explosion have no source.
+            entity.remove();
         } else {
             entity.update_fluid_state(caller);
         }
@@ -182,7 +185,11 @@ impl EntityBase for TNTEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn entity_bedrock_spawn_metadata(

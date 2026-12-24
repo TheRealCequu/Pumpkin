@@ -5,6 +5,7 @@ use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
     borrow::Cow,
+    cell::Cell,
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
@@ -32,7 +33,7 @@ pub mod loader;
 /// host features.
 pub mod permissions;
 mod reloading;
-mod unload;
+pub(crate) mod unload;
 
 use unload::{UnloadGuard, release_library};
 
@@ -64,7 +65,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 17;
+pub const PLUGIN_API_VERSION: u32 = 18;
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -377,6 +378,9 @@ fn is_plugin_file(path: &Path) -> bool {
 /// Server permission namespaces, never a plugin name.
 const RESERVED_NAMESPACES: [&str; 2] = ["minecraft", "pumpkin"];
 
+/// How long a server that stops waits for a plugin to unload.
+const UNLOAD_PATIENCE: Duration = Duration::from_secs(30);
+
 /// How long an unload waits for events still running the plugin's handlers.
 const HANDLER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDLER_DRAIN_POLL: Duration = Duration::from_millis(10);
@@ -554,6 +558,26 @@ pub struct PluginId {
     token: u64,
     /// Tokens count per manager
     manager: u64,
+}
+
+std::thread_local! {
+    static UNHEARD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, [`PluginManager::fire_blocking`] asks no plugin on this thread. For threads
+/// that make chunks: a plugin that answers could wait for the very chunk.
+pub(crate) struct Unheard(bool);
+
+impl Unheard {
+    pub(crate) fn enter() -> Self {
+        Self(UNHEARD.replace(true))
+    }
+}
+
+impl Drop for Unheard {
+    fn drop(&mut self) {
+        UNHEARD.set(self.0);
+    }
 }
 
 /// Core plugin management system
@@ -2473,6 +2497,9 @@ impl PluginManager {
         reason = "The pinned future stores the event before returning."
     )]
     pub fn fire_blocking<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
+        if UNHEARD.get() {
+            return event;
+        }
         let snapshot = self.handlers.load();
         let Some(handlers) = snapshot
             .get(E::get_name_static())

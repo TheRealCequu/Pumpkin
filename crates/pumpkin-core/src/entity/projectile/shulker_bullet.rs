@@ -1,4 +1,6 @@
 use crate::entity::projectile::owner::{EntityReference, ProjectileOwner};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
+use crate::world::entity_consent::Hit;
 use pumpkin_data::BlockDirection;
 use pumpkin_nbt::compound::NbtCompound;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -348,13 +350,23 @@ impl EntityBase for ShulkerBulletEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
-        _damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
         let entity = &self.entity;
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        if hit.on(entity, false).is_none() {
+            return false;
+        }
         let world = entity.world.load();
         let pos = entity.pos.load();
         self.play_entity_sound(Sound::EntityShulkerBulletHurt, 1.0, 1.0);
@@ -404,6 +416,7 @@ impl EntityBase for ShulkerBulletEntity {
                             blend: false,
                         },
                         Some(source),
+                        EffectCause::Attack,
                     );
                 }
                 if hurt && world.has_vanilla_fix(|fixes| fixes.mc227337) {

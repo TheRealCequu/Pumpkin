@@ -170,7 +170,8 @@ impl CookingFuelImpl {
             NbtTag::Compound(compound) => {
                 let burn_time = if let Some(id) = compound.get_string("burn_time") {
                     IntProvider::Id(Cow::Owned(id.to_string()))
-                } else if let Some(val) = compound.get("burn_time").and_then(NbtTag::extract_int) {
+                } else if let Some(val) = compound.get("burn_time").and_then(NbtTag::as_numeric_int)
+                {
                     IntProvider::Inline(val)
                 } else {
                     return None;
@@ -180,7 +181,7 @@ impl CookingFuelImpl {
                     FloatProvider::Id(Cow::Owned(id.to_string()))
                 } else if let Some(val) = compound
                     .get("speed_multiplier")
-                    .and_then(NbtTag::extract_float)
+                    .and_then(NbtTag::as_numeric_float)
                 {
                     FloatProvider::Inline(val)
                 } else {
@@ -267,7 +268,7 @@ impl DyeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let color = if let Some(s) = data.extract_string() {
             crate::dye_color::DyeColor::by_name(s)?
-        } else if let Some(id) = data.extract_int() {
+        } else if let Some(id) = data.as_numeric_int() {
             crate::dye_color::DyeColor::by_id(id as u8)?
         } else {
             return None;
@@ -385,7 +386,7 @@ impl BrewingFuelImpl {
         }
         let uses = if let Some(id) = compound.get_string("uses") {
             IntProvider::Id(Cow::Owned(id.to_string()))
-        } else if let Some(val) = compound.get("uses").and_then(NbtTag::extract_int) {
+        } else if let Some(val) = compound.get("uses").and_then(NbtTag::as_numeric_int) {
             IntProvider::Inline(val)
         } else {
             return None;
@@ -394,7 +395,7 @@ impl BrewingFuelImpl {
             FloatProvider::Id(Cow::Owned(id.to_string()))
         } else if let Some(val) = compound
             .get("speed_multiplier")
-            .and_then(NbtTag::extract_float)
+            .and_then(NbtTag::as_numeric_float)
         {
             FloatProvider::Inline(val)
         } else {
@@ -454,7 +455,7 @@ pub struct DyedColorImpl {
 }
 impl DyedColorImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_int().map(|rgb| Self { rgb })
+        data.as_numeric_int().map(|rgb| Self { rgb })
     }
 }
 impl DataComponentImpl for DyedColorImpl {
@@ -473,7 +474,7 @@ pub struct MapIdImpl {
 }
 impl MapIdImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_int().map(|id| Self { id })
+        data.as_numeric_int().map(|id| Self { id })
     }
 }
 impl DataComponentImpl for MapIdImpl {
@@ -486,17 +487,25 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+/// Vanilla `MapDecorations`, kept as it was given: names to `type`, `x`, `z` and `rotation`.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MapDecorationsImpl {
+    pub decorations: Option<NbtCompound>,
+}
+/// No decorations, for the generated item defaults.
+#[allow(non_upper_case_globals)]
+pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl { decorations: None };
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let decorations = data.extract_compound()?;
+        Some(Self {
+            decorations: (!decorations.is_empty()).then(|| decorations.clone()),
+        })
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        NbtTag::Compound(self.decorations.clone().unwrap_or_default())
     }
     default_impl!(MapDecorations);
 }
@@ -522,7 +531,7 @@ impl MapPostProcessingImpl {
 
     #[must_use]
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        if let Some(val) = data.extract_int() {
+        if let Some(val) = data.as_numeric_int() {
             let processing = match val {
                 0 => Some(MapPostProcessing::Lock),
                 1 => Some(MapPostProcessing::Scale),
@@ -922,6 +931,15 @@ pub struct FireworkExplosionImpl {
     pub has_trail: bool,
     pub has_twinkle: bool,
 }
+/// Vanilla writes the colors as a list of numbers and also reads an int array.
+fn read_colors(compound: &NbtCompound, key: &str) -> Option<Vec<i32>> {
+    match compound.get(key) {
+        None => Some(Vec::new()),
+        Some(NbtTag::IntArray(colors)) => Some(colors.clone()),
+        Some(NbtTag::List(colors)) => colors.iter().map(NbtTag::as_numeric_int).collect(),
+        Some(_) => None,
+    }
+}
 impl FireworkExplosionImpl {
     pub fn new(
         shape: FireworkExplosionShape,
@@ -941,14 +959,8 @@ impl FireworkExplosionImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let shape = FireworkExplosionShape::from_name(compound.get_string("shape")?)?;
-        let colors = compound
-            .get_int_array("colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let fade_colors = compound
-            .get_int_array("fade_colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
+        let colors = read_colors(compound, "colors")?;
+        let fade_colors = read_colors(compound, "fade_colors")?;
         let has_trail = compound.get_bool("has_trail").unwrap_or(false);
         let has_twinkle = compound.get_bool("has_twinkle").unwrap_or(false);
         Some(Self {
@@ -964,8 +976,9 @@ impl DataComponentImpl for FireworkExplosionImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("shape", self.shape.to_name().to_string());
-        compound.put("colors", NbtTag::IntArray(self.colors.clone()));
-        compound.put("fade_colors", NbtTag::IntArray(self.fade_colors.clone()));
+        let list = |colors: &[i32]| colors.iter().copied().map(NbtTag::Int).collect();
+        compound.put_list("colors", list(&self.colors));
+        compound.put_list("fade_colors", list(&self.fade_colors));
         compound.put_bool("has_trail", self.has_trail);
         compound.put_bool("has_twinkle", self.has_twinkle);
         NbtTag::Compound(compound)
@@ -1003,19 +1016,14 @@ impl FireworksImpl {
     }
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
-        let flight_duration = compound
-            .get_byte("flight_duration")
-            .map(i32::from)
-            .or_else(|| compound.get_int("flight_duration"))
-            .unwrap_or(1);
-        let mut explosions = Vec::new();
-        if let Some(list) = compound.get_list("explosions") {
-            for item in list {
-                if let Some(explosion) = FireworkExplosionImpl::read_data(item) {
-                    explosions.push(explosion);
-                }
-            }
-        }
+        // The tag is a signed byte, the value goes up to 255.
+        let flight_duration = compound.get_numeric_int("flight_duration").unwrap_or(0) & 0xFF;
+        let explosions = compound
+            .get_list("explosions")
+            .unwrap_or_default()
+            .iter()
+            .map(FireworkExplosionImpl::read_data)
+            .collect::<Option<_>>()?;
         Some(Self {
             flight_duration,
             explosions,
@@ -1025,7 +1033,7 @@ impl FireworksImpl {
 impl DataComponentImpl for FireworksImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_int("flight_duration", self.flight_duration);
+        compound.put_byte("flight_duration", self.flight_duration as u8 as i8);
         let explosions_list: Vec<NbtTag> = self.explosions.iter().map(|e| e.write_data()).collect();
         compound.put_list("explosions", explosions_list);
         NbtTag::Compound(compound)

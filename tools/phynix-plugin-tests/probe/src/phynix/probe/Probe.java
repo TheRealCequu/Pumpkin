@@ -28,8 +28,11 @@ public final class Probe extends JavaPlugin {
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private Journal journal;
     private Recorder recorder;
+    private final java.util.List<Runnable> atTheEnd = new java.util.ArrayList<>();
     /** How long onDisable sleeps, for the test of a plugin that hangs at the stop. */
     volatile long disableMillis;
+    /** How many lines onDisable logs. */
+    volatile int disableLines;
 
     @Override
     public void onEnable() {
@@ -63,12 +66,25 @@ public final class Probe extends JavaPlugin {
             ((org.bukkit.event.Cancellable) call.event()).setCancelled(true);
             return "cancelled";
         });
+        // Only the first time, for an action that causes the event it runs in.
+        actions.put("once", new Action() {
+            private final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+
+            @Override
+            public Object run(Call call) throws Exception {
+                return done.getAndSet(true) ? "not again" : Probe.this.call(call.event(), call.words(), 0);
+            }
+        });
         new WorldProbe(this).register(actions);
         new EntityProbe(this).register(actions);
-        new PlayerProbe().register(actions);
+        new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
+        new MenuProbe(this).register(actions);
+        new StationProbe(this).register(actions);
         new CommandProbe(this).register(actions);
+        new ServerProbe().register(actions);
         new ThreadProbe(this).register(actions);
+        new LogProbe(this).register(actions);
         if (Bukkit.getPluginManager().getPlugin("PlaceholderAPI") != null) {
             writeState("placeholder", new NameExpansion().register());
         }
@@ -96,9 +112,18 @@ public final class Probe extends JavaPlugin {
         }
     }
 
+    /** Runs in onDisable. */
+    void atTheEnd(Runnable work) {
+        atTheEnd.add(work);
+    }
+
     @Override
     public void onDisable() {
         writeState("state", "disabling");
+        atTheEnd.forEach(Runnable::run);
+        for (int line = 1; line <= disableLines; line++) {
+            getLogger().info("last words " + line);
+        }
         try {
             Thread.sleep(disableMillis);
         } catch (InterruptedException error) {
@@ -187,6 +212,10 @@ public final class Probe extends JavaPlugin {
         } else {
             line.addProperty("error", error.toString());
             line.addProperty("where", String.valueOf(Arrays.stream(error.getStackTrace()).limit(6).toList()));
+            if (error.getCause() != null) {
+                line.addProperty("cause", error.getCause() + " "
+                    + Arrays.stream(error.getCause().getStackTrace()).limit(6).toList());
+            }
         }
         journal.write(line);
     }

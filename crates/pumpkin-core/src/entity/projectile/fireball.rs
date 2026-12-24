@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::world::explosion::Explosion;
 use std::sync::RwLock;
 use std::sync::atomic::Ordering;
 
@@ -28,12 +29,19 @@ pub struct FireballEntity {
 
 impl FireballEntity {
     fn explode(&self) {
-        self.get_entity().world.load().explode_from(
-            self,
-            self.get_entity().pos.load(),
-            self.get_explosion_power(),
-            crate::world::ExplosionInteraction::Mob,
-        );
+        let world = self.get_entity().world.load();
+        let fire = world.level_info.load().game_rules.mob_griefing;
+        let Some((power, fire)) = self
+            .get_entity()
+            .may_explode(self.get_explosion_power(), fire)
+        else {
+            return;
+        };
+        let interaction = world.get_block_interaction(crate::world::ExplosionInteraction::Mob);
+        let explosion = Explosion::new(power, self.get_entity().pos.load(), interaction)
+            .with_source(self)
+            .with_fire(fire);
+        world.run_explosion(&explosion);
     }
 
     #[must_use]
@@ -134,7 +142,9 @@ impl EntityBase for FireballEntity {
                 .and_then(ItemStack::read_item_stack)
                 .unwrap_or_else(Self::get_default_item),
         );
-        self.set_explosion_power(f32::from(nbt.get_byte("ExplosionPower").unwrap_or(1)));
+        self.set_explosion_power(f32::from(
+            nbt.get_numeric_int("ExplosionPower").unwrap_or(1) as i8,
+        ));
     }
 
     fn init_data_tracker(&self) {

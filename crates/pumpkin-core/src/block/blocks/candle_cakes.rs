@@ -12,6 +12,7 @@ use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
+use crate::block::blocks::fire::FireBlockBase;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     block::{
@@ -120,7 +121,10 @@ impl BlockBehaviour for CandleCakeBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let mut properties = CandleCakeProperties::from_state_id(args.state.id);
-        if args.projectile.is_on_fire() && !properties.lit {
+        if args.projectile.is_on_fire()
+            && !properties.lit
+            && FireBlockBase::ignites_from_projectile(args.world, args.position, args.projectile)
+        {
             properties.lit = true;
             args.world.set_block_state(
                 args.position,

@@ -27,16 +27,19 @@ use uuid::Uuid;
 
 use crate::{
     Bridge,
-    host::{JobError, lock, server_thread},
+    host::{JobError, ffi, lock, server_thread},
     proto::patchbukkit::events::{Event, event::Data},
 };
 
 mod block;
 mod entity;
+mod interaction;
 mod inventory;
 mod player;
+mod projectile;
+mod protection;
 mod server;
-mod world;
+pub mod world;
 
 /// The thread that plugins get an event on.
 pub enum Lane {
@@ -54,8 +57,11 @@ fn connections() -> impl Iterator<Item = &'static Connection> {
     [
         block::EVENTS,
         entity::EVENTS,
+        interaction::EVENTS,
         inventory::EVENTS,
         player::EVENTS,
+        projectile::EVENTS,
+        protection::EVENTS,
         server::EVENTS,
         world::EVENTS,
     ]
@@ -75,6 +81,9 @@ pub trait JavaEvent: Payload + 'static {
     fn lane(&self) -> Lane {
         Lane::Main
     }
+
+    /// Called when the plugins are done, also if they never saw it.
+    fn finish(&self) {}
 }
 
 struct ToJava;
@@ -92,13 +101,15 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
             let Some(message) = event.to_java() else {
                 return;
             };
+            let answer = fire(bridge, E::get_name_static(), &message, event.lane()).await;
             if let Some(Event {
                 cancelled,
                 data: Some(data),
-            }) = fire(bridge, E::get_name_static(), &message, event.lane()).await
+            }) = answer
             {
                 event.apply(cancelled, data);
             }
+            event.finish();
         })
     }
 }
@@ -106,7 +117,13 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
 /// Returns the event as the plugins left it. `None` if they never saw it; the log says why.
 async fn fire(bridge: &Bridge, name: &'static str, event: &Event, lane: Lane) -> Option<Event> {
     let event = event.encode_to_vec();
-    let work = move |env: &mut Env<'_>| dispatch(env, &event);
+    let work = move |env: &mut Env<'_>| {
+        if ffi::has_stack(ffi::EVENT_STACK_LIMIT) {
+            return dispatch(env, &event);
+        }
+        warn!("Plugins cause {name} inside itself again and again. They don't see this one.");
+        Ok(None)
+    };
     let answer = match lane {
         Lane::Main => bridge.main.run(name, work).await,
         Lane::Async(player) => bridge.pool.run(Some(player), name, work).await,
@@ -197,6 +214,8 @@ impl EventRwHandler<ServerTickStartEvent> for Ticks {
 
 /// Runs the Java part of every server tick from now on, and tells which events are missing.
 pub fn start_ticking(server: &Server) {
+    player::always_listen();
+    inventory::always_listen();
     server
         .plugin_manager
         .register_blocking::<ServerTickStartEvent, _>(

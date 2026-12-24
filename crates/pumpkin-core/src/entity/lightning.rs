@@ -18,6 +18,7 @@ use rand::RngExt;
 use crate::block::blocks::fire::FireBlockBase;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::server::Server;
 use crate::world::World;
 
@@ -110,7 +111,10 @@ impl LightningBoltEntity {
         let pos = self.entity.block_pos.load();
 
         let try_place = |p: BlockPos| {
-            if world.get_block_state(&p).is_air() && FireBlockBase::can_place_at(world, &p) {
+            if world.get_block_state(&p).is_air()
+                && FireBlockBase::can_place_at(world, &p)
+                && FireBlockBase::ignites_from_entity(world, &p, IgniteCause::Lightning, Some(self))
+            {
                 let fire_block = FireBlockBase::get_fire_type(world, &p);
                 world.set_block_state(&p, fire_block.default_state.id, BlockFlags::NOTIFY_ALL);
                 self.blocks_set_on_fire.fetch_add(1, Ordering::Relaxed);
@@ -140,19 +144,22 @@ impl LightningBoltEntity {
             if is_weathering && let Some(first_block_id) = get_first_stage_copper(struck_block.id) {
                 let first_block = first_block_id.to_block();
                 let new_state_id = first_block.with_properties_of(struck_block, struck_state.id);
-                world.set_block_state(&strike_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                if world.entity_may_change_block(&self.entity, &strike_pos, new_state_id) {
+                    world.set_block_state(&strike_pos, new_state_id, BlockFlags::NOTIFY_ALL);
+                }
             }
 
             let strikes_count = rand::rng().random_range(3..=5);
 
             for _ in 0..strikes_count {
                 let step_count = rand::rng().random_range(1..=8);
-                Self::random_walk_cleaning_copper(world, &strike_pos, step_count);
+                self.random_walk_cleaning_copper(world, &strike_pos, step_count);
             }
         }
     }
 
     fn random_walk_cleaning_copper(
+        &self,
         world: &Arc<World>,
         original_strike_pos: &BlockPos,
         step_count: i32,
@@ -160,7 +167,7 @@ impl LightningBoltEntity {
         let mut work_pos = *original_strike_pos;
 
         for _ in 0..step_count {
-            if let Some(next_pos) = Self::random_step_cleaning_copper(world, &work_pos) {
+            if let Some(next_pos) = self.random_step_cleaning_copper(world, &work_pos) {
                 work_pos = next_pos;
             } else {
                 break;
@@ -168,7 +175,7 @@ impl LightningBoltEntity {
         }
     }
 
-    fn random_step_cleaning_copper(world: &Arc<World>, pos: &BlockPos) -> Option<BlockPos> {
+    fn random_step_cleaning_copper(&self, world: &Arc<World>, pos: &BlockPos) -> Option<BlockPos> {
         let candidates = random_in_cube(10, pos, 1);
         for candidate in candidates {
             let state = world.get_block_state(&candidate);
@@ -179,7 +186,9 @@ impl LightningBoltEntity {
             {
                 let prev_block = prev_block_id.to_block();
                 let new_state_id = prev_block.with_properties_of(block, state.id);
-                world.set_block_state(&candidate, new_state_id, BlockFlags::NOTIFY_ALL);
+                if world.entity_may_change_block(&self.entity, &candidate, new_state_id) {
+                    world.set_block_state(&candidate, new_state_id, BlockFlags::NOTIFY_ALL);
+                }
                 world.sync_world_event(WorldEvent::ParticlesElectricSpark, candidate, -1);
                 return Some(candidate);
             }

@@ -296,7 +296,7 @@ impl SavedEnvironment {
                     .weather
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .reset_weather_cycle(world);
+                    .set_weather_parameters(world, 0, 0, false, false);
                 previous.apply(world);
             }
             Self::Function(teardown) => {

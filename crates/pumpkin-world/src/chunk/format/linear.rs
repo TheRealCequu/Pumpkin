@@ -67,8 +67,7 @@ impl LinearV2Superblock {
 
         let version = b.get_u8();
         if version != 0x02 {
-            error!("Linear v2: unexpected version byte {version:#x} in superblock");
-            return Err(ChunkReadingError::InvalidHeader);
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
         }
 
         let newest_timestamp = b.get_u64();
@@ -626,7 +625,8 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
-        write_file_atomically(&self.path, &out, sync)?;
+        // Without the sync, a power loss could leave an empty file.
+        write_file_atomically(&self.path, &out, true)?;
         self.staged = false;
         self.unsynced = !sync;
         Ok(())

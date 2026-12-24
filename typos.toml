@@ -1,5 +1,11 @@
 [files]
-extend-exclude = ["assets/", "vendor/", "crates/pumpkin-data/src/generated"]
+extend-exclude = [
+    "assets/",
+    "vendor/",
+    "crates/pumpkin-data/src/generated",
+    # Matches words without their first letter.
+    "tools/phynix-plugin-tests/tests/commands.py",
+]
 
 [default]
 extend-ignore-re = ["TF46N7AVRJ5PNOUJONAKO5PN3BP7JGB3UTQMBK7S"]
@@ -15,6 +21,7 @@ convertable = "convertable"
 
 [default.extend-identifiers]
 # Vanilla method names
+ChatVisiblity = "ChatVisiblity"
 areMergable = "areMergable"
 isMergable = "isMergable"
 matchesStickyCritera = "matchesStickyCritera"

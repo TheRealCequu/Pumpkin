@@ -14,6 +14,9 @@ impl JavaClient {
         }
         player.update_last_action_time();
         let entity_id = interact.entity_id;
+        let Ok(hand) = Hand::from_packet_id(interact.hand.map_or(0, |hand| hand.0)) else {
+            return;
+        };
 
         let sneaking = interact.sneaking;
         let player_entity = &player.get_entity();
@@ -50,7 +53,14 @@ impl JavaClient {
                     action,
                     interact.target_position,
                     sneaking,
+                    hand,
                 );
+
+                'cancelled: {
+                    if action != ActionType::Attack {
+                        undo_refused_interaction(player, event.target.as_ref(), interact);
+                    }
+                }
 
                 'after: {
                     if event.target.get_entity().is_removed() {
@@ -98,13 +108,10 @@ impl JavaClient {
                                 );
                                 at_event = server.plugin_manager.fire_blocking(server, at_event);
                                 if at_event.cancelled {
+                                    undo_refused_interaction(player, event.target.as_ref(), interact);
                                     return;
                                 }
                             }
-                            let packet_hand = interact.hand.map_or(0, |hand| hand.0);
-                            let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
-                                return;
-                            };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
                             let group = stack
                                 .get_use_cooldown()
@@ -114,8 +121,11 @@ impl JavaClient {
                                 return;
                             }
                             let before = stack.clone();
+                            let location = interact
+                                .target_position
+                                .unwrap_or_default();
                             let native_interaction =
-                                event.target.interact_with_hand(player, &mut stack, hand);
+                                event.target.interact_at(player, &mut stack, hand, location);
                             let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
@@ -156,6 +166,10 @@ impl JavaClient {
                         }
                     }
                 }
+                'cancelled: {
+                    // The client has already used the item.
+                    player.sync_hand(hand);
+                }
             }}
         } else {
             // Entity not found
@@ -175,6 +189,12 @@ impl JavaClient {
                 }
             }}
         }
+    }
+}
+
+fn undo_refused_interaction(player: &Arc<Player>, target: &dyn EntityBase, packet: &SInteract) {
+    if let Ok(hand) = Hand::from_packet_id(packet.hand.map_or(0, |hand| hand.0)) {
+        player.undo_interaction(target, &player.inventory().get_stack_in_hand(hand));
     }
 }
 

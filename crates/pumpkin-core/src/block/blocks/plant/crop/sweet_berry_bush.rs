@@ -229,7 +229,7 @@ impl CropBlockBase for SweetBerryBushBlock {
         let (block, state) = world.get_block_and_state_id(pos);
         let age = self.get_age(state, block);
         if age < self.max_age() && world.get_raw_brightness(&pos.up(), 0) >= MIN_GROWTH_LIGHT {
-            world.set_block_state(
+            world.grow_block(
                 pos,
                 self.state_with_age(block, state, age + 1),
                 BlockFlags::NOTIFY_LISTENERS,

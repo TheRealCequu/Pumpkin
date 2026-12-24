@@ -35,6 +35,7 @@ use crate::entity::{
     },
     player::Player,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use pumpkin_data::data_component_impl::BucketEntityDataImpl;
 use pumpkin_data::environment_attribute::Activity;
 
@@ -128,10 +129,14 @@ impl TadpoleEntity {
             return;
         }
         let dimensions = entity.get_dimensions(entity.pose.load());
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::FROG,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, CreatureSpawnReason::Metamorphosis),
+            |into| {
+                self.get_entity()
+                    .may_transform(std::slice::from_ref(into), "METAMORPHOSIS")
+            },
             |frog| {
                 let world = entity.world.load_full();
                 frog.finalize_spawn(&world, EntitySpawnReason::Conversion, None);
@@ -143,6 +148,9 @@ impl TadpoleEntity {
                 self.play_entity_sound(Sound::EntityTadpoleGrowUp, GROW_UP_SOUND_VOLUME, 1.0);
             },
         );
+        if converted.is_none() {
+            self.set_age(0);
+        }
     }
 
     fn is_food(item_stack: &ItemStack) -> bool {

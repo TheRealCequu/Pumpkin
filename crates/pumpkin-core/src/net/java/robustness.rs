@@ -11,8 +11,13 @@ use std::{
 };
 
 use bytes::Bytes;
-use pumpkin_data::{item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
-use pumpkin_inventory::Inventory;
+use pumpkin_data::{
+    dimension::Dimension, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+};
+use pumpkin_inventory::{
+    Inventory,
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+};
 use pumpkin_protocol::{
     ClientPacket, RawPacket,
     codec::var_int::VarInt,
@@ -20,27 +25,30 @@ use pumpkin_protocol::{
         client::{
             config::{CFinishConfig, CKnownPacks},
             login::{CLoginSuccess, CSetCompression},
-            play::CPlayDisconnect,
+            play::{CKeepAlive, CPlayDisconnect},
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
         server::{
             config::{SAcknowledgeFinishConfig, SKnownPacks},
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SChatCommand, SPlayPingRequest},
+            play::{SChatCommand, SCommandSuggestion, SKeepAlive, SPlayPingRequest},
         },
     },
     packet::MultiVersionJavaPacket,
     ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
 };
+use pumpkin_util::math::vector3::Vector3;
 use tokio::{
     io::{DuplexStream, ReadHalf, WriteHalf, split},
     task::JoinHandle,
 };
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::pending::PendingConnection;
 use crate::{
+    PumpkinServer,
     command::{
         CommandSender,
         argument_builder::{ArgumentBuilder, command},
@@ -51,7 +59,11 @@ use crate::{
     entity::{ai::test_support, player::Player},
     net::PacketRateLimiter,
     plugin::{
-        BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent,
+        BoxFuture, EventPriority, EventRwHandler,
+        player::{
+            player_kick::PlayerKickEvent, player_login::PlayerLoginEvent,
+            player_tab_complete::PlayerTabCompleteEvent,
+        },
         server::packet::PacketReceivedEvent,
     },
     serve_java_connection,
@@ -262,6 +274,18 @@ impl EventRwHandler<PacketReceivedEvent> for PanicOnPing {
     }
 }
 
+struct PanicOnSuggestion;
+
+impl EventRwHandler<PlayerTabCompleteEvent> for PanicOnSuggestion {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerTabCompleteEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { assert_ne!(event.buffer, "/x", "broken suggestion") })
+    }
+}
+
 struct PanicCommand;
 
 impl CommandExecutor for PanicCommand {
@@ -313,6 +337,38 @@ async fn a_panic_during_the_join_leaves_room_for_the_next_try() -> TestResult {
     Ok(())
 }
 
+static MENU_BROKE: AtomicBool = AtomicBool::new(false);
+
+struct BrokenMenu(ScreenHandlerBehaviour);
+
+impl ScreenHandler for BrokenMenu {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
+        &self.0
+    }
+
+    fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
+        &mut self.0
+    }
+
+    fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot: i32) -> ItemStack {
+        ItemStack::EMPTY.clone()
+    }
+
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+        // It is closed more than once while the player leaves.
+        MENU_BROKE.store(true, Ordering::Relaxed);
+        assert!(player.is_creative(), "broken menu");
+    }
+}
+
 /// The player holds diamonds, breaks something, and has to find the same diamonds after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
@@ -325,6 +381,11 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
     server
         .plugin_manager
         .register_blocking(Arc::new(PanicOnPing), EventPriority::Normal, None);
+    server.plugin_manager.register_blocking(
+        Arc::new(PanicOnSuggestion),
+        EventPriority::Normal,
+        None,
+    );
     server.command_dispatcher.rcu(|dispatcher| {
         let mut dispatcher = (**dispatcher).clone();
         dispatcher.register(command("broken", "Panics").executes(PanicCommand));
@@ -342,11 +403,15 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
         .set_stack(3, ItemStack::new(7, &Item::DIAMOND));
     let mut session = Some((client, player));
 
-    for marker in ["broken packet", "broken command"] {
+    for marker in ["broken packet", "broken command", "broken suggestion"] {
         let (mut client, player) = session.take().ok_or("no session")?;
         assert_eq!(diamonds(&player), Some(7));
         if marker == "broken packet" {
             client.send(&SPlayPingRequest { payload: 1 }).await?;
+        } else if marker == "broken suggestion" {
+            // Request 1 for the text `/x`.
+            let id = SCommandSuggestion::to_id(CURRENT_MC_VERSION);
+            client.send_raw(id, b"\x01\x02/x").await?;
         } else {
             client.send(&SChatCommand { command: "broken" }).await?;
         }
@@ -358,8 +423,206 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
         assert!(!other.client.closed());
         session = Some(Client::join(&server, "Breaker").await?);
     }
-    let (_client, player) = session.ok_or("no session")?;
+    let (client, player) = session.ok_or("no session")?;
     assert_eq!(diamonds(&player), Some(7));
+
+    let menu = BrokenMenu(ScreenHandlerBehaviour::new(1, None));
+    *player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(Mutex::new(menu));
+    player
+        .inventory()
+        .set_stack(3, ItemStack::new(9, &Item::DIAMOND));
+    let Client {
+        read,
+        write,
+        connection,
+    } = client;
+    drop((read, write));
+    tokio::time::timeout(LIMIT, connection).await??;
+    assert_eq!(fatal_panics("broken menu"), Vec::<String>::new());
+    assert!(MENU_BROKE.load(Ordering::Relaxed));
+    let (_client, player) = Client::join(&server, "Breaker").await?;
+    assert_eq!(diamonds(&player), Some(9));
+    server.stop();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_that_wait_for_a_tick_cannot_fill_the_memory() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Flood")?;
+    let packet = || RawPacket {
+        id: SPlayPingRequest::to_id(CURRENT_MC_VERSION),
+        payload: Bytes::from(vec![0; 1 << 20]),
+    };
+    let queued = (0..100).take_while(|_| player.queue_inbound(packet()));
+    assert!((8..=17).contains(&queued.count()));
+    player.process_inbound_packets(|_| true);
+    assert!(player.queue_inbound(packet()));
+    server.stop();
+    Ok(())
+}
+
+/// A plugin can wait for the world change of a player, and the whole server with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with_nether(&folder, true, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let (_client, player) = Client::join(&server, "Deaf").await?;
+    let overworld = player.world();
+    let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+    assert!(!Arc::ptr_eq(&overworld, &nether));
+    let place = Vector3::new(8.5, 100.0, 8.5);
+    // Begins during the join, which must not put the player elsewhere afterwards.
+    let change = || player.teleport_world(nether.clone(), place, None, None);
+    tokio::time::timeout(LIMIT, async { while !change().await {} }).await?;
+    end_of_join(&player).await?;
+    assert!(Arc::ptr_eq(&player.world(), &nether));
+    assert_eq!(player.position(), place);
+
+    let java = player.client.java().ok_or("a Java client")?;
+    // More than the connection holds even compressed, so its writer is stuck from here on.
+    let mut filler = vec![0; 1 << 20];
+    rand::fill(&mut filler[..]);
+    let filler = Bytes::from(filler);
+    for _ in 0..4 {
+        assert!(java.try_enqueue_packet_data(filler.clone()));
+    }
+    let at_once = Duration::from_secs(20);
+    for world in [&overworld, &nether] {
+        let teleport = player.teleport_world(world.clone(), place, None, None);
+        assert!(tokio::time::timeout(at_once, teleport).await?);
+        assert!(Arc::ptr_eq(&player.world(), world));
+    }
+    player.living_entity.set_health(0.0);
+    tokio::time::timeout(at_once, player.respawn()).await?;
+    assert!(Arc::ptr_eq(&player.world(), &overworld));
+    assert!(!java.is_closed());
+    assert!(java.pending_bytes.load(Ordering::Relaxed) > 1 << 20);
+    java.close();
+    server.stop();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn neither_a_slow_line_nor_a_slow_server_ends_a_connection() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+        config.networking.java.keep_alive_time = 3;
+    })
+    .await?;
+    let (mut client, player) = Client::join(&server, "Slow").await?;
+    let keep_alive = CKeepAlive::to_id(CURRENT_MC_VERSION);
+
+    // The length, no compression, and 8 of the 9 bytes come after the next keep-alive.
+    let ping = SPlayPingRequest::to_id(CURRENT_MC_VERSION) as u8;
+    client.write.write_frame(&mut [10, 0]).await?;
+    client.write.flush().await?;
+    client.wait_for(keep_alive).await?;
+    client
+        .write
+        .write_frame(&mut [ping, 0, 0, 0, 0, 0, 0, 0, 7])
+        .await?;
+    client.write.flush().await?;
+
+    // Nothing ticks for longer than a client may be silent.
+    for _ in 0..4 {
+        let keep_alive_id = client.wait_for(keep_alive).await?.as_ref().get_i64_be()?;
+        client.send(&SKeepAlive { keep_alive_id }).await?;
+    }
+    assert!(player.has_inbound());
+    assert!(!player.client.closed());
+
+    // Who says nothing still has to go.
+    client
+        .wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION))
+        .await?;
+    server.stop();
+    Ok(())
+}
+
+async fn end_of_join(player: &Player) -> TestResult {
+    tokio::time::timeout(LIMIT, async {
+        while !player.has_played_before.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+struct HangOnKick;
+
+impl EventRwHandler<PlayerKickEvent> for HangOnKick {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerKickEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let (_client, player) = Client::join(&server, "Kicked").await?;
+    end_of_join(&player).await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(HangOnKick), EventPriority::Normal, None);
+    let stopping = PumpkinServer {
+        server,
+        tcp_listener: None,
+        nethernet_listener: None,
+        ice_socket: None,
+        standalone: false,
+    };
+    tokio::time::timeout(LIMIT, stopping.shutdown(&TaskTracker::new())).await?;
+    assert!(player.client.closed());
+    Ok(())
+}
+
+/// Whoever joins again and again must not leave a player behind each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_player_who_left_is_forgotten() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let mut left = Vec::new();
+    for name in ["First", "Second", "Third"] {
+        let (client, player) = Client::join(&server, name).await?;
+        left.push(Arc::downgrade(&player));
+        drop(player);
+        tokio::task::block_in_place(|| server.tick());
+        let Client {
+            read,
+            write,
+            connection,
+        } = client;
+        drop((read, write));
+        tokio::time::timeout(LIMIT, connection).await??;
+    }
+    for _ in 0..100 {
+        tokio::task::block_in_place(|| server.tick());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let kept: Vec<_> = left.iter().map(std::sync::Weak::strong_count).collect();
+    assert_eq!(kept, [0, 0, 0]);
     server.stop();
     Ok(())
 }

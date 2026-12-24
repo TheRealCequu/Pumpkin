@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::plugin_runtime::PluginTree;
 use crate::command::CommandSource;
 use crate::command::context::command_source::Origin;
 use crate::command::node::{
@@ -57,159 +58,176 @@ fn is_enabled_unshadowed_root_literal(
         && (!literal.starts_with("//") || dispatcher.tree.get(&literal[1..]).is_none())
 }
 
-/// The nodes in the order in which the client gets them.
-#[derive(Default)]
-struct SentNodes {
-    order: Vec<NodeId>,
-    numbers: FxHashMap<NodeId, i32>,
+/// Sends a player the commands they may use.
+pub fn send_commands(player: &Arc<Player>, server: &Arc<Server>, dispatcher: &CommandDispatcher) {
+    let Some(runtime) = server.plugin_runtime.get() else {
+        send_tree(player, server, dispatcher, PluginTree::default());
+        return;
+    };
+    let player = player.clone();
+    let server = server.clone();
+    runtime.run(Box::new(move || {
+        let tree = server
+            .plugin_runtime
+            .get()
+            .and_then(|runtime| runtime.command_tree(&player))
+            .unwrap_or_default();
+        send_tree(&player, &server, &server.command_dispatcher.load(), tree);
+    }));
 }
 
-impl SentNodes {
-    fn number(&mut self, id: NodeId) -> i32 {
-        *self.numbers.entry(id).or_insert_with(|| {
-            self.order.push(id);
-            self.order.len() as i32 - 1
-        })
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-pub fn send_c_commands_packet(
+fn send_tree(
     player: &Arc<Player>,
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
+    plugins: PluginTree,
 ) {
-    let mut proto_nodes: Vec<ProtoNode> = Vec::with_capacity(dispatcher.tree.len());
+    if let crate::net::ClientPlatform::Bedrock(_) = player.client.as_ref() {
+        send_bedrock_tree(player, server, dispatcher, &plugins);
+    } else {
+        send_java_tree(player, server, dispatcher, plugins);
+    }
+}
+
+/// The commands of the server first, then those of `plugins`.
+#[allow(clippy::too_many_lines)]
+fn send_java_tree(
+    player: &Arc<Player>,
+    server: &Arc<Server>,
+    dispatcher: &CommandDispatcher,
+    mut plugins: PluginTree,
+) {
     let source = &player.get_command_source(server).with_origin(Origin::Typed);
     let nobody = source.clone().with_origin(Origin::Nobody);
-    // Only what the player can get to is sent, so nobody can read the names of the rest.
-    let mut sent = SentNodes::default();
-    sent.number(ROOT_NODE_ID);
-    while let Some(id) = sent.order.get(proto_nodes.len()).copied() {
-        let node = &dispatcher.tree[id];
-        let children: Box<[VarInt]> = match node {
-            AttachedNode::Root(_) => {
-                // Drop disabled, unpermitted, and plugin-filtered commands from the
-                // root's child list so they disappear from the client's command graph
-                // (and tab-completion) entirely.
-                let usable: Vec<(NodeId, Option<&str>)> = node
-                    .children_ref()
-                    .values()
-                    .copied()
-                    .filter_map(|id| {
-                        let (lowercase, requirement, literal) = match &dispatcher.tree[id] {
-                            AttachedNode::Literal(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            AttachedNode::Command(child) => (
-                                child.meta.literal_lowercase.as_str(),
-                                child.owned.requirements.evaluate(source),
-                                child.meta.literal.as_ref(),
-                            ),
-                            _ => return Some((id, None)),
-                        };
-                        (requirement
-                            && is_enabled_unshadowed_root_literal(dispatcher, lowercase, literal))
-                        .then(|| (id, Some(wire_literal_name(literal))))
-                    })
-                    .collect();
+    let tree = &dispatcher.tree;
 
-                let allowed = filter_sent_commands(
-                    player,
-                    server,
-                    usable.iter().filter_map(|(_, name)| *name),
-                );
+    plugins
+        .roots
+        .retain(|(name, _)| !dispatcher.is_protected(name));
+    let from_plugins: FxHashSet<&str> = plugins
+        .roots
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let mut roots: Vec<(NodeId, &str)> = tree[ROOT_NODE_ID]
+        .children_ref()
+        .values()
+        .filter_map(|&id| {
+            let AttachedNode::Command(command) = &tree[id] else {
+                return None;
+            };
+            let name = command.meta.literal.as_ref();
+            let shown = is_enabled_unshadowed_root_literal(
+                dispatcher,
+                &command.meta.literal_lowercase,
+                name,
+            ) && !dispatcher.is_taken_over(name)
+                && !from_plugins.contains(name)
+                && (dispatcher.is_protected(name)
+                    || !plugins.hidden.iter().any(|hidden| hidden == name))
+                && command.owned.requirements.evaluate(source);
+            shown.then(|| (id, wire_literal_name(name)))
+        })
+        .collect();
 
-                usable
-                    .into_iter()
-                    .filter(|(_, name)| match (&allowed, name) {
-                        (Some(allowed), Some(name)) => allowed.contains(*name),
-                        _ => true,
-                    })
-                    .map(|(id, _)| VarInt(sent.number(id)))
-                    .collect()
-            }
-            _ => node
-                .children_ref()
-                .values()
-                .copied()
-                .filter(|id| dispatcher.tree.can_use(*id, source))
-                .map(|id| VarInt(sent.number(id)))
-                .collect(),
-        };
-
-        let redirect_target = node
-            .redirect()
-            .and_then(|redirection| dispatcher.tree.resolve(redirection))
-            .map(|id| sent.number(id));
-
-        // The game asks before a click in a book, a sign or the chat runs one of these.
-        let restricted = !node.requirements().evaluate(&nobody);
-
-        match node {
-            AttachedNode::Root(_) => {
-                proto_nodes.push(ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Root,
-                });
-            }
-            AttachedNode::Literal(literal_attached_node) => {
-                let name = wire_literal_name(&literal_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: literal_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-            AttachedNode::Command(command_attached_node) => {
-                let name = wire_literal_name(&command_attached_node.meta.literal);
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Literal {
-                        name,
-                        is_executable: command_attached_node.owned.command.is_some(),
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-            AttachedNode::Argument(argument_attached_node) => {
-                let arg_type = &argument_attached_node.meta.argument_type;
-
-                let node = ProtoNode {
-                    children,
-                    node_type: ProtoNodeType::Argument {
-                        name: &argument_attached_node.meta.name,
-                        is_executable: argument_attached_node.owned.command.is_some(),
-                        parser: arg_type.client_side_parser(),
-                        override_suggestion_type: if argument_attached_node
-                            .meta
-                            .suggestion_provider
-                            .is_some()
-                        {
-                            Some(SuggestionProviders::AskServer)
-                        } else {
-                            arg_type.override_suggestion_providers()
-                        },
-                        redirect_target,
-                        restricted,
-                    },
-                };
-                proto_nodes.push(node);
-            }
-        }
+    let names = roots
+        .iter()
+        .map(|(_, name)| *name)
+        .chain(from_plugins.iter().copied());
+    if let Some(allowed) = filter_sent_commands(player, server, names) {
+        roots.retain(|(_, name)| allowed.contains(*name) || dispatcher.is_protected(name));
+        plugins.roots.retain(|(name, _)| allowed.contains(name));
     }
 
-    let packet = CCommands::new(proto_nodes.into(), VarInt(0));
-    player.try_send_client_packet(&packet);
+    // Nodes that the player can't use stay out, so all others get a new index.
+    let mut order: Vec<NodeId> = vec![ROOT_NODE_ID];
+    let mut indices = FxHashMap::from_iter([(ROOT_NODE_ID, 0i32)]);
+    let mut nodes: Vec<ProtoNode> = Vec::new();
+    while let Some(&id) = order.get(nodes.len()) {
+        let node = &tree[id];
+        let mut index = |id: NodeId| {
+            *indices.entry(id).or_insert_with(|| {
+                order.push(id);
+                (order.len() - 1) as i32
+            })
+        };
+        let children = if id == ROOT_NODE_ID {
+            roots.iter().map(|(id, _)| VarInt(index(*id))).collect()
+        } else {
+            node.children_ref()
+                .values()
+                .filter(|id| tree[**id].requirements().evaluate(source))
+                .map(|id| VarInt(index(*id)))
+                .collect()
+        };
+        let redirect_target = node
+            .redirect()
+            .and_then(|redirect| tree.resolve(redirect))
+            .map(&mut index);
+        let is_executable = node.command().is_some();
+        // The game asks before a click in a book, a sign or the chat runs one of these.
+        let restricted = !node.requirements().evaluate(&nobody);
+        let literal = |name| ProtoNodeType::Literal {
+            name: wire_literal_name(name),
+            is_executable,
+            redirect_target,
+            restricted,
+        };
+        let node_type = match node {
+            AttachedNode::Root(_) => ProtoNodeType::Root,
+            AttachedNode::Literal(node) => literal(node.meta.literal.as_ref()),
+            AttachedNode::Command(node) => literal(node.meta.literal.as_ref()),
+            AttachedNode::Argument(node) => ProtoNodeType::Argument {
+                name: &node.meta.name,
+                is_executable,
+                parser: node.meta.argument_type.client_side_parser(),
+                override_suggestion_type: if node.meta.suggestion_provider.is_some() {
+                    Some(SuggestionProviders::AskServer)
+                } else {
+                    node.meta.argument_type.override_suggestion_providers()
+                },
+                redirect_target,
+                restricted,
+            },
+        };
+        nodes.push(ProtoNode {
+            children,
+            node_type,
+        });
+    }
+
+    // Node 0 of the plugins is the root too.
+    let first = nodes.len() as i32 - 1;
+    let index = |id: usize| if id == 0 { 0 } else { first + id as i32 };
+    if let Some(root) = nodes.first_mut() {
+        let roots = plugins.roots.iter().map(|(_, id)| VarInt(index(*id)));
+        root.children = root.children.iter().copied().chain(roots).collect();
+    }
+    nodes.extend(plugins.nodes.iter().map(|node| ProtoNode {
+        children: node.children.iter().map(|id| VarInt(index(*id))).collect(),
+        node_type: node.parser.as_ref().map_or_else(
+            || ProtoNodeType::Literal {
+                name: &node.name,
+                is_executable: node.is_executable,
+                redirect_target: node.redirect.map(index),
+                restricted: node.restricted,
+            },
+            |parser| {
+                ProtoNodeType::Argument {
+                    name: &node.name,
+                    is_executable: node.is_executable,
+                    redirect_target: node.redirect.map(index),
+                    parser: ArgumentType::Serialized(parser.clone()),
+                    override_suggestion_type: node
+                        .has_suggestions
+                        .then_some(SuggestionProviders::AskServer),
+                    restricted: node.restricted,
+                }
+            },
+        ),
+    }));
+
+    player.try_send_client_packet(&CCommands::new(nodes.into(), VarInt(0)));
 }
 
 struct BuilderContext<'a> {
@@ -218,10 +236,12 @@ struct BuilderContext<'a> {
     source: &'a CommandSource,
 }
 
-pub fn send_bedrock_commands_packet(
+/// Bedrock clients get a command of a plugin without its arguments.
+fn send_bedrock_tree(
     player: &Arc<Player>,
     server: &Arc<Server>,
     dispatcher: &CommandDispatcher,
+    plugins: &PluginTree,
 ) {
     let source = &player.get_command_source(server).with_origin(Origin::Typed);
     let mut enum_values: Vec<String> = Vec::new();
@@ -266,6 +286,8 @@ pub fn send_bedrock_commands_packet(
 
         if !dispatcher.tree.can_use(child_id, source)
             || !is_enabled_unshadowed_root_literal(dispatcher, lowercase, name)
+            || dispatcher.is_taken_over(name)
+                && !plugins.roots.iter().any(|(usable, _)| usable == name)
         {
             continue;
         }
@@ -280,7 +302,8 @@ pub fn send_bedrock_commands_packet(
     );
 
     for (name, is_executable, child_ids) in usable_commands {
-        if allowed.as_ref().is_some_and(|set| !set.contains(name)) {
+        if allowed.as_ref().is_some_and(|set| !set.contains(name)) && !dispatcher.is_protected(name)
+        {
             continue;
         }
 
@@ -522,7 +545,7 @@ mod tests {
     use pumpkin_util::{GameMode, PermissionLvl};
     use uuid::Uuid;
 
-    use super::send_c_commands_packet;
+    use super::send_commands;
     use crate::{
         command::{
             argument_builder::{ArgumentBuilder, command},
@@ -684,7 +707,7 @@ mod tests {
             None,
         );
 
-        send_c_commands_packet(&player, &server, &dispatcher);
+        send_commands(&player, &server, &dispatcher);
 
         let seen_cmds = seen
             .lock()
@@ -728,7 +751,7 @@ mod tests {
                 .requires("minecraft:command.op")
                 .executes(NoopExecutor),
         );
-        send_c_commands_packet(&player, &server, &dispatcher);
+        send_commands(&player, &server, &dispatcher);
 
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let packet =

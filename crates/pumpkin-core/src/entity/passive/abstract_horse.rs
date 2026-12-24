@@ -51,6 +51,7 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::r#type::from_type;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::world::World;
 
 pub const FLAG_TAME: i8 = 2;
@@ -323,7 +324,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
         if self.get_random().random_range(0..HEAL_CHANCE) == 0
             && living.death_time.load(Relaxed) == 0
         {
-            living.heal(1.0);
+            living.heal(1.0, HealReason::Regen);
         }
         if self.can_eat_grass() {
             self.tick_grass_eating();
@@ -470,7 +471,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
         }
         let living = &self.get_mob_entity().living_entity;
         if living.health.load() < living.get_max_health() && heal > 0.0 {
-            living.heal(heal);
+            living.heal(heal, HealReason::Eating);
             item_used = true;
         }
         if self.is_baby() && age_up > 0 && !self.is_age_locked() {
@@ -1411,13 +1412,21 @@ macro_rules! abstract_horse_mob_hooks {
     };
 }
 
-pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound> {
-    fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> Option<Sound> {
-        if !horse.get_entity().is_alive()
-            || !horse.is_tamed()
-            || !horse.can_carry_chest()
-            || horse.has_chest()
-        {
+pub(crate) fn try_equip_dispenser_chest(
+    entity: &dyn EntityBase,
+    allowed: &mut dyn FnMut() -> bool,
+) -> Option<Sound> {
+    fn equip_if_eligible<H: AbstractHorse>(
+        horse: &H,
+        allowed: &mut dyn FnMut() -> bool,
+    ) -> Option<Sound> {
+        let eligible = || {
+            horse.get_entity().is_alive()
+                && horse.is_tamed()
+                && horse.can_carry_chest()
+                && !horse.has_chest()
+        };
+        if !eligible() || !allowed() || !eligible() {
             return None;
         }
         horse.set_chest(true);
@@ -1427,10 +1436,13 @@ pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound
 
     let any = entity.cast_any();
     any.downcast_ref::<crate::entity::passive::donkey::DonkeyEntity>()
-        .and_then(equip_if_eligible)
+        .and_then(|horse| equip_if_eligible(horse, allowed))
         .or_else(|| {
             any.downcast_ref::<crate::entity::passive::mule::MuleEntity>()
-                .and_then(equip_if_eligible)
+                .and_then(|horse| equip_if_eligible(horse, allowed))
         })
-        .or_else(|| crate::entity::passive::llama::as_llama(entity).and_then(equip_if_eligible))
+        .or_else(|| {
+            crate::entity::passive::llama::as_llama(entity)
+                .and_then(|horse| equip_if_eligible(horse, allowed))
+        })
 }

@@ -5,6 +5,7 @@ use crate::entity::ai::control::{Control, LookControlTrait};
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::{World, game_event::GameEventContext};
 use crossbeam::atomic::AtomicCell;
@@ -476,18 +477,10 @@ impl ShulkerEntity {
                 f64::from(candidate.0.y),
                 f64::from(candidate.0.z) + 0.5,
             );
-            if let Some(server) = world.server.upgrade() {
-                let mut event =
-                    crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent::new(
-                        entity.entity_id,
-                        entity.pos.load(),
-                        new_pos,
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return false;
-                }
-            }
+            let Some(new_pos) = entity.fire_teleport_event(new_pos) else {
+                return false;
+            };
+            let candidate = BlockPos::floored_v(new_pos);
             let passengers = entity
                 .passengers
                 .lock()
@@ -569,7 +562,7 @@ impl ShulkerEntity {
             &EntityType::SHULKER,
         ));
         clone.set_color(self.get_color());
-        world.spawn_entity(clone);
+        world.spawn_entity_for(clone, CreatureSpawnReason::Breeding);
     }
 }
 

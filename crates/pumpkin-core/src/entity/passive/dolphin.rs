@@ -429,6 +429,7 @@ mod tests {
     use super::*;
     use crate::entity::ai::goal::Goal;
     use crate::entity::ai::test_support::world;
+    use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
     use pumpkin_data::effect::StatusEffect;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector2::Vector2;
@@ -594,29 +595,35 @@ mod tests {
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),
             4799
         );
-        living.add_effect(pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
-            duration: 100,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        living.add_effect(
+            pumpkin_data::potion::Effect {
+                effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Dolphin,
+        );
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),
             4799
         );
-        living.add_effect(pumpkin_data::potion::Effect {
-            effect_type: &StatusEffect::WATER_BREATHING,
-            duration: 100,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        living.add_effect(
+            pumpkin_data::potion::Effect {
+                effect_type: &StatusEffect::WATER_BREATHING,
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Dolphin,
+        );
         dolphin.base_tick();
         assert_eq!(
             dolphin.get_entity().air_supply.load(Ordering::Relaxed),

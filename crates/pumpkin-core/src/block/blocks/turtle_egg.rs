@@ -19,6 +19,7 @@ use crate::block::{
 use crate::entity::EntityBase;
 use crate::entity::passive::turtle::TurtleEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -89,6 +90,7 @@ impl TurtleEggBlock {
     ) {
         if Self::can_destroy_egg(world, entity)
             && (randomness <= 1 || rand::random::<u32>().is_multiple_of(randomness))
+            && world.may_trigger_block(entity, pos)
         {
             Self::decrease_eggs(world, pos, state_id, block);
         }
@@ -175,11 +177,13 @@ impl BlockBehaviour for TurtleEggBlock {
 
         if props.hatch < 2 {
             props.hatch += 1;
-            args.world.set_block_state(
+            if !args.world.grow_block(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
+            ) {
+                return;
+            }
 
             args.world.play_sound(
                 Sound::EntityTurtleEggCrack,
@@ -187,6 +191,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 
@@ -212,7 +219,8 @@ impl BlockBehaviour for TurtleEggBlock {
                         turtle.set_home_pos(*args.position);
                     }
                     let _exempt = ExemptionScope::enter(Exemption::All);
-                    args.world.spawn_entity(turtle);
+                    args.world
+                        .spawn_entity_for(turtle, CreatureSpawnReason::Egg);
                 }
             }
         }

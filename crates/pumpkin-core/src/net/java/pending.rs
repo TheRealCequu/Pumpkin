@@ -13,7 +13,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::config::CConfigDisconnect,
+        client::config::{CConfigDisconnect, CConfigKeepAlive},
         client::login::CLoginDisconnect,
         client::play::CPlayDisconnect,
         packet_decoder::TCPNetworkDecoder,
@@ -40,7 +40,7 @@ use crate::{
     entity::player::ChatMode,
     net::{
         DisconnectReason, EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter,
-        PendingSlot, PlayerConfig, can_not_join,
+        PendingSlot, PlayerConfig, is_kept_out,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
@@ -65,8 +65,15 @@ const HANDSHAKE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long everything up to the configuration may take, like the login timeout of vanilla.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long everything before play may take. The client may have to load a resource pack.
-const CONFIGURATION_TIMEOUT: Duration = Duration::from_mins(10);
+/// How long everything before play may take.
+const CONFIGURATION_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// Replaces [`CONFIGURATION_TIMEOUT`] if the player has to decide about a resource pack and load it.
+const RESOURCE_PACK_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// Vanilla `ServerCommonPacketListenerImpl.LATENCY_CHECK_INTERVAL`. A client that says nothing
+/// from one of them to the next is gone.
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How long a client may take to receive one packet.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,6 +85,9 @@ pub struct PendingConnection {
     pub id: u64,
     pub address: SocketAddr,
     pub server_address: String,
+    pub server_port: u16,
+    /// As the client sent it, even if we don't know this version.
+    pub client_protocol: i32,
     pub version: AtomicCell<JavaMinecraftVersion>,
     pub connection_state: AtomicCell<ConnectionState>,
     pub close_token: CancellationToken,
@@ -107,6 +117,8 @@ pub struct PendingConnection {
     pub awaiting_known_packs: bool,
     /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
     pub finish_config_sent: bool,
+    /// Whether the client was asked to load a resource pack.
+    pub resource_pack_sent: bool,
     /// For the connection packet events.
     server: Weak<Server>,
     since: Instant,
@@ -150,6 +162,8 @@ impl PendingConnection {
             id,
             address,
             server_address: String::new(),
+            server_port: 0,
+            client_protocol: 0,
             version: AtomicCell::new(CURRENT_MC_VERSION),
             connection_state: AtomicCell::new(ConnectionState::HandShake),
             close_token: CancellationToken::new(),
@@ -164,6 +178,7 @@ impl PendingConnection {
             known_packs_started: false,
             awaiting_known_packs: false,
             finish_config_sent: false,
+            resource_pack_sent: false,
             pending_stream_keys: None,
             requested_compression: None,
             verify_token: None,
@@ -180,7 +195,12 @@ impl PendingConnection {
     fn deadline(&self) -> Instant {
         if self.connection_state.load() == ConnectionState::Config {
             // Silence is normal here: the player may be looking at the question for a resource pack.
-            return self.since + CONFIGURATION_TIMEOUT;
+            let timeout = if self.resource_pack_sent {
+                RESOURCE_PACK_TIMEOUT
+            } else {
+                CONFIGURATION_TIMEOUT
+            };
+            return self.since + timeout;
         }
         (self.since + LOGIN_TIMEOUT).min(Instant::now() + HANDSHAKE_IDLE_TIMEOUT)
     }
@@ -227,18 +247,56 @@ impl PendingConnection {
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
         let close_token = self.close_token.clone();
-        let packet_result = tokio::select! {
-            () = close_token.cancelled() => {
-                debug!("Canceling pending connection packet processing");
-                return None;
-            },
-            // The shutdown waits for every connection.
-            () = crate::STOP_INTERRUPT.cancelled() => return None,
-            () = tokio::time::sleep_until(self.deadline()) => {
-                debug!("Client {} took too long before play, dropping it", self.id);
-                return None;
-            },
-            res = self.network_reader.get_raw_packet() => res,
+        let deadline = self.deadline();
+        // After the end of the configuration, the client reads the next packet as one of play.
+        let asks = self.connection_state.load() == ConnectionState::Config
+            && !self.finish_config_sent
+            && self.version.load() == CURRENT_MC_VERSION;
+        let mut asked = false;
+        let mut keep_alive =
+            tokio::time::interval_at(Instant::now() + KEEP_ALIVE_INTERVAL, KEEP_ALIVE_INTERVAL);
+        let packet_result = {
+            // One future for all rounds: a packet that was read in part would be lost with it.
+            let mut read = std::pin::pin!(self.network_reader.get_raw_packet());
+            loop {
+                tokio::select! {
+                    () = close_token.cancelled() => {
+                        debug!("Canceling pending connection packet processing");
+                        return None;
+                    },
+                    // The shutdown waits for every connection.
+                    () = crate::STOP_INTERRUPT.cancelled() => return None,
+                    () = tokio::time::sleep_until(deadline) => {
+                        debug!("Client {} took too long before play, dropping it", self.id);
+                        return None;
+                    },
+                    res = &mut read => break res,
+                    _ = keep_alive.tick(), if asks => {
+                        if asked {
+                            debug!("Client {} went silent before play, dropping it", self.id);
+                            return None;
+                        }
+                        asked = true;
+                        let packet = CConfigKeepAlive {
+                            keep_alive_id: self.since.elapsed().as_millis() as i64,
+                        };
+                        let mut payload = Vec::new();
+                        if JavaClient::write_packet_for_version(&packet, CURRENT_MC_VERSION, &mut payload)
+                            .is_err()
+                        {
+                            return None;
+                        }
+                        let send = async {
+                            self.network_writer.write_packet(payload.into()).await?;
+                            self.network_writer.flush().await
+                        };
+                        if !matches!(tokio::time::timeout(SEND_TIMEOUT, send).await, Ok(Ok(()))) {
+                            debug!("Client {} takes no packets, dropping it", self.id);
+                            return None;
+                        }
+                    },
+                }
+            }
         };
 
         match packet_result {
@@ -463,7 +521,7 @@ impl PendingConnection {
         }
 
         while let Some(packet) = self.get_packet().await {
-            if !self.packet_limiter.check_packet() {
+            if !self.packet_limiter.wait_for_packet().await {
                 warn!(
                     "Pending client {} exceeded packet rate limit (rate: {}/s)",
                     self.id,
@@ -683,11 +741,12 @@ impl PendingConnection {
     /// The end of every login, right before the data of the player is loaded.
     pub(super) async fn enter_play(
         &mut self,
-        server: &Server,
+        server: &Arc<Server>,
         profile: GameProfile,
     ) -> PacketHandlerResult {
         self.connection_state.store(ConnectionState::Play);
-        if let Some(reason) = can_not_join(&profile, &self.address, server).await {
+        // Whether there is room is decided when the player is added.
+        if let Some(reason) = is_kept_out(&profile, &self.address, server) {
             self.kick(reason).await;
             return PacketHandlerResult::Stop;
         }
@@ -818,7 +877,7 @@ impl PendingConnection {
 
     pub async fn handle_resource_pack_response(
         &mut self,
-        server: &Server,
+        server: &Arc<Server>,
         packet: SConfigResourcePack,
     ) {
         use pumpkin_protocol::java::server::config::ResourcePackResponseResult;
@@ -826,38 +885,23 @@ impl PendingConnection {
         let resource_config = &server.advanced_config.resource_pack.java;
         // The owner may have turned it off since the server asked, and then nobody is forced.
         let force = resource_config.enabled && resource_config.force;
-        match packet.response_result() {
-            ResourcePackResponseResult::Downloaded
-            | ResourcePackResponseResult::DownloadSuccess
+        let failure = match packet.response_result() {
+            // The client still loads it and answers again.
+            ResourcePackResponseResult::Accepted | ResourcePackResponseResult::Downloaded => return,
+            ResourcePackResponseResult::DownloadSuccess
             | ResourcePackResponseResult::Discarded
-            | ResourcePackResponseResult::Unknown(_) => {
-                self.start_known_packs(server).await;
-            }
-            ResourcePackResponseResult::Accepted => {}
-            ResourcePackResponseResult::Declined => {
-                if force {
-                    self.kick(TextComponent::text("Required resource pack was declined"))
-                        .await;
-                } else {
-                    self.start_known_packs(server).await;
-                }
-            }
-            ResourcePackResponseResult::DownloadFail => {
-                if force {
-                    self.kick(TextComponent::text("Failed to download resource pack"))
-                        .await;
-                } else {
-                    self.start_known_packs(server).await;
-                }
-            }
-            ResourcePackResponseResult::InvalidUrl => {
-                self.kick(TextComponent::text("Invalid resource pack URL"))
-                    .await;
-            }
-            ResourcePackResponseResult::ReloadFailed => {
-                self.kick(TextComponent::text("Failed to reload resource pack"))
-                    .await;
-            }
+            | ResourcePackResponseResult::Unknown(_) => None,
+            ResourcePackResponseResult::Declined => Some("Required resource pack was declined"),
+            ResourcePackResponseResult::DownloadFail => Some("Failed to download resource pack"),
+            ResourcePackResponseResult::InvalidUrl => Some("Invalid resource pack URL"),
+            ResourcePackResponseResult::ReloadFailed => Some("Failed to reload resource pack"),
+        };
+        if let Some(reason) = failure
+            && force
+        {
+            self.kick(TextComponent::text(reason)).await;
+        } else {
+            self.start_known_packs(server).await;
         }
     }
 
@@ -902,6 +946,39 @@ mod tests {
         let cut_off = tokio::time::timeout(2 * LOGIN_TIMEOUT, read_all).await;
         trickle.abort();
         assert!(cut_off.is_ok());
+    }
+
+    /// Reads what a client in the configuration sends, and says how long that went on.
+    async fn configure(answers: bool, resource_pack: bool) -> Duration {
+        let (mut connection, client) = connection(4096);
+        connection.connection_state.store(ConnectionState::Config);
+        connection.resource_pack_sent = resource_pack;
+        connection.version.store(CURRENT_MC_VERSION);
+        let (client_read, client_write) = tokio::io::split(client);
+        let peer = tokio::spawn(async move {
+            let mut read = TCPNetworkDecoder::new(client_read);
+            let mut write = TCPNetworkEncoder::new(client_write);
+            while let Ok(asked) = read.get_raw_packet().await {
+                assert_eq!(asked.id, CConfigKeepAlive::to_id(CURRENT_MC_VERSION));
+                if answers {
+                    let mut answer = vec![SKeepAlive::to_id(CURRENT_MC_VERSION) as u8];
+                    answer.extend_from_slice(&asked.payload);
+                    let _ = write.write_packet(answer.into()).await;
+                    let _ = write.flush().await;
+                }
+            }
+        });
+        let start = Instant::now();
+        while connection.get_packet().await.is_some() {}
+        peer.abort();
+        start.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_client_that_answers_may_take_its_time_in_the_configuration() {
+        assert!(configure(false, true).await <= 2 * KEEP_ALIVE_INTERVAL);
+        assert_eq!(configure(true, true).await.as_secs(), 600);
+        assert_eq!(configure(true, false).await.as_secs(), 120);
     }
 
     #[tokio::test(start_paused = true)]

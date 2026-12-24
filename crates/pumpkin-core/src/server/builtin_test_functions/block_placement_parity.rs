@@ -95,6 +95,7 @@ impl Placer {
             &self.server,
             &context,
             &ItemStack::new(1, item),
+            pumpkin_util::Hand::Right,
         );
         Ok(matches!(placed, Ok(Some(_))))
     }
@@ -528,6 +529,7 @@ pub(super) async fn test_banner_placement_and_drops(test: GameTestContext) -> Ga
         &placer.server,
         &context,
         &banner,
+        pumpkin_util::Hand::Right,
     );
     test.assert_true(
         matches!(placed, Ok(Some(_))) && world.get_block(&pos) == &Block::WHITE_WALL_BANNER,

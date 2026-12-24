@@ -12,6 +12,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicLong;
+import org.patchbukkit.inventory.Mirrors;
 
 /** A function of the server that takes and returns a message. Its other half is src/host/ffi.rs. */
 public final class NativeCall {
@@ -29,11 +31,19 @@ public final class NativeCall {
         final MemorySegment length = Arena.ofAuto().allocate(ValueLayout.JAVA_LONG);
     }
 
+    private static final AtomicLong VERSION = new AtomicLong();
+
     private final String name;
     private final MethodHandle handle;
+    private final boolean isExchange;
+    private final boolean reads;
 
     private NativeCall(String name, long address) {
         this.name = name;
+        isExchange = name.equals("InventoryCalls.Exchange");
+        String call = name.substring(name.lastIndexOf('.') + 1);
+        // No entity shows the items that an exchange changes, they are only in the mirrors.
+        reads = isExchange || call.startsWith("Get") || call.startsWith("Find");
         this.handle = Linker.nativeLinker().downcallHandle(MemorySegment.ofAddress(address), SIGNATURE);
     }
 
@@ -54,8 +64,32 @@ public final class NativeCall {
         return calls[index];
     }
 
+    /**
+     * Another number whenever the server may have changed since the last time. What was read under the
+     * same number need not be read again. This is only so on the main thread.
+     */
+    public static long version() {
+        // The ticks that were still running have ended when the others stand still.
+        return VERSION.get() + NativeFastPathFfi.stops();
+    }
+
+    /** The server has done something on its own. */
+    public static void changed() {
+        VERSION.incrementAndGet();
+    }
+
     /** @throws NativeCallException if the server refuses */
     public <T> T invoke(MessageLite request, Parser<T> parser) {
+        if (isExchange) return send(request, parser);
+        Mirrors.flush();
+        try {
+            return send(request, parser);
+        } finally {
+            Mirrors.expire();
+        }
+    }
+
+    private <T> T send(MessageLite request, Parser<T> parser) {
         Scratch scratch = SCRATCH.get();
         int size = request.getSerializedSize();
         byte[] answer;
@@ -87,6 +121,7 @@ public final class NativeCall {
         } catch (Throwable e) {
             throw new IllegalStateException(name, e);
         }
+        if (!reads) changed();
         long written = length.get(ValueLayout.JAVA_LONG, 0);
         // -1 - n stands for an error with a text of n bytes.
         byte[] bytes = answer.reinterpret(written < 0 ? -1 - written : written).toArray(ValueLayout.JAVA_BYTE);

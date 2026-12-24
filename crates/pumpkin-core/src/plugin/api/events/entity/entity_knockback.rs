@@ -13,4 +13,17 @@ pub struct EntityKnockbackEvent {
 
     /// The knockback vector.
     pub knockback: Vector3<f64>,
+    /// How strong the knockback is before its direction counts.
+    pub force: f64,
+    /// Why the entity is knocked back.
+    pub cause: KnockbackCause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnockbackCause {
+    Damage,
+    EntityAttack,
+    Explosion,
+    Push,
+    Unknown,
 }

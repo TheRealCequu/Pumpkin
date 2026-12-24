@@ -1,4 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::world::entity_consent::Combuster;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::damage::DamageType;
@@ -98,7 +99,7 @@ impl EntityBase for SmallFireballEntity {
             } => {
                 let target = entity.get_entity();
                 let fire_ticks = target.fire_ticks.load(Ordering::Relaxed);
-                target.set_on_fire_for(5.0);
+                target.set_on_fire_by(5.0, Combuster::Entity(self.get_entity()));
                 let damage_type = if owner.is_some() {
                     DamageType::FIREBALL
                 } else {
@@ -126,7 +127,9 @@ impl EntityBase for SmallFireballEntity {
                 let griefing = world.level_info.load().game_rules.mob_griefing;
                 if owner.as_ref().is_none_or(|owner| owner.get_mob().is_none()) || griefing {
                     let fire_pos = pos.offset(face.to_offset());
-                    if world.get_block_state(&fire_pos).is_air() {
+                    if world.get_block_state(&fire_pos).is_air()
+                        && FireBlockBase::ignites_from_projectile(&world, &fire_pos, self)
+                    {
                         let fire = FireBlockBase::get_fire_type(&world, &fire_pos);
                         let state = FireBlock.get_state_for_position(&world, &fire, &fire_pos);
                         world.set_block_state(&fire_pos, state, BlockFlags::NOTIFY_ALL);

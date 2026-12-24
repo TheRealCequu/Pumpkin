@@ -233,33 +233,31 @@ impl<'a> ChunkCursor<'a> {
             .light_engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut target = match cell {
+        let target = match cell {
             VerticalInChunk::Inside {
                 section_index,
                 y_in_section,
                 local_x,
                 local_z,
-            } => P::level_sections_mut(&mut engine)
-                .get_mut(section_index)
-                .map(|section| (section, local_x, y_in_section, local_z)),
+            } => Some((section_index, local_x, y_in_section, local_z)),
             _ => None,
         };
+        // A mutable borrow counts as a change of the light, so only a write takes one.
         let stored = target
-            .as_ref()
-            .map_or(P::PROTO_MISSING, |(section, x, y, z)| {
-                section.get(*x, *y, *z)
-            });
+            .and_then(|(index, x, y, z)| Some(P::level_sections(&engine).get(index)?.get(x, y, z)))
+            .unwrap_or(P::PROTO_MISSING);
         if stored == 0 {
             return None;
         }
 
         let (write, result) = decide(stored, Self::state_id_at(chunk, cell));
-        let written = match (write, target.as_mut()) {
-            (Some(level), Some((section, x, y, z))) => {
-                section.set(*x, *y, *z, level);
-                true
-            }
-            _ => false,
+        let written = if let (Some(level), Some((index, x, y, z))) = (write, target)
+            && let Some(section) = P::level_sections_mut(&mut engine).get_mut(index)
+        {
+            section.set(x, y, z, level);
+            true
+        } else {
+            false
         };
         drop(engine);
         if written && !chunk.is_dirty() {
@@ -291,8 +289,10 @@ impl<'a> ChunkCursor<'a> {
             .light_engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let section = P::level_sections_mut(&mut engine).get_mut(section_index)?;
-        let stored = section.get(local_x, y_in_section, local_z);
+        let stored =
+            P::level_sections(&engine)
+                .get(section_index)?
+                .get(local_x, y_in_section, local_z);
         let new_level = P::raised_level(stored, incoming, from, dir, || {
             chunk.section.with_blocks(|sections| {
                 sections
@@ -301,7 +301,9 @@ impl<'a> ChunkCursor<'a> {
             })
         })?;
 
-        section.set(local_x, y_in_section, local_z, new_level);
+        P::level_sections_mut(&mut engine)
+            .get_mut(section_index)?
+            .set(local_x, y_in_section, local_z, new_level);
         drop(engine);
         if !chunk.is_dirty() {
             chunk.mark_dirty(true);

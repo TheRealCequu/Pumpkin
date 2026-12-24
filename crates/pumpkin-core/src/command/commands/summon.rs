@@ -15,7 +15,10 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::mob::spawn::finalize_spawn;
-use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
+use crate::entity::r#type::{
+    from_type, init_loaded_data_tracker, load_entity, self_and_passengers,
+};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -94,8 +97,20 @@ impl CommandExecutor for SummonExecutor {
             );
         }
         let exempt = ExemptionScope::enter(Exemption::Items);
-        for entity in entities {
-            world.spawn_entity(entity);
+        let reason = CreatureSpawnReason::Command;
+        let complete = entities.iter().all(|entity| {
+            if self.has_nbt {
+                init_loaded_data_tracker(entity.as_ref());
+                world.spawn_entity_as_is(entity.clone(), reason)
+            } else {
+                world.spawn_entity_for(entity.clone(), reason)
+            }
+        });
+        if !complete {
+            // Those who ride together come together or not at all.
+            for entity in &entities {
+                world.remove_entity(entity.as_ref());
+            }
         }
         drop(exempt);
 

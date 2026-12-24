@@ -8,237 +8,244 @@ import "patchbukkit/common/types.proto";
 option java_multiple_files = true;
 option java_package = "patchbukkit.entity";
 
+// Entities of all kinds, players too as far as every entity has it.
 service EntityCalls {
-  rpc GetEntityHealth(patchbukkit.common.UUID) returns (EntityHealthResponse);
-  rpc GetEntityId(patchbukkit.common.UUID) returns (GetEntityIdResponse);
-  rpc GetEntityUuid(GetEntityUuidRequest) returns (GetEntityUuidResponse);
-  rpc SetEntityHealth(SetEntityHealthRequest) returns (google.protobuf.Empty);
-  rpc DamageEntity(DamageEntityRequest) returns (google.protobuf.Empty);
-  rpc GetEntityVelocity(patchbukkit.common.UUID) returns (EntityVelocityResponse);
-  rpc SetEntityVelocity(SetEntityVelocityRequest) returns (google.protobuf.Empty);
-  rpc SetEntityPose(SetEntityPoseRequest) returns (google.protobuf.Empty);
-  rpc TeleportEntity(TeleportEntityRequest) returns (google.protobuf.Empty);
+  rpc FindEntities(EntityQuery) returns (EntityStates);
+  // Those of the given ones that are no longer in any world.
+  rpc FindGoneEntities(EntityIds) returns (EntityIds);
+  rpc GetEntityData(patchbukkit.common.UUID) returns (EntityData);
+  // Without an event for Java plugins, because Paper has called it before.
+  rpc SpawnEntity(SpawnEntityRequest) returns (SpawnedEntity);
+  rpc ChangeEntity(ChangeEntityRequest) returns (google.protobuf.Empty);
   rpc RemoveEntity(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc IsOnGround(patchbukkit.common.UUID) returns (IsOnGroundResponse);
-  rpc GetEntityInfo(GetEntityInfoRequest) returns (EntityInfoResponse);
-  rpc GetPotionEffects(patchbukkit.common.UUID) returns (GetPotionEffectsResponse);
-  rpc AddPotionEffect(AddPotionEffectRequest) returns (google.protobuf.Empty);
-  rpc RemovePotionEffect(RemovePotionEffectRequest) returns (google.protobuf.Empty);
-  rpc ClearPotionEffects(patchbukkit.common.UUID) returns (google.protobuf.Empty);
-  rpc GetEntityAttribute(GetEntityAttributeRequest) returns (GetEntityAttributeResponse);
-  rpc SetEntityAttributeBase(SetEntityAttributeBaseRequest) returns (google.protobuf.Empty);
-  rpc ModifyEntityAttributeModifier(ModifyEntityAttributeModifierRequest) returns (google.protobuf.Empty);
-  rpc SetEntityAbsorption(SetEntityAbsorptionRequest) returns (google.protobuf.Empty);
-  rpc GetEntityMetadata(patchbukkit.common.UUID) returns (EntityMetadataResponse);
-  rpc SetEntityMetadata(SetEntityMetadataRequest) returns (google.protobuf.Empty);
-  rpc ModifyScoreboardTag(ModifyScoreboardTagRequest) returns (google.protobuf.Empty);
-  rpc GetEntityPassengers(patchbukkit.common.UUID) returns (EntityPassengersResponse);
-  rpc ModifyEntityPassenger(ModifyEntityPassengerRequest) returns (google.protobuf.Empty);
-  rpc SwingEntityHand(SwingHandRequest) returns (google.protobuf.Empty);
+  rpc TeleportEntity(TeleportEntityRequest) returns (Success);
+  // Fires the event of regaining health.
+  rpc HealEntity(HealEntityRequest) returns (google.protobuf.Empty);
+  rpc DamageEntity(DamageEntityRequest) returns (Success);
+  rpc AddPotionEffect(AddPotionEffectRequest) returns (Success);
+  rpc RemovePotionEffect(RemovePotionEffectRequest) returns (Success);
+  rpc ChangePassenger(ChangePassengerRequest) returns (Success);
+  rpc SwingHand(SwingHandRequest) returns (google.protobuf.Empty);
+  rpc AttackEntity(AttackEntityRequest) returns (Success);
+  rpc AnimateEntity(AnimateEntityRequest) returns (google.protobuf.Empty);
 }
 
-message EntityHealthResponse {
-  double health = 1;
-  double max_health = 2;
-  double absorption = 3;
+message Success {
+  bool success = 1;
 }
 
-message SetEntityHealthRequest {
+message EntityIds {
+  repeated patchbukkit.common.UUID ids = 1;
+}
+
+message Box {
+  patchbukkit.common.Vec3 min = 1;
+  patchbukkit.common.Vec3 max = 2;
+}
+
+message Chunk {
+  int32 x = 1;
+  int32 z = 2;
+}
+
+message EntityQuery {
+  // Without it all worlds are searched.
+  patchbukkit.common.UUID world = 1;
+  // Without one of these all entities are meant.
+  oneof what {
+    patchbukkit.common.UUID uuid = 2;
+    int32 id = 3;
+    Box box = 4;
+    Chunk chunk = 5;
+  }
+}
+
+message EntityStates {
+  repeated EntityState entities = 1;
+}
+
+// What plugins read most, in one message.
+message EntityState {
   patchbukkit.common.UUID uuid = 1;
-  double health = 2;
+  int32 id = 2;
+  string type = 3;
+  patchbukkit.common.UUID world = 4;
+  patchbukkit.common.Vec3 position = 5;
+  patchbukkit.common.Vec3 velocity = 6;
+  float yaw = 7;
+  float pitch = 8;
+  float head_yaw = 9;
+  Box box = 10;
+  bool on_ground = 11;
+  bool in_water = 12;
+  bool in_lava = 13;
+  // The number of the constant in Minecraft's Pose.
+  int32 pose = 14;
+  bool sneaking = 15;
+  bool swimming = 21;
+  bool invisible = 22;
+  bool gliding = 23;
+  repeated patchbukkit.common.UUID passengers = 16;
+  patchbukkit.common.UUID vehicle = 17;
+  int32 ticks_lived = 18;
+  // Only for living entities.
+  LivingState living = 19;
+  // What a mob attacks.
+  patchbukkit.common.UUID target = 20;
 }
 
-message DamageEntityRequest {
-  patchbukkit.common.UUID uuid = 1;
+message LivingState {
+  float health = 1;
+  float absorption = 2;
+  float last_damage = 3;
+  int32 no_damage_ticks = 4;
+  patchbukkit.common.UUID killer = 5;
+  int32 no_action_ticks = 6;
+  int32 arrows = 7;
+  int32 stingers = 8;
+  // The hand with the item in use: 1 is the main hand, 2 the other one, 0 none.
+  int32 using_hand = 9;
+  int32 using_ticks = 10;
+  float body_yaw = 11;
+}
+
+message AttributeModifier {
+  string id = 1;
   double amount = 2;
-  patchbukkit.common.UUID damager_uuid = 3;
-  string damage_type = 4;
+  // The number of the constant in Bukkit's Operation.
+  int32 operation = 3;
+  // Whether it is saved with the entity.
+  bool permanent = 4;
 }
 
-message SetEntityVelocityRequest {
+message Attribute {
+  string name = 1;
+  double base = 2;
+  repeated AttributeModifier modifiers = 3;
+}
+
+// Everything that is saved with the entity. A player has no items and no abilities here.
+message EntityData {
+  // The attributes are not in it.
+  bytes nbt = 1;
+  repeated Attribute attributes = 2;
+  // At the same moment. Not set if there is no such entity any more.
+  EntityState state = 3;
+}
+
+// Only what is set changes.
+message ChangeEntityRequest {
   patchbukkit.common.UUID uuid = 1;
-  double x = 2;
-  double y = 3;
-  double z = 4;
+  // The top-level keys of the entity's NBT with a new value.
+  bytes nbt = 2;
+  repeated string removed_nbt = 3;
+  // Each with all of its modifiers.
+  repeated Attribute attributes = 4;
+  patchbukkit.common.Vec3 velocity = 5;
+  optional float yaw = 6;
+  optional float pitch = 7;
+  optional int32 pose = 8;
+  optional bool sneaking = 9;
+  optional bool swimming = 10;
+  optional bool invisible = 11;
+  optional float health = 12;
+  optional float absorption = 13;
+  optional float last_damage = 14;
+  optional int32 no_damage_ticks = 15;
+  optional int32 no_action_ticks = 16;
+  optional int32 arrows = 17;
+  optional int32 stingers = 18;
+  // An empty id takes the target away.
+  patchbukkit.common.UUID target = 19;
+  optional int32 ticks_lived = 20;
+  // Only 0, which stops it.
+  optional int32 using_hand = 21;
+  // NBT with the new values in the persistent data container.
+  bytes persistent_data = 22;
+  repeated string removed_persistent_data = 23;
+}
+
+message SpawnEntityRequest {
+  string type = 1;
+  patchbukkit.common.UUID world = 2;
+  patchbukkit.common.Vec3 position = 3;
+  // The name of the constant in Bukkit's SpawnReason.
+  string reason = 4;
+  // All of it.
+  ChangeEntityRequest data = 5;
+  // Lightning that hurts nobody, which is not saved.
+  bool visual_only = 6;
+}
+
+message SpawnedEntity {
+  // Not set if the entity limits or another plugin did not let it in.
+  EntityState entity = 1;
 }
 
 message TeleportEntityRequest {
   patchbukkit.common.UUID uuid = 1;
   patchbukkit.common.Location location = 2;
+  // The name of the constant in Bukkit's TeleportCause.
+  string cause = 3;
 }
 
-message SetEntityPoseRequest {
+message HealEntityRequest {
   patchbukkit.common.UUID uuid = 1;
-  string pose = 2;
+  float amount = 2;
 }
 
-message EntityVelocityResponse {
-  double x = 1;
-  double y = 2;
-  double z = 3;
-}
-
-message IsOnGroundResponse {
-  bool on_ground = 1;
-}
-
-message GetEntityIdResponse {
-  int32 entity_id = 1;
-}
-
-message GetEntityUuidRequest {
-  int32 entity_id = 1;
-}
-
-message GetEntityUuidResponse {
+message DamageEntityRequest {
   patchbukkit.common.UUID uuid = 1;
-  string entity_type = 2;
-  patchbukkit.common.UUID world_uuid = 3;
-  double x = 4;
-  double y = 5;
-  double z = 6;
-  float yaw = 7;
-  float pitch = 8;
-  string custom_name = 9;
-  bool is_player = 10;
+  float amount = 2;
+  string damage_type = 3;
+  patchbukkit.common.UUID direct_entity = 4;
+  patchbukkit.common.UUID causing_entity = 5;
+  patchbukkit.common.Vec3 position = 6;
+  // Lets it die, whatever protects it.
+  bool kill = 7;
 }
 
-message GetEntityInfoRequest {
-  patchbukkit.common.UUID uuid = 1;
-  int32 entity_id = 2;
-}
-
-message EntityInfoResponse {
-  patchbukkit.common.UUID uuid = 1;
-  int32 entity_id = 2;
-  string entity_type = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  double x = 5;
-  double y = 6;
-  double z = 7;
-  float yaw = 8;
-  float pitch = 9;
-  string custom_name = 10;
-  bool is_player = 11;
-  bool found = 12;
-}
-
-message PotionEffectProto {
-  string effect_type = 1;
+message PotionEffect {
+  string type = 1;
   int32 duration = 2;
   int32 amplifier = 3;
   bool ambient = 4;
-  bool show_particles = 5;
-  bool show_icon = 6;
-}
-
-message GetPotionEffectsResponse {
-  repeated PotionEffectProto effects = 1;
+  bool particles = 5;
+  bool icon = 6;
 }
 
 message AddPotionEffectRequest {
   patchbukkit.common.UUID uuid = 1;
-  PotionEffectProto effect = 2;
+  PotionEffect effect = 2;
 }
 
 message RemovePotionEffectRequest {
   patchbukkit.common.UUID uuid = 1;
-  string effect_type = 2;
+  // Without it all effects go.
+  optional string type = 2;
 }
 
-message AttributeModifierProto {
-  string id = 1;
-  double amount = 2;
-  int32 operation = 3;
-}
-
-message GetEntityAttributeRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string attribute = 2;
-}
-
-message GetEntityAttributeResponse {
-  double base_value = 1;
-  double value = 2;
-  repeated AttributeModifierProto modifiers = 3;
-  bool found = 4;
-}
-
-message SetEntityAttributeBaseRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string attribute = 2;
-  double base_value = 3;
-}
-
-message ModifyEntityAttributeModifierRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string attribute = 2;
-  AttributeModifierProto modifier = 3;
-  bool remove = 4;
-}
-
-message SetEntityAbsorptionRequest {
-  patchbukkit.common.UUID uuid = 1;
-  double absorption = 2;
-}
-
-message EntityMetadataResponse {
-  string custom_name = 1;
-  bool custom_name_visible = 2;
-  int32 fire_ticks = 3;
-  bool visual_fire = 4;
-  int32 freeze_ticks = 5;
-  int32 air_supply = 6;
-  bool glowing = 7;
-  bool invisible = 8;
-  bool silent = 9;
-  bool no_gravity = 10;
-  bool invulnerable = 11;
-  float fall_distance = 12;
-  bool swimming = 13;
-  bool gliding = 14;
-  repeated string scoreboard_tags = 15;
-}
-
-message SetEntityMetadataRequest {
-  patchbukkit.common.UUID uuid = 1;
-  optional string custom_name = 2;
-  optional bool clear_custom_name = 3;
-  optional bool custom_name_visible = 4;
-  optional int32 fire_ticks = 5;
-  optional bool visual_fire = 6;
-  optional int32 freeze_ticks = 7;
-  optional int32 air_supply = 8;
-  optional bool glowing = 9;
-  optional bool invisible = 10;
-  optional bool silent = 11;
-  optional bool no_gravity = 12;
-  optional bool invulnerable = 13;
-  optional float fall_distance = 14;
-  optional bool swimming = 15;
-  optional bool gliding = 16;
-  optional float yaw = 17;
-  optional float pitch = 18;
-}
-
-message ModifyScoreboardTagRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string tag = 2;
-  bool add = 3;
-}
-
-message EntityPassengersResponse {
-  repeated patchbukkit.common.UUID passenger_uuids = 1;
-  patchbukkit.common.UUID vehicle_uuid = 2;
-}
-
-message ModifyEntityPassengerRequest {
-  patchbukkit.common.UUID vehicle_uuid = 1;
-  patchbukkit.common.UUID passenger_uuid = 2;
+message ChangePassengerRequest {
+  patchbukkit.common.UUID vehicle = 1;
+  patchbukkit.common.UUID passenger = 2;
   bool add = 3;
 }
 
 message SwingHandRequest {
   patchbukkit.common.UUID uuid = 1;
   bool off_hand = 2;
+}
+
+message AttackEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  patchbukkit.common.UUID target = 2;
+}
+
+message AnimateEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  oneof what {
+    // The number in Bukkit's EntityEffect.
+    int32 status = 2;
+    float hurt_yaw = 3;
+  }
 }

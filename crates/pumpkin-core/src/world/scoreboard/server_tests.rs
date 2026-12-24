@@ -89,8 +89,9 @@ fn team(name: &str, players: &[&str]) -> Team {
         display_name: TextComponent::text(name.to_string()),
         options: 0,
         nametag_visibility: NameTagVisibility::Always,
+        death_message_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
-        color: NamedColor::White,
+        color: None,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: players.iter().map(ToString::to_string).collect(),
@@ -285,7 +286,10 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         .player
         .get_team()
         .ok_or("player1 has no team in the nether")?;
-    assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
+    assert_eq!(
+        (team.name.as_str(), team.color),
+        ("red", Some(NamedColor::Red))
+    );
     shutdown(&server).await;
     Ok(())
 }
@@ -602,18 +606,197 @@ fn every_change_of_a_team_reaches_its_members() {
     let red = |color| Some(("red".to_string(), color));
 
     board().add_team(&NoTarget, team("red", &["alex"]));
-    assert_eq!(team_of_alex(), red(NamedColor::White));
+    assert_eq!(team_of_alex(), red(None));
     let mut recolored = team("red", &["alex"]);
-    recolored.color = NamedColor::Red;
+    recolored.color = Some(NamedColor::Red);
     board().update_team(&NoTarget, recolored);
-    assert_eq!(team_of_alex(), red(NamedColor::Red));
+    assert_eq!(team_of_alex(), red(Some(NamedColor::Red)));
     board().remove_player_from_team(&NoTarget, "red", "alex");
     assert_eq!(team_of_alex(), None);
     board().add_player_to_team(&NoTarget, "red", "alex".to_string());
-    assert_eq!(team_of_alex(), red(NamedColor::Red));
+    assert_eq!(team_of_alex(), red(Some(NamedColor::Red)));
     board().clear_team_players(&NoTarget, "red");
     assert_eq!(team_of_alex(), None);
     board().add_player_to_team(&NoTarget, "red", "alex".to_string());
     board().remove_team(&NoTarget, "red");
     assert_eq!(team_of_alex(), None);
+}
+
+#[tokio::test]
+async fn a_team_has_no_color_until_it_gets_one() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    let go = |command| run(&server, &world, command);
+    let team = || scoreboard(&world).get_teams().get("red").cloned();
+    go("team add red").map_err(|_| "add")?;
+    assert!(go("team modify red color reset").is_err());
+    go("team modify red color white").map_err(|_| "color")?;
+    assert_eq!(team().ok_or("no team")?.color, Some(NamedColor::White));
+    go("team modify red color reset").map_err(|_| "reset")?;
+    assert_eq!(team().ok_or("no team")?.color, None);
+    let hide = "team modify red deathMessageVisibility hideForOwnTeam";
+    go(hide).map_err(|_| "hide")?;
+    assert!(go(hide).is_err());
+    let rule = team().ok_or("no team")?.death_message_visibility;
+    assert_eq!(rule, NameTagVisibility::HideForOwnTeam);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_team_hides_its_death_messages() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    for (id, rule, mate_sees, other_sees) in [
+        (1, NameTagVisibility::Always, 1, 1),
+        (2, NameTagVisibility::Never, 0, 0),
+        (3, NameTagVisibility::HideForOtherTeams, 1, 0),
+        (4, NameTagVisibility::HideForOwnTeam, 0, 1),
+    ] {
+        let victim = Client::join(&server, &world, id)?;
+        let mut mate = Client::join(&server, &world, id + 10)?;
+        let mut other = Client::join(&server, &world, id + 20)?;
+        let names = [&victim, &mate].map(|client| client.player.gameprofile.name.as_str());
+        let mut team = team(rule.to_str(), &names);
+        team.death_message_visibility = rule;
+        scoreboard(&world).add_team(&*world, team);
+        for client in [&mut mate, &mut other] {
+            client.received().await?;
+        }
+        let player = &victim.player;
+        let cause = pumpkin_data::damage::DamageType::GENERIC;
+        player.living_entity.on_death(cause, None, None);
+        let message =
+            pumpkin_protocol::java::client::play::CSystemChatMessage::to_id(CURRENT_MC_VERSION);
+        let mut seen = [0, 0];
+        for (client, seen) in [&mut mate, &mut other].into_iter().zip(&mut seen) {
+            let packets = client.received().await?;
+            *seen = packets.iter().filter(|packet| packet.id == message).count();
+        }
+        assert_eq!(seen, [mate_sees, other_sees], "{rule:?}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_player_is_hurt_outside_of_the_border() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    world
+        .worldborder
+        .lock()
+        .map_err(|_| "border")?
+        .set_diameter(&world, 20.0, None);
+    // The border is at 10, and 5 more blocks are without damage.
+    for (id, x, lost) in [
+        (1, 9.0, 0.0),
+        (2, 14.0, 0.0),
+        (3, 16.0, 1.0),
+        (4, 25.0, 2.0),
+    ] {
+        let client = Client::join(&server, &world, id)?;
+        client.player.set_client_loaded(true);
+        let living = &client.player.living_entity;
+        living.entity.set_pos(Vector3::new(x, 100.0, 0.0));
+        let before = living.health.load();
+        living.hurt_outside_border(&*client.player);
+        assert_eq!(before - living.health.load(), lost, "at {x}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kill_counts_for_the_objectives_with_its_criteria() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    let killer = Client::join(&server, &world, 1)?.player;
+    let victim = Client::join(&server, &world, 2)?.player;
+    let names = [&killer, &victim].map(|player| player.gameprofile.name.as_str());
+    let all = [
+        ("deathCount", [None, Some(1)]),
+        ("playerKillCount", [Some(1), None]),
+        ("totalKillCount", [Some(1), None]),
+        ("teamkill.blue", [Some(1), None]),
+        ("teamkill.red", [None, None]),
+        ("killedByTeam.red", [None, Some(1)]),
+        ("minecraft.killed_by:minecraft.player", [None, Some(1)]),
+        ("minecraft.custom:minecraft.player_kills", [Some(1), None]),
+    ];
+    {
+        let mut board = scoreboard(&world);
+        for (name, color) in names.iter().zip([NamedColor::Red, NamedColor::Blue]) {
+            let mut team = team(color.name(), &[*name]);
+            team.color = Some(color);
+            board.add_team(&*world, team);
+        }
+        for (criterion, _) in all {
+            let title = TextComponent::text(criterion);
+            let render_type = default_render_type(criterion).ok_or(criterion)?;
+            let objective =
+                ScoreboardObjective::new(criterion, title, render_type, None, criterion);
+            board.add_objective(&*world, objective);
+        }
+    }
+
+    victim.living_entity.update_death_stats(
+        &*victim,
+        Some(&*killer),
+        pumpkin_data::damage::DamageType::PLAYER_ATTACK,
+        Some(&*killer),
+    );
+
+    let board = scoreboard(&world);
+    for (criterion, scores) in all {
+        let found = names.map(|name| board.get_score_value(name, criterion));
+        assert_eq!(found, scores, "{criterion}");
+    }
+    drop(board);
+    assert!(default_render_type("minecraft.mined:minecraft.diamond_sword").is_none());
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn clients_get_the_scores_of_displayed_objectives_only() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    let mut client = Client::join(&server, &world, 1)?;
+    scoreboard(&world).add_objective(&*world, objective("kills"));
+    client.received().await?;
+    let [score, display, update] = [
+        CUpdateScore::to_id(CURRENT_MC_VERSION),
+        CDisplayObjective::to_id(CURRENT_MC_VERSION),
+        CUpdateObjectives::to_id(CURRENT_MC_VERSION),
+    ];
+    let slot = ScoreboardDisplaySlot::Sidebar;
+    for (step, expected) in [
+        vec![],
+        vec![display, score],
+        vec![score],
+        vec![display, update, update],
+        vec![],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        {
+            let mut board = scoreboard(&world);
+            match step {
+                1 => board.set_display_objective(&*world, slot, Some("kills")),
+                3 => board.set_display_objective(&*world, slot, None),
+                _ => board.set_score_value(&*world, "player1", "kills", step as i32),
+            }
+        }
+        let received: Vec<i32> = client.received().await?.iter().map(|p| p.id).collect();
+        assert_eq!(received, expected, "step {step}");
+    }
+    shutdown(&server).await;
+    Ok(())
 }

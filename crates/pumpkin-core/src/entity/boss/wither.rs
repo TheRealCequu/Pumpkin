@@ -27,6 +27,7 @@ use pumpkin_util::{
 };
 use pumpkin_world::world::BlockFlags;
 
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -392,6 +393,7 @@ impl WitherEntity {
         ) {
             let (block, state) = world.get_block_and_state(&bpos);
             if Self::can_destroy(block)
+                && world.entity_may_break_block(entity, &bpos, false)
                 && world
                     .break_block_if_state(&bpos, state.id, BlockFlags::NOTIFY_ALL, Some(self))
                     .is_some()
@@ -423,12 +425,14 @@ impl WitherEntity {
         if new_count <= 0 {
             let pos = entity.pos.load();
             let eye_y = pos.y + entity.get_eye_height();
-            world.explode_from(
-                self,
-                Vector3::new(pos.x, eye_y, pos.z),
-                7.0,
-                ExplosionInteraction::Mob,
-            );
+            if let Some(blast) = entity.may_explode(7.0, false) {
+                world.explode_from(
+                    self,
+                    Vector3::new(pos.x, eye_y, pos.z),
+                    blast,
+                    ExplosionInteraction::Mob,
+                );
+            }
 
             if !entity.silent.load(Ordering::Relaxed) {
                 world.sync_global_world_event(
@@ -441,7 +445,9 @@ impl WitherEntity {
 
         self.set_invulnerable_ticks(new_count);
         if tick_count % 10 == 0 {
-            self.mob_entity.living_entity.heal_naturally(10.0);
+            self.mob_entity
+                .living_entity
+                .heal_naturally(10.0, HealReason::WitherSpawn);
         }
     }
 
@@ -550,7 +556,7 @@ impl WitherEntity {
             }
 
             if tick_count % 20 == 0 {
-                living.heal_naturally(1.0);
+                living.heal_naturally(1.0, HealReason::Regen);
             }
             let max_health = living.get_max_health();
             let health = living.health.load();

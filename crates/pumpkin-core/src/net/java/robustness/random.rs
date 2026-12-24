@@ -1,12 +1,13 @@
 //! Random input for everything that a player in the world can send.
 
 use std::{
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, PoisonError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
+use pumpkin_config::region_threading::RegionThreadingConfig;
 use pumpkin_data::{
     Block, BlockStateId, data_component::DataComponent, dimension::Dimension, entity::EntityType,
     item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
@@ -24,7 +25,7 @@ use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use uuid::Uuid;
 
-use super::{Client, TestResult, take_panics, watch_panics};
+use super::{Client, LIMIT, TestResult, take_panics, watch_panics};
 use crate::{
     command::node::{
         attached::NodeId,
@@ -32,7 +33,7 @@ use crate::{
         tree::{ROOT_NODE_ID, Tree},
     },
     entity::{EntityBase, ai::test_support, player::Player, r#type::from_type},
-    server::Server,
+    server::{Server, ticker::Ticker},
     world::World,
 };
 
@@ -614,8 +615,8 @@ fn random_input() -> (Duration, Input) {
 }
 
 /// A room of everything that has a screen or reacts to a click.
-fn furnish(world: &Arc<World>, input: &mut Input) {
-    for x in -1..=1 {
+fn furnish(world: &Arc<World>, input: &mut Input, chunk_x: i32) {
+    for x in chunk_x - 1..=chunk_x + 1 {
         for z in -1..=1 {
             let chunk = Vector2::new(x, z);
             if !world.level.loaded_chunks.contains_key(&chunk) {
@@ -628,7 +629,8 @@ fn furnish(world: &Arc<World>, input: &mut Input) {
     }
     for x in -6..=6 {
         for z in -6..=6 {
-            let floor = BlockPos::new(x, 63, z);
+            let place = |y| BlockPos::new(chunk_x * 16 + x, y, z);
+            let floor = place(63);
             world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
             for y in 64..67 {
                 let state = if input.chance(35) && (x, z) != (0, 0) {
@@ -636,7 +638,7 @@ fn furnish(world: &Arc<World>, input: &mut Input) {
                 } else {
                     BlockStateId::AIR
                 };
-                world.set_block_state(&BlockPos::new(x, y, z), state, BlockFlags::empty());
+                world.set_block_state(&place(y), state, BlockFlags::empty());
             }
         }
     }
@@ -709,7 +711,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let packets = play_packets();
     let (duration, mut input) = random_input();
     let mut found = Found::default();
-    furnish(&world, &mut input);
+    furnish(&world, &mut input, 0);
     let mut player = Some(random_player(&server, &world, &mut input)?);
     // The first one around a player loads much that stays.
     tokio::task::block_in_place(|| server.tick());
@@ -718,9 +720,10 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let mut handled = 0;
     let mut kicks = BTreeMap::<i32, usize>::new();
     let mut kinds = BTreeMap::<i32, usize>::new();
+    let mut left = Vec::new();
     while handled < 3000 || start.elapsed() < duration {
         if round % 40 == 0 {
-            furnish(&world, &mut input);
+            furnish(&world, &mut input, 0);
             for _ in 0..3 {
                 let kind = input.pick(EntityType::ALL);
                 if kind != &EntityType::PLAYER && world.entities.load().len() < 60 {
@@ -753,13 +756,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .sync_id();
-            input.entities = world
-                .entities
-                .load()
-                .iter()
-                .map(|e| e.get_entity().entity_id)
-                .collect();
-            input.entities.push(current.entity_id());
+            input.entities = entity_ids(&world, &current);
 
             let packet = input.packet(&packets);
             let id = packet.id;
@@ -785,6 +782,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             if current.client.closed() {
                 *kicks.entry(id).or_default() += 1;
                 crate::end_session(&server, &current).await;
+                left.push((id, Arc::downgrade(&current)));
             } else {
                 player = Some(current);
             }
@@ -812,6 +810,12 @@ async fn random_play_packets_do_no_harm() -> TestResult {
         "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
     ));
     assert!(found.0.is_empty(), "{found:#?}");
+    left.retain(|(_, player)| player.strong_count() > 0);
+    let kept: Vec<_> = left.iter().map(|(id, _)| id).collect();
+    assert!(
+        kept.len() < 10,
+        "players that left are still there: {kept:?}"
+    );
     // Or this proved nothing. A few refused in a row say nothing about their kind.
     assert!(kicks.values().sum::<usize>() * 2 < handled, "{kicks:?}");
     for (id, _) in packets {
@@ -824,6 +828,147 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     }
     server.stop();
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn random_packets_to_ticking_regions_do_no_harm() -> TestResult {
+    random_packets_to_threads(&[]).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn random_packets_to_a_whole_world_do_no_harm() -> TestResult {
+    random_packets_to_threads(&["minecraft:overworld"]).await
+}
+
+/// Several players send at once, while the world ticks on threads of its own. Some of them travel,
+/// so regions grow together and split while the packets come.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one loop over the state of the players"
+)]
+async fn random_packets_to_threads(whole_worlds: &[&str]) -> TestResult {
+    /// Two of the players share a region.
+    const HOMES: [i32; 4] = [0, 0, 200, 400];
+
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.region_threading = RegionThreadingConfig {
+            enabled: true,
+            threads: 3,
+            whole_worlds: whole_worlds.iter().map(ToString::to_string).collect(),
+        };
+    })
+    .await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let packets = play_packets();
+    let (duration, mut input) = random_input();
+    let mut found = Found::default();
+    for home in [0, 200, 400] {
+        furnish(&world, &mut input, home);
+    }
+    server.start_regions()?;
+    let ticker = std::thread::spawn({
+        let server = server.clone();
+        move || Ticker::run(&server)
+    });
+    let join = |home: i32, input: &mut Input| {
+        let player = random_player(&server, &world, input)?;
+        equip(&player, input);
+        let place = Vector3::new(f64::from(home * 16) + 0.5, 64.0, 0.5);
+        player.get_entity().set_pos(place);
+        TestResult::Ok(player)
+    };
+    let mut players = Vec::new();
+    for home in HOMES {
+        players.push(join(home, &mut input)?);
+    }
+    let of_home = |home| world.region_at(Vector2::new(home, 0));
+    let apart = || {
+        let ids = [0, 200, 400].map(|home| of_home(home).id);
+        ids[0] != ids[1] && ids[1] != ids[2] && !of_home(400).is_root()
+    };
+    let start = Instant::now();
+    while whole_worlds.is_empty() && !apart() {
+        assert!(start.elapsed() < LIMIT, "no regions");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let start = Instant::now();
+    let mut travels = 0;
+    let mut borders = BTreeSet::new();
+    let mut sent = [const { Vec::new() }; HOMES.len()];
+    let (mut handled, mut joins) = (0, 0);
+    while start.elapsed() < duration {
+        for (index, player) in players.iter_mut().enumerate() {
+            if player.client.closed() {
+                crate::end_session(&server, player).await;
+                *player = join(HOMES[index], &mut input)?;
+                joins += 1;
+            }
+            let ticks = player.get_entity().tick_count.load(Ordering::Relaxed);
+            sent[index].clear();
+            input.entities = entity_ids(&world, player);
+            let is_operator = player.permission_lvl.load() == PermissionLvl::Four;
+            if is_operator && input.chance(15) {
+                // Into a region, next to one, and between two.
+                let x = 16 * input.pick(&[0, 200, 400, 12, 100, 385]);
+                let mut payload = Vec::new();
+                payload.write_string(&format!("tp @s {x}.5 64 0.5"))?;
+                let travel = RawPacket {
+                    id: SChatCommand::to_id(CURRENT_MC_VERSION),
+                    payload: payload.into(),
+                };
+                assert!(player.queue_inbound(travel));
+                travels += 1;
+            }
+            // Otherwise the server ignores every move after the first forged one.
+            *player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            borders.insert(world.region_at(player.get_entity().chunk_pos.load()).id);
+            for _ in 0..PACKETS_PER_TICK {
+                let packet = input.packet(&packets);
+                sent[index].push(describe(&packet));
+                assert!(player.queue_inbound(packet));
+                handled += 1;
+            }
+            // Its region has to go on, whatever the others do.
+            let before = Instant::now();
+            while player.get_entity().tick_count.load(Ordering::Relaxed) == ticks
+                && !player.client.closed()
+            {
+                if before.elapsed() > LIMIT {
+                    found.add(format!("player {index} does not tick"), format!("{sent:?}"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        for panic in take_panics() {
+            found.add(panic, format!("one of {sent:?}"));
+        }
+        if !found.0.is_empty() && duration < LIMIT {
+            break;
+        }
+    }
+    report(&format!(
+        "{handled} packets, {joins} more joins, {travels} travels, {} regions",
+        borders.len()
+    ));
+    server.stop();
+    let stopped = tokio::task::spawn_blocking(move || ticker.join()).await?;
+    assert!(stopped.is_ok() && found.0.is_empty(), "{found:#?}");
+    assert!(handled > 500, "only {handled} packets");
+    Ok(())
+}
+
+fn entity_ids(world: &World, player: &Player) -> Vec<i32> {
+    let entities = world.entities.load();
+    let mut ids: Vec<_> = entities.iter().map(|e| e.get_entity().entity_id).collect();
+    ids.push(player.entity_id());
+    ids
 }
 
 /// An input that `tree` knows, with the examples of its arguments.
@@ -877,7 +1022,7 @@ async fn random_commands_do_no_harm() -> TestResult {
     .await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     let (duration, mut input) = random_input();
-    furnish(&world, &mut input);
+    furnish(&world, &mut input, 0);
     let mut found = Found::default();
     let start = Instant::now();
     let (mut executed, mut worked, mut parsed) = (0, 0, 0);

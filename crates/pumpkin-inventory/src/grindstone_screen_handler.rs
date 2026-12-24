@@ -94,6 +94,11 @@ impl Slot for GrindstoneResultSlot {
         false
     }
 
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
         let input = self
             .inventory
@@ -227,6 +232,10 @@ impl GrindstoneScreenHandler {
     pub fn create_result(&mut self) {
         let input = self.inventory.get_stack(Self::INPUT_SLOT);
         let additional = self.inventory.get_stack(Self::ADDITIONAL_SLOT);
+        let inputs = vec![input.clone(), additional.clone()];
+        if !self.behaviour.result.is_outdated(inputs, String::new()) {
+            return;
+        }
         let result = Self::compute_result(&input, &additional);
         self.inventory.set_stack(Self::RESULT_SLOT, result);
     }
@@ -394,6 +403,14 @@ impl ScreenHandler for GrindstoneScreenHandler {
         }
         self.inventory
             .set_stack(Self::RESULT_SLOT, ItemStack::EMPTY.clone());
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(Self::RESULT_SLOT)
+    }
+
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        self.create_result();
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

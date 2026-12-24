@@ -298,7 +298,9 @@ impl BlockBehaviour for BellBlock {
 
         let mut props = BellLikeProperties::from_state_id(state.id);
 
-        if props.powered != is_receiving_power {
+        if props.powered != is_receiving_power
+            && super::may_switch(args.world, args.position, state.id, is_receiving_power)
+        {
             props.powered = is_receiving_power;
 
             args.world.set_block_state(

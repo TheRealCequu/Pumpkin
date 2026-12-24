@@ -29,8 +29,8 @@ struct ListCommandExecutor(ListMode);
 impl CommandExecutor for ListCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let players: Vec<Arc<Player>> = context
-            .server()
-            .get_all_players()
+            .source
+            .visible_players()
             .into_iter()
             .filter(|player| player.client.visible_in_list())
             .collect();
@@ -42,12 +42,10 @@ impl CommandExecutor for ListCommandExecutor {
         };
 
         let max_players = context.source.output.as_player().map_or_else(
-            || context.server().advanced_config.networking.java.max_players,
+            || context.server().max_players(),
             |player| match player.client.as_ref() {
                 crate::net::ClientPlatform::Java(_)
-                | crate::net::ClientPlatform::SimulatedPlayer(_) => {
-                    context.server().advanced_config.networking.java.max_players
-                }
+                | crate::net::ClientPlatform::SimulatedPlayer(_) => context.server().max_players(),
                 crate::net::ClientPlatform::Bedrock(_) => {
                     context
                         .server()

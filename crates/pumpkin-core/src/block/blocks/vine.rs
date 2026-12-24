@@ -392,7 +392,8 @@ impl BlockBehaviour for VineBlock {
                     {
                         let mut new_props = VineLikeProperties::default(args.block);
                         set_face_property(&mut new_props, cw_direction, true);
-                        args.world.set_block_state(
+                        args.world.spread_block(
+                            args.position,
                             &test_pos,
                             new_props.to_state_id(args.block),
                             BlockFlags::NOTIFY_ALL,
@@ -402,7 +403,8 @@ impl BlockBehaviour for VineBlock {
                     {
                         let mut new_props = VineLikeProperties::default(args.block);
                         set_face_property(&mut new_props, ccw_direction, true);
-                        args.world.set_block_state(
+                        args.world.spread_block(
+                            args.position,
                             &test_pos,
                             new_props.to_state_id(args.block),
                             BlockFlags::NOTIFY_ALL,
@@ -422,7 +424,8 @@ impl BlockBehaviour for VineBlock {
                         {
                             let mut new_props = VineLikeProperties::default(args.block);
                             set_face_property(&mut new_props, opposite, true);
-                            args.world.set_block_state(
+                            args.world.spread_block(
+                                args.position,
                                 &cw_test_pos,
                                 new_props.to_state_id(args.block),
                                 BlockFlags::NOTIFY_ALL,
@@ -437,7 +440,8 @@ impl BlockBehaviour for VineBlock {
                         {
                             let mut new_props = VineLikeProperties::default(args.block);
                             set_face_property(&mut new_props, opposite, true);
-                            args.world.set_block_state(
+                            args.world.spread_block(
+                                args.position,
                                 &ccw_test_pos,
                                 new_props.to_state_id(args.block),
                                 BlockFlags::NOTIFY_ALL,
@@ -451,7 +455,8 @@ impl BlockBehaviour for VineBlock {
                         {
                             let mut new_props = VineLikeProperties::default(args.block);
                             new_props.up = true;
-                            args.world.set_block_state(
+                            args.world.spread_block(
+                                args.position,
                                 &test_pos,
                                 new_props.to_state_id(args.block),
                                 BlockFlags::NOTIFY_ALL,
@@ -461,7 +466,7 @@ impl BlockBehaviour for VineBlock {
                 } else if is_acceptable_neighbour(edge_block, edge_state, test_direction) {
                     let mut new_props = state_props;
                     set_face_property(&mut new_props, test_direction, true);
-                    args.world.set_block_state(
+                    args.world.grow_block(
                         args.position,
                         new_props.to_state_id(args.block),
                         BlockFlags::NOTIFY_ALL,
@@ -475,7 +480,7 @@ impl BlockBehaviour for VineBlock {
                 if can_support_at_face(&**args.world, args.position, test_direction) {
                     let mut new_props = state_props;
                     new_props.up = true;
-                    args.world.set_block_state(
+                    args.world.grow_block(
                         args.position,
                         new_props.to_state_id(args.block),
                         BlockFlags::NOTIFY_ALL,
@@ -505,7 +510,8 @@ impl BlockBehaviour for VineBlock {
                     }
 
                     if has_horizontal_connection(&above_props) {
-                        args.world.set_block_state(
+                        args.world.spread_block(
+                            args.position,
                             &above_pos,
                             above_props.to_state_id(args.block),
                             BlockFlags::NOTIFY_ALL,
@@ -540,7 +546,8 @@ impl BlockBehaviour for VineBlock {
                     }
 
                     if before_props != after_props && has_horizontal_connection(&after_props) {
-                        args.world.set_block_state(
+                        args.world.spread_block(
+                            args.position,
                             &below_pos,
                             after_props.to_state_id(args.block),
                             BlockFlags::NOTIFY_ALL,

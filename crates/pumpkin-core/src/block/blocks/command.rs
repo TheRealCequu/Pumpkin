@@ -1,9 +1,10 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use super::redstone::block_receives_redstone_power;
+use super::redstone::{block_receives_redstone_power, may_switch};
 use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
 use crate::command::CommandSender;
 use crate::entity::EntityBase;
+use crate::plugin::server::server_command::ServerCommandEvent;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, CanPlaceAtArgs, NormalUseArgs, OnNeighborUpdateArgs,
@@ -83,9 +84,18 @@ impl CommandBlock {
     /// the powered state, and a REDSTONE-mode rising edge records the condition and
     /// schedules execution one tick later. Chain/automatic blocks do not schedule
     /// themselves from the edge.
-    fn update(world: &World, block: &Block, command_block: &CommandBlockEntity, powered: bool) {
+    fn update(
+        world: &Arc<World>,
+        block: &Block,
+        command_block: &CommandBlockEntity,
+        powered: bool,
+    ) {
         let was_powered = command_block.powered.load(Ordering::Relaxed);
         if was_powered == powered {
+            return;
+        }
+        let state_id = world.get_block_state_id(&command_block.position);
+        if !may_switch(world, &command_block.position, state_id, powered) {
             return;
         }
 
@@ -122,10 +132,15 @@ impl CommandBlock {
             entity.set_last_output(None);
             let source =
                 CommandSender::command_block(entity.clone(), world.clone()).into_source(server);
-            server
-                .command_dispatcher
-                .load()
-                .handle_command(&source, command);
+            let mut event = ServerCommandEvent::new(command.to_owned());
+            event.block = Some((world.clone(), entity.position));
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if !event.cancelled {
+                server
+                    .command_dispatcher
+                    .load()
+                    .handle_command(&source, &event.command);
+            }
             source.output.close_command_block_output();
         }
         let last = if entity.update_last_execution.load(Ordering::Relaxed) {
@@ -178,7 +193,7 @@ impl CommandBlock {
     }
 
     pub(crate) fn set_placed_by(
-        world: &World,
+        world: &Arc<World>,
         block: &Block,
         entity: &CommandBlockEntity,
         has_data: bool,

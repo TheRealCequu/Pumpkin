@@ -27,6 +27,7 @@ use crate::entity::projectile::arrow::ArrowEntity;
 use crate::entity::projectile_deflection::{ProjectileDeflection, default_deflection};
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
+use crate::plugin::api::events::entity::entity_unleash::UnleashReason;
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::server::Server;
 use crate::world::World;
@@ -49,6 +50,7 @@ use pumpkin_data::tracked_data;
 use pumpkin_data::{Block, BlockId, BlockState};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
+use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -213,6 +215,27 @@ const EXPERIENCE_EQUIPMENT_SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::BODY,
 ];
 
+/// `CraftEventFactory.getForgotTargetReason`
+fn reason_to_forget<M: Mob + ?Sized>(
+    caller: &M,
+    previous: Option<Arc<dyn EntityBase>>,
+    was_invalid: bool,
+) -> TargetReason {
+    if previous
+        .as_ref()
+        .and_then(|previous| previous.get_living_entity())
+        .is_some_and(|previous| !previous.is_alive())
+    {
+        TargetReason::TargetDied
+    } else if was_invalid
+        || previous.is_some_and(|previous| caller.as_valid_target(Some(previous)).is_none())
+    {
+        TargetReason::TargetInvalid
+    } else {
+        TargetReason::ForgotTarget
+    }
+}
+
 pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     caller: &M,
     previous_id: Option<i32>,
@@ -220,7 +243,9 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     reason: TargetReason,
 ) -> Result<Option<Arc<dyn EntityBase>>, ()> {
     let mob = caller.get_mob_entity();
+    let had_target = target.is_some();
     let mut target = caller.as_valid_target(target);
+    let was_invalid = had_target && target.is_none();
     let target_id = target.as_ref().map(|t| t.get_entity().entity_id);
     // Unchanged: refresh the handle, no event.
     if previous_id == target_id {
@@ -228,6 +253,14 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     }
     let world = mob.living_entity.entity.world.load_full();
     if let Some(server) = world.server.upgrade() {
+        let reason = if target.is_none()
+            && (was_invalid || matches!(reason, TargetReason::ForgotTarget | TargetReason::Unknown))
+        {
+            let previous = previous_id.and_then(|id| world.get_entity_by_id(id));
+            reason_to_forget(caller, previous, was_invalid)
+        } else {
+            reason
+        };
         let event = EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
         let event = server.plugin_manager.fire_blocking(&server, event);
         if event.cancelled {
@@ -571,6 +604,15 @@ impl MobEntity {
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
         self.living_entity.no_action_time.fetch_add(1, Relaxed);
+        if !self.living_entity.entity.is_aware.load(Relaxed) {
+            if GoalSelector::tick_float(&self.goals_selector, mob) && mob.ticks_jump_control() {
+                self.jump_control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .tick(mob);
+            }
+            return;
+        }
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
@@ -1470,7 +1512,12 @@ impl MobEntity {
             >= DAYLIGHT_BRIGHTNESS
     }
 
-    fn transfer_player_leashes(&self, player: &Arc<Player>, can_be_leashed: bool) -> bool {
+    fn transfer_player_leashes(
+        &self,
+        player: &Arc<Player>,
+        hand: Hand,
+        can_be_leashed: bool,
+    ) -> bool {
         let entity = &self.living_entity.entity;
         let player_entity = player.get_entity();
         if !player_entity.is_sneaking() || !can_be_leashed || self.living_entity.is_baby() {
@@ -1487,9 +1534,12 @@ impl MobEntity {
             player_entity.entity_id,
         ) {
             if crate::entity::can_have_a_leash_attached_to(mob.as_ref(), this.as_ref())
-                && mob
-                    .get_entity()
-                    .leash_to_if_held_by(player_entity.entity_id, &this)
+                && mob.get_entity().leash_to_if_held_by(
+                    player_entity.entity_id,
+                    &this,
+                    player,
+                    hand,
+                )
             {
                 any_leashed = true;
             }
@@ -1509,6 +1559,7 @@ impl MobEntity {
         &self,
         player: &Arc<Player>,
         item_stack: &mut ItemStack,
+        hand: Hand,
         can_be_leashed: bool,
     ) -> Option<bool> {
         let entity = &self.living_entity.entity;
@@ -1518,12 +1569,12 @@ impl MobEntity {
             .as_ref()
             .is_some_and(|holder| holder.get_entity().entity_id == player.entity_id())
         {
-            if !entity.unleash() {
+            if !entity.unleash_by(
+                player,
+                hand,
+                player.gamemode.load() != pumpkin_util::GameMode::Creative,
+            ) {
                 return Some(false);
-            }
-            if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                entity.spawn_at_location(ItemStack::new(1, &Item::LEAD));
             }
             emit_entity_interact(entity, player);
             entity.world.load().play_sound(
@@ -1548,10 +1599,13 @@ impl MobEntity {
                 })
             {
                 let new_holder: Arc<dyn EntityBase> = player.clone();
-                if !entity.fire_leash_event(&new_holder) {
+                if !entity.may_be_leashed(&new_holder, player, hand) {
+                    player.send_leash_of(entity);
                     return Some(false);
                 }
-                if entity.has_leash_data() && !entity.drop_leash() {
+                if entity.is_leashed() && !entity.unleash_by(player, hand, true)
+                    || entity.has_leash_data() && !entity.drop_leash(UnleashReason::HolderGone)
+                {
                     return Some(false);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
@@ -2395,15 +2449,30 @@ pub trait Mob: EntityBase + Send + Sync {
 
         let entity = &living.entity;
         let world = entity.world.load();
-        if let Some(server) = world.server.upgrade() {
+        let mut drops = vec![stack.clone()];
+        if let Some(server) = world.server.upgrade()
+            && server
+                .plugin_manager
+                .has_handlers::<PlayerShearEntityEvent>()
+        {
             let mut event = PlayerShearEntityEvent {
                 player: player.clone(),
                 entity_id: entity.entity_id,
                 hand: hand.packet_id(),
+                item: shears.clone(),
+                drops: vec![stack.clone()],
                 cancelled: false,
             };
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
+                return Some(false);
+            }
+            drops = event.drops;
+            let equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !equipment.get(&slot).are_equal(&stack) {
                 return Some(false);
             }
         }
@@ -2419,7 +2488,9 @@ pub trait Mob: EntityBase + Send + Sync {
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
         let _exempt = ExemptionScope::enter(Exemption::Items);
-        entity.spawn_at_location_with_offset(stack, super::average_passenger_attachment(self));
+        for drop in drops {
+            entity.spawn_at_location_with_offset(drop, super::average_passenger_attachment(self));
+        }
         if dropped {
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerShearedEquipment {
@@ -3178,6 +3249,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Called on the entity credited with a kill; `false` skips the victim's death loot.
+    /// Called before `killed` drops anything, to add to that.
+    fn about_to_kill(&self, _killed: &dyn EntityBase) {}
+
     fn killed_entity(&self, _killed: &dyn EntityBase) -> bool {
         true
     }
@@ -3395,7 +3469,9 @@ pub trait Mob: EntityBase + Send + Sync {
         if mob.brain_attack_target_filter.is_some() {
             return mob.change_brain_target(self, target, reason) == BrainCallbackResult::Complete;
         }
-        let previous_id = mob.get_target().map(|target| target.get_entity().entity_id);
+        let previous_id = mob
+            .stored_target()
+            .map(|target| target.get_entity().entity_id);
         let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
             return false;
         };
@@ -3484,65 +3560,6 @@ pub trait Mob: EntityBase + Send + Sync {
         );
         event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.ticks_in_love)
-    }
-
-    fn transform(&self, new_entity_id: i32, transform_reason: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
-            mob.living_entity.entity.entity_id,
-            new_entity_id,
-            transform_reason,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn break_door(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event =
-            crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn enter_block(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event =
-            crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn interact(&self, block_pos: BlockPos) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
-    }
-
-    fn place_block(&self, block_pos: BlockPos, block_name: String) {
-        let mob = self.get_mob_entity();
-        let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
-            mob.living_entity.entity.entity_id,
-            block_pos,
-            block_name,
-        );
-        if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, event);
-        }
     }
 
     fn mob_player_collision(&self, _player: &Arc<Player>) {}
@@ -4037,7 +4054,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if self
             .get_mob_entity()
-            .transfer_player_leashes(player, self.can_be_leashed())
+            .transfer_player_leashes(player, hand, self.can_be_leashed())
         {
             return Some(true);
         }
@@ -4046,7 +4063,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
         if let Some(handled) =
             self.get_mob_entity()
-                .interact_leash(player, item_stack, self.can_be_leashed())
+                .interact_leash(player, item_stack, hand, self.can_be_leashed())
         {
             return Some(handled);
         }

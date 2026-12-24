@@ -50,6 +50,42 @@ lower case. The dimensions of the main world share a folder, so only its overwor
 name (`world`) and the others are `the_nether` and `the_end`. `"*"` stands for every world. The
 world may also come later, from a plugin. If no world has the name at start, the log says so once.
 
+**A map of your own, step by step**
+
+1. Stop the server and put the folder of the map next to the one of the main world, for example
+   `Spawn` next to `world`. If Phynix has taken over an old server, `world` is in the folder
+   `phynix`, and `Spawn` goes there too. Upper and lower case count here. Keep a copy: the server
+   writes to it.
+2. Start the server and run `/phynix worlds load Spawn`. From now on it is loaded at every start.
+3. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
+4. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
+   there. `/setworldspawn` sets the place in it.
+
+The three commands write these settings, which you can also set by hand before a start:
+
+```toml
+[world]
+extra_worlds = ["Spawn"]
+spawn_world = "Spawn"
+
+[region_threading]
+whole_worlds = ["Spawn"]
+```
+
+A map from an older Minecraft has to be upgraded first. Open it once in Minecraft of the server's
+version with "Optimize World", or start Minecraft's own server on it with `--forceUpgrade`.
+
+With Java plugins, restart the server after loading a map: they only know the worlds of the start.
+
+If the folder is missing or damaged at a start, the server starts without the map and names it in
+the log. No new world takes its place. Players who left there join at the spawn, and are back in
+their old place when the map is there again. `/phynix worlds unload Spawn` takes the map off until
+the next start, `/phynix worlds forget Spawn` for good. Neither deletes files.
+
+Players get from one world to the other with `/phynix worlds teleport`, with a plugin, or by dying.
+Who leaves the server in `Spawn` joins there again. Nether and End portals in it lead to the Nether
+and the End of the main world.
+
 **When to use it**
 
 - Its plugins or its redstone need the whole world on one thread. Nothing there depends on
@@ -108,13 +144,17 @@ Never wait for a region in a plugin call. The region may be waiting for that plu
 
 - **Players:** the region of the player runs the command in its tick, right when it handles the
   packet. A slow command holds up that region only. What it changes in other regions happens while
-  those keep ticking.
+  those keep ticking. What `/give`, `/loot` and `/item` hand to a player of another region arrives at
+  the start of that player's next tick.
 - **Console:** the next server tick runs the command, and no region ticks meanwhile. So each one
-  waits for the ticks in progress, and a slow one holds up everything.
+  waits for the ticks in progress, and a slow one holds up everything. After 5 seconds the command
+  fails, and the console says which region it waited for.
 - **Datapacks:** the same goes for the functions of `#minecraft:tick` and `/schedule`. A datapack
-  with a tick function therefore ties the regions together again.
-- `stop` from the console runs outside the ticks, because it has to work when a tick hangs. Any
-  other console command then waits, and so do all regions.
+  with a tick function therefore ties the regions together again. While a tick hangs, the functions
+  of `#minecraft:tick` are left out and those of `/schedule` wait. The log says so once.
+- Console commands that change no world need no pause and also work while a tick hangs: `stop`,
+  `list`, `tps`, `regionprofile`, `say`, `msg`, `kick`, `ban`, `op`, `whitelist`, `save-all`, the
+  pages of `/phynix` and a few more.
 - `ban`, `pardon`, `op`, `deop` and `whitelist` may have to ask a web service for a player. They
   return at once then, and answer when the service does.
 - `save-all`, `spreadplayers`, `fetchprofile`, `test`, `plugin` and `perf` finish in the
@@ -127,9 +167,9 @@ it.
 
 | Command | Shows |
 | --- | --- |
-| `/tps [regions]` | the state of the server and its busiest regions. Click one to teleport there. A whole world goes by its name |
+| `/tps [regions]` | the state of the server and its busiest regions. A whole world goes by its name. Click a region of the main world, its Nether or its End to teleport there. For other worlds use `/phynix regions` |
 | `/regionprofile` | what the region around you spends its time on, and its most common entities |
-| `/regionprofile all` | every region |
+| `/regionprofile all` | how many regions there are, and the 20 busiest |
 | `/tpsbar`, `/rambar`, `/regionbar` | `[players] [boss_bar\|action_bar]`: a bar that updates every second |
 
 A watchdog logs region ticks that take longer than five seconds, with the place and what the

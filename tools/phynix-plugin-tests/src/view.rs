@@ -17,13 +17,14 @@ use pumpkin_protocol::{
     java::client::{
         config::CRegistryData,
         play::{
-            CAcknowledgeBlockChange, CActionBar, CBlockUpdate, CChunkData, CCloseContainer,
-            CDisguisedChatMessage, CEntityPositionSync, CGameEvent, CLogin, CMultiBlockUpdate,
-            COpenScreen, CPlayerAbilities, CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities,
-            CRemovePlayerInfo, CRespawn, CSetContainerContent, CSetContainerSlot, CSetCursorItem,
-            CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity,
-            CSubtitle, CSystemChatMessage, CTabList, CTeleportEntity, CTitleText, CUnloadChunk,
-            CUpdateEntityPos, CUpdateEntityPosRot, PlayerInfoFlags,
+            CAcknowledgeBlockChange, CActionBar, CAddResourcePack, CBlockUpdate, CChunkData,
+            CCloseContainer, CCommands, CCustomPayload, CDisguisedChatMessage, CEntityPositionSync,
+            CGameEvent, CLogin, CMultiBlockUpdate, COpenScreen, CPlayShowDialog, CPlayerAbilities,
+            CPlayerChatMessage, CPlayerInfoUpdate, CRemoveEntities, CRemovePlayerInfo, CRespawn,
+            CSetContainerContent, CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth,
+            CSetPlayerInventory, CSetSelectedSlot, CSpawnEntity, CSubtitle, CSystemChatMessage,
+            CTabList, CTeleportEntity, CTitleText, CUnloadChunk, CUpdateEntityPos,
+            CUpdateEntityPosRot, CUpdateObjectives, PlayerInfoFlags,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -36,10 +37,11 @@ use pumpkin_util::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::chunk::Chunk;
+use crate::{chunk::Chunk, commands};
 
 /// Slots of `InventoryMenu`.
 const INVENTORY_SLOTS: usize = 46;
+const HOTBAR_SLOT: usize = 36;
 /// The main inventory and the hotbar, the last slots of every window that shows them.
 const CARRIED_SLOTS: usize = 36;
 const FIRST_CARRIED_SLOT: usize = 9;
@@ -98,6 +100,7 @@ pub struct View {
     chat_types: Vec<ChatType>,
     /// Name and lowest block of the dimension types.
     dimension_types: Vec<i32>,
+    commands: Vec<String>,
     /// The packets that this bot could not read.
     unreadable: Vec<String>,
 }
@@ -126,6 +129,7 @@ impl View {
             players: HashMap::new(),
             chat_types: Vec::new(),
             dimension_types: Vec::new(),
+            commands: Vec::new(),
             unreadable: Vec::new(),
         }
     }
@@ -148,6 +152,7 @@ impl View {
                 "title": window.title,
                 "slots": window.slots,
             })),
+            "commands": self.commands,
             "unreadable": self.unreadable,
         })
     }
@@ -185,9 +190,28 @@ impl View {
             .and_then(BlockStateId::new)
     }
 
+    /// What is on the cursor belongs to the window.
+    pub fn close_window(&mut self) -> Option<Window> {
+        self.cursor = Value::Null;
+        self.window.take()
+    }
+
     /// The next click says that the cursor will be empty. The server only sends what differs.
     pub fn expect_empty_cursor(&mut self) {
         self.cursor = Value::Null;
+    }
+
+    /// A client takes what it drops out of the hand itself.
+    pub fn expect_drop(&mut self, all: bool) {
+        let Some(held) = self.inventory.get_mut(HOTBAR_SLOT + usize::from(self.held)) else {
+            return;
+        };
+        let count = held["count"].as_i64().unwrap_or(0);
+        if all || count <= 1 {
+            *held = Value::Null;
+        } else {
+            held["count"] = (count - 1).into();
+        }
     }
 
     /// Takes in one packet of the play state. A packet that can't be read is written down, the
@@ -240,7 +264,7 @@ impl View {
         }
         self.dimension = dimension;
         self.entities.clear();
-        self.window = None;
+        self.close_window();
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm for each packet")]
@@ -267,6 +291,9 @@ impl View {
                 self.read_spawn(read)?;
                 events(json!({"event": "respawn", "dimension": self.dimension}));
             }
+            id if id == CCommands::to_id(*version) => {
+                self.commands = commands::read_names(read)?;
+            }
             id if id == CSystemChatMessage::to_id(*version) => {
                 let text = read_text(read)?;
                 let kind = if read.get_bool()? {
@@ -286,6 +313,7 @@ impl View {
                 let text = self.read_chat_type(read, &content)?;
                 events(json!({"event": "chat", "text": text, "from": null}));
             }
+            id if id == CPlayShowDialog::to_id(*version) => events(json!({"event": "dialog"})),
             id if id == CActionBar::to_id(*version) => {
                 let text = read_text(read)?;
                 events(json!({"event": "action_bar", "text": text}));
@@ -342,20 +370,22 @@ impl View {
                     self.entities.remove(&read.get_var_int()?.0);
                 }
             }
-            id if id == CUpdateEntityPos::to_id(*version) => {
-                let step = CUpdateEntityPos::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
-            }
-            id if id == CUpdateEntityPosRot::to_id(*version) => {
-                let step = CUpdateEntityPosRot::read(read, version)?;
-                self.move_entity(step.entity_id.0, [step.delta.x, step.delta.y, step.delta.z]);
+            id if id == CUpdateEntityPos::to_id(*version)
+                || id == CUpdateEntityPosRot::to_id(*version) =>
+            {
+                self.move_entity(read)?;
             }
             id if id == CEntityPositionSync::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
-                if read.get_var_int()?.0 != 0 {
-                    return Err(ReadingError::Message("Stepped entity path".into()));
+                if read.get_var_int()?.0 == 0 {
+                    self.place_entity(entity, read)?;
+                } else {
+                    // `PositionPath.Stepped`: each step has the ticks that it takes.
+                    for _ in 0..read.get_var_int()?.0 {
+                        self.place_entity(entity, read)?;
+                        read.get_var_int()?;
+                    }
                 }
-                self.place_entity(entity, read)?;
             }
             id if id == CTeleportEntity::to_id(*version) => {
                 let entity = read.get_var_int()?.0;
@@ -374,6 +404,17 @@ impl View {
                     events(json!({"event": "death"}));
                 }
                 self.health = health.health;
+            }
+            id if id == CCustomPayload::to_id(*version) => {
+                let channel = read.get_str_bounded(256)?;
+                let text = String::from_utf8_lossy(read).into_owned();
+                events(json!({"event": "payload", "channel": channel, "text": text}));
+            }
+            id if id == CAddResourcePack::to_id(*version) => {
+                events(json!({"event": "pack", "pack": read.get_uuid()?.to_string()}));
+            }
+            id if id == CUpdateObjectives::to_id(*version) => {
+                events(json!({"event": "objective", "name": read.get_str_bounded(256)?}));
             }
             id if id == CSetExperience::to_id(*version) => {
                 self.level = CSetExperience::read(read, version)?.level.0;
@@ -405,7 +446,7 @@ impl View {
                 });
             }
             id if id == CCloseContainer::to_id(*version) => {
-                self.window = None;
+                self.close_window();
                 events(json!({"event": "window_closed"}));
             }
             id if id == CSetContainerContent::to_id(*version) => self.read_contents(read)?,
@@ -600,12 +641,25 @@ impl View {
         }
     }
 
-    fn move_entity(&mut self, id: i32, delta: [i16; 3]) {
-        if let Some(entity) = self.entities.get_mut(&id) {
-            for (value, delta) in entity.position.iter_mut().zip(delta) {
-                *value += f64::from(delta) / MOVE_STEP;
+    /// `VecDelta.read`: one way, or several steps with the ticks that each takes.
+    fn move_entity(&mut self, read: &mut &[u8]) -> Result<(), ReadingError> {
+        let id = read.get_var_int()?.0;
+        let steps = read.get_var_int()?.0 >> 1;
+        if steps > 0 {
+            read.get_bool()?;
+        }
+        for _ in 0..steps.max(1) {
+            if steps > 0 {
+                read.get_var_int()?;
+            }
+            let delta = [read.get_i16_be()?, read.get_i16_be()?, read.get_i16_be()?];
+            if let Some(entity) = self.entities.get_mut(&id) {
+                for (value, delta) in entity.position.iter_mut().zip(delta) {
+                    *value += f64::from(delta) / MOVE_STEP;
+                }
             }
         }
+        Ok(())
     }
 
     fn place_entity(&mut self, id: i32, read: &mut &[u8]) -> Result<(), ReadingError> {

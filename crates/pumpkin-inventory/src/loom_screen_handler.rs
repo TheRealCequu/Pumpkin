@@ -12,7 +12,7 @@ use crate::inventory::Inventory;
 use crate::inventory::SimpleInventory;
 use crate::window_property::PropertyDelegate;
 use pumpkin_data::data_component_impl::{
-    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl,
+    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl, IDSet, IDSetContent,
     ProvidesBannerPatternsImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
@@ -68,7 +68,15 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
+    let tag_name = match &provides.patterns {
+        IDSet::Tag(tag) => tag,
+        IDSet::IDs(patterns) => {
+            return patterns
+                .iter()
+                .map(|p| IDSetContent::to_string(*p))
+                .collect();
+        }
+    };
     get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
         values
             .iter()
@@ -309,6 +317,10 @@ impl ScreenHandler for LoomScreenHandler {
         }
     }
 
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        self.slots_changed();
+    }
+
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
@@ -490,6 +502,11 @@ impl Slot for LoomResultSlot {
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {
         false
+    }
+
+    /// Like vanilla, a result can only be taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {

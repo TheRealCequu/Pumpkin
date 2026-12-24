@@ -6,10 +6,23 @@ use crate::{entity::player::Player, world::World};
 
 use super::PlayerEvent;
 
+/// What a player respawns at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RespawnPlace {
+    /// The spawn of the world, because the player has no place of its own.
+    WorldSpawn,
+    /// The spawn of the world, because the bed or the anchor of the player is gone.
+    MissingBlock,
+    Bed,
+    Anchor,
+    /// A place that was set by a command or a plugin.
+    Forced,
+}
+
 /// An event that occurs when a player respawns.
 ///
-/// This is a notification fired once a respawn destination (world, position and
-/// rotation) has been determined. It is not cancellable.
+/// Fired once a respawn destination (world, position and rotation) has been
+/// determined. It is not cancellable, but the destination can be changed.
 ///
 /// On a cross-dimension respawn the cancellable
 /// [`PlayerChangeWorldEvent`](super::player_change_world::PlayerChangeWorldEvent)
@@ -42,6 +55,9 @@ pub struct PlayerRespawnEvent {
     /// Whether the player kept their data (`true` when respawning while still
     /// alive, e.g. when leaving the End).
     pub alive: bool,
+
+    /// What the player respawns at, unless a plugin changed the position.
+    pub place: RespawnPlace,
 }
 
 impl PlayerRespawnEvent {
@@ -55,9 +71,11 @@ impl PlayerRespawnEvent {
     /// - `yaw`: The yaw the player respawned with.
     /// - `pitch`: The pitch the player respawned with.
     /// - `alive`: Whether the player kept their data.
+    /// - `place`: What the player respawns at.
     ///
     /// # Returns
     /// A new instance of `PlayerRespawnEvent`.
+    #[expect(clippy::too_many_arguments)]
     pub const fn new(
         player: Arc<Player>,
         previous_world: Arc<World>,
@@ -66,6 +84,7 @@ impl PlayerRespawnEvent {
         yaw: f32,
         pitch: f32,
         alive: bool,
+        place: RespawnPlace,
     ) -> Self {
         Self {
             player,
@@ -75,6 +94,7 @@ impl PlayerRespawnEvent {
             yaw,
             pitch,
             alive,
+            place,
         }
     }
 }

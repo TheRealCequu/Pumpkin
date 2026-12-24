@@ -10,25 +10,19 @@ option java_package = "patchbukkit.server";
 
 service ServerCalls {
   rpc GetServerInfo(patchbukkit.common.EmptyRequest) returns (ServerInfoResponse);
-  rpc SetServerMotd(SetServerMotdRequest) returns (google.protobuf.Empty);
-  rpc SetServerMaxPlayers(SetServerMaxPlayersRequest) returns (google.protobuf.Empty);
-  rpc SetServerWhitelist(SetServerWhitelistRequest) returns (google.protobuf.Empty);
-  rpc SetServerWhitelistEnforced(SetServerWhitelistEnforcedRequest) returns (google.protobuf.Empty);
-  rpc SetServerIdleTimeout(SetServerIdleTimeoutRequest) returns (google.protobuf.Empty);
-  rpc SetServerDefaultGamemode(SetServerDefaultGamemodeRequest) returns (google.protobuf.Empty);
-  rpc GetServerTickInfo(patchbukkit.common.EmptyRequest) returns (ServerTickInfoResponse);
-  rpc SetServerTickRate(SetServerTickRateRequest) returns (google.protobuf.Empty);
-  rpc ShutdownServer(ShutdownServerRequest) returns (google.protobuf.Empty);
-  rpc BroadcastMessage(BroadcastMessageRequest) returns (google.protobuf.Empty);
-  rpc GetWhitelist(patchbukkit.common.EmptyRequest) returns (GetWhitelistResponse);
-  rpc SetWhitelistPlayer(SetWhitelistPlayerRequest) returns (google.protobuf.Empty);
-  rpc GetOperators(patchbukkit.common.EmptyRequest) returns (GetOperatorsResponse);
-  rpc SetOperator(SetOperatorRequest) returns (google.protobuf.Empty);
-  rpc GetBanList(GetBanListRequest) returns (GetBanListResponse);
-  rpc SetBanEntry(SetBanEntryRequest) returns (google.protobuf.Empty);
-  rpc CreateWorld(CreateWorldRequest) returns (CreateWorldResponse);
-  rpc UnloadWorld(UnloadWorldRequest) returns (UnloadWorldResponse);
-  rpc SaveAllWorlds(patchbukkit.common.EmptyRequest) returns (google.protobuf.Empty);
+  rpc ChangeSettings(ServerSettings) returns (google.protobuf.Empty);
+  rpc GetTicks(patchbukkit.common.EmptyRequest) returns (TicksResponse);
+  rpc ChangeTicks(ChangeTicksRequest) returns (ChangeTicksResponse);
+  rpc ShutdownServer(patchbukkit.common.EmptyRequest) returns (google.protobuf.Empty);
+  rpc GetUserList(GetUserListRequest) returns (UserList);
+  rpc ChangeUserList(ChangeUserListRequest) returns (google.protobuf.Empty);
+  // A player who was here before. The answer is empty if the server does not know them.
+  rpc FindProfile(Profile) returns (Profile);
+  rpc GetSavedPlayer(patchbukkit.common.UUID) returns (SavedPlayer);
+  rpc CreateWorld(CreateWorldRequest) returns (patchbukkit.common.UUID);
+  rpc CanUnloadWorld(patchbukkit.common.UUID) returns (CanUnloadWorldResponse);
+  rpc UnloadWorld(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  rpc SavePlayers(patchbukkit.common.EmptyRequest) returns (google.protobuf.Empty);
 }
 
 message ServerInfoResponse {
@@ -36,6 +30,7 @@ message ServerInfoResponse {
   string version = 2;
   string bukkit_version = 3;
   string minecraft_version = 4;
+  // JSON, the same with codes is in motd_legacy.
   string motd = 5;
   string ip = 6;
   int32 port = 7;
@@ -55,131 +50,108 @@ message ServerInfoResponse {
   int32 idle_timeout = 21;
   bool generate_structures = 22;
   int32 max_world_size = 23;
+  string motd_legacy = 24;
+  int32 op_permission_level = 25;
+  string player_data_folder = 26;
 }
 
-message SetServerMotdRequest {
-  string motd = 1;
+message SavedPlayer {
+  // As a Bukkit server saves them. Empty if the player was never here.
+  bytes nbt = 1;
 }
 
-message SetServerMaxPlayersRequest {
-  int32 max_players = 1;
+// Only what is there changes.
+message ServerSettings {
+  // JSON, the same with codes is in motd_legacy.
+  optional string motd = 1;
+  string motd_legacy = 2;
+  optional int32 max_players = 3;
+  optional bool whitelist = 4;
+  optional bool whitelist_enforced = 5;
+  optional int32 idle_timeout = 6;
+  optional string default_gamemode = 7;
 }
 
-message SetServerWhitelistRequest {
-  bool enabled = 1;
+message TicksResponse {
+  double tps = 1;
+  double average_millis = 2;
+  repeated int64 times_nanos = 3;
+  float tick_rate = 4;
+  bool is_frozen = 5;
+  bool is_sprinting = 6;
+  bool is_stepping = 7;
+  bool is_running_normally = 8;
+  int32 frozen_ticks_to_run = 9;
 }
 
-message SetServerWhitelistEnforcedRequest {
-  bool enforced = 1;
+message ChangeTicksRequest {
+  oneof change {
+    float tick_rate = 1;
+    bool frozen = 2;
+    int32 step = 3;
+    google.protobuf.Empty stop_stepping = 4;
+    int32 sprint = 5;
+    google.protobuf.Empty stop_sprinting = 6;
+  }
 }
 
-message SetServerIdleTimeoutRequest {
-  int32 timeout_minutes = 1;
+message ChangeTicksResponse {
+  // What the method of Bukkit returns.
+  bool result = 1;
 }
 
-message SetServerDefaultGamemodeRequest {
-  string gamemode = 1;
+enum UserListKind {
+  OPERATORS = 0;
+  WHITELIST = 1;
+  PLAYER_BANS = 2;
+  IP_BANS = 3;
 }
 
-message ServerTickInfoResponse {
-  repeated double tps = 1;
-  float tick_rate = 2;
-  bool is_frozen = 3;
-  bool is_sprinting = 4;
-  bool is_stepping = 5;
-  double average_tick_time = 6;
-  int64 tick_count = 7;
-  repeated int64 tick_times_nanos = 8;
+message GetUserListRequest {
+  UserListKind kind = 1;
+  // The revision that Java has, 0 for none.
+  uint64 revision = 2;
 }
 
-message SetServerTickRateRequest {
-  float tick_rate = 1;
-  bool frozen = 2;
+message UserList {
+  uint64 revision = 1;
+  // Whether it is another revision. Otherwise there are no entries.
+  bool changed = 2;
+  repeated UserListEntry entries = 3;
 }
 
-message ShutdownServerRequest {
-  bool save = 1;
-  string message = 2;
-}
-
-message BroadcastMessageRequest {
-  string message = 1;
-  string permission = 2;
-}
-
-message WhitelistEntryProto {
-  patchbukkit.common.UUID uuid = 1;
+message UserListEntry {
+  // Empty for an address.
+  patchbukkit.common.UUID id = 1;
+  // The name of the player or the address.
   string name = 2;
-}
-
-message GetWhitelistResponse {
-  repeated WhitelistEntryProto players = 1;
-}
-
-message SetWhitelistPlayerRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string name = 2;
-  bool whitelisted = 3;
-}
-
-message OperatorEntryProto {
-  patchbukkit.common.UUID uuid = 1;
-  string name = 2;
+  // Of an operator.
   int32 level = 3;
   bool bypasses_player_limit = 4;
+  // Of a ban, in milliseconds.
+  int64 created = 5;
+  optional int64 expires = 6;
+  string source = 7;
+  optional string reason = 8;
 }
 
-message GetOperatorsResponse {
-  repeated OperatorEntryProto operators = 1;
-}
-
-message SetOperatorRequest {
-  patchbukkit.common.UUID uuid = 1;
-  string name = 2;
-  int32 level = 3;
-  bool is_op = 4;
-}
-
-message BanEntryProto {
-  string target = 1;
-  string source = 2;
-  int64 created = 3;
-  int64 expires = 4;
-  string reason = 5;
-}
-
-message GetBanListRequest {
-  string ban_type = 1; // "NAME" or "IP" or "PROFILE"
-}
-
-message GetBanListResponse {
-  repeated BanEntryProto entries = 1;
-}
-
-message SetBanEntryRequest {
-  string ban_type = 1; // "NAME" or "IP" or "PROFILE"
-  BanEntryProto entry = 2;
+message ChangeUserListRequest {
+  UserListKind kind = 1;
+  UserListEntry entry = 2;
   bool remove = 3;
+}
+
+message Profile {
+  patchbukkit.common.UUID id = 1;
+  string name = 2;
 }
 
 message CreateWorldRequest {
   string name = 1;
-  string dimension = 2; // "minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"
+  string dimension = 2;
   int64 seed = 3;
 }
 
-message CreateWorldResponse {
-  patchbukkit.common.UUID world_uuid = 1;
-  string name = 2;
-  bool success = 3;
-}
-
-message UnloadWorldRequest {
-  patchbukkit.common.UUID world_uuid = 1;
-  string world_name = 2;
-  bool save = 3;
-}
-
-message UnloadWorldResponse {
-  bool success = 1;
+message CanUnloadWorldResponse {
+  bool can_unload = 1;
 }

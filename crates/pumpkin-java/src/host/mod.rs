@@ -2,17 +2,19 @@
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 use futures::executor;
 use jni::{Env, JavaVM, errors::Error, jni_sig, jni_str, objects::JString};
 use pumpkin_region::gate;
+use pumpkin_world::chunk::{TrackedMutex, TrackedMutexGuard};
 use tokio::task::unconstrained;
 
 pub mod access;
 pub mod async_pool;
 pub mod ffi;
+pub mod players;
 pub mod server_thread;
 pub mod watchdog;
 
@@ -39,6 +41,8 @@ const LOCAL_REFERENCES: usize = 32;
 /// Runs `work` with the JNI environment of this thread. Every reference it creates is gone
 /// afterwards, and an exception or a panic becomes an error.
 fn with_env<T>(work: impl FnOnce(&mut Env<'_>) -> Result<T, JobError>) -> Result<T, JobError> {
+    // Notes where the stack begins.
+    let _ = ffi::has_stack(usize::MAX);
     JavaVM::singleton()?.attach_current_thread(|env| {
         env.with_local_frame(LOCAL_REFERENCES, |env| {
             let result =
@@ -66,7 +70,7 @@ fn exception_text(env: &mut Env<'_>, error: &Error) -> Option<String> {
                 &[(&exception).into()],
             )
         })
-        .and_then(|text| text.l())
+        .and_then(jni::JValueOwned::l)
         .and_then(|text| JString::cast_local(env, text))
         .and_then(|text| text.try_to_string(env));
     env.exception_clear();
@@ -87,4 +91,19 @@ async fn wait_for_java<F: Future>(answer: F) -> F::Output {
 /// Locks a mutex, no matter whether a thread panicked with it.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Like [`lock`], for what a chunk keeps the version of.
+pub fn lock_chunk<T>(mutex: &TrackedMutex<T>) -> TrackedMutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Like [`lock`].
+pub fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Like [`lock`].
+pub fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }

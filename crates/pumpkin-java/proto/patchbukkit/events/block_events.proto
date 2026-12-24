@@ -2,9 +2,41 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
+
+// An entity with all that Java needs to know it, even if it is already gone.
+message EntityAt {
+  int32 id = 1;
+  patchbukkit.common.UUID uuid = 2;
+  string type = 3;
+  patchbukkit.common.UUID world_uuid = 4;
+  patchbukkit.common.Vec3 position = 5;
+}
+
+message BlockAt {
+  patchbukkit.common.UUID world = 1;
+  int32 x = 2;
+  int32 y = 3;
+  int32 z = 4;
+}
+
+// A block that something will become.
+message NewBlock {
+  BlockAt block = 1;
+  int32 state = 2;
+}
+
+enum ExplosionResult {
+  KEEP = 0;
+  DESTROY = 1;
+  DESTROY_WITH_DECAY = 2;
+  TRIGGER_BLOCK = 3;
+}
+
 
 message BellResonateEvent {
   int32 block_x = 1;
@@ -42,12 +74,8 @@ message BlockBrushEvent {
 }
 
 message BlockBurnEvent {
-  string igniting_block = 1;
-  string block = 2;
-  patchbukkit.common.UUID world_uuid = 3;
-  int32 block_x = 4;
-  int32 block_y = 5;
-  int32 block_z = 6;
+  BlockAt block = 1;
+  BlockAt igniting = 2;
 }
 
 message BlockCanBuildEvent {
@@ -70,11 +98,10 @@ message BlockCookEvent {
 
 message BlockDamageEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string block = 2;
-  int32 block_x = 3;
-  int32 block_y = 4;
-  int32 block_z = 5;
-  bool insta_break = 6;
+  BlockAt block = 2;
+  int32 face = 3;
+  patchbukkit.itemstack.ItemStack item = 4;
+  bool insta_break = 5;
 }
 
 message BlockDamageAbortEvent {
@@ -88,20 +115,15 @@ message BlockDamageAbortEvent {
 }
 
 message BlockDispenseEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string item_name = 4;
+  BlockAt block = 1;
+  patchbukkit.itemstack.ItemStack item = 2;
+  patchbukkit.common.Vec3 velocity = 3;
 }
 
 message BlockDispenseArmorEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID target_uuid = 5;
-  string item_name = 6;
-  int32 item_count = 7;
+  BlockAt block = 1;
+  patchbukkit.itemstack.ItemStack item = 2;
+  patchbukkit.entity.EntityState target = 3;
 }
 
 message BlockDispenseLootEvent {
@@ -113,78 +135,63 @@ message BlockDispenseLootEvent {
 }
 
 message BlockDropItemEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID player_uuid = 5;
-  repeated string items_names = 6;
+  BlockAt block = 1;
+  int32 broken_state = 2;
+  patchbukkit.common.UUID player_uuid = 3;
+  // An item without anything in it does not appear. More of them than positions are new ones.
+  repeated patchbukkit.itemstack.ItemStack items = 4;
+  repeated patchbukkit.common.Vec3 positions = 5;
+  // Of the block entity of the broken block.
+  optional bytes broken_entity = 6;
 }
 
 message BlockExpEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  int32 exp = 5;
+  BlockAt block = 1;
+  int32 exp = 2;
 }
 
 message BlockExplodeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
+  BlockAt block = 1;
+  optional int32 exploded_state = 2;
+  repeated BlockAt blocks = 3;
   float yield_rate = 4;
+  ExplosionResult result = 5;
 }
 
 message BlockFadeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string block = 4;
+  BlockAt block = 1;
+  int32 new_state = 2;
 }
 
 message BlockFertilizeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID player_uuid = 5;
+  BlockAt block = 1;
+  optional patchbukkit.common.UUID player_uuid = 2;
+  repeated BlockAt changed = 3;
+  // The new state of each of them.
+  repeated int32 states = 4;
 }
 
 message BlockFormEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string block = 4;
+  BlockAt block = 1;
+  int32 new_state = 2;
 }
 
 message BlockFromToEvent {
-  int32 from_pos_x = 1;
-  int32 from_pos_y = 2;
-  int32 from_pos_z = 3;
-  int32 to_pos_x = 4;
-  int32 to_pos_y = 5;
-  int32 to_pos_z = 6;
-  string block = 7;
+  BlockAt block = 1;
+  BlockAt to = 2;
 }
 
 message BlockGrowEvent {
-  patchbukkit.common.UUID world_uuid = 1;
-  string old_block = 2;
-  int32 old_state_id = 3;
-  string new_block = 4;
-  int32 new_state_id = 5;
-  int32 block_x = 6;
-  int32 block_y = 7;
-  int32 block_z = 8;
+  NewBlock grown = 1;
 }
 
 message BlockIgniteEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string igniting_block = 4;
-  patchbukkit.common.UUID player_uuid = 5;
+  BlockAt block = 1;
+  // The name of the cause in Java.
+  string cause = 2;
+  // At most one of the two.
+  BlockAt igniting_block = 3;
+  EntityAt igniting_entity = 4;
 }
 
 message BlockMultiPlaceEvent {
@@ -193,36 +200,35 @@ message BlockMultiPlaceEvent {
 }
 
 message BlockPhysicsEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  int32 changed_pos_x = 4;
-  int32 changed_pos_y = 5;
-  int32 changed_pos_z = 6;
+  BlockAt block = 1;
+  int32 state = 2;
+  // The block next to it that has changed.
+  BlockAt source = 3;
 }
 
 message BlockPistonExtendEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string direction = 4;
+  BlockAt block = 1;
+  int32 facing = 2;
+  repeated BlockAt blocks = 3;
 }
 
 message BlockPistonRetractEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  string direction = 4;
+  BlockAt block = 1;
+  int32 facing = 2;
+  repeated BlockAt blocks = 3;
 }
 
 message BlockPlaceEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string block_placed = 2;
-  string block_placed_against = 3;
-  int32 block_x = 4;
-  int32 block_y = 5;
-  int32 block_z = 6;
+  BlockAt block = 2;
+  BlockAt against = 3;
+  int32 replaced_state = 4;
+  patchbukkit.itemstack.ItemStack item = 5;
+  bool off_hand = 6;
   bool can_build = 7;
+  // The other half of a door or a bed, with the state that was there.
+  optional BlockAt second = 8;
+  int32 second_replaced_state = 9;
 }
 
 message BlockReceiveGameEvent {
@@ -235,13 +241,9 @@ message BlockReceiveGameEvent {
 }
 
 message BlockRedstoneEvent {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 block_state_id = 2;
-  int32 block_x = 3;
-  int32 block_y = 4;
-  int32 block_z = 5;
-  int32 old_current = 6;
-  int32 new_current = 7;
+  BlockAt block = 1;
+  int32 old_current = 2;
+  int32 new_current = 3;
 }
 
 message BlockShearEntityEvent {
@@ -255,14 +257,9 @@ message BlockShearEntityEvent {
 }
 
 message BlockSpreadEvent {
-  int32 source_pos_x = 1;
-  int32 source_pos_y = 2;
-  int32 source_pos_z = 3;
-  int32 target_pos_x = 4;
-  int32 target_pos_y = 5;
-  int32 target_pos_z = 6;
-  patchbukkit.common.UUID world_uuid = 7;
-  int32 new_state_id = 8;
+  BlockAt block = 1;
+  BlockAt source = 2;
+  int32 new_state = 3;
 }
 
 message BrewingStartEvent {
@@ -285,14 +282,10 @@ message CampfireStartEvent {
 }
 
 message CauldronLevelChangeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  int32 old_level = 5;
-  int32 new_level = 6;
-  string reason = 7;
-  patchbukkit.common.UUID entity_uuid = 8;
+  BlockAt block = 1;
+  patchbukkit.entity.EntityState entity = 2;
+  string reason = 3;
+  int32 new_state = 4;
 }
 
 message CrafterCraftEvent {
@@ -305,12 +298,9 @@ message CrafterCraftEvent {
 }
 
 message EntityBlockFormEvent {
-  patchbukkit.common.UUID entity_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  patchbukkit.common.UUID world_uuid = 5;
-  int32 new_state_id = 6;
+  BlockAt block = 1;
+  patchbukkit.entity.EntityState entity = 2;
+  int32 new_state = 3;
 }
 
 message FluidLevelChangeEvent {
@@ -329,18 +319,11 @@ message InventoryBlockStartEvent {
 }
 
 message LeavesDecayEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
+  BlockAt block = 1;
 }
 
 message MoistureChangeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  int32 new_moisture = 5;
+  NewBlock changed = 1;
 }
 
 message NotePlayEvent {
@@ -361,16 +344,16 @@ message SculkBloomEvent {
 
 message SignChangeEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  repeated string lines = 5;
+  BlockAt block = 2;
+  bool front = 3;
+  repeated string lines = 4;
+  // The lines that a plugin has changed, as JSON.
+  map<uint32, string> formatted = 5;
 }
 
 message SpongeAbsorbEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
+  BlockAt block = 1;
+  repeated BlockAt water = 2;
 }
 
 message TNTPrimeEvent {

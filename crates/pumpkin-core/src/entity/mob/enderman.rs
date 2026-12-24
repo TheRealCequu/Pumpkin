@@ -476,7 +476,7 @@ impl Mob for EndermanEntity {
         self.get_carried_block().is_some()
     }
 
-    fn on_die(&self, _source: Option<&dyn EntityBase>) {
+    fn drop_inventory(&self) {
         let Some(block_state_id) = self.get_carried_block() else {
             return;
         };
@@ -497,7 +497,7 @@ impl Mob for EndermanEntity {
             block_state: Some(state),
             this_entity: Some(self),
             position: Some(entity.pos.load()),
-            world_time: world.level_info.load().day_time as u64,
+            world_time: world.folder_info.load().day_time as u64,
             tool: Some(tool),
             ..Default::default()
         };

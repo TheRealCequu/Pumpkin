@@ -16,6 +16,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::containment::contain_future;
 use crate::entity::EntityBase;
 use crate::entity::player::{PendingTransfer, Player};
 
@@ -48,10 +49,10 @@ fn transfer_players(
     // The synchronous command result counts admissions; feedback uses the writer's result.
     let queued = i32::try_from(pending.len()).unwrap_or(i32::MAX);
     if pending.iter().any(|(_, transfer)| transfer.is_tracked()) {
-        source
-            .server()
-            .runtime
-            .spawn(report_transfers(source.clone(), pending));
+        source.server().runtime.spawn(contain_future(
+            "the report of a transfer",
+            report_transfers(source.clone(), pending),
+        ));
     } else if !pending.is_empty() {
         let mut destinations = IndexMap::new();
         for (player, transfer) in pending {

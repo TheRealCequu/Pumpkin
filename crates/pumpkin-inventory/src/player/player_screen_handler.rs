@@ -132,8 +132,18 @@ impl ScreenHandler for PlayerScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
-        //TODO: this.craftingResultInventory.clear();
         self.drop_inventory(player, self.crafting_inventory.clone());
+        // Works out the result again. This menu stays open, and the next click could take the old one.
+        self.behaviour.slots[0].set_stack(ItemStack::EMPTY.clone());
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(0)
+    }
+
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        // This slot can't be set, it looks at the grid instead.
+        self.get_behaviour().slots[0].set_stack(ItemStack::EMPTY.clone());
     }
 
     /// Performs quick move (shift-click) for the given slot.
@@ -335,17 +345,19 @@ mod tests {
         (handler, player)
     }
 
-    /// A plugin can still make such a stack, and its items go into slots of their own.
+    /// A plugin can still make such a stack.
     #[test]
-    fn offering_a_stack_with_a_max_size_of_zero_ends() {
-        let (_, player) = make_handler(true);
+    fn moving_a_stack_that_may_hold_nothing_ends() {
+        let (mut handler, player) = make_handler(false);
         let mut stack = ItemStack::new(5, &Item::STONE);
         stack.set_data_component(MaxStackSizeImpl { size: 0 });
+        handler.get_slot(9).set_stack(stack.clone());
+        handler.on_slot_click(9, 0, SlotActionType::QuickMove, &player);
         player.inventory.offer(stack, true, &player);
-        let counts: Vec<_> = (0..6)
-            .map(|slot| player.inventory.get_stack(slot).item_count)
-            .collect();
-        assert_eq!(counts, [1, 1, 1, 1, 1, 0]);
+        let count: u32 = (0..36)
+            .map(|slot| u32::from(player.inventory.get_stack(slot).item_count))
+            .sum();
+        assert_eq!(count, 10);
     }
 
     #[test]

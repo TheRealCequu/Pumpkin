@@ -1,9 +1,11 @@
 use core::f32;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
-use crate::entity::player::Player;
+use super::{BlockAttached, Hanging};
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::entity::{MoverType, player::Player};
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::BlockDirection;
@@ -18,7 +20,7 @@ use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The world stores a painting facing as a horizontal value: 0 south, 1 west,
 /// 2 north, 3 east (`Direction.get2DDataValue`). The entity data, and the spawn
@@ -53,6 +55,7 @@ pub struct PaintingEntity {
     pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     pub entity: Entity,
     variant_id: AtomicU32,
+    ticks_since_last_check: AtomicI32,
 }
 
 impl PaintingEntity {
@@ -67,6 +70,7 @@ impl PaintingEntity {
             last_damage: std::sync::OnceLock::new(),
             entity,
             variant_id: AtomicU32::new(variant.id()),
+            ticks_since_last_check: AtomicI32::new(0),
         }
     }
 
@@ -109,19 +113,19 @@ impl PaintingEntity {
     }
 
     /// The direction the painting faces, from the spawn packet's data field.
-    fn facing(&self) -> BlockDirection {
+    pub(super) fn facing(&self) -> BlockDirection {
         BlockDirection::from_index(self.entity.data.load(Ordering::Relaxed) as u8)
             .unwrap_or(BlockDirection::South)
     }
 
     /// The block the painting hangs in (vanilla `HangingEntity.pos`).
-    fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
+    pub(super) fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
         let variant = self.variant();
         super::hanging_block(position, self.facing(), variant.width(), variant.height())
     }
 
     /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
-    /// The wall blocks behind the painting must be solid, and the blocks in front must not be solid.
+    /// The wall blocks behind the painting must be solid, and nothing may be in its place.
     #[must_use]
     pub fn painting_fits(
         world: &crate::world::World,
@@ -129,36 +133,13 @@ impl PaintingEntity {
         face: BlockDirection,
         variant: PaintingVariant,
     ) -> bool {
-        let width = variant.width();
-        let height = variant.height();
-        let face_ccw = face.rotate_counter_clockwise();
-        let ccw_offset = face_ccw.to_offset();
-        let face_offset = face.to_offset();
-
-        let k = -((width as i32 - 1) / 2);
-        let l = -((height as i32 - 1) / 2);
-
-        for x_idx in 0..width {
-            for y_idx in 0..height {
-                let wall_pos = BlockPos(Vector3::new(
-                    location.0.x + ccw_offset.x * (x_idx as i32 + k),
-                    location.0.y + (y_idx as i32 + l),
-                    location.0.z + ccw_offset.z * (x_idx as i32 + k),
-                ));
-                let front_pos = wall_pos.offset(face_offset);
-
-                let wall_state = world.get_block_state(&wall_pos);
-                if !wall_state.is_solid() {
-                    return false;
-                }
-
-                let front_state = world.get_block_state(&front_pos);
-                if front_state.is_solid() {
-                    return false;
-                }
-            }
-        }
-        true
+        Hanging::painting(
+            location.offset(face.to_offset()),
+            face,
+            variant.width(),
+            variant.height(),
+        )
+        .survives(world, None)
     }
 
     /// Chooses a placeable painting variant that fits the wall at `location` facing `face`.
@@ -191,8 +172,22 @@ impl PaintingEntity {
         let mut rng = rand::rng();
         fitting_variants.choose(&mut rng).copied()
     }
+}
 
-    fn drop_painting(&self, caused_by: Option<&dyn EntityBase>) {
+impl BlockAttached for PaintingEntity {
+    fn last_damage(&self) -> &OnceLock<super::LastDamage> {
+        &self.last_damage
+    }
+
+    fn ticks_since_last_check(&self) -> &AtomicI32 {
+        &self.ticks_since_last_check
+    }
+
+    fn survives(&self, world: &World) -> bool {
+        Hanging::of(self).is_none_or(|place| place.survives(world, Some(&self.entity)))
+    }
+
+    fn drop_broken(&self, caused_by: Option<&dyn EntityBase>) {
         let entity = &self.entity;
         let world = entity.world.load();
         world.play_sound(
@@ -234,6 +229,7 @@ impl EntityBase for PaintingEntity {
                     self.variant().asset_id().to_string()
                 });
         nbt.put_string("variant", variant_str);
+        super::write_block_pos(nbt, self.hanging_block(self.entity.pos.load()));
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -326,18 +322,25 @@ impl EntityBase for PaintingEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.entity.is_invulnerable_to(&damage_type, cause)
-            || super::mob_damage_blocked(&self.entity, cause)
-        {
-            return false;
+        self.hurt_attached(damage_type, source, cause)
+    }
+
+    fn tick(&self, caller: &dyn EntityBase, server: &Server) {
+        self.entity.tick(caller, server);
+        self.check_survival();
+    }
+
+    fn move_by(&self, _caller: &dyn EntityBase, _mover: MoverType, motion: Vector3<f64>) {
+        if motion != Vector3::default() {
+            self.break_by_move();
         }
-        if super::kill_with_damage(self, &self.last_damage, cause) {
-            self.drop_painting(cause);
-        }
-        true
+    }
+
+    fn skip_attack_interaction(&self, player: &Player) -> bool {
+        self.skip_attack(player, &self.hanging_block(self.entity.pos.load()))
     }
 
     fn can_hit(&self) -> bool {

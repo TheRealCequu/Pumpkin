@@ -29,6 +29,8 @@ use crate::{
     uuid::UuidExt,
 };
 use pumpkin_core::plugin::api::gui::PluginScreenHandler;
+use pumpkin_core::plugin::entity::entity_potion_effect::EffectCause;
+use pumpkin_core::plugin::entity::entity_regain_health::HealReason;
 use pumpkin_core::{
     entity::{
         EntityBase,
@@ -1710,6 +1712,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
                 pos.x, pos.y, pos.z,
             )),
             is_front_text,
+            pumpkin_core::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
         );
         Ok(())
     }
@@ -1844,14 +1847,14 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         if let Some(status_effect) =
             pumpkin_data::effect::StatusEffect::from_name(effect_type.to_name())
         {
-            player.remove_effect(status_effect);
+            player.remove_effect(status_effect, EffectCause::Plugin);
         }
         Ok(())
     }
 
     fn clear_effects(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        player.remove_all_effects();
+        player.remove_all_effects(EffectCause::Plugin);
         Ok(())
     }
 
@@ -2205,7 +2208,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let other = self.take(other)?;
         let player = self.get(&player)?;
-        player.hide_player(other.gameprofile.id);
+        player.hide_entity(&(other as Arc<dyn EntityBase>));
         Ok(())
     }
 
@@ -2216,7 +2219,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
     ) -> wasmtime::Result<()> {
         let other = self.take(other)?;
         let player = self.get(&player)?;
-        player.show_player(other.gameprofile.id);
+        player.show_entity(&(other as Arc<dyn EntityBase>));
         Ok(())
     }
 
@@ -3159,7 +3162,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         run_blocking(accessor, move || {
             player.set_respawn_point(
-                world.dimension.clone(),
+                &world,
                 pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
                 yaw,
                 pitch,
@@ -3573,7 +3576,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         };
 
         run_blocking(accessor, move || {
-            player.add_effect(effect);
+            player.add_effect(effect, EffectCause::Plugin);
         })
         .await
     }
@@ -3620,7 +3623,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
 
-        run_blocking(accessor, move || player.heal(amount)).await
+        run_blocking(accessor, move || player.heal(amount, HealReason::Unknown)).await
     }
 
     async fn damage(
@@ -3688,7 +3691,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
         let runtime = tokio::runtime::Handle::current();
-        let level_info = world.level_info.load();
+        let level_info = world.folder_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
         drop(level_info);
@@ -3762,7 +3765,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&player)?;
         run_blocking(accessor, move || {
-            player.close_handled_screen();
+            player.close_screen(pumpkin_core::plugin::player::InventoryCloseReason::Plugin);
         })
         .await
     }
@@ -4391,7 +4394,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         options: pumpkin::plugin::player::JavaKickOptions,
     ) -> wasmtime::Result<()> {
-        let (player, reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
+        let (player, mut reason) = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let player = state.get(&player)?.clone();
             let reason = state.take(options.reason)?;
@@ -4414,12 +4417,15 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        reason.clone().to_pretty_console(),
+                        reason.clone(),
+                        pumpkin_core::net::DisconnectReason::Kicked,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
+                reason = event.message;
             }
 
             let send_packet = options.teardown_policy
@@ -4858,12 +4864,14 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 let mut event =
                     pumpkin_core::plugin::api::events::player::player_kick::PlayerKickEvent::new(
                         player_arc,
-                        options.message.clone(),
+                        pumpkin_util::text::TextComponent::text(options.message.clone()),
+                        disconnect_reason,
                     );
                 event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
+                player.set_leave_message_after_kick(event.leave_message);
             }
 
             let send_packet = options.teardown_policy

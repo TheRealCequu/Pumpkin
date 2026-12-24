@@ -786,10 +786,7 @@ impl Generator<'_, '_> {
                             set_patch_component(
                                 &mut stack.patch,
                                 DataComponent::Instrument,
-                                InstrumentImpl {
-                                    instrument: std::borrow::Cow::Owned(instrument),
-                                }
-                                .to_dyn(),
+                                InstrumentImpl::named(instrument.into()).to_dyn(),
                             );
                         }
                     }
@@ -804,18 +801,18 @@ impl Generator<'_, '_> {
                         };
                         use pumpkin_util::text::TextComponent;
 
+                        let component = if is_translate {
+                            TextComponent::translate(name.into_owned(), [])
+                        } else {
+                            TextComponent::text(name.into_owned())
+                        };
                         if target_item_name {
                             set_patch_component(
                                 &mut stack.patch,
                                 DataComponent::ItemName,
-                                ItemNameImpl { name }.to_dyn(),
+                                ItemNameImpl::from(component).to_dyn(),
                             );
                         } else {
-                            let component = if is_translate {
-                                TextComponent::translate(name.into_owned(), [])
-                            } else {
-                                TextComponent::text(name.into_owned())
-                            };
                             set_patch_component(
                                 &mut stack.patch,
                                 DataComponent::CustomName,

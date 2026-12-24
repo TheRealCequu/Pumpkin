@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::block::BlockPlaceContext;
+use crate::entity::player::UsedOnBlock;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_inventory::Inventory;
@@ -62,7 +63,7 @@ impl JavaClient {
             let world = entity.world.load_full();
             let block = world.get_block(&position);
 
-            let event = PlayerInteractEvent::new(
+            let mut event = PlayerInteractEvent::new(
                 player,
                 InteractAction::RightClickBlock,
                 block,
@@ -70,15 +71,12 @@ impl JavaClient {
                 Some(face),
                 hand,
             );
-
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    resend_use_item_on(player, &world, position, face);
-                    return Ok(());
-                }
-            }}
+            event.cursor = Some(cursor_pos);
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if event.denies_block() {
+                resend_use_item_on(player, &world, position, face);
+                return Ok(());
+            }
 
             // event may move the player or change it
             if !Arc::ptr_eq(&player.world(), &world) {
@@ -98,7 +96,7 @@ impl JavaClient {
         let world = entity.world.load_full();
         let block = world.get_block(&position);
 
-        let event = PlayerInteractEvent::new(
+        let mut event = PlayerInteractEvent::new(
             player,
             InteractAction::RightClickBlock,
             block,
@@ -106,15 +104,24 @@ impl JavaClient {
             Some(face),
             hand,
         );
-
-        send_cancellable_blocking! {{
-            server;
-            event;
-            'cancelled: {
-                resend_use_item_on(player, &world, position, face);
-                return Ok(());
-            }
-        }}
+        event.cursor = Some(cursor_pos);
+        let clicked_with = player.inventory().get_stack_in_hand(hand);
+        let event = server.plugin_manager.fire_blocking(server, event);
+        let denies_item = event.denies_item();
+        *player
+            .last_use_on
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(UsedOnBlock {
+            position,
+            hand,
+            item: clicked_with,
+            denies_item,
+        });
+        if event.denies_block() {
+            resend_use_item_on(player, &world, position, face);
+            player.sync_hand(hand);
+            return Ok(());
+        }
 
         // event may move the player or change the block and hand
         if !Arc::ptr_eq(&player.world(), &world) {
@@ -124,7 +131,8 @@ impl JavaClient {
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
         // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty()
+        if !denies_item
+            && !item.is_empty()
             && server
                 .item_registry
                 .should_record_use_on(item.item, || world.get_block(&position))
@@ -194,6 +202,11 @@ impl JavaClient {
             // If the hand is empty we stop here
             return Ok(());
         }
+        if denies_item {
+            resend_use_item_on(player, &world, position, face);
+            player.sync_hand(hand);
+            return Ok(());
+        }
 
         // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
         // fresh block: event and block handlers may change it
@@ -215,7 +228,7 @@ impl JavaClient {
                     cursor_pos,
                 };
                 should_try_decrement =
-                    Self::run_is_block_place(player, block, server, &place_context, &item)?;
+                    Self::run_is_block_place(player, block, server, &place_context, &item, hand)?;
             }
         }
 
@@ -312,12 +325,17 @@ impl JavaClient {
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
+        hand: Hand,
     ) -> Result<bool, BlockPlacingError> {
         let placement_world = player.world();
-        match server
-            .block_registry
-            .place_block(player, block, server, place_context, held_stack)
-        {
+        match server.block_registry.place_block(
+            player,
+            block,
+            server,
+            place_context,
+            held_stack,
+            hand,
+        ) {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,

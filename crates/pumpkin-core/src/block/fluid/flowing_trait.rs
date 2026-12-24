@@ -1,5 +1,5 @@
 use super::{pathfinder, physics};
-use crate::world::World;
+use crate::{plugin::api::events::block::block_from_to::BlockFromToEvent, world::World};
 pub use pumpkin_data::fluid::FlowingFluidProperties;
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId,
@@ -8,6 +8,18 @@ use pumpkin_data::{
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use std::sync::Arc;
+
+/// Whether the plugins let a fluid flow and the block in its way is still the same.
+pub(super) fn may_flow(
+    world: &Arc<World>,
+    from: &BlockPos,
+    pos: &BlockPos,
+    fluid: BlockStateId,
+) -> bool {
+    world.unchanged_after_event(pos, || {
+        BlockFromToEvent::new(world.clone(), *from, *pos, fluid.to_block())
+    })
+}
 
 #[allow(async_fn_in_trait)]
 pub trait FlowingFluid: Send + Sync {
@@ -163,7 +175,9 @@ pub trait FlowingFluid: Send + Sync {
         // Try to flow down first
         if is_hole {
             let falling_props = self.get_flowing(Level::L8, true);
-            self.spread_to(world, fluid, &below_pos, falling_props);
+            if !self.spread_to(world, fluid, block_pos, &below_pos, falling_props) {
+                return;
+            }
 
             // Check if we should also spread to sides
             if props.level == Level::L8 && props.falling == Falling::False {
@@ -299,13 +313,16 @@ pub trait FlowingFluid: Send + Sync {
     /// - Fluid tick scheduling for non-source blocks
     ///
     /// Called by `spread_to` implementations after fluid-specific pre-checks.
+    ///
+    /// `false`: a plugin is against it.
     fn apply_spread(
         &self,
         world: &Arc<World>,
         fluid: &'static Fluid,
+        from: &BlockPos,
         pos: &BlockPos,
         new_props: FlowingFluidProperties,
-    ) {
+    ) -> bool {
         let state_id = new_props.to_state_id(fluid);
         let current_state_id = world.get_block_state_id(pos);
         if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
@@ -317,7 +334,7 @@ pub trait FlowingFluid: Send + Sync {
 
             // Never overwrite a source with anything
             if current_is_source {
-                return;
+                return true;
             }
 
             // Check for infinite source formation before quiescence checks
@@ -325,14 +342,15 @@ pub trait FlowingFluid: Send + Sync {
                 let should_convert = self.check_infinite_source_formation(world, fluid, pos);
 
                 if should_convert {
-                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
-                    // spread below.
+                    if !may_flow(world, from, pos, state_id) {
+                        return false;
+                    }
                     let source_props = self.get_source(false);
                     let source_state_id = source_props.to_state_id(fluid);
                     world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
 
                     // Sources don't need ticks
-                    return;
+                    return true;
                 }
             }
 
@@ -342,22 +360,15 @@ pub trait FlowingFluid: Send + Sync {
             } else if current_props.falling == new_props.falling {
                 // Same falling state - check level
                 if new_level <= current_level {
-                    return;
+                    return true;
                 }
             }
         }
 
         // Before the replaced block breaks, so a cancel leaves it in place.
-        // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
-        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
-            world.clone(),
-            *pos,
-            *pos,
-            Block::from_state_id(state_id),
-        );
-        if world.fire_block_event(pos, replaced, event).is_none() {
-            return;
+        if !may_flow(world, from, pos, state_id) {
+            return false;
         }
         // Replace non-fluid blocks
         if self.get_effective_props(fluid, current_state_id).is_none()
@@ -379,7 +390,7 @@ pub trait FlowingFluid: Send + Sync {
                 world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
 
                 // Sources don't need ticks
-                return;
+                return true;
             }
         }
 
@@ -390,6 +401,7 @@ pub trait FlowingFluid: Send + Sync {
             let tick_delay = self.get_flow_speed(world);
             world.schedule_fluid_tick(fluid, *pos, tick_delay, TickPriority::Normal);
         }
+        true
     }
 
     /// Checks if infinite source formation conditions are met.
@@ -448,14 +460,17 @@ pub trait FlowingFluid: Send + Sync {
     ///
     /// Default implementation delegates to `apply_spread`. Implementations like
     /// lava can override to add fluid-specific logic (e.g., water -> stone conversion).
+    ///
+    /// `false`: a plugin is against it.
     fn spread_to(
         &self,
         world: &Arc<World>,
         fluid: &'static Fluid,
+        from: &BlockPos,
         pos: &BlockPos,
         props: FlowingFluidProperties,
-    ) {
-        self.apply_spread(world, fluid, pos, props);
+    ) -> bool {
+        self.apply_spread(world, fluid, from, pos, props)
     }
 
     /// Spreads fluid horizontally to adjacent positions using pathfinding.
@@ -487,7 +502,7 @@ pub trait FlowingFluid: Send + Sync {
         {
             let side_pos = block_pos.offset(direction.to_offset());
 
-            self.spread_to(world, fluid, &side_pos, props);
+            self.spread_to(world, fluid, block_pos, &side_pos, props);
         }
     }
 }

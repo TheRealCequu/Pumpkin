@@ -28,8 +28,9 @@ use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_region::Section;
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_util::world_seed::Seed;
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, Weak};
@@ -55,6 +56,8 @@ use tokio_util::task::TaskTracker;
 
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
+/// Answered once the chunks are on the disk, and dropped if the level closes before.
+pub(crate) type SaveRequest = oneshot::Sender<Result<(), String>>;
 
 /// Flushes world-owned chunk state (such as live block entities) into `chunk`
 /// immediately before it is persisted or unloaded.
@@ -64,7 +67,11 @@ pub trait ChunkSaveHook: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    Loaded {
+        pos: Vector2<i32>,
+        /// It has just been generated.
+        new: bool,
+    },
     Unloaded(Vector2<i32>),
 }
 
@@ -138,10 +145,14 @@ pub struct Level {
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
+    save_requests: crossbeam::channel::Sender<SaveRequest>,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
     pub save_enabled: AtomicBool,
+    /// While `/save-off` is active, chunks stay loaded instead of being written, so that the
+    /// files can be copied. Only a save on request and the stop write them.
+    pub writes_held: AtomicBool,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
@@ -569,6 +580,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let (save_requests, requested_saves) = crossbeam::channel::unbounded();
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -601,8 +613,10 @@ impl Level {
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
+            save_requests,
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
+            writes_held: AtomicBool::new(false),
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
@@ -614,6 +628,7 @@ impl Level {
             level_ref.clone(),
             level_channel,
             listener,
+            requested_saves,
             level_ref
                 .thread_tracker
                 .lock()
@@ -678,6 +693,27 @@ impl Level {
         } else {
             None
         }
+    }
+
+    /// Asks for a save of all changed chunks. The answer is for [`Self::finish_save`].
+    pub fn request_save(&self) -> oneshot::Receiver<Result<(), String>> {
+        let (request, answer) = oneshot::channel();
+        let _ = self.save_requests.send(request);
+        self.should_save.store(true, Ordering::Release);
+        self.level_channel.notify();
+        answer
+    }
+
+    /// Waits until the requested chunks and the entity chunks written so far are on the disk.
+    pub async fn finish_save(
+        &self,
+        requested: oneshot::Receiver<Result<(), String>>,
+    ) -> Result<(), String> {
+        let chunks = requested
+            .await
+            .unwrap_or_else(|_| Err("The world was closed before its chunks were saved".into()));
+        let entities = self.entity_saver.sync_changed().await;
+        chunks.and(entities.map_err(|err| format!("Failed to save entity chunks: {err}")))
     }
 
     pub async fn shutdown(&self) {
@@ -834,6 +870,10 @@ impl Level {
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
+        // They are found again by `clean_memory`.
+        if self.writes_held.load(Ordering::Relaxed) {
+            return;
+        }
         let chunks_to_process: Vec<_> = chunks
             .into_iter()
             .filter_map(|pos_borrow| {
@@ -938,6 +978,9 @@ impl Level {
         ticks.random_ticks.reserve(active_chunks.len() * 3);
         self.apply_entity_tick_updates(ticks, area);
 
+        // The generator of the thread is too slow for thousands of blocks in every tick.
+        let mut random = SmallRng::from_rng(&mut rand::rng());
+
         // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
@@ -961,7 +1004,7 @@ impl Level {
                     {
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
+                            let r = random.next_u32();
                             let x_offset = (r & 0xF) as usize;
                             let z_offset = (r >> 8 & 0xF) as usize;
                             let y_in_section = ((r >> 4) & 0xF) as usize;
@@ -1244,7 +1287,7 @@ impl Level {
     pub fn insert_loaded_chunk(&self, pos: Vector2<i32>, chunk: SyncChunk) {
         if self.loaded_chunks.insert(pos, chunk).is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .push(LoadedChunkChange::Loaded { pos, new: false });
         }
     }
 
@@ -1277,7 +1320,7 @@ impl Level {
     pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
         std::iter::from_fn(|| {
             let change = self.loaded_chunk_changes.pop()?;
-            if let LoadedChunkChange::Loaded(pos) = change
+            if let LoadedChunkChange::Loaded { pos, .. } = change
                 && self
                     .read_chunk_sync(&pos, |chunk| {
                         chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks()
@@ -1334,7 +1377,10 @@ impl Level {
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
             Some(LoadedData::Error((_, err))) => Err(err),
-            _ => Err(ChunkReadingError::ChunkNotExist),
+            Some(LoadedData::Missing(_)) => Err(ChunkReadingError::ChunkNotExist),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                "the region file was not read",
+            ))),
         }
     }
 
@@ -1384,14 +1430,15 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
+                            LoadedData::Error((pos, err)) if !err.is_damage() => {
                                 tracing::error!(
                                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                                     pos.x,
                                     pos.y
                                 );
                             }
-                            LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                            data @ (LoadedData::Missing(pos) | LoadedData::Error((pos, _))) => {
+                                let is_damaged = matches!(data, LoadedData::Error(_));
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
                                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -1405,6 +1452,10 @@ impl Level {
                                 let sender_clone = sender.clone();
                                 level.spawn_task(async move {
                                     if let Ok(chunk) = rx.await {
+                                        // The next save replaces the damaged one.
+                                        if is_damaged {
+                                            chunk.mark_dirty(true);
+                                        }
                                         let _ =
                                             sender_clone.send((Arc::downgrade(&chunk), true)).await;
                                     }
@@ -1445,7 +1496,7 @@ impl Level {
 
         let chunk = match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) if err.is_unsupported_version() => {
+            Err(err) if !err.is_damage() => {
                 error!(
                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                     pos.x, pos.y
@@ -1453,9 +1504,7 @@ impl Level {
                 return None;
             }
             Err(err) => {
-                if !matches!(err, ChunkReadingError::ChunkNotExist) {
-                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
-                }
+                let is_damaged = !matches!(err, ChunkReadingError::ChunkNotExist);
                 let (tx, rx) = oneshot::channel();
                 match self.pending_entity_generations.entry(pos) {
                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -1466,7 +1515,7 @@ impl Level {
                         self.spawn_entity_generation(pos);
                     }
                 }
-                rx.await.unwrap_or_else(|_| {
+                let chunk = rx.await.unwrap_or_else(|_| {
                     self.cache_entity_chunk(
                         pos,
                         Arc::new(ChunkEntityData {
@@ -1477,7 +1526,12 @@ impl Level {
                             dirty: AtomicBool::new(false),
                         }),
                     )
-                })
+                });
+                // The next save replaces the damaged one.
+                if is_damaged {
+                    chunk.mark_dirty(true);
+                }
+                chunk
             }
         };
         Some(chunk)
@@ -1729,6 +1783,31 @@ impl Level {
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        let (chunk, quart) = self.biome_cell(position)?;
+        Biome::from_id(
+            chunk
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
+        )
+    }
+
+    /// Changes the quart cell that [`Self::try_get_biome`] reads for this block. Its other
+    /// blocks change with it. `None` if the chunk is not loaded.
+    pub fn set_biome(&self, position: &BlockPos, biome: &'static Biome) -> Option<()> {
+        let (chunk, quart) = self.biome_cell(position)?;
+        let height = quart.y - (chunk.section.min_y >> 2);
+        chunk.section.set_relative_biome(
+            (quart.x & 3) as usize,
+            height.clamp(0, chunk.section.count as i32 * 4 - 1) as usize,
+            (quart.z & 3) as usize,
+            biome.id,
+        );
+        chunk.mark_dirty(true);
+        Some(())
+    }
+
+    /// The chunk and the quart position that hold the biome of a block.
+    fn biome_cell(&self, position: &BlockPos) -> Option<(SyncChunk, Vector3<i32>)> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1743,21 +1822,14 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return Some((neighbor, quart));
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
-            quart.x.clamp(x, x + 3),
-            quart.y,
-            quart.z.clamp(z, z + 3),
-        )?)
+        let edge = Vector3::new(quart.x.clamp(x, x + 3), quart.y, quart.z.clamp(z, z + 3));
+        Some((chunk, edge))
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -1875,7 +1947,7 @@ impl Level {
         &self,
         block: &Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         // SAFETY: Existing callers pass blocks from the static registry.
@@ -1888,7 +1960,7 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         self.schedule_block_tick_inner(block, block_pos, delay, priority, true);
@@ -1905,14 +1977,14 @@ impl Level {
         &self,
         block: &'static Block,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
         persist: bool,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: block,
@@ -1938,13 +2010,13 @@ impl Level {
         &self,
         fluid: &'static Fluid,
         block_pos: BlockPos,
-        delay: u8,
+        delay: impl Into<i32>,
         priority: TickPriority,
     ) {
         let tick_order = self.next_tick_order();
         let clock = self.clock_at(block_pos.chunk_position());
         let scheduled_tick = ScheduledTick {
-            delay: i32::from(delay),
+            delay: delay.into(),
             position: block_pos,
             priority,
             value: fluid,
@@ -2060,6 +2132,140 @@ mod tests {
         reopened.shutdown().await;
     }
 
+    /// Instead of the world generation.
+    fn generate_empty_chunks(level: &Level) {
+        let new_chunk = |pos: Vector2<i32>| {
+            let chunk = ChunkData::empty_sync(pos.x, pos.y);
+            chunk.mark_dirty(true);
+            Some(chunk)
+        };
+        assert!(level.chunk_source.set(Box::new(new_chunk)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_save_waits_for_the_files_and_save_off_holds_them() {
+        use crate::chunk::{format::pump::PumpFile, io::RegionFile};
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        generate_empty_chunks(&level);
+        let file = |x: i32| {
+            level
+                .level_folder
+                .region_folder
+                .join(format!("r.{x}.0.pump"))
+        };
+        let is_saved = |x: i32| {
+            let region = PumpFile::open(&file(x), Vector2::new(x, 0)).unwrap();
+            region.has_chunk(0)
+        };
+        let save = || async {
+            timeout(
+                Duration::from_secs(20),
+                level.finish_save(level.request_save()),
+            )
+            .await
+            .unwrap()
+        };
+
+        level.writes_held.store(true, Ordering::Relaxed);
+        let pos = Vector2::new(0, 0);
+        // Nothing needs it any more after this, so it would be written and unloaded.
+        level.fetch_chunk(pos).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!is_saved(0));
+        assert!(level.is_chunk_loaded(&pos));
+        assert_eq!(save().await, Ok(()));
+        assert!(is_saved(0));
+
+        let _ = level.fetch_chunk(Vector2::new(32, 0)).await.unwrap();
+        std::fs::create_dir(file(1)).unwrap();
+        assert!(save().await.is_err());
+        std::fs::remove_dir(file(1)).unwrap();
+        // The stop writes what is held.
+        level.shutdown().await;
+        assert!(is_saved(1));
+        assert!(save().await.is_err());
+    }
+
+    /// Everything in `folder` whose name contains `part`.
+    fn files_with(folder: &std::path::Path, part: &str) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).unwrap();
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(part))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_chunk_is_copied_and_an_unread_one_stays() {
+        use crate::chunk::{format::pump::PumpFile, io::RegionFile};
+
+        let folder = TempDir::new().unwrap();
+        let open = || {
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        let [region, entities] = [
+            level.level_folder.region_folder.clone(),
+            level.level_folder.entities_folder.clone(),
+        ];
+        let origin = Vector2::new(0, 0);
+        for folder in [&region, &entities] {
+            std::fs::create_dir_all(folder).unwrap();
+            let mut file = PumpFile::open(&folder.join("r.0.0.pump"), origin).unwrap();
+            let chunk = bytes::Bytes::from_static(b"chunk");
+            file.stage_chunk(0, PumpFile::encode_chunk(chunk, &()).unwrap());
+            file.flush(true).unwrap();
+            // Something that can't be opened as a file, like after a passing error.
+            std::fs::create_dir(folder.join("r.1.0.pump")).unwrap();
+        }
+        let damaged = std::fs::read(region.join("r.0.0.pump")).unwrap();
+
+        generate_empty_chunks(&level);
+
+        let fetch = |x| {
+            let level = level.clone();
+            async move {
+                timeout(
+                    Duration::from_secs(20),
+                    level.fetch_chunk(Vector2::new(x, 0)),
+                )
+                .await
+            }
+        };
+        assert!(fetch(0).await.unwrap().is_some());
+        assert!(fetch(32).await.unwrap().is_none());
+        assert!(level.load_entity_chunk(origin).await.is_some());
+        assert!(level.load_entity_chunk(Vector2::new(32, 0)).await.is_none());
+        level.shutdown().await;
+
+        for folder in [&region, &entities] {
+            let kept = files_with(folder, "damaged");
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(std::fs::read(&kept[0]).unwrap(), damaged);
+            assert!(folder.join("r.1.0.pump").is_dir());
+        }
+        // Both are replaced, so nothing is damaged any more.
+        for folder in [region, entities] {
+            let file = PumpFile::open(&folder.join("r.0.0.pump"), origin).unwrap();
+            let chunk = PumpFile::decode_chunk(file.read_chunk(0).unwrap().unwrap());
+            assert_ne!(chunk.unwrap(), b"chunk"[..]);
+        }
+    }
+
     #[tokio::test]
     async fn saved_ticks_run_after_the_chunk_loads() {
         use crate::chunk::format::anvil::SingleChunkDataSerializer;
@@ -2089,7 +2295,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
         set_entities_live(&level, pos, true);
 
@@ -2221,7 +2427,7 @@ mod tests {
         level.loaded_chunks.insert(pos, Arc::new(loaded));
         level
             .loaded_chunk_changes
-            .push(LoadedChunkChange::Loaded(pos));
+            .push(LoadedChunkChange::Loaded { pos, new: false });
         level.loaded_chunk_changes().for_each(drop);
     }
 

@@ -1,3 +1,4 @@
+use pumpkin_data::item_stack::ItemStack;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -102,7 +103,7 @@ use pumpkin_core::plugin::entity::{
     entity_portal_exit::EntityPortalExitEvent,
     entity_pose_change::EntityPoseChangeEvent,
     entity_potion_effect::EntityPotionEffectEvent,
-    entity_regain_health::EntityRegainHealthEvent,
+    entity_regain_health::{EntityRegainHealthEvent, HealReason},
     entity_remove::EntityRemoveEvent,
     entity_spawn::EntitySpawnEvent,
     entity_spell_cast::EntitySpellCastEvent,
@@ -111,7 +112,7 @@ use pumpkin_core::plugin::entity::{
     entity_target_living_entity::EntityTargetLivingEntityEvent,
     entity_toggle_sit::EntityToggleSitEvent,
     entity_toggle_swim::EntityToggleSwimEvent,
-    entity_unleash::EntityUnleashEvent,
+    entity_unleash::{EntityUnleashEvent, UnleashReason},
     exp_bottle::ExpBottleEvent,
     explosion_prime::ExplosionPrimeEvent,
     firework_explode::FireworkExplodeEvent,
@@ -158,12 +159,21 @@ impl ToFromWasmEvent for EntityDamageEvent {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            damage: data.damage,
-            damage_type: from_wit_damage_type(data.damage_type),
             cancelled: data.cancelled,
+            ..Self::new(
+                consume_world(state, &data.target_world),
+                data.entity_id,
+                from_wit_damage_type(data.damage_type),
+                data.damage,
+            )
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let returned = Self::from_wasm_event(data, state);
+        self.damage = returned.damage;
+        self.damage_type = returned.damage_type;
+        self.cancelled = returned.cancelled;
     }
 }
 
@@ -178,10 +188,11 @@ impl ToFromWasmEvent for EntityDeathEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            dropped_exp: data.dropped_exp,
-        }
+        Self::new(data.entity_id, data.dropped_exp)
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.dropped_exp = data.dropped_exp;
     }
 }
 
@@ -205,12 +216,44 @@ impl ToFromWasmEvent for PlayerDeathEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.player = consume_player(state, &data.player);
+        self.death_message = consume_text_component(state, &data.death_message);
+        let same_exp = data.dropped_exp == self.dropped_exp;
+        self.dropped_exp = data.dropped_exp;
+        // The guest has one answer for the items and the levels, like the game rule.
+        if data.keep_inventory != self.keep_inventory {
+            self.keep_inventory = data.keep_inventory;
+            self.keep_level = data.keep_inventory;
+            if data.keep_inventory {
+                self.drops.clear();
+                if same_exp {
+                    self.dropped_exp = 0;
+                }
+            } else {
+                self.drops = self.player.death_drops();
+            }
+        }
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
             death_message: consume_text_component(state, &data.death_message),
             dropped_exp: data.dropped_exp,
             keep_inventory: data.keep_inventory,
+            drops: Vec::new(),
+            kept_items: Vec::new(),
+            keep_level: data.keep_inventory,
+            new_level: 0,
+            new_exp: 0,
+            show_message: true,
+            play_sound: true,
+            damage_type: pumpkin_data::damage::DamageType::GENERIC,
+            direct_entity: None,
+            causing_entity: None,
+            revive_health: 20.0,
             cancelled: data.cancelled,
         }
     }
@@ -236,16 +279,19 @@ impl ToFromWasmEvent for EntitySpawnEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         let world = consume_world(state, &data.target_world);
         Self {
-            entity_id: data.entity_id,
-            entity_type: data.entity_type,
-            position: pumpkin_util::math::vector3::Vector3::new(
-                data.position.0,
-                data.position.1,
-                data.position.2,
-            ),
-            world,
             cancelled: data.cancelled,
+            ..Self::new(
+                data.entity_id,
+                data.entity_type,
+                from_wasm_position(data.position),
+                world,
+            )
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -262,6 +308,7 @@ impl ToFromWasmEvent for EntityCombustEvent {
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
+            by: None,
             entity_id: data.entity_id,
             duration_secs: data.duration_secs,
             cancelled: data.cancelled,
@@ -280,12 +327,16 @@ impl ToFromWasmEvent for EntityRegainHealthEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+        self.amount = data.amount;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            amount: data.amount,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(data.entity_id, data.amount, HealReason::Unknown);
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -428,23 +479,19 @@ impl ToFromWasmEvent
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            position: pumpkin_util::math::vector3::Vector3::new(
-                data.position.0,
-                data.position.1,
-                data.position.2,
-            ),
-            yield_rate: data.yield_rate,
-            affected_blocks: data
-                .affected_blocks
-                .into_iter()
-                .map(from_wasm_block_position)
-                .collect(),
-            cancelled: data.cancelled,
-        }
+    fn from_wasm_event(_data: Self::Wit, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityExplodeEvent from WASM");
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.yield_rate = data.yield_rate;
+        self.affected_blocks = data
+            .affected_blocks
+            .into_iter()
+            .map(from_wasm_block_position)
+            .collect();
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -487,8 +534,14 @@ impl ToFromWasmEvent
             entity_id: data.entity_id,
             item_name: data.item_name,
             count: data.count,
+            item: None,
+            remaining: 0,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -505,10 +558,16 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             portal_pos: from_wasm_block_position(data.portal_pos),
+            to_world: None,
             cancelled: data.cancelled,
         }
     }
@@ -548,11 +607,20 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             weapon_name: data.weapon_name,
             force: data.force,
+            weapon: ItemStack::EMPTY.clone(),
+            ammunition: ItemStack::EMPTY.clone(),
+            projectile: None,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -616,9 +684,14 @@ const fn to_wit_target_reason(reason: TargetReason) -> WitTargetReason {
         TargetReason::OwnerAttackedTarget => WitTargetReason::OwnerAttackedTarget,
         TargetReason::PigZombieTarget => WitTargetReason::PigZombieTarget,
         TargetReason::Angry => WitTargetReason::Angry,
-        TargetReason::ForgotTarget => WitTargetReason::ForgotTarget,
+        TargetReason::ForgotTarget | TargetReason::TargetDied | TargetReason::TargetInvalid => {
+            WitTargetReason::ForgotTarget
+        }
         TargetReason::Fleeing => WitTargetReason::Fleeing,
-        TargetReason::Unknown => WitTargetReason::Unknown,
+        TargetReason::DefendVillage
+        | TargetReason::Collision
+        | TargetReason::Reinforcement
+        | TargetReason::Unknown => WitTargetReason::Unknown,
     }
 }
 
@@ -707,11 +780,17 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
             new_entity_id: data.new_entity_id,
             transform_reason: data.transform_reason,
+            new_entities: Vec::new(),
             cancelled: data.cancelled,
         }
     }
@@ -832,7 +911,12 @@ impl ToFromWasmEvent for EntityChangeBlockEvent {
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             entity_id: data.entity_id,
+            entity: None,
             block_pos: from_wasm_block_position(data.block_pos),
+            new_state_id: pumpkin_data::Block::from_name(&data.new_block)
+                .map_or(pumpkin_data::BlockStateId::AIR, |block| {
+                    block.default_state.id
+                }),
             new_block: data.new_block,
             cancelled: data.cancelled,
         }
@@ -1041,6 +1125,9 @@ impl ToFromWasmEvent for EntityKnockbackEvent {
             entity_id: data.entity_id,
             hit_by_id: data.hit_by_id,
             knockback: from_wasm_position(data.knockback),
+            force: 0.0,
+            cause:
+                pumpkin_core::plugin::api::events::entity::entity_knockback::KnockbackCause::Unknown,
             cancelled: data.cancelled,
         }
     }
@@ -1068,6 +1155,10 @@ impl ToFromWasmEvent for EntityPlaceEvent {
             entity_id: data.entity_id,
             block_pos: from_wasm_block_position(data.block_pos),
             block_name: data.block_name,
+            entity: None,
+            player: None,
+            block_face: pumpkin_data::BlockDirection::Up,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1120,13 +1211,14 @@ impl ToFromWasmEvent for EntityPotionEffectEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            effect_name: data.effect_name,
-            duration: data.duration,
-            amplifier: data.amplifier,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            data.entity_id,
+            data.effect_name,
+            data.duration,
+            data.amplifier,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -1303,6 +1395,8 @@ impl ToFromWasmEvent for FoodLevelChangeEvent {
         Self {
             entity_id: data.entity_id,
             food_level: data.food_level,
+            item: None,
+            player: None,
             cancelled: data.cancelled,
         }
     }
@@ -1439,6 +1533,8 @@ impl ToFromWasmEvent for ProjectileHitEvent {
             entity_id: data.entity_id,
             hit_position: from_wasm_position(data.hit_position),
             hit_entity_id: data.hit_entity_id,
+            hit_entity: None,
+            hit_block: None,
             cancelled: data.cancelled,
         }
     }
@@ -1868,6 +1964,7 @@ impl ToFromWasmEvent for EntityKnockbackByEntityEvent {
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
+            cause: pumpkin_core::plugin::entity::entity_knockback::KnockbackCause::EntityAttack,
             entity_id: data.entity_id,
             hit_by_id: data.hit_by_id,
             force: data.force,
@@ -1989,7 +2086,7 @@ impl ToFromWasmEvent for EntityUnleashEvent {
     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
         Self::Wit {
             entity_id: self.entity_id,
-            reason: self.reason.clone(),
+            reason: self.reason.as_str().to_owned(),
             cancelled: self.cancelled,
         }
     }
@@ -1997,15 +2094,12 @@ impl ToFromWasmEvent for EntityUnleashEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-        self.reason = data.reason;
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            reason: data.reason,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(data.entity_id, UnleashReason::Unknown, None, true);
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -2035,6 +2129,8 @@ impl ToFromWasmEvent for ExpBottleEvent {
             experience: data.experience,
             location: from_wasm_block_position(data.location),
             show_effect: data.show_effect,
+            hit_entity: None,
+            hit_block: None,
             cancelled: data.cancelled,
         }
     }
@@ -2084,12 +2180,15 @@ impl ToFromWasmEvent for LingeringPotionSplashEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            location: from_wasm_block_position(data.location),
-            potion_item: data.potion_item,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            data.entity_id,
+            from_wasm_block_position(data.location),
+            data.potion_item,
+            None,
+            None,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -2115,6 +2214,7 @@ impl ToFromWasmEvent for PigZapEvent {
             entity_id: data.entity_id,
             lightning_id: data.lightning_id,
             pig_zombie_id: data.pig_zombie_id,
+            pig_zombie: None,
             cancelled: data.cancelled,
         }
     }
@@ -2167,13 +2267,16 @@ impl ToFromWasmEvent for PotionSplashEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            location: from_wasm_block_position(data.location),
-            potion_item: data.potion_item,
-            affected_entities: data.affected_entities,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            data.entity_id,
+            from_wasm_block_position(data.location),
+            data.potion_item,
+            data.affected_entities,
+            Vec::new(),
+            None,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -2194,11 +2297,13 @@ impl ToFromWasmEvent for SpawnerSpawnEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
-        Self {
-            entity_id: data.entity_id,
-            spawner_pos: from_wasm_block_position(data.spawner_pos),
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            data.entity_id,
+            from_wasm_block_position(data.spawner_pos),
+            None,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 

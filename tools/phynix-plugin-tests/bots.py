@@ -120,6 +120,14 @@ class Bot:
     def state(self):
         return self.do("state")
 
+    def knows(self, *commands):
+        """Which of these commands the client completes by itself."""
+        self.sync()
+        return [command for command in commands if command in self.state()["commands"]]
+
+    def complete(self, text):
+        return self.do("complete", text=text)
+
     def position(self):
         return self.state()["position"]
 

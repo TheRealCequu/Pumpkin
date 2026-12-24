@@ -57,7 +57,11 @@ impl BoggedSkeletonEntity {
 }
 
 impl Shearable for BoggedSkeletonEntity {
-    fn shear(&self, sound_category: SoundCategory, tool: &ItemStack) -> bool {
+    fn shearing_drops(&self, tool: &ItemStack) -> Vec<ItemStack> {
+        shearing_loot(self, BOGGED_SHEAR_LOOT_TABLE, tool)
+    }
+
+    fn shear(&self, sound_category: SoundCategory, drops: Vec<ItemStack>) -> bool {
         if self.sheared.swap(true, Ordering::Relaxed) {
             return false;
         }
@@ -68,7 +72,7 @@ impl Shearable for BoggedSkeletonEntity {
         world.play_sound(Sound::EntityBoggedShear, sound_category, &pos);
 
         let drop_pos = Vector3::new(pos.x, pos.y + f64::from(entity.height()), pos.z);
-        for drop in shearing_loot(self, BOGGED_SHEAR_LOOT_TABLE, tool) {
+        for drop in drops {
             world.spawn_entity(Arc::new(ItemEntity::new(
                 Entity::new(world.clone(), drop_pos, &EntityType::ITEM),
                 drop,

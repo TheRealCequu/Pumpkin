@@ -2,6 +2,7 @@ use crate::block::{
     AttackArgs, BlockBehaviour, BlockMetadata, BlockPlaceContext, OnEntityStepArgs, RandomTickArgs,
     UseWithItemArgs, registry::BlockActionResult,
 };
+use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use pumpkin_data::block_properties::RedstoneOreLikeProperties;
 use pumpkin_data::{Block, BlockId};
@@ -18,23 +19,36 @@ impl BlockMetadata for RedstoneOreBlock {
 }
 
 impl RedstoneOreBlock {
-    fn light_up(world: &Arc<World>, pos: &BlockPos, block: &Block) {
+    fn light_up(world: &Arc<World>, pos: &BlockPos, block: &Block, entity: &Entity) {
         let state = world.get_block_state(pos);
         let mut props = RedstoneOreLikeProperties::from_state_id(state.id);
         if !props.lit {
             props.lit = true;
-            world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+            let lit = props.to_state_id(block);
+            if world.entity_may_change_block(entity, pos, lit) {
+                world.set_block_state(pos, lit, BlockFlags::NOTIFY_ALL);
+            }
         }
     }
 }
 
 impl BlockBehaviour for RedstoneOreBlock {
     fn attack(&self, args: AttackArgs<'_>) {
-        Self::light_up(args.world, args.position, args.block);
+        Self::light_up(
+            args.world,
+            args.position,
+            args.block,
+            args.player.get_entity(),
+        );
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
-        Self::light_up(args.world, args.position, args.block);
+        Self::light_up(
+            args.world,
+            args.position,
+            args.block,
+            args.player.get_entity(),
+        );
         if args.item_stack.is_empty() {
             return BlockActionResult::Success;
         }
@@ -60,8 +74,11 @@ impl BlockBehaviour for RedstoneOreBlock {
     }
 
     fn on_entity_step(&self, args: OnEntityStepArgs<'_>) {
-        if !args.entity.is_stepping_carefully() {
-            Self::light_up(args.world, args.position, args.block);
+        if !args.entity.is_stepping_carefully()
+            && args.world.may_trigger_block(args.entity, args.position)
+        {
+            let entity = args.entity.get_entity();
+            Self::light_up(args.world, args.position, args.block, entity);
         }
     }
 
@@ -70,11 +87,11 @@ impl BlockBehaviour for RedstoneOreBlock {
 
         if props.lit {
             props.lit = false;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_ALL,
-            );
+            let state = props.to_state_id(args.block);
+            if args.world.may_fade(args.position, state) {
+                args.world
+                    .set_block_state(args.position, state, BlockFlags::NOTIFY_ALL);
+            }
         }
     }
 }

@@ -1,15 +1,27 @@
 use crate::containment::IgnorePoison;
 use pumpkin_data::block_state::PistonBehavior;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
-use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::entity::{
+    Entity, EntityBase, event_entity,
+    living::{LivingEntity, prevents_equipment_drop},
+    mob::equipment::get_equipment_slot_for_item,
+    player::Player,
+};
+use crate::plugin::api::events::{
+    entity::entity_death::EntityDeathEvent,
+    player::player_armor_stand_manipulate::PlayerArmorStandManipulateEvent,
+};
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     Block,
+    attributes::Attributes,
     damage::DamageType,
-    data_component_impl::{EquipmentSlot, EquipmentType},
+    data_component_impl::{CustomNameImpl, EquipmentSlot, EquipmentType},
     entity::{EntityStatus, EntityType},
     item::Item,
     sound::{Sound, SoundCategory},
@@ -17,9 +29,19 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::Hand;
 use pumpkin_util::math::{
     boundingbox::EntityDimensions, euler_angle::EulerAngle, vector3::Vector3,
 };
+
+const SLOTS: [EquipmentSlot; 6] = [
+    EquipmentSlot::MAIN_HAND,
+    EquipmentSlot::OFF_HAND,
+    EquipmentSlot::FEET,
+    EquipmentSlot::LEGS,
+    EquipmentSlot::CHEST,
+    EquipmentSlot::HEAD,
+];
 
 #[derive(Debug, Clone, Copy)]
 pub struct PackedRotation {
@@ -177,14 +199,14 @@ impl ArmorStandEntity {
 
     pub fn is_slot_disabled(&self, slot: &EquipmentSlot) -> bool {
         let disabled_slots = self.disabled_slots.load(Ordering::Relaxed);
-        let slot_bit = 1 << slot.get_offset_entity_slot_id(0);
+        let slot_bit = 1 << slot.get_slot_index();
 
         (disabled_slots & slot_bit) != 0
             || (slot.slot_type() == EquipmentType::Hand && !self.should_show_arms())
     }
 
     pub fn set_slot_disabled(&self, slot: &EquipmentSlot, disabled: bool) {
-        let slot_bit = 1 << slot.get_offset_entity_slot_id(0);
+        let slot_bit = 1 << slot.get_slot_index();
         let current = self.disabled_slots.load(Ordering::Relaxed);
 
         let new_val = if disabled {
@@ -208,30 +230,148 @@ impl ArmorStandEntity {
         self.rotation.store(packed.to_owned());
     }
 
-    fn break_and_drop_items(&self) {
+    /// Vanilla `brokenByPlayer` and `brokenByAnything`. Whether the stand is gone.
+    fn break_and_drop(&self, hit: &Hit<'_>, by_player: bool) -> bool {
         let entity = self.get_entity();
-        //let name = entity.custom_name.unwrap_or(entity.get_name());
-
-        //TODO: i am stupid! let armor_stand_item = ItemStack::new_with_component(1, &Item::ARMOR_STAND, vec![(DataComponent::CustomName, self.get_custom_name())]);
-        let armor_stand_item = ItemStack::new(1, &Item::ARMOR_STAND);
-        let _exempt = ExemptionScope::enter(Exemption::Items);
-        entity
-            .world
-            .load()
-            .drop_stack(&entity.block_pos.load(), armor_stand_item);
-
-        Self::on_break(entity);
-    }
-
-    fn on_break(entity: &Entity) {
+        let mut drops = Vec::new();
+        if by_player {
+            let mut stack = ItemStack::new(1, &Item::ARMOR_STAND);
+            if let Some(name) = entity.custom_name.load().as_ref() {
+                stack.set_data_component(CustomNameImpl { name: name.clone() });
+            }
+            drops.push(stack);
+        }
+        drops.extend(
+            SLOTS
+                .iter()
+                .map(|slot| self.equipped(slot))
+                .filter(|stack| !stack.is_empty() && !prevents_equipment_drop(stack)),
+        );
+        let Some(drops) = self.die(hit, drops) else {
+            return false;
+        };
         let world = entity.world.load();
         world.play_sound(
             Sound::EntityArmorStandBreak,
             SoundCategory::Neutral,
             &entity.pos.load(),
         );
+        let position = entity.block_pos.load();
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        for stack in drops {
+            let at = if stack.item == &Item::ARMOR_STAND {
+                position
+            } else {
+                position.up()
+            };
+            world.drop_stack(&at, stack);
+        }
+        true
+    }
 
-        // TODO: Implement equipment slots and make them drop all of their stored items.
+    /// Removes the stand unless a plugin keeps it alive. What it drops then.
+    fn die(&self, hit: &Hit<'_>, drops: Vec<ItemStack>) -> Option<Vec<ItemStack>> {
+        let entity = self.get_entity();
+        let event = entity.world.load().plugin_event(|| {
+            let mut event = EntityDeathEvent::new(entity.entity_id, 0);
+            event.drops.clone_from(&drops);
+            event.damage_type = Some(hit.damage_type);
+            event.direct_entity = event_entity(hit.source);
+            event.causing_entity = event_entity(hit.cause);
+            event.revive_health = self.living_entity.get_max_health();
+            event
+        });
+        if event.as_ref().is_some_and(|event| event.cancelled)
+            || !super::kill_with_damage(self, &self.last_damage, hit.cause)
+        {
+            return None;
+        }
+        Some(event.map_or(drops, |event| event.drops))
+    }
+
+    fn equipped(&self, slot: &EquipmentSlot) -> ItemStack {
+        self.living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+    }
+
+    /// Vanilla `getClickedSlot`. `height` is where the player clicked above the feet.
+    fn clicked_slot(&self, height: f64) -> EquipmentSlot {
+        let small = self.is_small();
+        let scale = self.living_entity.get_attribute_value(&Attributes::SCALE)
+            * if small { 0.5 } else { 1.0 };
+        let y = height / scale;
+        let pick = |standing: f64, baby: f64| if small { baby } else { standing };
+        let worn = |slot: &EquipmentSlot| !self.equipped(slot).is_empty();
+        if (0.1..0.1 + pick(0.45, 0.8)).contains(&y) && worn(&EquipmentSlot::FEET) {
+            EquipmentSlot::FEET
+        } else if (0.9 + pick(0.0, 0.3)..0.9 + pick(0.7, 1.0)).contains(&y)
+            && worn(&EquipmentSlot::CHEST)
+        {
+            EquipmentSlot::CHEST
+        } else if (0.4..0.4 + pick(0.8, 1.0)).contains(&y) && worn(&EquipmentSlot::LEGS) {
+            EquipmentSlot::LEGS
+        } else if y >= 1.6 && worn(&EquipmentSlot::HEAD) {
+            EquipmentSlot::HEAD
+        } else if !worn(&EquipmentSlot::MAIN_HAND) && worn(&EquipmentSlot::OFF_HAND) {
+            EquipmentSlot::OFF_HAND
+        } else {
+            EquipmentSlot::MAIN_HAND
+        }
+    }
+
+    /// Vanilla `swapItem`. Changes `held`, `false` if nothing can be swapped.
+    fn swap_item(
+        &self,
+        player: &Player,
+        slot: &EquipmentSlot,
+        held: &mut ItemStack,
+        hand: Hand,
+    ) -> bool {
+        let worn = self.equipped(slot);
+        let locked = slot.get_slot_index() + if worn.is_empty() { 16 } else { 8 };
+        if self.disabled_slots.load(Ordering::Relaxed) & (1 << locked) != 0 {
+            return false;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if let Some(player) = world.get_player_by_uuid(player.gameprofile.id)
+            && let Some(event) = world.plugin_event(|| PlayerArmorStandManipulateEvent {
+                player,
+                armor_stand_id: entity.entity_id,
+                slot: slot.get_slot_index() as u8,
+                equipment_slot: slot.clone(),
+                hand,
+                player_item: held.clone(),
+                armor_stand_item: worn.clone(),
+                cancelled: false,
+            })
+            && (event.cancelled || entity.is_removed() || !self.equipped(slot).are_equal(&worn))
+        {
+            return true;
+        }
+
+        let equip = |stack: ItemStack| {
+            self.living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(slot, stack.clone());
+            self.living_entity
+                .send_equipment_changes(&[(slot.clone(), stack)]);
+        };
+        if player.is_creative() && worn.is_empty() && !held.is_empty() {
+            equip(held.copy_with_count(1));
+        } else if held.item_count <= 1 {
+            equip(std::mem::replace(held, worn));
+        } else if worn.is_empty() {
+            equip(held.split(1));
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Spawns break particles at the armor stand's position.
@@ -297,11 +437,8 @@ impl EntityBase for ArmorStandEntity {
         let mut flags = 0u8;
         // ...
 
-        if let Some(invisible) = nbt.get_bool("Invisible")
-            && invisible
-        {
-            self.get_entity().set_invisible(invisible);
-        }
+        self.get_entity()
+            .set_invisible(nbt.get_bool("Invisible").unwrap_or(false));
 
         if let Some(small) = nbt.get_bool("Small")
             && small
@@ -315,15 +452,10 @@ impl EntityBase for ArmorStandEntity {
             flags |= ArmorStandFlags::ShowArms as u8;
         }
 
-        if let Some(disabled_slots) = nbt.get_int("DisabledSlots") {
-            self.disabled_slots.store(disabled_slots, Ordering::Relaxed);
-        }
+        self.disabled_slots
+            .store(nbt.get_int("DisabledSlots").unwrap_or(0), Ordering::Relaxed);
 
-        if let Some(no_base_plate) = nbt.get_bool("NoBasePlate") {
-            if !no_base_plate {
-                flags |= ArmorStandFlags::HideBasePlate as u8;
-            }
-        } else {
+        if nbt.get_bool("NoBasePlate").unwrap_or(false) {
             flags |= ArmorStandFlags::HideBasePlate as u8;
         }
 
@@ -350,6 +482,35 @@ impl EntityBase for ArmorStandEntity {
         Some(&self.living_entity)
     }
 
+    fn interact_at(
+        &self,
+        player: &Arc<Player>,
+        item_stack: &mut ItemStack,
+        hand: Hand,
+        location: Vector3<f64>,
+    ) -> Option<bool> {
+        if self.is_marker() || item_stack.item == &Item::NAME_TAG {
+            return self.interact_with_hand(player, item_stack, hand);
+        }
+        let held_slot = get_equipment_slot_for_item(item_stack);
+        if item_stack.is_empty() {
+            let clicked = self.clicked_slot(location.y);
+            let slot = if self.is_slot_disabled(&clicked) {
+                held_slot
+            } else {
+                clicked
+            };
+            if !self.equipped(&slot).is_empty() && self.swap_item(player, &slot, item_stack, hand) {
+                return Some(true);
+            }
+        } else if self.is_slot_disabled(&held_slot) {
+            return Some(false);
+        } else if self.swap_item(player, &held_slot, item_stack, hand) {
+            return Some(true);
+        }
+        self.interact_with_hand(player, item_stack, hand)
+    }
+
     fn kill(&self, _caller: &dyn EntityBase) {
         let entity = self.get_entity();
         let world = entity.world.load_full();
@@ -366,9 +527,9 @@ impl EntityBase for ArmorStandEntity {
     fn damage_with_context(
         &self,
         _caller: &dyn EntityBase,
-        _amount: f32,
+        amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
@@ -376,6 +537,14 @@ impl EntityBase for ArmorStandEntity {
         if entity.is_removed() {
             return false;
         }
+
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
 
         let world = entity.world.load();
 
@@ -390,21 +559,25 @@ impl EntityBase for ArmorStandEntity {
         }
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
-            super::kill_with_damage(self, &self.last_damage, cause);
+            if hit.counts_on(entity, false) {
+                self.die(&hit, Vec::new());
+            }
             return false;
         }
 
-        if entity.is_invulnerable_to(&damage_type, cause) || self.is_invisible() || self.is_marker()
-        {
+        if entity.is_invulnerable_to(&damage_type, cause) || self.is_marker() {
+            return false;
+        }
+
+        // An invisible stand is only hurt if a plugin wants it.
+        if !hit.counts_on(entity, self.is_invisible()) {
             return false;
         }
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
-            Self::on_break(entity);
-            if world.has_vanilla_fix(|fixes| fixes.mc132878) {
+            if self.break_and_drop(&hit, false) && world.has_vanilla_fix(|fixes| fixes.mc132878) {
                 Self::spawn_break_particles(entity);
             }
-            super::kill_with_damage(self, &self.last_damage, cause);
             return false;
         }
 
@@ -431,8 +604,9 @@ impl EntityBase for ArmorStandEntity {
             {
                 return false;
             } else if player.is_creative() {
-                Self::spawn_break_particles(entity);
-                super::kill_with_damage(self, &self.last_damage, cause);
+                if self.die(&hit, Vec::new()).is_some() {
+                    Self::spawn_break_particles(entity);
+                }
                 return true;
             }
         }
@@ -456,15 +630,8 @@ impl EntityBase for ArmorStandEntity {
                 &crate::world::game_event::GameEventContext::new(cause, None),
             );
             self.last_hit_time.store(time, Ordering::Relaxed);
-        } else {
+        } else if self.break_and_drop(&hit, true) {
             Self::spawn_break_particles(entity);
-            world.play_sound(
-                Sound::EntityArmorStandBreak,
-                SoundCategory::Neutral,
-                &entity.block_pos.load().to_f64(),
-            );
-            self.break_and_drop_items();
-            super::kill_with_damage(self, &self.last_damage, cause);
         }
 
         true

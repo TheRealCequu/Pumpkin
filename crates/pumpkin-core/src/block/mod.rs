@@ -117,6 +117,16 @@ pub trait BlockBehaviour: Send + Sync {
         false
     }
 
+    /// The block that a player places together with this one, like the upper half of a door.
+    fn second_half(
+        &self,
+        _world: &World,
+        _position: &BlockPos,
+        _state: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        None
+    }
+
     /// onBlockAdded in source code
     fn placed(&self, _args: PlacedArgs<'_>) {}
 
@@ -232,6 +242,8 @@ pub struct BonemealArgs<'a> {
     pub block: &'a Block,
     pub position: &'a BlockPos,
     pub state_id: BlockStateId,
+    /// Who uses the bone meal, if it is a player.
+    pub player: Option<&'a Player>,
 }
 
 pub struct NormalUseArgs<'a> {
@@ -622,7 +634,11 @@ pub(crate) fn fire_block_drop_event(
     pos: &BlockPos,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
-    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+    let Some(server) = world
+        .server
+        .upgrade()
+        .filter(|_| !items.is_empty() && !world.holds_drops_back())
+    else {
         return items;
     };
     let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
@@ -674,30 +690,49 @@ pub(crate) fn drop_rolled_loot(
         world.drop_stack(pos, stack);
     }
 
-    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+    if experience {
+        drop_experience(
+            world,
+            pos,
+            roll_experience(block, params.tool.as_ref()),
+            false,
+        );
+    }
+}
+
+/// The experience that a block gives when it is broken with this tool.
+pub(crate) fn roll_experience(block: &Block, tool: Option<&ItemStack>) -> u32 {
+    let has_silk_touch = tool.is_some_and(|tool| {
         pumpkin_data::Enchantment::from_name("silk_touch")
             .is_some_and(|e| tool.get_enchantment_level(e) > 0)
     });
+    let Some(experience) = block.experience.as_ref().filter(|_| !has_silk_touch) else {
+        return 0;
+    };
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+    experience
+        .experience
+        .get(&mut random)
+        .try_into()
+        .unwrap_or(0)
+}
 
-    if experience
-        && !has_silk_touch
-        && let Some(experience) = &block.experience
-    {
-        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
-        let amount = experience.experience.get(&mut random);
-        if amount > 0 {
-            let mut event = crate::plugin::block::block_exp::BlockExpEvent {
-                block_pos: *pos,
-                world: world.clone(),
-                exp: amount,
-            };
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.exp > 0 {
-                ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
-            }
-        }
+/// Vanilla `Block.popExperience`.
+pub(crate) fn drop_experience(world: &Arc<World>, pos: &BlockPos, amount: u32, from_break: bool) {
+    if amount == 0 || !world.level_info.load().game_rules.block_drops {
+        return;
+    }
+    let mut event = crate::plugin::block::block_exp::BlockExpEvent {
+        block_pos: *pos,
+        world: world.clone(),
+        exp: amount.try_into().unwrap_or(i32::MAX),
+        from_break,
+    };
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
     }
 }
 

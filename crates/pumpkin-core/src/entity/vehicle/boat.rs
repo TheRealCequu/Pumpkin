@@ -5,10 +5,12 @@ use crossbeam::atomic::AtomicCell;
 
 use crate::entity::player::Player;
 use crate::entity::vehicle::minecart::container::{self, MinecartInventory};
+use crate::entity::vehicle::vehicle::VehicleHurt;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use crate::world::game_event::GameEventContext;
 
 use pumpkin_data::Block;
@@ -26,13 +28,12 @@ use pumpkin_protocol::bedrock::client::set_actor_data::{
     MetadataValue, SyncedActorDataList, entity_data_flag, entity_data_key,
 };
 use pumpkin_protocol::java::client::play::Metadata;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::vehicle::vehicle::VehicleEntity;
+use crate::entity::vehicle::vehicle::{VehicleEntity, VehicleLocation};
 
 const FRONT_SEAT_OFFSET: f32 = 0.2;
 const BACK_SEAT_OFFSET: f32 = -0.6;
@@ -82,6 +83,8 @@ pub struct BoatEntity {
     status: AtomicCell<Option<BoatStatus>>,
     old_status: AtomicCell<Option<BoatStatus>>,
     out_of_control_ticks: AtomicCell<f32>,
+    /// The location in the last tick, the plugins know it.
+    told_location: AtomicCell<Option<VehicleLocation>>,
     water_level: AtomicCell<f64>,
     land_friction: AtomicCell<f32>,
     /// Vanilla `lastYd`: the vertical speed at the last fall check.
@@ -103,6 +106,7 @@ impl BoatEntity {
             status: AtomicCell::new(None),
             old_status: AtomicCell::new(None),
             out_of_control_ticks: AtomicCell::new(0.0),
+            told_location: AtomicCell::new(None),
             water_level: AtomicCell::new(0.0),
             land_friction: AtomicCell::new(0.0),
             last_yd: AtomicCell::new(0.0),
@@ -419,6 +423,30 @@ impl BoatEntity {
             None,
         );
     }
+
+    /// Vanilla `VehicleEntity.destroy`, and `chestVehicleDestroyed` of a boat with a chest.
+    fn destroy(&self, source: Option<&dyn EntityBase>) {
+        self.vehicle.kill();
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        if world.level_info.load().game_rules.entity_drops
+            && let Some(item) = Item::from_registry_key(entity.entity_type.resource_name)
+        {
+            let mut stack = ItemStack::new(1, item);
+            if let Some(custom_name) = entity.custom_name.load().as_ref() {
+                stack.set_data_component(CustomNameImpl {
+                    name: custom_name.clone(),
+                });
+            }
+            let _exempt = ExemptionScope::enter(Exemption::Items);
+            world.drop_stack(&entity.block_pos.load(), stack);
+        }
+        if self.inventory.is_some()
+            && let Some(player) = source.and_then(EntityBase::get_player)
+        {
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
+        }
+    }
 }
 
 impl EntityBase for BoatEntity {
@@ -586,6 +614,10 @@ impl EntityBase for BoatEntity {
             self.float_boat();
             entity.move_entity(caller, entity.velocity.load());
         }
+        if let Some(from) = self.told_location.load() {
+            self.vehicle.tell_move(from);
+        }
+        self.told_location.store(Some(self.vehicle.location()));
         // Vanilla applies the block effects twice per tick.
         entity.apply_effects_from_blocks(caller);
         entity.apply_effects_from_blocks(caller);
@@ -614,44 +646,34 @@ impl EntityBase for BoatEntity {
         &self,
         _caller: &dyn EntityBase,
         amount: f32,
-        _damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
-        let creative = source
-            .and_then(EntityBase::get_player)
-            .is_some_and(|player| player.gamemode.load() == GameMode::Creative);
-        let will_break = self.vehicle.entity.is_alive()
-            && (creative || self.vehicle.get_damage() + amount * 10.0 > 40.0);
-
-        let damaged = self.vehicle.damage_with_context(amount, source);
-
-        if will_break && !creative && self.vehicle.entity.is_removed() {
-            let world = self.vehicle.entity.world.load();
-            if world.level_info.load().game_rules.entity_drops {
-                let position = self.vehicle.entity.block_pos.load();
-                if let Some(item) =
-                    Item::from_registry_key(self.vehicle.entity.entity_type.resource_name)
-                {
-                    let mut stack = ItemStack::new(1, item);
-                    if let Some(custom_name) = self.vehicle.entity.custom_name.load().as_ref() {
-                        stack.set_data_component(CustomNameImpl {
-                            name: custom_name.clone(),
-                        });
-                    }
-                    let _exempt = ExemptionScope::enter(Exemption::Items);
-                    world.drop_stack(&position, stack);
-                }
-            }
-            if self.inventory.is_some()
-                && let Some(player) = source.and_then(EntityBase::get_player)
-            {
-                crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
-            }
+        let entity = &self.vehicle.entity;
+        if !entity.is_alive() {
+            return true;
         }
-
-        damaged
+        if entity.is_invulnerable_to(&damage_type, cause) {
+            return false;
+        }
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        let Some(amount) = self.vehicle.allowed_damage(&hit) else {
+            return false;
+        };
+        match self.vehicle.hurt(amount, &hit, false) {
+            VehicleHurt::Shaken => {}
+            VehicleHurt::Destroyed => self.destroy(source),
+            VehicleHurt::Discarded => entity.remove(),
+        }
+        true
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {

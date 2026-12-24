@@ -4,7 +4,7 @@ Phynix can measure that itself. It starts a second server with a world of its ow
 players join and play, and looks for the highest number it can keep at 20 TPS.
 
 ```bash
-./phynix --benchmark
+./phynix-X64-Linux --benchmark # the name of your program
 ```
 
 This takes about 15 minutes. At the end it says something like this:
@@ -40,7 +40,7 @@ Your server and the benchmark share the memory, so both have to fit.
 
 ## Options
 
-`./phynix --benchmark --help` lists them all.
+`--benchmark --help` lists them all.
 
 | Option | What it does |
 | --- | --- |

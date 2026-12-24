@@ -8,7 +8,6 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -34,6 +33,8 @@ import org.bukkit.World;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.patchbukkit.bridge.BridgeUtils;
+import org.patchbukkit.world.ShadowChunks;
+import org.patchbukkit.world.WorldSettings;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ServerCalls;
 import patchbukkit.server.ServerInfoResponse;
@@ -83,16 +84,12 @@ final class PumpkinDedicatedServer {
 
     /** Creates a level without chunks for every world of the native server. */
     static void initWorlds(DedicatedServer server) throws Exception {
-        List<UUID> ids = new ArrayList<>();
-        for (patchbukkit.common.UUID id : WorldCalls.getWorlds(EmptyRequest.getDefaultInstance()).getWorldUuidsList()) {
-            ids.add(BridgeUtils.convertUuid(id));
-        }
+        List<patchbukkit.common.UUID> ids =
+            WorldCalls.getWorlds(EmptyRequest.getDefaultInstance()).getWorldUuidsList();
         List<GetWorldInfoResponse> infos = new ArrayList<>();
         int overworld = -1;
-        for (UUID id : ids) {
-            GetWorldInfoResponse info = WorldCalls.getWorldInfo(
-                GetWorldInfoRequest.newBuilder().setWorldUuid(BridgeUtils.convertUuid(id)).build()
-            );
+        for (patchbukkit.common.UUID id : ids) {
+            GetWorldInfoResponse info = info(id);
             if (overworld < 0 && environment(info) == World.Environment.NORMAL) overworld = infos.size();
             infos.add(info);
         }
@@ -101,20 +98,34 @@ final class PumpkinDedicatedServer {
         // The scoreboards belong to the overworld, so it has to be the first.
         createLevel(server, ids.get(overworld), infos.get(overworld), LevelStem.OVERWORLD, Level.OVERWORLD);
         for (int i = 0; i < infos.size(); i++) {
-            if (i == overworld) continue;
-            GetWorldInfoResponse info = infos.get(i);
-            // Bukkit names further worlds after their folder.
-            Identifier key = environment(info) == World.Environment.NORMAL
-                ? Identifier.withDefaultNamespace(info.getName().toLowerCase(java.util.Locale.ROOT).replace(' ', '_'))
-                : Identifier.parse(info.getDimension());
-            createLevel(
-                server,
-                ids.get(i),
-                info,
-                ResourceKey.create(Registries.LEVEL_STEM, key),
-                ResourceKey.create(Registries.DIMENSION, key)
-            );
+            if (i != overworld) addWorld(server, ids.get(i), infos.get(i));
         }
+    }
+
+    /** Creates the level of a further world. */
+    static World addWorld(DedicatedServer server, patchbukkit.common.UUID id) {
+        World known = server.server.getWorld(BridgeUtils.convertUuid(id));
+        if (known != null) return known;
+        return addWorld(server, id, info(id));
+    }
+
+    private static World addWorld(DedicatedServer server, patchbukkit.common.UUID id, GetWorldInfoResponse info) {
+        Identifier key = Identifier.parse(info.getDimension());
+        if (server.getLevel(ResourceKey.create(Registries.DIMENSION, key)) != null) {
+            // Bukkit names further worlds after their folder.
+            key = Identifier.withDefaultNamespace(info.getName().toLowerCase(java.util.Locale.ROOT).replace(' ', '_'));
+        }
+        return createLevel(
+            server,
+            id,
+            info,
+            ResourceKey.create(Registries.LEVEL_STEM, key),
+            ResourceKey.create(Registries.DIMENSION, key)
+        );
+    }
+
+    private static GetWorldInfoResponse info(patchbukkit.common.UUID id) {
+        return WorldCalls.getWorldInfo(GetWorldInfoRequest.newBuilder().setWorldUuid(id).build());
     }
 
     private static World.Environment environment(GetWorldInfoResponse info) {
@@ -125,9 +136,9 @@ final class PumpkinDedicatedServer {
         };
     }
 
-    private static void createLevel(
+    private static World createLevel(
         DedicatedServer server,
-        UUID id,
+        patchbukkit.common.UUID id,
         GetWorldInfoResponse info,
         ResourceKey<LevelStem> stemKey,
         ResourceKey<Level> key
@@ -147,7 +158,8 @@ final class PumpkinDedicatedServer {
 
         PaperWorldLoader.LoadedWorldData saved = PaperWorldLoader.loadWorldData(server, key, info.getName());
         PaperWorldLoader.LoadedWorldData data =
-            new PaperWorldLoader.LoadedWorldData(info.getName(), id, saved.pdc(), saved.levelOverrides());
+            new PaperWorldLoader.LoadedWorldData(
+                info.getName(), BridgeUtils.convertUuid(id), WorldSettings.loadValues(server, key, info), saved.levelOverrides());
         BlockPos spawn = new BlockPos(info.getSpawnX(), info.getSpawnY(), info.getSpawnZ());
         data.levelOverrides().setSpawn(LevelData.RespawnData.of(key, spawn, info.getSpawnAngle(), 0.0F));
         data.levelOverrides().setInitialized(true);
@@ -160,8 +172,10 @@ final class PumpkinDedicatedServer {
             ),
             new LevelDataAndDimensions.WorldDataAndGenSettings(server.getWorldData(), server.getWorldGenSettings())
         );
+        ShadowChunks.attach(server.getLevel(key));
         World world = server.getLevel(key).getWorld();
         new WorldInitEvent(world).callEvent();
         new WorldLoadEvent(world).callEvent();
+        return world;
     }
 }

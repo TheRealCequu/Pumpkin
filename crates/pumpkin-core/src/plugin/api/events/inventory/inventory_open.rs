@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pumpkin_data::screen::WindowType;
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{math::position::BlockPos, text::TextComponent};
 
 use crate::{entity::player::Player, world::World};
 
@@ -21,6 +21,9 @@ pub struct InventoryOpenEvent {
 
     /// The screen/window type being opened, if applicable.
     pub window_type: Option<WindowType>,
+    /// The number of the window.
+    pub sync_id: u8,
+    pub title: TextComponent,
 }
 
 impl InventoryOpenEvent {
@@ -30,12 +33,16 @@ impl InventoryOpenEvent {
         player: Arc<Player>,
         block_pos: Option<BlockPos>,
         window_type: Option<WindowType>,
+        sync_id: u8,
+        title: TextComponent,
     ) -> Self {
         Self {
             world,
             player,
             block_pos,
             window_type,
+            sync_id,
+            title,
             cancelled: false,
         }
     }

@@ -1,4 +1,13 @@
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::math::position::BlockPos;
+
+/// What sets an entity on fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombustedBy {
+    Block(BlockPos),
+    /// The ID of the entity.
+    Entity(i32),
+}
 
 /// An event that occurs when an entity catches fire.
 #[cancellable]
@@ -9,6 +18,9 @@ pub struct EntityCombustEvent {
 
     /// The duration in seconds the entity will burn.
     pub duration_secs: f32,
+
+    /// What sets it on fire, if it is known.
+    pub by: Option<CombustedBy>,
 }
 
 impl EntityCombustEvent {
@@ -17,6 +29,7 @@ impl EntityCombustEvent {
         Self {
             entity_id,
             duration_secs,
+            by: None,
             cancelled: false,
         }
     }

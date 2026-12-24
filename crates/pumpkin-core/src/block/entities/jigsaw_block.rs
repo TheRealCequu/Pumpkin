@@ -98,7 +98,7 @@ impl JigsawBlockEntity {
 
         let structure = {
             let mut context = StructureGeneratorContext {
-                seed: world.level_info.load().world_gen_settings.seed,
+                seed: world.folder_info.load().world_gen_settings.seed,
                 chunk_x: position.chunk_position().x,
                 chunk_z: position.chunk_position().y,
                 random: RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::rng().next_u64())),

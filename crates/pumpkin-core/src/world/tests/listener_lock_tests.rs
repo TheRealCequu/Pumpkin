@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use pumpkin_data::{
     Block, BlockStateId, Enchantment,
+    biome::Biome,
     block_properties::{LecternLikeProperties, TrialSpawnerState},
     data_component::DataComponent,
     data_component_impl::{DataComponentImpl, WritableBookContentImpl},
@@ -27,6 +28,7 @@ use pumpkin_inventory::{
     generic_container_screen_handler::create_generic_9x6,
     screen_handler::{InventoryPlayer, ScreenHandler, SharedScreenHandler},
 };
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::server::play::{SClickSlot, SContainerButtonClick, SPlaceRecipe, SlotActionType},
@@ -36,7 +38,10 @@ use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2},
     text::TextComponent,
 };
-use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+use pumpkin_world::{
+    chunk::ChunkData,
+    world::{BlockFlags, WorldPortalExt},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -70,7 +75,7 @@ use crate::{
         },
     },
     server::Server,
-    world::{World, raid::Raid},
+    world::{World, WorldPortal, raid::Raid},
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -355,7 +360,7 @@ async fn a_page_and_new_boots_change_blocks_with_the_screen_unlocked() -> TestRe
             DataComponent::WritableBookContent,
             Some(
                 WritableBookContentImpl {
-                    pages: vec![String::new(); 2],
+                    pages: vec![String::new().into(); 2].into(),
                 }
                 .to_dyn(),
             ),
@@ -505,6 +510,35 @@ async fn a_listener_may_change_the_trial_spawner_that_spawns() -> TestResult {
     Ok(())
 }
 
+/// A listener that looks at the chunk would wait for the thread that waits for its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_makes_chunks_waits_for_no_listener() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = overworld(&server);
+    let seen = Seen::default();
+    listen(&server, {
+        let seen = seen.clone();
+        move |_: &mut EntitySpawnEvent| note(&seen, true)
+    });
+    let villager = || {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:villager".to_string());
+        nbt.put_list("Pos", vec![8.0.into(), 64.0.into(), 8.0.into()]);
+        nbt
+    };
+
+    WorldPortal(world.clone()).spawn_structure_entities(vec![(villager(), &Biome::PLAINS, true)]);
+    assert_eq!(world.entities.load().iter().count(), 1);
+    assert!(seen.lock().unwrap().is_empty());
+
+    world.spawn_structure_entity(villager(), None, true);
+    assert_eq!(world.entities.load().iter().count(), 2);
+    assert_always_free(&seen);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_click_is_dropped_when_a_listener_closed_the_window() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -583,7 +617,11 @@ async fn a_menu_stays_open_that_a_listener_opens_while_another_closes() -> TestR
         Arc::new(Mutex::new(table))
     };
     let (first, second) = (menu(1), menu(2));
-    let next = Arc::new(Mutex::new(vec![first.clone(), second.clone()]));
+    let next = Arc::new(Mutex::new(vec![
+        first.clone(),
+        first.clone(),
+        second.clone(),
+    ]));
     listen(&server, {
         let (player, next) = (player.clone(), next.clone());
         move |_: &mut InventoryCloseEvent| {
@@ -595,8 +633,8 @@ async fn a_menu_stays_open_that_a_listener_opens_while_another_closes() -> TestR
     });
     player.open_handled_screen_direct(first.clone(), &TextComponent::text("Menu"));
 
-    // The first menu comes back after the second one.
-    for open in [second, first] {
+    // The first menu comes back after the second one, and after itself.
+    for open in [second, first.clone(), first] {
         player.close_handled_screen();
         let current = player.current_screen_handler.lock().unwrap().clone();
         assert!(Arc::ptr_eq(&current, &open));

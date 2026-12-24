@@ -3,7 +3,8 @@ use std::{
     net::{SocketAddr, ToSocketAddrs},
 };
 
-use pumpkin_macros::Event;
+use pumpkin_macros::{Event, cancellable};
+use pumpkin_protocol::{Sample, Version};
 use pumpkin_util::text::TextComponent;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +56,16 @@ impl fmt::Display for ServerListPingAddress {
     }
 }
 
-/// An event that occurs when the server responds to a status ping.
+/// An event that occurs when the server responds to a status ping. The client gets no answer if
+/// it is cancelled.
+#[cancellable]
 #[derive(Event, Clone)]
 pub struct ServerListPingEvent {
     /// The hostname the client used to ping the server.
     pub hostname: String,
+
+    /// The port the client used to ping the server.
+    pub port: u16,
 
     /// The address the ping came from.
     pub address: ServerListPingAddress,
@@ -75,6 +81,18 @@ pub struct ServerListPingEvent {
 
     /// The favicon as a data URI (if any).
     pub favicon: Option<String>,
+
+    /// The protocol version of the client.
+    pub client_protocol: i32,
+
+    /// The version that the list shows to clients with another protocol.
+    pub version: Option<Version>,
+
+    /// Some of the online players.
+    pub sample: Vec<Sample>,
+
+    /// Whether the list shows nothing about the players.
+    pub hides_players: bool,
 }
 
 impl ServerListPingEvent {
@@ -90,11 +108,17 @@ impl ServerListPingEvent {
     ) -> Self {
         Self {
             hostname,
+            port: 0,
             address: ServerListPingAddress::from_socket_addr(address),
             motd,
             max_players,
             num_players,
             favicon,
+            client_protocol: -1,
+            version: None,
+            sample: Vec::new(),
+            hides_players: false,
+            cancelled: false,
         }
     }
 

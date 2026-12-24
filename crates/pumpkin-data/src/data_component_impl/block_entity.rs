@@ -137,7 +137,7 @@ impl ContainerImpl {
         if let NbtTag::List(l) = tag {
             for item_tag in l {
                 if let NbtTag::Compound(c) = item_tag
-                    && let Some(slot) = c.get_int("slot")
+                    && let Some(slot) = c.get_numeric_int("slot")
                     && let Some(item_compound) = c.get_compound("item")
                     && let Some(stack) =
                         crate::item_stack::ItemStack::read_item_stack(item_compound)
@@ -287,7 +287,9 @@ impl DataComponentImpl for ContainerLootImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("loot_table", self.loot_table.clone());
-        compound.put_long("seed", self.seed);
+        if self.seed != 0 {
+            compound.put_long("seed", self.seed);
+        }
         NbtTag::Compound(compound)
     }
     default_impl!(ContainerLoot);

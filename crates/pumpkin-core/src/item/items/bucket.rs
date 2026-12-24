@@ -2,6 +2,7 @@ use crate::containment::IgnorePoison;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::entity::bucketable::bucket_allowed;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{EntityBase, player::Player, r#type::from_type},
@@ -31,6 +32,7 @@ use pumpkin_util::{
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use uuid::Uuid;
 
+use crate::plugin::api::events::player::player_bucket::BucketClick;
 use crate::world::World;
 
 pub struct EmptyBucketItem;
@@ -169,12 +171,14 @@ pub(crate) fn fill_bucket_stack(stack: &mut ItemStack, player: &Player, item: &'
     give_filled_bucket_stack(stack, player, ItemStack::new(1, item), true);
 }
 
+/// Whether the player got the bucket.
 fn fill_mob_bucket_stack(
     stack: &mut ItemStack,
     player: &Player,
     item: &'static Item,
     entity: &dyn EntityBase,
-) {
+    sound: Sound,
+) -> bool {
     let mut bucket_stack = ItemStack::new(1, item);
     if let Some(custom_name) = entity.get_entity().custom_name.load().as_ref() {
         bucket_stack.set_data_component(CustomNameImpl {
@@ -208,7 +212,20 @@ fn fill_mob_bucket_stack(
         nbt.child_tags.remove(key);
     }
     bucket_stack.set_data_component(BucketEntityDataImpl { nbt: Some(nbt) });
+    let world = player.world();
+    if let Some(player) = world.get_player_by_uuid(player.gameprofile.id) {
+        let Some(allowed) = bucket_allowed(&player, entity, stack, bucket_stack) else {
+            return false;
+        };
+        bucket_stack = allowed;
+    }
+    world.play_sound(
+        sound,
+        SoundCategory::Neutral,
+        &entity.get_entity().pos.load(),
+    );
     give_filled_bucket_stack(stack, player, bucket_stack, true);
+    true
 }
 
 fn apply_mob_bucket_components(
@@ -446,13 +463,15 @@ fn can_be_replaced_by_fluid(block: &Block, state: &BlockState) -> bool {
         && (state.replaceable() || !state.is_solid())
 }
 
-fn allow_player_bucket_empty(
+pub(crate) fn allow_player_bucket_empty(
     world: &Arc<World>,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
     pos: BlockPos,
+    clicked: BlockPos,
+    face: BlockDirection,
     item: &Item,
 ) -> bool {
-    let Some(player) = player else {
+    let Some((player, hand)) = player else {
         return true;
     };
     let Some(server) = world.server.upgrade() else {
@@ -466,9 +485,45 @@ fn allow_player_bucket_empty(
         player_arc,
         pos,
         item.registry_key.to_string(),
+        BucketClick {
+            position: clicked,
+            face,
+            hand,
+        },
     );
     event = server.plugin_manager.fire_blocking(&server, event);
     !event.cancelled
+}
+
+pub(crate) fn allow_player_bucket_fill(
+    world: &Arc<World>,
+    player: &Player,
+    hand: Hand,
+    pos: BlockPos,
+    face: BlockDirection,
+    filled: &Item,
+) -> bool {
+    let Some(server) = world.server.upgrade() else {
+        return true;
+    };
+    let Some(player) = world.get_player_by_uuid(player.gameprofile.id) else {
+        return true;
+    };
+    let event = crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
+        world.clone(),
+        player,
+        pos,
+        filled.registry_key.to_string(),
+        BucketClick {
+            position: pos,
+            face,
+            hand,
+        },
+    );
+    !server
+        .plugin_manager
+        .fire_blocking(&server, event)
+        .cancelled
 }
 
 fn try_place_powder_snow(
@@ -476,7 +531,7 @@ fn try_place_powder_snow(
     item: &Item,
     pos: BlockPos,
     direction: BlockDirection,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
 ) -> Option<BlockPos> {
     let state = world.get_block_state(&pos);
     let target_pos = if state.replaceable() {
@@ -488,7 +543,7 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, target_pos, pos, direction, item) {
         return None;
     }
     let target_state = world.get_block_state(&target_pos);
@@ -518,13 +573,14 @@ fn try_place_liquid(
     pos: BlockPos,
     direction: BlockDirection,
     is_sneaking: bool,
-    player: Option<&Player>,
+    player: Option<(&Player, Hand)>,
 ) -> Option<BlockPos> {
     if item.id == Item::SULFUR_CUBE_BUCKET.id {
-        if !allow_player_bucket_empty(world, player, pos, item) {
+        let target_pos = pos.offset(direction.to_offset());
+        if !allow_player_bucket_empty(world, player, target_pos, pos, direction, item) {
             return None;
         }
-        return Some(pos.offset(direction.to_offset()));
+        return Some(target_pos);
     }
     if item.id == Item::POWDER_SNOW_BUCKET.id {
         return try_place_powder_snow(world, item, pos, direction, player);
@@ -553,7 +609,7 @@ fn try_place_liquid(
         return None;
     }
 
-    if !allow_player_bucket_empty(world, player, pos, item) {
+    if !allow_player_bucket_empty(world, player, place_pos, pos, direction, item) {
         return None;
     }
 
@@ -748,21 +804,11 @@ impl ItemBehaviour for EmptyBucketItem {
         }
         let filled_item = pickup.item();
 
-        if let Some(server) = world.server.upgrade()
-            && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
+        if !allow_player_bucket_fill(&world, player, hand, block_pos, hit.direction, filled_item)
+            || !Arc::ptr_eq(&player.world(), &world)
         {
-            let mut event =
-                crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
-                    world.clone(),
-                    player_arc,
-                    block_pos,
-                    filled_item.registry_key.to_string(),
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-                resync_bucket_hand(player, hand);
-                return;
-            }
+            resync_bucket_hand(player, hand);
+            return;
         }
 
         let Some(filled_item) = remove_fluid_pickup(&world, block_pos, pickup, target_state_id)
@@ -791,14 +837,15 @@ impl ItemBehaviour for EmptyBucketItem {
         let ent = entity.get_entity();
         let entity_type = ent.entity_type;
         if entity_type == &EntityType::SULFUR_CUBE && ent.age.load(Ordering::Relaxed) >= 0 {
-            let world = ent.world.load();
-            world.play_sound(
+            if fill_mob_bucket_stack(
+                item,
+                player,
+                &Item::SULFUR_CUBE_BUCKET,
+                entity.as_ref(),
                 Sound::ItemBucketFillSulfurCube,
-                SoundCategory::Neutral,
-                &ent.pos.load(),
-            );
-            fill_mob_bucket_stack(item, player, &Item::SULFUR_CUBE_BUCKET, entity.as_ref());
-            ent.remove();
+            ) {
+                ent.remove();
+            }
             true
         } else {
             false
@@ -837,9 +884,14 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) =
-            try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
-        else {
+        let Some(place_pos) = try_place_liquid(
+            &world,
+            item,
+            pos,
+            direction,
+            is_sneaking,
+            Some((player, hand)),
+        ) else {
             return;
         };
 
@@ -880,10 +932,9 @@ impl ItemBehaviour for FilledBucketItem {
 
             if let Some((mob_bucket, sound)) = result_item {
                 let ent = entity.get_entity();
-                let world = ent.world.load();
-                world.play_sound(sound, SoundCategory::Neutral, &ent.pos.load());
-                fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref());
-                ent.remove();
+                if fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref(), sound) {
+                    ent.remove();
+                }
                 return true;
             }
         }

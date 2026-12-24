@@ -101,6 +101,18 @@ impl ScheduledFunctionQueue {
     }
 
     pub fn tick(&self, server: &Arc<Server>, current_tick: u64) {
+        let is_due = |event: &ScheduledFunctionEvent| event.trigger_tick <= current_tick;
+        let queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !queue.peek().is_some_and(is_due) {
+            return;
+        }
+        drop(queue);
+        let Some(_pause) = server.pause_for_functions() else {
+            return;
+        };
         let mut to_run = Vec::new();
         {
             let mut queue = self
@@ -108,7 +120,7 @@ impl ScheduledFunctionQueue {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             while let Some(event) = queue.peek() {
-                if event.trigger_tick > current_tick {
+                if !is_due(event) {
                     break;
                 }
                 if let Some(event) = queue.pop() {
@@ -116,10 +128,6 @@ impl ScheduledFunctionQueue {
                 }
             }
         }
-        if to_run.is_empty() {
-            return;
-        }
-        let _pause = server.pause_regions();
         for event in to_run {
             let _ = crate::data::datapack::DatapackManager::execute_function_from_console(
                 server,

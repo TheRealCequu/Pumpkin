@@ -309,6 +309,14 @@ impl SmithingTableScreenHandler {
         let template_stack = self.input_inventory.get_stack(0);
         let base_stack = self.input_inventory.get_stack(1);
         let addition_stack = self.input_inventory.get_stack(2);
+        let inputs = vec![
+            template_stack.clone(),
+            base_stack.clone(),
+            addition_stack.clone(),
+        ];
+        if !self.behaviour.result.is_outdated(inputs, String::new()) {
+            return;
+        }
 
         let all_inputs_present =
             !template_stack.is_empty() && !base_stack.is_empty() && !addition_stack.is_empty();
@@ -390,6 +398,14 @@ impl ScreenHandler for SmithingTableScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         self.internal_on_slot_click(slot_index, button, action_type, player);
+        self.update_output();
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(3)
+    }
+
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
         self.update_output();
     }
 
@@ -489,6 +505,11 @@ impl Slot for SmithingOutputSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {

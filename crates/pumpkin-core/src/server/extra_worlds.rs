@@ -1,0 +1,330 @@
+//! The worlds next to the main one: finding their files, and loading those that the settings name.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use pumpkin_config::settings::Shown;
+use pumpkin_data::dimension::Dimension;
+use pumpkin_world::level::Level;
+use tracing::{error, info, warn};
+
+use super::Server;
+use crate::world::World;
+use crate::world::region::threads::{is_called, plain_name};
+
+/// The setting with the worlds to load at every start.
+pub const EXTRA_WORLDS: &str = "world.extra_worlds";
+
+/// The dimensions that a world can be loaded with.
+const DIMENSIONS: [Dimension; 3] = [
+    Dimension::OVERWORLD,
+    Dimension::THE_NETHER,
+    Dimension::THE_END,
+];
+
+/// Folders in the main world that are its older Nether and End.
+const DIMENSION_FOLDERS: [&str; 2] = ["DIM-1", "DIM1"];
+
+pub(super) fn dimensions_in(folder: &Path) -> Vec<Dimension> {
+    let mut dimensions = DIMENSIONS.to_vec();
+    dimensions.retain(|dimension| {
+        Level::dimension_folder(folder, dimension)
+            .join("region")
+            .is_dir()
+    });
+    dimensions
+}
+
+pub(super) fn holds_world(folder: &Path) -> bool {
+    folder.join("level.dat").is_file() || !dimensions_in(folder).is_empty()
+}
+
+fn short_name(dimension: &Dimension) -> &'static str {
+    let name = dimension.minecraft_name;
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+impl Server {
+    /// Splits the name of a world and the dimension after it, like in `Spawn the_nether`. The
+    /// dimensions of the main world are called by the dimension alone.
+    pub(crate) fn world_and_dimension(&self, text: &str) -> (String, Option<Dimension>) {
+        for dimension in DIMENSIONS {
+            let full = dimension.minecraft_name;
+            let short = short_name(&dimension);
+            if text == full || text == short {
+                return (
+                    self.basic_config.default_level_name.clone(),
+                    Some(dimension),
+                );
+            }
+            let name = text.strip_suffix(full).or_else(|| text.strip_suffix(short));
+            if let Some(name) = name.filter(|name| name.ends_with(' ')) {
+                return (name.trim_end().to_string(), Some(dimension));
+            }
+        }
+        (text.to_string(), None)
+    }
+
+    /// Loads a world whose files are there. `text` is its name and maybe the dimension.
+    pub(crate) fn load_saved_world(self: &Arc<Self>, text: &str) -> Result<Arc<World>, String> {
+        let (name, wanted) = self.world_and_dimension(text);
+        let dimension = self
+            .saved_dimensions(&name)?
+            .into_iter()
+            .find(|dimension| wanted.as_ref().is_none_or(|wanted| wanted == dimension))
+            .ok_or_else(|| {
+                let others = self.worlds_to_load();
+                let others = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!(" There is: {}.", others.join(", "))
+                };
+                format!("There are no files of a world called {text}.{others}")
+            })?;
+        self.create_world(name.clone(), dimension)
+            .map_err(|error| format!("{name} isn't loaded: {error}."))
+    }
+
+    /// The worlds that are saved in the main world's folder or next to it and aren't loaded, as
+    /// [`Self::load_saved_world`] takes them.
+    pub(crate) fn worlds_to_load(&self) -> Vec<String> {
+        let main = self.basic_config.get_world_path();
+        let mut names = Vec::new();
+        for folder in [main.as_path(), main.parent().unwrap_or(Path::new(""))] {
+            // The folder next to a relative path has no name.
+            let folder = if folder.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                folder
+            };
+            let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            names.extend(entries.filter_map(|entry| entry.file_name().into_string().ok()));
+        }
+        names.retain(|name| !DIMENSION_FOLDERS.contains(&name.as_str()));
+        names.sort_unstable();
+        names.dedup();
+        let mut worlds = Vec::new();
+        for name in names {
+            let Some(path) = super::world_storage_path(&main, Path::new(&name)) else {
+                continue;
+            };
+            if path == main {
+                continue;
+            }
+            for dimension in dimensions_in(&path) {
+                if self.find_world(&path, &dimension).is_some() {
+                    continue;
+                }
+                worlds.push(if dimension == Dimension::OVERWORLD {
+                    name.clone()
+                } else {
+                    format!("{name} {}", short_name(&dimension))
+                });
+            }
+        }
+        worlds
+    }
+
+    /// Loads the worlds of `world.extra_worlds`. The server starts without one that can't be
+    /// loaded.
+    pub(crate) fn load_extra_worlds(self: &Arc<Self>) {
+        let config = &self.advanced_config.world;
+        for name in &config.extra_worlds {
+            match self.load_saved_world(name.trim()) {
+                Ok(world) => info!("Loaded {}", self.name_of_world(&world)),
+                Err(problem) => error!("world.extra_worlds: {problem}"),
+            }
+        }
+        if !config.spawn_world.trim().is_empty() && self.configured_spawn_world().is_none() {
+            warn!(
+                "world.spawn_world: {:?} isn't loaded, so players start in the main world until it is",
+                config.spawn_world
+            );
+        }
+    }
+
+    /// The world of `world.spawn_world`, if it is loaded.
+    pub(super) fn configured_spawn_world(&self) -> Option<Arc<World>> {
+        let name = plain_name(&self.advanced_config.world.spawn_world);
+        if name.is_empty() {
+            return None;
+        }
+        let worlds = self.worlds.load();
+        let loaded = || worlds.iter().filter(|world| !world.is_unloading());
+        loaded()
+            .find(|world| plain_name(&self.name_of_world(world)) == name)
+            .or_else(|| loaded().find(|world| is_called(world, &name)))
+            .cloned()
+    }
+
+    /// The entries of a list in the settings as the next start finds them. The running server
+    /// keeps the old ones when a list needs a restart.
+    pub(crate) fn list_in_file(&self, setting: &str) -> Vec<String> {
+        let view = self.settings().get(setting).ok();
+        match view.map(|view| view.waiting.unwrap_or(view.value)) {
+            Some(Shown::List(entries)) => entries,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `world.extra_worlds` names a world with this folder.
+    pub(super) fn is_listed_world(&self, path: &Path) -> bool {
+        let main = self.basic_config.get_world_path();
+        self.list_in_file(EXTRA_WORLDS).iter().any(|entry| {
+            let (name, _) = self.world_and_dimension(entry.trim());
+            super::world_storage_path(&main, Path::new(&name)).as_deref() == Some(path)
+        })
+    }
+
+    /// What `world.extra_worlds` has this world under.
+    pub(crate) fn extra_world_entry(&self, world: &World) -> Option<String> {
+        let folder = world.extra_world_name()?;
+        let is_this_one = |entry: &String| {
+            let (name, dimension) = self.world_and_dimension(entry.trim());
+            Path::new(&name) == Path::new(&folder)
+                && dimension
+                    .or_else(|| self.saved_dimensions(&name).ok()?.into_iter().next())
+                    .is_none_or(|dimension| dimension == world.dimension)
+        };
+        let entries = self.list_in_file(EXTRA_WORLDS);
+        entries.into_iter().find(is_this_one)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use pumpkin_config::settings::{Actor, Change, To};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::chunk::ChunkData;
+
+    use super::EXTRA_WORLDS;
+    use crate::command::CommandSender;
+    use crate::command::context::command_source::Origin;
+    use crate::entity::EntityBase;
+    use crate::entity::ai::test_support::{java_sound_recipient, server_with};
+    use crate::server::Server;
+    use crate::world::World;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn set_spawn_world(server: &Server, name: &str) -> TestResult {
+        let console = Actor {
+            name: "Console".into(),
+            console: true,
+        };
+        let change = Change::new("world.spawn_world", To::Value(name.into()));
+        server.change_settings(&console, &[change])?;
+        Ok(())
+    }
+
+    /// Runs a command and waits for what it left for later.
+    async fn command(
+        server: &Arc<Server>,
+        line: &str,
+        done: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let source = CommandSender::Console
+            .into_source(server)
+            .with_origin(Origin::Typed);
+        let dispatcher = server.command_dispatcher.load_full();
+        dispatcher.handle_command(&source, line);
+        for _ in 0..200 {
+            if done() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("nothing came of {line}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_world_beside_the_main_one_is_loaded_at_every_start() -> TestResult {
+        let worlds = tempfile::tempdir()?;
+        let folder = tempfile::tempdir_in(&worlds)?;
+        let beside = folder.path().with_file_name("Spawn");
+        std::fs::create_dir_all(beside.join("region"))?;
+        let server = server_with(&folder, |_| {}).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let names = || server.list_in_file(EXTRA_WORLDS);
+        assert_eq!(server.worlds_to_load(), ["Spawn"]);
+
+        command(&server, "phynix worlds load Spawn", || names() == ["Spawn"]).await?;
+        let spawn = server.get_world_by_name("Spawn").ok_or("not loaded")?;
+        assert_eq!(spawn.level.level_folder.root_folder, beside);
+        assert_eq!(spawn.extra_world_name().as_deref(), Some("Spawn"));
+
+        server.load_extra_worlds();
+        assert_eq!(server.worlds.load().len(), 2);
+
+        spawn.set_time_of_day(18_000);
+        drop(spawn);
+        let gone = || server.worlds.load().len() == 1;
+        command(&server, "phynix worlds unload Spawn", gone).await?;
+        assert_eq!(names(), ["Spawn"]);
+
+        // A plugin must not make a new one while the files are gone.
+        let away = worlds.path().join("away");
+        std::fs::rename(&beside, &away)?;
+        let make = || server.create_world("Spawn".into(), Dimension::OVERWORLD);
+        assert!(make().is_err());
+        std::fs::rename(&away, &beside)?;
+        assert_eq!(make()?.get_time_of_day(), 18_000);
+        command(&server, "phynix worlds forget Spawn", || names().is_empty()).await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_dead_come_back_to_the_right_one_of_several_overworlds() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server_with(&folder, |_| {}).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file, Vec::new());
+        let main = server.worlds.load()[0].clone();
+        let arena = server.create_world("Arena".into(), Dimension::OVERWORLD)?;
+        let spawn_of = |world: &Arc<World>, x: i32| {
+            let mut info = (**world.folder_info.load()).clone();
+            (info.spawn_x, info.spawn_y, info.spawn_z) = (x, 70, 8);
+            world.folder_info.store(Arc::new(info));
+            for chunk in [BlockPos::new(x, 0, 8), BlockPos::new(x + 100, 0, 8)] {
+                let chunk = chunk.chunk_position();
+                let empty = ChunkData::empty_sync(chunk.x, chunk.y);
+                world.level.loaded_chunks.insert(chunk, empty);
+            }
+        };
+        spawn_of(&main, 8);
+        spawn_of(&arena, 1000);
+        let (player, _peer) = java_sound_recipient(&server, &arena, "Steve")?;
+        let dies = || async {
+            player.living_entity.health.store(0.0);
+            player
+                .living_entity
+                .dead
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            player.respawn().await;
+            let x = player.get_entity().pos.load().x;
+            (player.world(), x.floor() as i32)
+        };
+
+        let (world, x) = dies().await;
+        assert!(Arc::ptr_eq(&world, &main));
+        assert_eq!(x, 8);
+
+        set_spawn_world(&server, "arena")?;
+        let (world, x) = dies().await;
+        assert!(Arc::ptr_eq(&world, &arena));
+        assert_eq!(x, 1000);
+
+        player.set_respawn_point(&main, BlockPos::new(108, 70, 8), 0.0, 0.0, true);
+        let (world, x) = dies().await;
+        assert!(Arc::ptr_eq(&world, &main));
+        assert_eq!(x, 108);
+        Ok(())
+    }
+}

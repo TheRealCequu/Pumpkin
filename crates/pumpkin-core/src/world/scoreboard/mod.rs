@@ -25,11 +25,13 @@ use crate::{
     net::bedrock::{BedrockClient, nethernet::MAX_FRAME_SIZE},
 };
 
+mod criteria;
 mod saved;
 #[cfg(test)]
 mod server_tests;
 mod shared;
 
+pub(crate) use criteria::{Criterion, ScoreChange, default_render_type};
 pub use shared::{ScoreboardGuard, SharedScoreboard};
 
 type TeamsByMember = FxHashMap<String, Arc<Team>>;
@@ -149,6 +151,8 @@ pub struct Scoreboard {
     teams: FxHashMap<String, Arc<Team>>,
     /// Whether `teams` has changes that a [`SharedScoreboard`] has to publish.
     teams_changed: bool,
+    /// The same for the criteria of `objectives`.
+    criteria_changed: bool,
     sources: saved::Sources,
 }
 
@@ -279,6 +283,7 @@ impl Scoreboard {
 
         let name = objective.name.clone();
         self.objectives.insert(name.clone(), objective);
+        self.criteria_changed = true;
         for (slot, assigned) in &self.display_slots {
             if *assigned == name {
                 target.send_je(&CDisplayObjective::new(*slot, name.clone()));
@@ -311,6 +316,7 @@ impl Scoreboard {
         let name = objective.name.clone();
         target.send_je(&je_update);
         self.objectives.insert(name.clone(), objective);
+        self.criteria_changed = true;
         self.refresh_bedrock_objective(target, &name);
     }
 
@@ -339,6 +345,7 @@ impl Scoreboard {
         objective_name: Option<&str>,
     ) {
         let name = objective_name.unwrap_or_default();
+        let was_displayed = self.is_displayed(name);
         let previous = if let Some(name) = objective_name {
             self.display_slots.insert(slot, name.to_owned())
         } else {
@@ -351,6 +358,23 @@ impl Scoreboard {
             .is_some_and(|previous| self.objectives.contains_key(previous))
         {
             target.send_je(&CDisplayObjective::new(slot, String::new()));
+        }
+        if !was_displayed {
+            self.send_scores(target, name);
+        }
+        // Clients get no scores of it from now on, so they have to forget the ones they know.
+        if let Some(previous) = previous.as_ref().and_then(|name| self.objectives.get(name))
+            && !self.is_displayed(&previous.name)
+        {
+            for mode in [Mode::Remove, Mode::Add] {
+                target.send_je(&CUpdateObjectives::new(
+                    previous.name.clone(),
+                    mode,
+                    previous.display_name.clone(),
+                    previous.render_type,
+                    previous.number_format.clone(),
+                ));
+            }
         }
         if let Some(display) = self.bedrock_display(slot, name) {
             if let Some(previous) = previous
@@ -365,6 +389,30 @@ impl Scoreboard {
             for scores in self.bedrock_score_updates(name) {
                 target.send_bedrock(&scores);
             }
+        }
+    }
+
+    /// Vanilla `trackedObjectives`: clients only get the scores of these.
+    fn is_displayed(&self, name: &str) -> bool {
+        self.display_slots
+            .values()
+            .any(|objective| objective == name)
+    }
+
+    fn send_scores(&self, target: &impl ScoreboardTarget, objective: &str) {
+        for score in self
+            .scores
+            .get(objective)
+            .into_iter()
+            .flat_map(FxHashMap::values)
+        {
+            target.send_je(&CUpdateScore::new(
+                score.entity_name.clone(),
+                score.objective_name.clone(),
+                score.value,
+                score.display_name.clone(),
+                score.number_format.clone(),
+            ));
         }
     }
 
@@ -440,7 +488,11 @@ impl Scoreboard {
         }
 
         self.objectives.remove(name);
+        self.criteria_changed = true;
         self.sources.objectives.remove(name);
+        self.sources
+            .scores
+            .retain(|(objective, _), _| objective != name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
     }
@@ -464,7 +516,7 @@ impl Scoreboard {
 
         if self.is_displayed_on_bedrock(&score.objective_name) {
             target.send_editioned(&je_packet, &bedrock_score_update(&score));
-        } else {
+        } else if self.is_displayed(&score.objective_name) {
             target.send_je(&je_packet);
         }
 
@@ -518,7 +570,9 @@ impl Scoreboard {
     ) {
         let je_packet = CResetScore::new(entity_name.to_string(), Some(objective_name.to_string()));
 
-        target.send_je(&je_packet);
+        if self.is_displayed(objective_name) {
+            target.send_je(&je_packet);
+        }
         if self.is_displayed_on_bedrock(objective_name) {
             target.send_bedrock(&BSetScore {
                 action: VarInt(1),
@@ -528,6 +582,8 @@ impl Scoreboard {
 
         if let Some(objective_scores) = self.scores.get_mut(objective_name) {
             objective_scores.remove(entity_name);
+            let key = (objective_name.to_owned(), entity_name.to_owned());
+            self.sources.scores.remove(&key);
         }
     }
 
@@ -552,6 +608,9 @@ impl Scoreboard {
         for obj_scores in self.scores.values_mut() {
             obj_scores.remove(entity_name);
         }
+        self.sources
+            .scores
+            .retain(|(_, entity), _| entity != entity_name);
     }
 
     pub fn add_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
@@ -565,7 +624,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -595,7 +654,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color.map_or(-1, |color| color as i32),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -769,7 +828,10 @@ impl Scoreboard {
                     .try_send_client_packet(&CDisplayObjective::new(*slot, objective_name.clone()));
             }
         }
-        for objective_scores in self.scores.values() {
+        for (name, objective_scores) in &self.scores {
+            if !self.is_displayed(name) {
+                continue;
+            }
             for score in objective_scores.values() {
                 player.try_send_client_packet(&CUpdateScore::new(
                     score.entity_name.clone(),
@@ -787,7 +849,7 @@ impl Scoreboard {
                 options: team.options,
                 nametag_visibility: team.nametag_visibility.to_str(),
                 collision_rule: team.collision_rule.to_str(),
-                color: team.color as i32,
+                color: team.color.map_or(-1, |color| color as i32),
                 player_prefix: &team.player_prefix,
                 player_suffix: &team.player_suffix,
             };
@@ -917,8 +979,9 @@ pub struct Team {
     pub display_name: TextComponent,
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
+    pub death_message_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
-    pub color: NamedColor,
+    pub color: Option<NamedColor>,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,
     pub players: Vec<String>,

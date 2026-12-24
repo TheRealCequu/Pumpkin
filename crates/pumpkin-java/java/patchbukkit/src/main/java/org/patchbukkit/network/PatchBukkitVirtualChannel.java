@@ -1,7 +1,5 @@
 package org.patchbukkit.network;
 
-import patchbukkit.player.PlayerCalls;
-
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -33,12 +31,26 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     private volatile SocketAddress remoteAddress;
     private int compressionThreshold = 256;
     private boolean encrypted = false;
-    private volatile boolean suppressOutboundBridge = false;
+    /** Guards the state that {@link ShadowPlayers} copies. */
+    final java.util.concurrent.locks.ReentrantLock state = new java.util.concurrent.locks.ReentrantLock();
+    /** The persistent data of the player as the server has it. Only the main thread uses it. */
+    net.minecraft.nbt.CompoundTag data;
+    /** Which state of the server the player has. See {@link org.patchbukkit.bridge.NativeCall#version()}. */
+    volatile long version = -1;
+    /** What the server did not take. */
+    net.minecraft.nbt.CompoundTag refused;
+    ShadowStatistics statistics;
+    /** Whether the client reads the packets of Java. */
+    private final boolean readsJava;
+    /** Players who are logging in get nothing. */
+    private volatile boolean open;
+    private static final ThreadLocal<Integer> QUIET = ThreadLocal.withInitial(() -> 0);
     private int pipelineDepth = 0;
 
-    public PatchBukkitVirtualChannel(UUID playerUuid) {
+    public PatchBukkitVirtualChannel(UUID playerUuid, boolean readsJava) {
         super();
         this.playerUuid = playerUuid;
+        this.readsJava = readsJava;
         this.localAddress = new InetSocketAddress("127.0.0.1", 25565);
         this.remoteAddress = new InetSocketAddress("127.0.0.1", 50000 + (Math.abs(playerUuid.hashCode()) % 10000));
 
@@ -123,57 +135,72 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture writeAndFlush(Object msg) {
-        pipelineDepth++;
-        try {
-            return super.writeAndFlush(msg);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture writeAndFlush(Object msg) {
+        if (QUIET.get() > 0) return skipped(msg, newPromise());
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.writeAndFlush(msg);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture writeAndFlush(Object msg, ChannelPromise promise) {
-        pipelineDepth++;
-        try {
-            return super.writeAndFlush(msg, promise);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture writeAndFlush(Object msg, ChannelPromise promise) {
+        if (QUIET.get() > 0) return skipped(msg, promise);
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.writeAndFlush(msg, promise);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture write(Object msg) {
-        pipelineDepth++;
-        try {
-            return super.write(msg);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture write(Object msg) {
+        if (QUIET.get() > 0) return skipped(msg, newPromise());
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.write(msg);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.ChannelFuture write(Object msg, ChannelPromise promise) {
-        pipelineDepth++;
-        try {
-            return super.write(msg, promise);
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.ChannelFuture write(Object msg, ChannelPromise promise) {
+        if (QUIET.get() > 0) return skipped(msg, promise);
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.write(msg, promise);
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
     @Override
-    public synchronized io.netty.channel.Channel flush() {
-        pipelineDepth++;
-        try {
-            return super.flush();
-        } finally {
-            pipelineDepth--;
-            drainPendingTasks();
+    public io.netty.channel.Channel flush() {
+        if (QUIET.get() > 0) return this;
+        synchronized (this) {
+            pipelineDepth++;
+            try {
+                return super.flush();
+            } finally {
+                pipelineDepth--;
+                drainPendingTasks();
+            }
         }
     }
 
@@ -200,12 +227,24 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
         return pipeline().get("decoder") instanceof net.minecraft.network.PacketDecoder;
     }
 
-    public void setSuppressOutboundBridge(boolean suppress) {
-        this.suppressOutboundBridge = suppress;
+    /** From now on the client gets what is sent. */
+    public void open() {
+        open = true;
     }
 
-    public boolean isSuppressOutboundBridge() {
-        return suppressOutboundBridge;
+    /** What this thread sends until {@link #loud} is thrown away, because the server sends it itself. */
+    public static void quiet() {
+        QUIET.set(QUIET.get() + 1);
+    }
+
+    public static void loud() {
+        QUIET.set(QUIET.get() - 1);
+    }
+
+    /** Whoever is quiet holds the state of the player, so it must not wait for a thread that is sending. */
+    private static io.netty.channel.ChannelFuture skipped(Object msg, ChannelPromise promise) {
+        io.netty.util.ReferenceCountUtil.release(msg);
+        return promise.setSuccess();
     }
 
     private void setupPipeline() {
@@ -222,27 +261,13 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
             public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
                 if (msg instanceof ByteBuf buf) {
                     try {
-                        int readable = buf.readableBytes();
-                        if (readable > 0 && !suppressOutboundBridge) {
-                            try {
-                                if (!org.patchbukkit.bridge.NativeFastPathFfi.sendRawPacket(playerUuid, buf)) {
-                                    byte[] bytes = new byte[readable];
-                                    buf.getBytes(buf.readerIndex(), bytes);
-                                    PlayerCalls.sendRawPacket(
-                                        patchbukkit.player.SendRawPacketRequest.newBuilder()
-                                            .setUuid(org.patchbukkit.bridge.BridgeUtils.convertUuid(playerUuid))
-                                            .setPayload(com.google.protobuf.ByteString.copyFrom(bytes))
-                                            .build()
-                                    );
-                                }
-                            } catch (Throwable t) {
-                                LOGGER.log(java.util.logging.Level.FINE, "[PatchBukkitVirtualChannel] Failed to send raw packet to Pumpkin for " + playerUuid, t);
-                            }
+                        if (readsJava && open && QUIET.get() == 0 && buf.isReadable()) {
+                            org.patchbukkit.bridge.NativeFastPathFfi.sendRawPacket(playerUuid, buf);
                         }
                     } finally {
                         io.netty.util.ReferenceCountUtil.release(msg);
                     }
-                    promise.setSuccess();
+                    promise.trySuccess();
                     return;
                 }
                 ctx.write(msg, promise);
@@ -300,11 +325,16 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
         pipeline().addLast("bundle_packer", new ChannelOutboundHandlerAdapter() {
             @Override
             public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+                if (!readsJava) {
+                    sendToBedrock(msg);
+                    promise.trySuccess();
+                    return;
+                }
                 if (msg instanceof net.minecraft.network.protocol.BundlePacket<?> bundle) {
                     for (net.minecraft.network.protocol.Packet<?> sub : bundle.subPackets()) {
                         ctx.write(sub, ctx.voidPromise());
                     }
-                    promise.setSuccess();
+                    promise.trySuccess();
                     return;
                 }
                 ctx.write(msg, promise);
@@ -329,6 +359,17 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
                 }
             }
         });
+    }
+
+    /** A Bedrock client can't read the packets, but messages have a call of their own. */
+    private void sendToBedrock(Object packet) {
+        if (open && QUIET.get() == 0 && packet instanceof net.minecraft.network.protocol.game.ClientboundSystemChatPacket message) {
+            patchbukkit.message.MessageCalls.sendMessage(patchbukkit.message.SendMessageRequest.newBuilder()
+                .setUuid(org.patchbukkit.bridge.BridgeUtils.convertUuid(playerUuid))
+                .setMessage(org.patchbukkit.bridge.Convert.json(
+                    io.papermc.paper.adventure.PaperAdventure.asAdventure(message.content())))
+                .build());
+        }
     }
 
     /**

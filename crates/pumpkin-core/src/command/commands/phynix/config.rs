@@ -149,7 +149,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     Some((&text[..end], text[end..].trim()))
 }
 
-fn actor(source: &CommandSource) -> Actor {
+pub(super) fn actor(source: &CommandSource) -> Actor {
     Actor {
         name: match &source.output {
             CommandSender::Player(player) => player.gameprofile.name.clone(),
@@ -339,7 +339,7 @@ fn describe(server: &Server, view: &View, in_list: bool, in_menu: bool) -> TextC
     }
     if let Some(waiting) = &view.waiting {
         notes.push(if setting.effect.is_live() {
-            format!("{waiting} in the file, Reload uses it")
+            format!("{waiting} in the file, not in use")
         } else {
             format!("{waiting} after a restart")
         });
@@ -569,7 +569,7 @@ fn report(changed: &[Changed]) -> Vec<TextComponent> {
             }
             let notes = changed.start_option.map_or_else(
                 || format!("  (was {}, {})", short(&changed.old), changed.effect),
-                |option| format!("  (not used, the start option {option} counts)"),
+                |option| format!("  (in the file, but the start option comes first: {option})"),
             );
             line.add_child(quiet(notes))
         })
@@ -647,6 +647,19 @@ pub fn hide_secret(line: &str) -> String {
         after_verb = after_config && ["set", "add", "remove"].contains(&word);
     }
     line.to_string()
+}
+
+/// Whether the line is a `/phynix` that only shows something, or saves or stops the server.
+pub fn works_without_pause(line: &str) -> bool {
+    let words: Vec<_> = line.split_whitespace().collect();
+    match words[..] {
+        [name] | [name, _] => is_name(name),
+        [name, PART, action, ..] => is_name(name) && matches!(action, "list" | "get" | "search"),
+        [name, super::server::PART, action, ..] => {
+            is_name(name) && matches!(action, "save" | "stop")
+        }
+        _ => false,
+    }
 }
 
 fn is_name(word: &str) -> bool {

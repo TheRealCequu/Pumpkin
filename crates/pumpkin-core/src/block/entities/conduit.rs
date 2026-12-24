@@ -1,4 +1,5 @@
 use super::BlockEntity;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{
@@ -58,7 +59,7 @@ impl ConduitBlockEntity {
         self.pending_chunk.store(Some(pos.chunk_position()));
         if let Some(server) = world.server.upgrade() {
             let world = Arc::clone(world);
-            server.spawn_task(async move {
+            server.spawn_expendable("the chunk next to a conduit", async move {
                 world.get_block_state_id_async(&pos).await;
             });
         }
@@ -119,15 +120,18 @@ impl ConduitBlockEntity {
             if pos.squared_distance_to_vec(&entity.block_pos.load().0.to_f64()) < range * range
                 && entity.is_in_water_or_rain()
             {
-                player.add_effect(Effect {
-                    effect_type: &StatusEffect::CONDUIT_POWER,
-                    duration: Self::EFFECT_DURATION * 20,
-                    amplifier: 0,
-                    ambient: true,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
+                player.add_effect(
+                    Effect {
+                        effect_type: &StatusEffect::CONDUIT_POWER,
+                        duration: Self::EFFECT_DURATION * 20,
+                        amplifier: 0,
+                        ambient: true,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    },
+                    EffectCause::Conduit,
+                );
             }
         }
     }

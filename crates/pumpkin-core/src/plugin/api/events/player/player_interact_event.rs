@@ -4,7 +4,7 @@ use crate::entity::player::Player;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::Hand;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
 use super::PlayerEvent;
 
@@ -33,6 +33,24 @@ pub struct PlayerInteractEvent {
 
     /// The block that was interacted with.
     pub block: &'static Block,
+
+    /// Where on the block the click was, from its lower corner.
+    pub cursor: Option<Vector3<f32>>,
+
+    /// Whether the block may react. A cancelled event denies both, whatever stands here.
+    pub use_block: UseDecision,
+
+    /// Whether the item may be used.
+    pub use_item: UseDecision,
+}
+
+/// What a listener decided about one half of an interaction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UseDecision {
+    #[default]
+    Default,
+    Allow,
+    Deny,
 }
 
 impl PlayerInteractEvent {
@@ -52,8 +70,21 @@ impl PlayerInteractEvent {
             clicked_pos,
             clicked_face,
             hand,
+            cursor: None,
+            use_block: UseDecision::Default,
+            use_item: UseDecision::Default,
             cancelled: false,
         }
+    }
+
+    #[must_use]
+    pub fn denies_block(&self) -> bool {
+        self.cancelled || self.use_block == UseDecision::Deny
+    }
+
+    #[must_use]
+    pub fn denies_item(&self) -> bool {
+        self.cancelled || self.use_item == UseDecision::Deny
     }
 }
 
@@ -71,6 +102,10 @@ pub enum InteractAction {
 
     /// Right-clicking a block
     RightClickBlock,
+
+    /// Stepping on a block or touching it, e.g. a pressure plate. There is no face, and the hand
+    /// means nothing.
+    Physical,
 }
 
 impl InteractAction {

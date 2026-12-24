@@ -2,6 +2,7 @@ use super::{Entity, EntityBase, living::LivingEntity};
 use crate::block::blocks::bubble_column;
 use crate::containment::IgnorePoison;
 use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
+use crate::plugin::api::events::entity::projectile_hit::ProjectileHitEvent;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
@@ -357,7 +358,8 @@ pub enum HitOutcome {
     Hit,
     /// The target turned the projectile away instead.
     Deflected,
-    /// The block was gone by the time the projectile got there.
+    /// The block was gone by the time the projectile got there, or a plugin lets the projectile
+    /// miss.
     Ignored,
 }
 
@@ -368,7 +370,12 @@ pub fn hit_target_or_deflect_self(
     server: &Server,
 ) -> HitOutcome {
     let world = projectile.get_entity().world.load();
+    let refused = world.cancelled_by_plugin(|| hit.event(projectile.get_entity()));
+    if projectile.get_entity().is_removed() {
+        return HitOutcome::Ignored;
+    }
     match &hit {
+        ProjectileHit::Entity { .. } if refused => return HitOutcome::Ignored,
         ProjectileHit::Entity { entity, .. } => {
             let deflection = entity.deflection(projectile);
             if deflection != ProjectileDeflection::None {
@@ -411,11 +418,12 @@ pub fn hit_target_or_deflect_self(
             }
         }
     }
-    on_hit(projectile, hit, server);
+    on_hit(projectile, hit, server, refused);
     HitOutcome::Hit
 }
 
-fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
+/// `refused` keeps the block from noticing the hit.
+fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server, refused: bool) {
     let world = projectile.get_entity().world.load();
     // Hit callbacks can discard the projectile before its landing event is delivered.
     let mut context = GameEventContext::new(Some(projectile), None);
@@ -429,10 +437,12 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
             (*hit_pos, None)
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
-            let (block, state) = world.get_block_and_state(pos);
-            world
-                .block_registry
-                .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
+            if !refused {
+                let (block, state) = world.get_block_and_state(pos);
+                world
+                    .block_registry
+                    .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
+            }
             (pos.to_centered_f64(), Some(*pos))
         }
     };
@@ -686,7 +696,7 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
 }
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.
-fn compute_margin(entity: &Entity) -> f64 {
+pub(super) fn compute_margin(entity: &Entity) -> f64 {
     let ticks = entity.tick_count.load(Ordering::Relaxed);
     f64::from(((ticks - 2) as f32 / 20.0).clamp(0.0, 0.3))
 }
@@ -735,7 +745,7 @@ pub fn get_hit_result_on_move_vector(
 }
 
 /// Every entity and player whose box touches `search_box`.
-fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+pub(crate) fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
     candidates.extend(
         world
@@ -818,6 +828,18 @@ pub enum ProjectileHit {
 }
 
 impl ProjectileHit {
+    fn event(&self, projectile: &Entity) -> ProjectileHitEvent {
+        let mut event = ProjectileHitEvent::new(projectile.entity_id, self.hit_pos(), None);
+        match self {
+            Self::Block { pos, face, .. } => event.hit_block = Some((*pos, *face)),
+            Self::Entity { entity, .. } => {
+                event.hit_entity_id = Some(entity.get_entity().entity_id);
+                event.hit_entity = Some(entity.clone());
+            }
+        }
+        event
+    }
+
     /// Returns the exact impact coordinates regardless of what was hit.
     #[must_use]
     pub const fn hit_pos(&self) -> Vector3<f64> {

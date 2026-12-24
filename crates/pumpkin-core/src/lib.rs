@@ -23,6 +23,7 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
+use crate::plugin::unload::on_own_thread;
 use crate::server::{Server, ticker::Ticker};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -331,6 +332,9 @@ pub enum ServerSetupError {
     TickerSpawn(std::io::Error),
 }
 
+/// How long a server that stops waits for the plugins that hear of its kicks.
+const KICK_PATIENCE: Duration = Duration::from_secs(10);
+
 pub struct PumpkinServer {
     pub server: Arc<Server>,
     pub tcp_listener: Option<TcpListener>,
@@ -365,6 +369,17 @@ impl PumpkinServer {
             plugin_loaders,
         )
         .await?;
+        server.finish_loading().await;
+
+        // Before the plugins, so that they find these worlds. Not on this thread, as a world can
+        // wait for the runtime.
+        let loading = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || server.load_extra_worlds()
+        });
+        if let Err(error) = loading.await {
+            error!("Loading world.extra_worlds failed: {error}");
+        }
 
         let result = Self::setup(server.clone(), standalone).await;
         if result.is_err() {
@@ -417,7 +432,7 @@ impl PumpkinServer {
 
         if management.enabled {
             let management_server = server.clone();
-            server.spawn_task(async move {
+            server.spawn_expendable("the management server", async move {
                 ManagementServer::run(&management, management_server).await;
             });
         }
@@ -430,10 +445,13 @@ impl PumpkinServer {
 
             if server.advanced_config.networking.query.enabled {
                 info!("Query protocol is enabled. Starting...");
-                server.spawn_task(query::start_query_handler(
-                    server.clone(),
-                    server.advanced_config.networking.query.address,
-                ));
+                server.spawn_expendable(
+                    "the query protocol",
+                    query::start_query_handler(
+                        server.clone(),
+                        server.advanced_config.networking.query.address,
+                    ),
+                );
             }
 
             if server.advanced_config.networking.lan_broadcast.enabled {
@@ -441,7 +459,10 @@ impl PumpkinServer {
 
                 let lan_broadcast =
                     LANBroadcast::new(&server.advanced_config.networking.lan_broadcast);
-                server.spawn_task(lan_broadcast.start(server.clone(), addr));
+                server.spawn_expendable(
+                    "the LAN broadcast",
+                    lan_broadcast.start(server.clone(), addr),
+                );
             }
         }
 
@@ -658,8 +679,21 @@ impl PumpkinServer {
         }
 
         let kick_message = TextComponent::text("Server stopped");
-        for player in self.server.get_all_players() {
-            player.kick(DisconnectReason::Shutdown, &kick_message);
+        let server = self.server.clone();
+        let message = kick_message.clone();
+        let kicks = on_own_thread(async move {
+            for player in server.get_all_players() {
+                player.kick(DisconnectReason::Shutdown, &message);
+            }
+        });
+        // A plugin that hangs when it hears of a kick must not keep the worlds from being saved.
+        if tokio::time::timeout(KICK_PATIENCE, kicks).await.is_err() {
+            error!("A plugin does not let the players go. The server ends their connections");
+            for player in self.server.get_all_players() {
+                player
+                    .client
+                    .try_kick(DisconnectReason::Shutdown, &kick_message);
+            }
         }
 
         info!("Ending player tasks");

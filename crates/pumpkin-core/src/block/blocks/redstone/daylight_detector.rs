@@ -98,7 +98,7 @@ impl DaylightDetectorBlock {
         );
 
         if props.power != target {
-            props.power = target;
+            props.power = super::redstone_change(world, block_pos, state.id, props.power, target);
             let new_state = props.to_state_id(block);
             world.set_block_state(block_pos, new_state, BlockFlags::NOTIFY_ALL);
         }

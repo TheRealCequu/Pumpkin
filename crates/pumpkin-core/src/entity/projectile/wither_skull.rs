@@ -1,4 +1,6 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::entity::boss::wither::WitherEntity;
@@ -25,12 +27,15 @@ pub struct WitherSkullEntity {
 
 impl WitherSkullEntity {
     fn explode(&self) {
-        self.get_entity().world.load().explode_from(
-            self,
-            self.get_entity().pos.load(),
-            1.0,
-            ExplosionInteraction::Mob,
-        );
+        let entity = self.get_entity();
+        if let Some(blast) = entity.may_explode(1.0, false) {
+            entity.world.load().explode_from(
+                self,
+                entity.pos.load(),
+                blast,
+                ExplosionInteraction::Mob,
+            );
+        }
     }
 
     #[must_use]
@@ -186,7 +191,7 @@ impl EntityBase for WitherSkullEntity {
                             DamageType::WITHER_SKULL,
                         );
                     } else {
-                        living_owner.heal(5.0);
+                        living_owner.heal(5.0, HealReason::Wither);
                     }
                 }
                 hurt
@@ -214,9 +219,9 @@ impl EntityBase for WitherSkullEntity {
                 };
                 let effect_source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
                 if let Some(player) = entity.get_player() {
-                    player.add_effect_with_source(effect, effect_source);
+                    player.add_effect_with_source(effect, effect_source, EffectCause::Attack);
                 } else {
-                    living.add_effect_with_source(effect, Some(effect_source));
+                    living.add_effect_with_source(effect, Some(effect_source), EffectCause::Attack);
                 }
             }
         }

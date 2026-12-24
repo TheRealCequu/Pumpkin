@@ -5,6 +5,7 @@ use crate::{
         bedrock::BedrockClient,
         java::{Enqueued, JavaClient},
     },
+    plugin::player::player_server_full_check::PlayerServerFullCheckEvent,
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -15,7 +16,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use pumpkin_world::level::SyncChunk;
 use std::{
     net::{IpAddr, SocketAddr},
     num::NonZero,
@@ -44,6 +44,7 @@ pub use logged::{hide_addresses, logged};
 pub mod authentication;
 pub mod bedrock;
 pub mod chat;
+pub mod chunk_cache;
 pub mod chunk_sender;
 pub use chunk_sender::{ChunkSendOutcome, ChunkSender, DeliveryFailure, JavaCommit, JavaDelivery};
 pub mod java;
@@ -404,7 +405,7 @@ impl ClientPlatform {
             Self::Java(java) => java
                 .serialize_packet(java_packet)
                 .map_or(Enqueued::Dropped, |data| {
-                    java.try_enqueue_packet_data_tracked(data, None)
+                    java.try_enqueue_packet_data_tracked(data)
                 }),
             Self::Bedrock(bedrock) => {
                 if bedrock
@@ -447,15 +448,6 @@ impl ClientPlatform {
             }
             Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
-        }
-    }
-
-    /// Reports the positions queued and why the others were not.
-    pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
-        match self {
-            Self::Java(java) => java.send_chunks(chunks).await,
-            Self::Bedrock(bedrock) => bedrock.send_chunks(chunks, None).await,
-            Self::SimulatedPlayer(_) => ChunkSendOutcome::default(),
         }
     }
 
@@ -515,7 +507,51 @@ pub(crate) async fn contained_request(request: Request, next: Next) -> Response 
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// Why somebody may not join, if so.
 pub async fn can_not_join(
+    profile: &GameProfile,
+    address: &SocketAddr,
+    server: &Arc<Server>,
+    limit: Option<u32>,
+) -> Option<(DisconnectReason, TextComponent)> {
+    if let Some(reason) = is_kept_out(profile, address, server) {
+        return Some((DisconnectReason::NotAllowed, reason));
+    }
+    let event = full_check(profile, server, limit);
+    let event = server.plugin_manager.fire(server, event).await;
+    event
+        .cancelled
+        .then_some((DisconnectReason::ServerFull, event.kick_message))
+}
+
+/// The event that decides whether there is room for a player. It is cancelled if the server is full.
+pub fn full_check(
+    profile: &GameProfile,
+    server: &Server,
+    limit: Option<u32>,
+) -> PlayerServerFullCheckEvent {
+    let is_full = limit.is_some_and(|limit| server.get_player_count() >= limit as usize)
+        && !server
+            .data
+            .operator_config
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_entry(&profile.id)
+            .is_some_and(|op| op.bypasses_player_limit);
+    PlayerServerFullCheckEvent {
+        player_uuid: profile.id,
+        player_name: profile.name.clone(),
+        kick_message: TextComponent::translate_cross(
+            translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
+            translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
+            [],
+        ),
+        cancelled: is_full,
+    }
+}
+
+/// Looks at the bans and the whitelist.
+pub fn is_kept_out(
     profile: &GameProfile,
     address: &SocketAddr,
     server: &Server,
@@ -618,7 +654,7 @@ pub enum EncryptionError {
     SignatureMismatch,
 }
 
-fn is_valid_player_name(name: &str) -> bool {
+pub(crate) fn is_valid_player_name(name: &str) -> bool {
     if name.len() > 16 {
         return false;
     }

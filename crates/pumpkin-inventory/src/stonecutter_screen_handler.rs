@@ -278,6 +278,10 @@ impl ScreenHandler for StonecutterScreenHandler {
         self.state.slots_changed();
     }
 
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        self.state.slots_changed();
+    }
+
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
@@ -383,6 +387,11 @@ impl Slot for StonecutterOutputSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer`: a result is only taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {

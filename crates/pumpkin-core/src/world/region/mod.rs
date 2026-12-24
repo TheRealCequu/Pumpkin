@@ -46,18 +46,20 @@ use pumpkin_region::{
     MAX_CATCH_UP_TICKS, Region, RegionData, Regionizer, Section, SectionMap, section_of,
 };
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::{chunk::ChunkData, tick::TickClock};
+use pumpkin_world::{chunk::ChunkData, level::LoadedChunkChange, tick::TickClock};
 use ringmap::RingSet;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use uuid::Uuid;
 
 use super::{
     BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingArrival, PendingPortalTeleport,
-    World, entities::entity_islands, natural_spawner::SpawnState,
+    World,
+    entities::entity_islands,
+    natural_spawner::{SpawnState, SpawnableCategories},
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
-    net::chunk_sender::{EncodedChunk, PreparedChunk},
+    net::chunk_sender::PreparedChunk,
     server::tick_rate_manager::RegionTurn,
 };
 
@@ -73,6 +75,8 @@ pub struct Mailbox {
     /// Block changes the players don't know yet.
     pub block_changes: FxHashMap<BlockPos, BlockStateId>,
     pub loaded_chunks: Vec<Vector2<i32>>,
+    /// What the plugins don't know yet.
+    pub chunk_changes: Vec<LoadedChunkChange>,
     pub block_entity_migrations: Vec<Vector2<i32>>,
     pub wet_vein_retries: Vec<Vector2<i32>>,
     pub portal_teleports: Vec<PendingPortalTeleport>,
@@ -88,6 +92,7 @@ impl Mailbox {
         self.block_events.extend(other.block_events);
         self.block_changes.extend(other.block_changes);
         self.loaded_chunks.extend(other.loaded_chunks);
+        self.chunk_changes.extend(other.chunk_changes);
         self.block_entity_migrations
             .extend(other.block_entity_migrations);
         self.wet_vein_retries.extend(other.wet_vein_retries);
@@ -148,6 +153,7 @@ pub struct TickState {
     pub tick_data: pumpkin_world::level::TickData,
     pub block_tick_budget: super::load::BlockTickBudget,
     pub spawning_chunks: Vec<(Vector2<i32>, Arc<ChunkData>)>,
+    pub spawnable_categories: SpawnableCategories,
     pub block_change_buffer: Vec<(BlockPos, BlockStateId)>,
     /// The players who could see entities of this region in its last tick.
     pub viewers: FxHashSet<i32>,
@@ -181,8 +187,6 @@ pub struct RegionState {
     natural_spawn_chunks: Mutex<NaturalSpawnChunkCache>,
     /// Start of the current second and the entities that left through portals in it.
     pub(super) portal_transfers: Mutex<Option<(Instant, u32)>>,
-    /// Chunk packets the region's players share during one tick.
-    pub encoded_chunks: DashMap<Vector2<i32>, EncodedChunk>,
     /// Odd while the block changes go out to the players.
     pub flushes: AtomicU64,
     /// Average tick time in nanoseconds, weighted towards the last second.
@@ -215,7 +219,6 @@ impl RegionState {
             island_schedule: Mutex::default(),
             natural_spawn_chunks: Mutex::default(),
             portal_transfers: Mutex::default(),
-            encoded_chunks: DashMap::new(),
             flushes: AtomicU64::new(0),
             average_tick: AtomicU64::new(0),
             phases: phase::PhaseTimes::default(),

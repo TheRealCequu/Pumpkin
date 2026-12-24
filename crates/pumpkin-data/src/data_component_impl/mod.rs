@@ -2,6 +2,7 @@
 
 use crate::Block;
 use crate::BlockId;
+use crate::banner_pattern::BannerPattern;
 use crate::data_component::DataComponent;
 use crate::entity_type::EntityType;
 use crate::sound::Sound;
@@ -240,7 +241,7 @@ pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::Sou
     let sound_compound = nbt.get_compound(key)?;
     Some(IdOr::Value(basic::SoundEvent {
         sound_name: sound_compound.get_string("sound_id")?.to_string(),
-        range: sound_compound.get_float("range"),
+        range: sound_compound.get_numeric_float("range"),
     }))
 }
 
@@ -252,7 +253,7 @@ pub fn get_idor(nbt: &NbtCompound, key: &str, default: Sound) -> IdOr<basic::Sou
         let Some(sound_name) = sound_compound.get_string("sound_id") else {
             return IdOr::Id(default);
         };
-        let range = sound_compound.get_float("range");
+        let range = sound_compound.get_numeric_float("range");
         IdOr::Value(basic::SoundEvent {
             sound_name: sound_name.to_string(),
             range,
@@ -424,6 +425,24 @@ impl IDSetContent for crate::damage::DamageType {
     }
 }
 
+impl IDSetContent for BannerPattern {
+    fn registry_id(&self) -> u16 {
+        self.id() as u16
+    }
+
+    fn from_id(id: u16) -> Option<&'static Self> {
+        Self::all().get(usize::from(id))
+    }
+
+    fn from_str(name: &str) -> Option<&'static Self> {
+        Self::from_name(name).and_then(|pattern| Self::from_id(pattern.registry_id()))
+    }
+
+    fn to_string(&self) -> String {
+        format!("minecraft:{}", self.to_name())
+    }
+}
+
 #[derive(Clone, Hash, PartialEq, Debug)]
 pub enum IDSet<T: IDSetContent + 'static> {
     Tag(Cow<'static, str>),
@@ -456,19 +475,17 @@ impl<T: IDSetContent + 'static> IDSet<T> {
     }
 
     pub fn write(&self, compound: &mut NbtCompound, key: &str) {
+        compound.put(key, self.to_nbt());
+    }
+
+    pub fn to_nbt(&self) -> NbtTag {
         match self {
-            Self::Tag(cow) => {
-                let mut tag = cow.to_string();
-                tag.insert(0, '#');
-                compound.put_string(key, tag);
-            }
-            Self::IDs(arr) => {
-                let id_vec: Vec<NbtTag> = arr
-                    .iter()
-                    .map(|x| NbtTag::String(x.to_string().into()))
-                    .collect();
-                compound.put_list(key, id_vec);
-            }
+            Self::Tag(tag) => NbtTag::String(format!("#{tag}").into()),
+            Self::IDs(ids) => NbtTag::List(
+                ids.iter()
+                    .map(|id| NbtTag::String(id.to_string().into()))
+                    .collect(),
+            ),
         }
     }
 }
@@ -1383,10 +1400,10 @@ mod tests {
 
         assert_round_trip(
             WrittenBookContentImpl {
-                title: "Chronicle".to_string(),
+                title: "Chronicle".to_string().into(),
                 author: "Alex".to_string(),
                 generation: 2,
-                pages: vec![TextComponent::text("Page 1")],
+                pages: vec![TextComponent::text("Page 1").into()].into(),
                 resolved: true,
             },
             WrittenBookContentImpl::read_data,

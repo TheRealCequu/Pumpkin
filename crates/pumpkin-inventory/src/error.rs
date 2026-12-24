@@ -26,7 +26,4 @@ pub enum InventoryError {
     /// The received inventory packet is malformed or invalid.
     #[error("Invalid inventory packet")]
     InvalidPacket,
-    /// The player lacks permission to perform this inventory operation.
-    #[error("Player does not have enough permissions")]
-    PermissionError,
 }

@@ -18,6 +18,7 @@ use crate::block::{
     OnScheduledTickArgs, PlacedArgs, RandomTickArgs,
 };
 use crate::enchantment::helper::EnchantmentHelper;
+use crate::entity::Entity;
 use crate::world::World;
 
 const MAX_AGE: u8 = 3;
@@ -36,6 +37,15 @@ fn melts_into(block: &Block) -> BlockStateId {
 }
 
 fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
+    let evaporates = block != &Block::BRITTLE_ICE && world.water_evaporates(position);
+    let new_state = if evaporates {
+        BlockStateId::AIR
+    } else {
+        melts_into(block)
+    };
+    if !world.may_fade(position, new_state) {
+        return;
+    }
     if block == &Block::BRITTLE_ICE {
         world.break_block(
             position,
@@ -45,11 +55,7 @@ fn melt(world: &Arc<World>, block: &Block, position: &BlockPos) {
         return;
     }
     world.emit_game_event(GameEvent::BlockDestroy.name(), position.to_centered_f64());
-    if world.water_evaporates(position) {
-        world.set_block_state(position, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
-    } else {
-        world.set_block_state(position, melts_into(block), BlockFlags::NOTIFY_ALL);
-    }
+    world.set_block_state(position, new_state, BlockFlags::NOTIFY_ALL);
 }
 
 fn player_destroy(args: &BrokenArgs<'_>) {
@@ -102,6 +108,7 @@ fn slightly_melt(
     block: &Block,
     state_id: BlockStateId,
     pos: &BlockPos,
+    entity: Option<&Entity>,
 ) -> bool {
     let age = NetherWartLikeProperties::from_state_id(state_id).age;
     if age >= MAX_AGE {
@@ -111,11 +118,12 @@ fn slightly_melt(
 
     let mut new_props = NetherWartLikeProperties::from_state_id(state_id);
     new_props.age = age + 1;
-    world.set_block_state(
-        pos,
-        new_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    let new_state = new_props.to_state_id(block);
+    if entity.is_some_and(|entity| !world.entity_may_change_block(entity, pos, new_state))
+        || !world.fade_block(pos, new_state, BlockFlags::NOTIFY_LISTENERS)
+    {
+        return false;
+    }
     if block == &Block::BRITTLE_ICE {
         world.play_block_sound(Sound::BlockBrittleIceCrack, SoundCategory::Blocks, *pos);
         if age == 0 {
@@ -134,7 +142,9 @@ fn propagate_melting(world: &Arc<World>, block: &Block, pos: &BlockPos) {
     for dir in BlockDirection::all() {
         let neighbor_pos = pos.offset(dir.to_offset());
         let (neighbor_block, neighbor_state) = world.get_block_and_state_id(&neighbor_pos);
-        if neighbor_block == block && !slightly_melt(world, block, neighbor_state, &neighbor_pos) {
+        if neighbor_block == block
+            && !slightly_melt(world, block, neighbor_state, &neighbor_pos, None)
+        {
             world.schedule_block_tick(block, neighbor_pos, tick_delay(block), TickPriority::Normal);
         }
     }
@@ -218,7 +228,7 @@ impl BlockBehaviour for FrostedIceBlock {
             args.block,
             state_id,
             args.position,
-        ) && slightly_melt(args.world, args.block, state_id, args.position)
+        ) && slightly_melt(args.world, args.block, state_id, args.position, None)
         {
             propagate_melting(args.world, args.block, args.position);
         } else {
@@ -271,7 +281,13 @@ impl BlockBehaviour for BrittleIceBlock {
                 .world
                 .is_block_tick_scheduled(args.position, args.block)
         {
-            if slightly_melt(args.world, args.block, args.state.id, args.position) {
+            if slightly_melt(
+                args.world,
+                args.block,
+                args.state.id,
+                args.position,
+                Some(args.entity.get_entity()),
+            ) {
                 propagate_melting(args.world, args.block, args.position);
             }
             args.world.schedule_block_tick(

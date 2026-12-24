@@ -3,9 +3,6 @@ use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
-use pumpkin_inventory::screen_handler::InventoryPlayer;
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::client::play::CSetContainerSlot;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -185,9 +182,10 @@ fn replace_entity_slots(
                 if (200..=226).contains(&mojang_slot) {
                     let ender_slot = mojang_slot - 200;
                     if ender_slot < player.ender_chest_inventory.size() {
-                        player_arc
-                            .ender_chest_inventory
-                            .set_stack(ender_slot, item_stack.clone());
+                        let stack = item_stack.clone();
+                        player_arc.run_in_tick(move |player| {
+                            player.ender_chest_inventory.set_stack(ender_slot, stack);
+                        });
                         used_items.push(item_stack);
                     }
                 } else {
@@ -213,11 +211,9 @@ fn replace_entity_slots(
                     if let Some(slot) = mapped_slot
                         && slot < inventory.size()
                     {
-                        player_arc.inventory().set_stack(slot, item_stack.clone());
-                        let stack_serializer = ItemStackSerializer::from(item_stack.clone());
-                        let packet = CSetContainerSlot::new(0, 0, slot as i16, &stack_serializer);
-                        player_arc.enqueue_slot_packet(&packet, None, 0);
-
+                        let stack = item_stack.clone();
+                        player_arc
+                            .run_in_tick(move |player| player.inventory().set_stack(slot, stack));
                         let eq_slot = if slot == 36 {
                             Some(EquipmentSlot::FEET)
                         } else if slot == 37 {
@@ -523,11 +519,7 @@ impl CommandExecutor for LootExecutor {
                 let mut used_items = Vec::new();
                 for stack in &drops {
                     for player in &targets {
-                        let mut remaining = stack.clone();
-                        player.inventory().insert_stack_anywhere(&mut remaining);
-                        if !remaining.is_empty() {
-                            player.drop_item(remaining);
-                        }
+                        player.give_or_drop(stack.clone());
                         used_items.push(stack.clone());
                     }
                 }

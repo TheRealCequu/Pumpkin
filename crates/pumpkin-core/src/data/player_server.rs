@@ -2,17 +2,19 @@ use crate::{
     containment::contain,
     entity::{
         NBTStorage,
-        player::{Player, held_calls::HeldCalls},
+        player::{Player, TICK_WAIT, held_calls::HeldCalls},
     },
+    plugin::player::InventoryCloseReason,
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_world::data::PLAYER_STATISTICS;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
@@ -58,7 +60,7 @@ impl ServerPlayerData {
                 .on_closed(player.as_ref());
         });
         let _ = contain(format_args!("closing the menu of {name}"), || {
-            player.on_handled_screen_closed();
+            player.on_screen_closed(InventoryCloseReason::Disconnect);
         });
 
         self.extract_data_and_save_player(player)
@@ -87,12 +89,16 @@ impl ServerPlayerData {
     ) -> tokio::task::JoinHandle<Result<(), PlayerDataError>> {
         self.last_save.store(Instant::now());
         let mut snapshots = Vec::new();
+        let end = Instant::now() + TICK_WAIT;
         if self.storage.is_save_enabled() {
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    // A death that waits for the turn of the player comes before the save.
+                    let _claim =
+                        player.wait_for_tick(end.saturating_duration_since(Instant::now()));
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.clone(), nbt));
@@ -142,6 +148,19 @@ impl ServerPlayerData {
         Ok(())
     }
 
+    /// What there is to read into a player without other data.
+    pub(crate) fn load_statistics(
+        &self,
+        uuid: &uuid::Uuid,
+    ) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let statistics = self.storage.load_statistics(uuid)?;
+        Ok(statistics.map(|statistics| {
+            let mut data = NbtCompound::new();
+            data.put_compound(PLAYER_STATISTICS, statistics);
+            data
+        }))
+    }
+
     /// Loads player data and applies it to a player.
     ///
     /// This function loads a player's data and applies it to their Player instance.
@@ -158,6 +177,16 @@ impl ServerPlayerData {
         self.storage
             .load_player_data(uuid)
             .map(|(is_there, data)| is_there.then_some(data))
+    }
+
+    /// The saved data of a player who may be offline. Changes no file.
+    pub fn peek_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        self.storage.peek_player_data(uuid)
+    }
+
+    #[must_use]
+    pub fn data_path(&self) -> &Path {
+        self.storage.get_data_path()
     }
 
     /// Extracts and saves data from a player.

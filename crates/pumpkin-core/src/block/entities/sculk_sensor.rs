@@ -67,7 +67,9 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
     }
 
     pub(crate) fn step(&self, world: &World, entity: &dyn EntityBase) {
-        if self.accepts(world, GameEvent::Step, self.position) {
+        if self.accepts(world, GameEvent::Step, self.position)
+            && world.may_trigger_block(entity, &self.position)
+        {
             let context = GameEventContext::new(Some(entity), None);
             self.schedule(
                 world,
@@ -1248,14 +1250,9 @@ mod tests {
                     0 => {
                         world.level.loaded_chunks.remove(&target.chunk_position());
                     }
-                    1 => {
-                        world.set_block_state(
-                            &target,
-                            Block::STONE.default_state.id,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
+                    1 => event.cancelled = true,
                     2 => {
+                        event.cancelled = true;
                         world.set_block_state(
                             &target,
                             Block::DIRT.default_state.id,
@@ -1334,6 +1331,7 @@ mod tests {
                     &server,
                     &place_context,
                     &ItemStack::new(1, &Item::STONE),
+                    pumpkin_util::Hand::Right,
                 )
                 .map_err(|_| "placement rejected before write")?;
             let saved = world
@@ -1352,8 +1350,9 @@ mod tests {
             observations,
             [
                 (false, Block::AIR.id, 0, None),
-                (false, Block::STONE.id, 0, None),
-                (false, Block::DIRT.id, 0, None),
+                (false, Block::AIR.id, 0, None),
+                // What the listener of a refused event put there goes with the block.
+                (false, Block::AIR.id, 0, None),
                 (
                     true,
                     Block::STONE.id,
