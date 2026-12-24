@@ -1,11 +1,23 @@
+use crate::command::commands::bossbar::{color_name, parse_color, parse_style, style_name};
 use crate::entity::player::Player;
 use crate::server::Server;
-use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
+use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::world_info::data_files::take_saved_data;
 use rustc_hash::FxHashMap;
+use std::path::Path;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
+
+pub const SAVE_FILE: &str = "custom_boss_events.dat";
+const FLAGS: [(&str, BossbarFlags); 3] = [
+    ("DarkenScreen", BossbarFlags::DARKEN_SKY),
+    ("PlayBossMusic", BossbarFlags::DRAGON_BAR),
+    ("CreateWorldFog", BossbarFlags::CREATE_FOG),
+];
 
 #[derive(Debug, Error)]
 pub enum BossbarUpdateError {
@@ -15,7 +27,7 @@ pub enum BossbarUpdateError {
     NoChanges(&'static str, Option<&'static str>),
 }
 
-/// Representing the stored custom boss bars from level.dat
+/// A boss bar of `/bossbar`
 #[derive(Clone)]
 pub struct CustomBossbar {
     pub namespace: String,
@@ -39,6 +51,53 @@ impl CustomBossbar {
             players: vec![],
         }
     }
+
+    fn from_nbt(id: String, tag: &NbtCompound) -> Self {
+        let name = tag.get("Name").and_then(TextComponent::try_from_nbt);
+        let mut bar = Bossbar::new(name.unwrap_or_else(|| TextComponent::text(id.clone())));
+        if let Some(color) = tag.get_string("Color").and_then(parse_color) {
+            bar.color = color;
+        }
+        if let Some(division) = tag.get_string("Overlay").and_then(parse_style) {
+            bar.division = division;
+        }
+        for (name, flag) in FLAGS {
+            bar.flags.set(flag, tag.get_bool(name).unwrap_or(false));
+        }
+        let max = tag.get_int("Max").unwrap_or(100).max(1);
+        let value = tag.get_int("Value").unwrap_or(0);
+        bar.health = (value as f32 / max as f32).clamp(0.0, 1.0);
+        let players = tag.get_list("Players").unwrap_or_default();
+        Self {
+            namespace: id,
+            bossbar_data: bar,
+            max,
+            value,
+            visible: tag.get_bool("Visible").unwrap_or(false),
+            players: players.iter().filter_map(NbtTag::extract_uuid).collect(),
+        }
+    }
+
+    fn to_nbt(&self) -> NbtCompound {
+        let bar = &self.bossbar_data;
+        let name = bar
+            .title
+            .0
+            .to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4);
+        let mut tag = NbtCompound::new();
+        tag.put("Name", name);
+        tag.put_bool("Visible", self.visible);
+        tag.put_int("Value", self.value);
+        tag.put_int("Max", self.max);
+        tag.put_string("Color", color_name(bar.color).to_owned());
+        tag.put_string("Overlay", style_name(bar.division).to_owned());
+        for (name, flag) in FLAGS {
+            tag.put_bool(name, bar.flags.contains(flag));
+        }
+        let players = self.players.iter().map(|player| NbtTag::uuid(*player));
+        tag.put_list("Players", players.collect());
+        tag
+    }
 }
 
 pub struct CustomBossbars {
@@ -57,6 +116,33 @@ impl CustomBossbars {
         Self {
             custom_bossbars: FxHashMap::default(),
         }
+    }
+
+    #[must_use]
+    pub fn load(world_folder: &Path) -> Self {
+        take_saved_data(world_folder, SAVE_FILE, |data| Some(Self::from_nbt(data)))
+            .unwrap_or_default()
+    }
+
+    /// Vanilla `CustomBossEvents`
+    fn from_nbt(data: &NbtCompound) -> Self {
+        let mut bars = Self::new();
+        for (id, tag) in &data.child_tags {
+            if let NbtTag::Compound(tag) = tag {
+                let bar = CustomBossbar::from_nbt(id.to_string(), tag);
+                bars.custom_bossbars.insert(id.to_string(), bar);
+            }
+        }
+        bars
+    }
+
+    #[must_use]
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        for (id, bar) in &self.custom_bossbars {
+            data.put_compound(id, bar.to_nbt());
+        }
+        data
     }
 
     #[must_use]
@@ -460,5 +546,40 @@ impl CustomBossbars {
         Err(BossbarUpdateError::InvalidResourceLocation(
             resource_location,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CustomBossbars;
+    use crate::world::bossbar::{BossbarColor, BossbarDivisions, BossbarFlags};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use uuid::Uuid;
+
+    #[test]
+    fn boss_bars_are_read_and_saved() {
+        let mut bar = NbtCompound::new();
+        bar.put_string("Name", "Boss".to_owned());
+        bar.put_bool("Visible", true);
+        bar.put_int("Value", 5);
+        bar.put_int("Max", 20);
+        bar.put_string("Color", "red".to_owned());
+        bar.put_string("Overlay", "notched_10".to_owned());
+        bar.put_bool("DarkenScreen", true);
+        bar.put_bool("PlayBossMusic", false);
+        bar.put_bool("CreateWorldFog", false);
+        let player = Uuid::from_u128(7);
+        bar.put_list("Players", vec![NbtTag::uuid(player)]);
+        let mut data = NbtCompound::new();
+        data.put_compound("proof:bar", bar);
+
+        let bars = CustomBossbars::from_nbt(&data);
+        let read = bars.get_bossbar("proof:bar").unwrap();
+        assert!((read.bossbar_data.health - 0.25).abs() < f32::EPSILON);
+        assert!(read.bossbar_data.color == BossbarColor::Red);
+        assert!(read.bossbar_data.division == BossbarDivisions::Notches10);
+        assert_eq!(read.bossbar_data.flags, BossbarFlags::DARKEN_SKY);
+        assert_eq!(read.players, [player]);
+        assert_eq!(bars.to_nbt(), data);
     }
 }
