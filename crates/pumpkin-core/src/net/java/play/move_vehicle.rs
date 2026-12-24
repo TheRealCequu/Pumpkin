@@ -123,6 +123,7 @@ impl JavaClient {
         }
 
         crate::entity::position_riders(vehicle.as_ref());
+        player.keep_move_start(last_pos);
         let new_pos = entity.pos.load();
         let distance = last_pos.squared_distance_to_vec(&new_pos).sqrt();
         let cm = (distance * 100.0).round() as i32;

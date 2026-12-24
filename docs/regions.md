@@ -53,7 +53,9 @@ world may also come later, from a plugin. If no world has the name at start, the
 **A map of your own, step by step**
 
 1. Stop the server and put the folder of the map next to the one of the main world, for example
-   `Spawn` next to `world`. Upper and lower case count here. Keep a copy: the server writes to it.
+   `Spawn` next to `world`. If Phynix has taken over an old server, `world` is in the folder
+   `phynix`, and `Spawn` goes there too. Upper and lower case count here. Keep a copy: the server
+   writes to it.
 2. Start the server and run `/phynix worlds load Spawn`. From now on it is loaded at every start.
 3. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
 4. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
@@ -165,9 +167,9 @@ it.
 
 | Command | Shows |
 | --- | --- |
-| `/tps [regions]` | the state of the server and its busiest regions. Click one to teleport there. A whole world goes by its name |
+| `/tps [regions]` | the state of the server and its busiest regions. A whole world goes by its name. Click a region of the main world, its Nether or its End to teleport there. For other worlds use `/phynix regions` |
 | `/regionprofile` | what the region around you spends its time on, and its most common entities |
-| `/regionprofile all` | every region |
+| `/regionprofile all` | how many regions there are, and the 20 busiest |
 | `/tpsbar`, `/rambar`, `/regionbar` | `[players] [boss_bar\|action_bar]`: a bar that updates every second |
 
 A watchdog logs region ticks that take longer than five seconds, with the place and what the

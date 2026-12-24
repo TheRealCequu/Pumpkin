@@ -6,10 +6,11 @@
 //! [`FOLLOWERS`].
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pumpkin_config::settings::{Actor, Change, Changed, Settings, SettingsError, SettingsFile};
+use pumpkin_config::settings::{Actor, Change, Changed, Settings, SettingsError, SettingsFile, To};
+use tracing::warn;
 
 use super::Server;
 use crate::command::commands::whitelist::kick_non_whitelisted_players;
@@ -39,9 +40,6 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode = server.basic_config.default_gamemode;
-        let gamemode = format!("{:?}", server.basic_config.default_gamemode).to_lowercase();
-        let management = &server.management_hub.settings;
-        management.game_mode.store(Arc::new(gamemode));
     }),
     (&["white_list"], |server| {
         let on = server.basic_config.white_list;
@@ -102,43 +100,15 @@ const FOLLOWERS: &[(&[&str], Follow)] = &[
                 );
         },
     ),
-    // The rest is only what the management interface answers.
-    (
-        &[
-            "spawn_protection",
-            "force_gamemode",
-            "accepts_transfers",
-            "op_permission_level",
-            "networking.java.view_distance",
-            "networking.java.simulation_distance",
-        ],
-        |server| {
-            let (basic, java) = (
-                &server.basic_config,
-                &server.advanced_config.networking.java,
-            );
-            let management = &server.management_hub.settings;
-            management
-                .spawn_protection_radius
-                .store(basic.spawn_protection, Ordering::Relaxed);
-            management
-                .force_game_mode
-                .store(basic.force_gamemode, Ordering::Relaxed);
-            management
-                .accept_transfers
-                .store(basic.accepts_transfers, Ordering::Relaxed);
-            management
-                .operator_user_permission_level
-                .store(basic.op_permission_level as u8, Ordering::Relaxed);
-            management
-                .view_distance
-                .store(java.view_distance.get().into(), Ordering::Relaxed);
-            management
-                .simulation_distance
-                .store(java.simulation_distance.get().into(), Ordering::Relaxed);
-        },
-    ),
+    (&["player_idle_timeout"], |server| {
+        let minutes = server.basic_config.player_idle_timeout;
+        server.player_idle_timeout.store(minutes, Ordering::Relaxed);
+    }),
 ];
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl Server {
     /// Says which file the settings are from, so that they can be changed and reloaded. Only the
@@ -181,6 +151,34 @@ impl Server {
             .change(who, changes, |paths| self.follow_settings(paths))?;
         self.fire_events_of(&changed);
         Ok(changed)
+    }
+
+    /// Writes a setting that the server uses already into its file, without letting a tick wait
+    /// for the disk. The last value for a setting wins.
+    pub fn keep_setting(self: &Arc<Self>, path: &'static str, value: String) {
+        let mut waiting = lock(&self.settings_to_keep);
+        waiting.retain(|(waiting, _)| *waiting != path);
+        waiting.push((path, value));
+        drop(waiting);
+        let server = self.clone();
+        self.tasks
+            .spawn_blocking_on(move || server.write_settings_to_keep(), &self.runtime);
+    }
+
+    fn write_settings_to_keep(&self) {
+        // Taken under the lock of the writer, so that an old value can't come after a new one.
+        let _writer = lock(&self.settings_writer);
+        let changes = std::mem::take(&mut *lock(&self.settings_to_keep));
+        let who = Actor {
+            name: "Server".to_owned(),
+            console: true,
+        };
+        for (path, value) in changes {
+            // One by one, so that a value that isn't allowed doesn't stop the others.
+            if let Err(error) = self.change_settings(&who, &[Change::new(path, To::Value(value))]) {
+                warn!("A changed setting only counts until the server restarts: {error}");
+            }
+        }
     }
 
     /// Takes over what somebody has changed in the file. It doesn't belong into a tick either.
@@ -226,6 +224,10 @@ impl Server {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .gamemode;
                 (now != basic.default_gamemode).then(|| format!("{now:?}"))
+            }
+            "player_idle_timeout" => {
+                let now = self.player_idle_timeout.load(Ordering::Relaxed);
+                (now != basic.player_idle_timeout).then(|| now.to_string())
             }
             "white_list" => differs(self.white_list.load(Ordering::Relaxed), basic.white_list),
             "allow_flight" => differs(
@@ -378,6 +380,25 @@ mod tests {
             assert_eq!(sent.len(), 1, "packet {id}");
             assert_eq!(sent[0].payload.as_ref(), [distance]);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_last_kept_value_wins() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file.clone(), Vec::new());
+        for minutes in (0..=50).rev() {
+            server.keep_setting("player_idle_timeout", minutes.to_string());
+            server.keep_setting("white_list", (minutes % 2 == 0).to_string());
+        }
+        server.tasks.close();
+        server.tasks.wait().await;
+        assert!(server.white_list.load(Ordering::Relaxed));
+        assert_eq!(server.player_idle_timeout.load(Ordering::Relaxed), 0);
+        assert!(std::fs::read_to_string(&file)?.contains("white_list = true"));
         Ok(())
     }
 

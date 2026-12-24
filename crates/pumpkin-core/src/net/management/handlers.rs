@@ -4,20 +4,27 @@ use std::{
     sync::{Arc, LazyLock, atomic::Ordering},
 };
 
-use pumpkin_config::{op::Op, whitelist::WhitelistEntry};
+use pumpkin_config::{
+    op::Op,
+    settings::{Actor, Change, To},
+    whitelist::WhitelistEntry,
+};
 use pumpkin_data::{
     game_rules::{GameRule, GameRuleValue},
     packet::CURRENT_MC_VERSION,
     translation,
 };
-use pumpkin_util::permission::PermissionLvl;
+use pumpkin_util::{Difficulty, GameMode, permission::PermissionLvl};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    command::commands::kick_non_whitelisted_players,
+    command::{
+        argument_types::game_profile::{known_profile, profile_by_name},
+        commands::kick_non_whitelisted_players,
+    },
     data::{
         SaveJSONConfiguration,
         banlist_serializer::{BannedIpEntry, BannedPlayerEntry},
@@ -98,6 +105,44 @@ fn parse_param<T: for<'de> Deserialize<'de>>(
         .map_err(|e| RpcError::invalid_params(Some(format!("Failed to parse parameter: {e}"))))
 }
 
+/// Fills in who is meant if only one of id and name was given, so that nobody else gets on a list.
+/// The lists must not be locked.
+async fn complete_players(
+    server: &Server,
+    players: impl Iterator<Item = &mut PlayerDto>,
+) -> Result<(), RpcError> {
+    for player in players {
+        let name = player.name.take().filter(|name| !name.is_empty());
+        if let Some(id) = player.id {
+            let name = name.or_else(|| known_profile(server, id).map(|profile| profile.name));
+            player.name = Some(name.unwrap_or_default());
+            continue;
+        }
+        let Some(name) = name else {
+            let text = "A player needs an id or a name".to_owned();
+            return Err(RpcError::invalid_params(Some(text)));
+        };
+        let Some(profile) = profile_by_name(server, &name).await else {
+            let text = format!("There is no player {name}");
+            return Err(RpcError::invalid_params(Some(text)));
+        };
+        player.id = Some(profile.id);
+        player.name = Some(profile.name);
+    }
+    Ok(())
+}
+
+/// Whether an entry of a list is the one that `player` means.
+fn is_player(player: &PlayerDto, id: Uuid, name: &str) -> bool {
+    player.id.map_or_else(
+        || {
+            let wanted = player.name.as_ref();
+            wanted.is_some_and(|wanted| wanted.eq_ignore_ascii_case(name))
+        },
+        |wanted| wanted == id,
+    )
+}
+
 const fn u8_to_permission_lvl(lvl: u8) -> PermissionLvl {
     match lvl {
         0 => PermissionLvl::Zero,
@@ -168,7 +213,8 @@ async fn execute_method(
             Ok(serde_json::to_value(list).unwrap_or(Value::Null))
         }
         "minecraft:allowlist/add" => {
-            let to_add: Vec<PlayerDto> = parse_param(params, "add")?;
+            let mut to_add: Vec<PlayerDto> = parse_param(params, "add")?;
+            complete_players(server, to_add.iter_mut()).await?;
             {
                 let mut whitelist_guard = server
                     .data
@@ -176,7 +222,7 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_add {
-                    let uuid = p.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = p.id else { continue };
                     let name = p.name.clone().unwrap_or_default();
                     if !whitelist_guard.whitelist.iter().any(|e| e.uuid == uuid) {
                         whitelist_guard
@@ -198,10 +244,11 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = whitelist_guard.whitelist.iter().position(|e| {
-                        p.id.is_some_and(|id| e.uuid == id)
-                            || p.name.as_ref().is_some_and(|name| &e.name == name)
-                    }) {
+                    if let Some(pos) = whitelist_guard
+                        .whitelist
+                        .iter()
+                        .position(|e| is_player(p, e.uuid, &e.name))
+                    {
                         whitelist_guard.whitelist.remove(pos);
                         server
                             .management_hub
@@ -233,7 +280,8 @@ async fn execute_method(
             Ok(json!([]))
         }
         "minecraft:allowlist/set" => {
-            let new_list: Vec<PlayerDto> = parse_param(params, "players")?;
+            let mut new_list: Vec<PlayerDto> = parse_param(params, "players")?;
+            complete_players(server, new_list.iter_mut()).await?;
             {
                 let mut whitelist_guard = server
                     .data
@@ -253,13 +301,14 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_entries = Vec::new();
+                let mut final_entries: Vec<WhitelistEntry> = Vec::new();
                 for p in &new_list {
-                    let uuid = p.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = p.id else { continue };
                     let name = p.name.clone().unwrap_or_default();
                     if !whitelist_guard.whitelist.iter().any(|e| e.uuid == uuid) {
                         server.management_hub.broadcast_player_added_to_allowlist(p);
                     }
+                    final_entries.retain(|e| e.uuid != uuid);
                     final_entries.push(WhitelistEntry::new(uuid, name));
                 }
 
@@ -278,7 +327,8 @@ async fn execute_method(
             Ok(serde_json::to_value(get_bans(server)).unwrap_or(Value::Null))
         }
         "minecraft:bans/add" => {
-            let add_bans: Vec<UserBanDto> = parse_param(params, "add")?;
+            let mut add_bans: Vec<UserBanDto> = parse_param(params, "add")?;
+            complete_players(server, add_bans.iter_mut().map(|ban| &mut ban.player)).await?;
             let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
@@ -287,7 +337,7 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for ban in &add_bans {
-                    let uuid = ban.player.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = ban.player.id else { continue };
                     let name = ban.player.name.clone().unwrap_or_default();
                     let profile = GameProfile {
                         id: uuid,
@@ -338,10 +388,11 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = ban_guard.banned_players.iter().position(|b| {
-                        p.id.is_some_and(|id| b.uuid == id)
-                            || p.name.as_ref().is_some_and(|name| &b.name == name)
-                    }) {
+                    if let Some(pos) = ban_guard
+                        .banned_players
+                        .iter()
+                        .position(|b| is_player(p, b.uuid, &b.name))
+                    {
                         ban_guard.banned_players.remove(pos);
                         server.management_hub.broadcast_player_unbanned(p);
                     }
@@ -367,7 +418,8 @@ async fn execute_method(
             Ok(json!([]))
         }
         "minecraft:bans/set" => {
-            let new_bans: Vec<UserBanDto> = parse_param(params, "bans")?;
+            let mut new_bans: Vec<UserBanDto> = parse_param(params, "bans")?;
+            complete_players(server, new_bans.iter_mut().map(|ban| &mut ban.player)).await?;
             let mut kicked = Vec::new();
             {
                 let mut ban_guard = server
@@ -386,9 +438,9 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_bans = Vec::new();
+                let mut final_bans: Vec<BannedPlayerEntry> = Vec::new();
                 for ban in &new_bans {
-                    let uuid = ban.player.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = ban.player.id else { continue };
                     let name = ban.player.name.clone().unwrap_or_default();
                     let profile = GameProfile {
                         id: uuid,
@@ -400,6 +452,7 @@ async fn execute_method(
                         OffsetDateTime::parse(exp, &time::format_description::well_known::Rfc3339)
                             .ok()
                     });
+                    final_bans.retain(|b| b.uuid != uuid);
                     final_bans.push(BannedPlayerEntry::new(
                         &profile,
                         ban.source
@@ -569,7 +622,7 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_bans = Vec::new();
+                let mut final_bans: Vec<BannedIpEntry> = Vec::new();
                 for ban in &new_bans {
                     if let Some(ref ip_str) = ban.ip
                         && let Ok(ip) = ip_str.parse::<IpAddr>()
@@ -581,6 +634,7 @@ async fn execute_method(
                             )
                             .ok()
                         });
+                        final_bans.retain(|b| b.ip != ip);
                         final_bans.push(BannedIpEntry::new(
                             ip,
                             ban.source
@@ -663,7 +717,8 @@ async fn execute_method(
             Ok(serde_json::to_value(get_operators(server)).unwrap_or(Value::Null))
         }
         "minecraft:operators/add" => {
-            let add_ops: Vec<OperatorDto> = parse_param(params, "add")?;
+            let mut add_ops: Vec<OperatorDto> = parse_param(params, "add")?;
+            complete_players(server, add_ops.iter_mut().map(|op| &mut op.player)).await?;
             let mut levels = Vec::new();
             {
                 let mut op_guard = server
@@ -672,7 +727,7 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for op in &add_ops {
-                    let uuid = op.player.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = op.player.id else { continue };
                     let name = op.player.name.clone().unwrap_or_default();
                     let level = op
                         .permission_level
@@ -699,10 +754,11 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = op_guard.ops.iter().position(|o| {
-                        p.id.is_some_and(|id| o.uuid == id)
-                            || p.name.as_ref().is_some_and(|name| &o.name == name)
-                    }) {
+                    if let Some(pos) = op_guard
+                        .ops
+                        .iter()
+                        .position(|o| is_player(p, o.uuid, &o.name))
+                    {
                         let removed = op_guard.ops.remove(pos);
                         let dto = OperatorDto {
                             player: PlayerDto::new(Some(removed.uuid), Some(removed.name)),
@@ -744,7 +800,8 @@ async fn execute_method(
             Ok(json!([]))
         }
         "minecraft:operators/set" => {
-            let new_ops: Vec<OperatorDto> = parse_param(params, "operators")?;
+            let mut new_ops: Vec<OperatorDto> = parse_param(params, "operators")?;
+            complete_players(server, new_ops.iter_mut().map(|op| &mut op.player)).await?;
             let mut levels = Vec::new();
             {
                 let mut op_guard = server
@@ -768,14 +825,15 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_ops = Vec::new();
+                let mut final_ops: Vec<Op> = Vec::new();
                 for op in &new_ops {
-                    let uuid = op.player.id.unwrap_or_else(Uuid::new_v4);
+                    let Some(uuid) = op.player.id else { continue };
                     let name = op.player.name.clone().unwrap_or_default();
                     let level = op
                         .permission_level
                         .map_or(PermissionLvl::Four, u8_to_permission_lvl);
                     let bypass = op.bypasses_player_limit.unwrap_or(false);
+                    final_ops.retain(|o| o.uuid != uuid);
                     final_ops.push(Op::new(uuid, name, level, bypass));
 
                     if !op_guard.ops.iter().any(|o| o.uuid == uuid) {
@@ -823,11 +881,7 @@ async fn execute_method(
         "minecraft:server/stop" => {
             check_no_params(params)?;
             server.management_hub.broadcast_server_stopping();
-            let s = server.clone();
-            tokio::spawn(async move {
-                s.shutdown().await;
-                std::process::exit(0);
-            });
+            server.stop();
             Ok(json!(true))
         }
         "minecraft:server/system_message" => {
@@ -863,45 +917,29 @@ async fn execute_method(
         // ==========================================
         "minecraft:serversettings/autosave" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .autosave
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.worlds.load().iter().all(|world| {
+                world.level.save_enabled.load(Ordering::Relaxed)
+            })))
         }
         "minecraft:serversettings/autosave/set" => {
             let enable: bool = parse_param(params, "enable")?;
-            server
-                .management_hub
-                .settings
-                .autosave
-                .store(enable, Ordering::Relaxed);
+            for world in server.worlds.load().iter() {
+                world.level.save_enabled.store(enable, Ordering::Relaxed);
+            }
             Ok(json!(enable))
         }
 
         "minecraft:serversettings/difficulty" => {
             check_no_params(params)?;
-            Ok(json!(
-                server.management_hub.settings.difficulty.load().as_str()
-            ))
+            Ok(json!(server.level_info.load().difficulty.name()))
         }
         "minecraft:serversettings/difficulty/set" => {
-            let diff: String = parse_param(params, "difficulty")?;
-            let lower = diff.to_lowercase();
-            if matches!(lower.as_str(), "peaceful" | "easy" | "normal" | "hard") {
-                server
-                    .management_hub
-                    .settings
-                    .difficulty
-                    .store(Arc::new(lower.clone()));
-                Ok(json!(lower))
-            } else {
-                Err(RpcError::invalid_params(Some(format!(
-                    "Invalid difficulty: {diff}"
-                ))))
-            }
+            let name: String = parse_param(params, "difficulty")?;
+            let difficulty = Difficulty::from_str(&name.to_lowercase()).map_err(|_| {
+                RpcError::invalid_params(Some(format!("Invalid difficulty: {name}")))
+            })?;
+            server.set_difficulty(difficulty, true);
+            Ok(json!(server.level_info.load().difficulty.name()))
         }
 
         "minecraft:serversettings/enforce_allowlist" => {
@@ -915,16 +953,9 @@ async fn execute_method(
             ))
         }
         "minecraft:serversettings/enforce_allowlist/set" => {
-            let enforce: bool = parse_param(params, "enforce")?;
-            server
-                .management_hub
-                .settings
-                .enforce_allowlist
-                .store(enforce, Ordering::Relaxed);
-            if enforce {
-                kick_non_whitelisted_players(server);
-            }
-            Ok(json!(enforce))
+            let value: bool = parse_param(params, "enforce")?;
+            change_setting(server, "enforce_whitelist", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/use_allowlist" => {
@@ -932,18 +963,9 @@ async fn execute_method(
             Ok(json!(server.white_list.load(Ordering::Relaxed)))
         }
         "minecraft:serversettings/use_allowlist/set" => {
-            let use_list: bool = parse_param(params, "use")?;
-            server.white_list.store(use_list, Ordering::Relaxed);
-            if use_list
-                && server
-                    .management_hub
-                    .settings
-                    .enforce_allowlist
-                    .load(Ordering::Relaxed)
-            {
-                kick_non_whitelisted_players(server);
-            }
-            Ok(json!(use_list))
+            let value: bool = parse_param(params, "use")?;
+            change_setting(server, "white_list", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/max_players" => {
@@ -957,29 +979,9 @@ async fn execute_method(
             ))
         }
         "minecraft:serversettings/max_players/set" => {
-            let max: u32 = parse_param(params, "max")?;
-            server.set_max_players(max);
-            Ok(json!(max))
-        }
-
-        "minecraft:serversettings/pause_when_empty_seconds" => {
-            check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .pause_when_empty_seconds
-                    .load(Ordering::Relaxed)
-            ))
-        }
-        "minecraft:serversettings/pause_when_empty_seconds/set" => {
-            let sec: i32 = parse_param(params, "seconds")?;
-            server
-                .management_hub
-                .settings
-                .pause_when_empty_seconds
-                .store(sec, Ordering::Relaxed);
-            Ok(json!(sec))
+            let value: u32 = parse_param(params, "max")?;
+            change_setting(server, "networking.java.max_players", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/player_idle_timeout" => {
@@ -987,9 +989,9 @@ async fn execute_method(
             Ok(json!(server.player_idle_timeout.load(Ordering::Relaxed)))
         }
         "minecraft:serversettings/player_idle_timeout/set" => {
-            let sec: i32 = parse_param(params, "seconds")?;
-            server.player_idle_timeout.store(sec, Ordering::Relaxed);
-            Ok(json!(sec))
+            let value: i32 = parse_param(params, "seconds")?;
+            change_setting(server, "player_idle_timeout", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/allow_flight" => {
@@ -1003,13 +1005,9 @@ async fn execute_method(
             ))
         }
         "minecraft:serversettings/allow_flight/set" => {
-            let allow: bool = parse_param(params, "allow")?;
-            server
-                .management_hub
-                .settings
-                .allow_flight
-                .store(allow, Ordering::Relaxed);
-            Ok(json!(allow))
+            let value: bool = parse_param(params, "allow")?;
+            change_setting(server, "allow_flight", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/motd" => {
@@ -1017,135 +1015,81 @@ async fn execute_method(
             Ok(json!(server.management_hub.settings.motd.load().as_str()))
         }
         "minecraft:serversettings/motd/set" => {
-            let motd: String = parse_param(params, "message")?;
-            server.set_motd(motd.clone(), None);
-            Ok(json!(motd))
+            let value: String = parse_param(params, "message")?;
+            change_setting(server, "networking.java.motd", value.clone()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/spawn_protection_radius" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .spawn_protection_radius
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.basic_config.spawn_protection))
         }
         "minecraft:serversettings/spawn_protection_radius/set" => {
-            let radius: u32 = parse_param(params, "radius")?;
-            server
-                .management_hub
-                .settings
-                .spawn_protection_radius
-                .store(radius, Ordering::Relaxed);
-            Ok(json!(radius))
+            let value: u32 = parse_param(params, "radius")?;
+            change_setting(server, "spawn_protection", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/force_game_mode" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .force_game_mode
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.basic_config.force_gamemode))
         }
         "minecraft:serversettings/force_game_mode/set" => {
-            let force: bool = parse_param(params, "force")?;
-            server
-                .management_hub
-                .settings
-                .force_game_mode
-                .store(force, Ordering::Relaxed);
-            Ok(json!(force))
+            let value: bool = parse_param(params, "force")?;
+            change_setting(server, "force_gamemode", value.to_string()).await?;
+            force_game_mode(server);
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/game_mode" => {
             check_no_params(params)?;
-            Ok(json!(
-                server.management_hub.settings.game_mode.load().as_str()
-            ))
+            Ok(json!(default_game_mode(server).name()))
         }
         "minecraft:serversettings/game_mode/set" => {
-            let mode: String = parse_param(params, "mode")?;
-            let lower = mode.to_lowercase();
-            if matches!(
-                lower.as_str(),
-                "survival" | "creative" | "adventure" | "spectator"
-            ) {
-                server
-                    .management_hub
-                    .settings
-                    .game_mode
-                    .store(Arc::new(lower.clone()));
-                Ok(json!(lower))
-            } else {
-                Err(RpcError::invalid_params(Some(format!(
-                    "Invalid game mode: {mode}"
-                ))))
-            }
+            let name: String = parse_param(params, "mode")?;
+            let mode = GameMode::from_str(&name.to_lowercase()).map_err(|_| {
+                RpcError::invalid_params(Some(format!("Invalid game mode: {name}")))
+            })?;
+            change_setting(server, "default_gamemode", format!("{mode:?}")).await?;
+            force_game_mode(server);
+            Ok(json!(mode.name()))
         }
 
         "minecraft:serversettings/view_distance" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .view_distance
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.advanced_config.networking.java.view_distance))
         }
         "minecraft:serversettings/view_distance/set" => {
-            let dist: u32 = parse_param(params, "distance")?;
-            server
-                .management_hub
-                .settings
-                .view_distance
-                .store(dist, Ordering::Relaxed);
-            Ok(json!(dist))
+            let value: u32 = parse_param(params, "distance")?;
+            change_setting(server, "networking.java.view_distance", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/simulation_distance" => {
             check_no_params(params)?;
             Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .simulation_distance
-                    .load(Ordering::Relaxed)
+                server.advanced_config.networking.java.simulation_distance
             ))
         }
         "minecraft:serversettings/simulation_distance/set" => {
-            let dist: u32 = parse_param(params, "distance")?;
-            server
-                .management_hub
-                .settings
-                .simulation_distance
-                .store(dist, Ordering::Relaxed);
-            Ok(json!(dist))
+            let value: u32 = parse_param(params, "distance")?;
+            change_setting(
+                server,
+                "networking.java.simulation_distance",
+                value.to_string(),
+            )
+            .await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/accept_transfers" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .accept_transfers
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.basic_config.accepts_transfers))
         }
         "minecraft:serversettings/accept_transfers/set" => {
-            let accept: bool = parse_param(params, "accept")?;
-            server
-                .management_hub
-                .settings
-                .accept_transfers
-                .store(accept, Ordering::Relaxed);
-            Ok(json!(accept))
+            let value: bool = parse_param(params, "accept")?;
+            change_setting(server, "accepts_transfers", value.to_string()).await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/status_heartbeat_interval" => {
@@ -1159,100 +1103,37 @@ async fn execute_method(
             ))
         }
         "minecraft:serversettings/status_heartbeat_interval/set" => {
-            let sec: u64 = parse_param(params, "seconds")?;
-            server
-                .management_hub
-                .settings
-                .status_heartbeat_interval
-                .store(sec, Ordering::Relaxed);
-            Ok(json!(sec))
+            let value: u32 = parse_param(params, "seconds")?;
+            change_setting(
+                server,
+                "networking.management.status_heartbeat_interval",
+                value.to_string(),
+            )
+            .await?;
+            Ok(json!(value))
         }
 
         "minecraft:serversettings/operator_user_permission_level" => {
             check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .operator_user_permission_level
-                    .load(Ordering::Relaxed)
-            ))
+            Ok(json!(server.basic_config.op_permission_level))
         }
         "minecraft:serversettings/operator_user_permission_level/set" => {
-            let lvl: u8 = parse_param(params, "level")?;
-            if lvl <= 4 {
-                server
-                    .management_hub
-                    .settings
-                    .operator_user_permission_level
-                    .store(lvl, Ordering::Relaxed);
-                Ok(json!(lvl))
-            } else {
-                Err(RpcError::invalid_params(Some(
-                    "Permission level must be between 0 and 4".to_string(),
-                )))
-            }
+            let value: u8 = parse_param(params, "level")?;
+            change_setting(server, "op_permission_level", value.to_string()).await?;
+            Ok(json!(value))
         }
 
-        "minecraft:serversettings/hide_online_players" => {
-            check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .hide_online_players
-                    .load(Ordering::Relaxed)
-            ))
-        }
-        "minecraft:serversettings/hide_online_players/set" => {
-            let hide: bool = parse_param(params, "hide")?;
-            server
-                .management_hub
-                .settings
-                .hide_online_players
-                .store(hide, Ordering::Relaxed);
-            Ok(json!(hide))
-        }
-
-        "minecraft:serversettings/status_replies" => {
-            check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .status_replies
-                    .load(Ordering::Relaxed)
-            ))
-        }
-        "minecraft:serversettings/status_replies/set" => {
-            let enable: bool = parse_param(params, "enable")?;
-            server
-                .management_hub
-                .settings
-                .status_replies
-                .store(enable, Ordering::Relaxed);
-            Ok(json!(enable))
-        }
-
-        "minecraft:serversettings/entity_broadcast_range" => {
-            check_no_params(params)?;
-            Ok(json!(
-                server
-                    .management_hub
-                    .settings
-                    .entity_broadcast_range
-                    .load(Ordering::Relaxed)
-            ))
-        }
-        "minecraft:serversettings/entity_broadcast_range/set" => {
-            let pts: u32 = parse_param(params, "percentage_points")?;
-            server
-                .management_hub
-                .settings
-                .entity_broadcast_range
-                .store(pts, Ordering::Relaxed);
-            Ok(json!(pts))
-        }
+        // The schema of vanilla has these, but nothing here would follow them.
+        "minecraft:serversettings/pause_when_empty_seconds"
+        | "minecraft:serversettings/pause_when_empty_seconds/set"
+        | "minecraft:serversettings/hide_online_players"
+        | "minecraft:serversettings/hide_online_players/set"
+        | "minecraft:serversettings/status_replies"
+        | "minecraft:serversettings/status_replies/set"
+        | "minecraft:serversettings/entity_broadcast_range"
+        | "minecraft:serversettings/entity_broadcast_range/set" => Err(RpcError::method_not_found(
+            Some("This server has no such setting".to_owned()),
+        )),
 
         // ==========================================
         // Gamerules
@@ -1283,6 +1164,46 @@ async fn execute_method(
         unknown => Err(RpcError::method_not_found(Some(format!(
             "Method not found: {unknown}"
         )))),
+    }
+}
+
+/// Changes a setting in the running server and in its file, like the console would.
+async fn change_setting(
+    server: &Arc<Server>,
+    path: &'static str,
+    value: String,
+) -> Result<(), RpcError> {
+    let server = server.clone();
+    let change = Change::new(path, To::Value(value));
+    let who = Actor {
+        name: "Management server".to_owned(),
+        console: true,
+    };
+    tokio::task::spawn_blocking(move || server.change_settings(&who, &[change]))
+        .await
+        .map_err(|error| RpcError::internal_error(Some(error.to_string())))?
+        .map_err(|error| RpcError::internal_error(Some(error.to_string())))?;
+    Ok(())
+}
+
+fn default_game_mode(server: &Server) -> GameMode {
+    let default = server.defaultgamemode.lock();
+    default
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .gamemode
+}
+
+/// `MinecraftServer.enforceGameTypeForPlayers`
+fn force_game_mode(server: &Server) {
+    if !server.basic_config.force_gamemode {
+        return;
+    }
+    let mode = default_game_mode(server);
+    for player in server.get_all_players() {
+        let this = player.clone();
+        player.run_in_tick(move |_| {
+            this.set_gamemode(mode);
+        });
     }
 }
 
@@ -1457,5 +1378,108 @@ fn update_gamerule(
                 value: json!(bool_val),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn call(server: &Arc<Server>, method: &str, param: Value) -> Result<Value, String> {
+        let method = format!("minecraft:{method}");
+        execute_method(&method, Some(&json!([param])), server)
+            .await
+            .map_err(|error| format!("{method}: {error:?}"))
+    }
+
+    #[tokio::test]
+    async fn a_name_means_the_player_the_commands_mean() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server_with(&folder, |config| {
+            config.networking.java.online_mode = false;
+        })
+        .await?;
+        let notch = crate::net::offline_uuid("Notch");
+        let player = json!([{"name": "Notch"}]);
+
+        call(&server, "allowlist/add", player).await?;
+        // A second entry would stay when somebody is taken off the list.
+        let twice = json!([{"name": "Notch"}, {"id": notch, "name": "Notch"}]);
+        let listed = call(&server, "allowlist/set", twice).await?;
+        assert_eq!(listed, json!([{"id": notch, "name": "Notch"}]));
+        let ban = json!([{"player": {"name": "Notch"}}]);
+        let banned = call(&server, "bans/add", ban).await?;
+        assert_eq!(banned[0]["player"]["id"], json!(notch));
+
+        // Nobody can have this name, so nothing happens, not even for the others.
+        let players = json!([{"name": "Steve"}, {"name": "not a name"}]);
+        assert!(call(&server, "allowlist/add", players).await.is_err());
+        let left = call(&server, "allowlist/remove", json!([{"name": "notch"}])).await?;
+        assert_eq!(left, json!([]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_are_used_and_kept() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file.clone(), Vec::new());
+
+        for (setting, value) in [
+            ("use_allowlist", json!(true)),
+            ("enforce_allowlist", json!(true)),
+            ("difficulty", json!("peaceful")),
+            ("game_mode", json!("adventure")),
+            ("force_game_mode", json!(true)),
+            ("view_distance", json!(5)),
+            ("simulation_distance", json!(4)),
+            ("max_players", json!(3)),
+            ("player_idle_timeout", json!(6)),
+            ("motd", json!("Hi \"there\"")),
+            ("operator_user_permission_level", json!(2)),
+            ("accept_transfers", json!(true)),
+            ("spawn_protection_radius", json!(9)),
+            ("allow_flight", json!(true)),
+            ("status_heartbeat_interval", json!(7)),
+            ("autosave", json!(false)),
+        ] {
+            let method = format!("serversettings/{setting}");
+            let answer = call(&server, &format!("{method}/set"), value.clone()).await?;
+            assert_eq!(answer, value, "{setting}");
+            let method = format!("minecraft:{method}");
+            assert_eq!(
+                execute_method(&method, None, &server).await.ok(),
+                Some(value)
+            );
+        }
+        assert!(server.white_list.load(Ordering::Relaxed));
+        assert_eq!(server.level_info.load().difficulty, Difficulty::Peaceful);
+
+        let kept = std::fs::read_to_string(&file)?;
+        for line in [
+            "white_list = true",
+            "op_permission_level = 2",
+            "default_gamemode = \"Adventure\"",
+            "view_distance = 5",
+            "status_heartbeat_interval = 7",
+        ] {
+            assert!(kept.contains(line), "{line} is missing in {kept}");
+        }
+
+        let too_far = call(&server, "serversettings/view_distance/set", json!(900)).await;
+        assert!(too_far.is_err());
+        let unknown = call(
+            &server,
+            "serversettings/hide_online_players/set",
+            json!(true),
+        )
+        .await;
+        assert!(unknown.is_err());
+        Ok(())
     }
 }

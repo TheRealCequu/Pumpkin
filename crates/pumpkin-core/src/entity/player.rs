@@ -395,7 +395,7 @@ use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
-use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
+use crate::net::{DeliveryFailure, DisconnectReason, JavaCommit, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::api::events::player::player_open_sign::SignOpenCause;
 use crate::plugin::inventory::furnace_extract::FurnaceExtractEvent;
@@ -840,6 +840,9 @@ impl Drop for RespawnMoves<'_> {
     }
 }
 
+/// How long to wait for the tick of a player. Two regions can wait for each other here.
+pub(crate) const TICK_WAIT: Duration = Duration::from_millis(100);
+
 /// See [`Player::run_in_tick`].
 type TickWork = Box<dyn FnOnce(&Player) + Send>;
 
@@ -1052,8 +1055,8 @@ pub struct Player {
     respawning: AtomicBool,
     /// The hits that are dealt to the player right now, and [`LEAVING`].
     hits: AtomicU32,
-    /// Held during a respawn or a world change: both move the player and tell the client.
-    moving: tokio::sync::Mutex<()>,
+    /// Held during a join, a respawn or a world change: all move the player and tell the client.
+    pub(crate) moving: tokio::sync::Mutex<()>,
     /// Whether it is a respawn that holds `moving`.
     respawn_moves: AtomicBool,
     /// Whether plugins had their say about the place of the respawn that holds `moving`.
@@ -1566,14 +1569,28 @@ impl Player {
     }
 
     pub fn start_cooldown(&self, group: String, duration: i32) {
+        const MAX_COOLDOWNS: usize = 1024;
+
         let mut cooldowns = self
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let start_tick = self.tick_counter.load(Ordering::Relaxed);
+        cooldowns.retain(|_, cooldown| start_tick - cooldown.start_tick < cooldown.duration);
+        // The components of an item can name any group.
+        if cooldowns.len() >= MAX_COOLDOWNS && !cooldowns.contains_key(&group) {
+            let ends_last = cooldowns
+                .iter()
+                .max_by_key(|(_, cooldown)| cooldown.start_tick.saturating_add(cooldown.duration))
+                .map(|(group, _)| group.clone());
+            if let Some(ends_last) = ends_last {
+                cooldowns.remove(&ends_last);
+            }
+        }
         cooldowns.insert(
             group.clone(),
             ItemCooldown {
-                start_tick: self.tick_counter.load(Ordering::Relaxed),
+                start_tick,
                 duration,
             },
         );
@@ -1738,13 +1755,51 @@ impl Player {
         }
     }
 
+    /// Settles the chunks that a `PacketSentEvent` handler can still cancel on the writer.
+    pub(crate) fn settle_when_written(&self, world: &Arc<World>, commit: JavaCommit) {
+        if commit.awaiting.is_empty() && commit.batch_end.is_none() {
+            return;
+        }
+        let world = world.clone();
+        let uuid = self.gameprofile.id;
+        self.spawn_task(async move {
+            let mut deliveries = Vec::new();
+            let mut dropped = Vec::new();
+            let mut pending = commit.awaiting.into_iter().peekable();
+            while let Some(awaiting) = pending.next() {
+                let key = (awaiting.position, awaiting.delivery_token);
+                match awaiting.written.await {
+                    Ok(true) => deliveries.push(key),
+                    Ok(false) => dropped.push((key.0, key.1, DeliveryFailure::Cancelled)),
+                    Err(_) => dropped.push((key.0, key.1, DeliveryFailure::Deferred)),
+                }
+                // Settle ready chunks together before waiting on another handler.
+                if pending.peek().is_none_or(|next| next.written.is_empty()) {
+                    let _ = Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped);
+                    deliveries.clear();
+                    dropped.clear();
+                }
+            }
+            if let Some(end) = commit.batch_end
+                && let Some(sender_state) = end.wait_for_unsent().await
+                && let Some(player) = world.get_online_player_by_uuid(uuid)
+            {
+                player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .release_unsent_batch(&sender_state);
+            }
+        });
+    }
+
     fn settle_chunk_delivery(
         world: &World,
         uuid: Uuid,
         deliveries: &[(Vector2<i32>, u64)],
         dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
     ) -> Option<Arc<Self>> {
-        let player = world.get_player_by_uuid(uuid)?;
+        let player = world.get_online_player_by_uuid(uuid)?;
         let mut sender = player
             .chunk_sender
             .lock()
@@ -1944,6 +1999,11 @@ impl Player {
         self.hits.load(Ordering::Acquire) & LEAVING != 0
     }
 
+    /// Whether the player left the world for good and is saved with the items.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.is_leaving() && self.get_entity().is_removed()
+    }
+
     /// `None` if the player leaves and can't be hit any more, see [`Self::end_ticks`].
     pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
         let hits = self.hits.fetch_add(1, Ordering::AcqRel);
@@ -1982,6 +2042,13 @@ impl Player {
             );
         }
         result
+    }
+
+    /// Like [`Self::begin_hit`], but also for the end of a hit that began before the player left.
+    pub(crate) fn begin_death(&self) -> Option<Hit<'_>> {
+        let hits = self.hits.fetch_add(1, Ordering::AcqRel);
+        let hit = Hit(&self.hits);
+        (hits != LEAVING).then_some(hit)
     }
 
     async fn save_with_kills(
@@ -2844,7 +2911,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let before = self.inventory.get_slot(slot_index);
+        let mut stack = before.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2856,7 +2924,13 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            // Another player can hit while this one moves the item.
+            if !self
+                .inventory
+                .replace_slot(slot_index, &before, &updated_stack)
+            {
+                return false;
+            }
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -3140,10 +3214,12 @@ impl Player {
         // TODO: Stop riding
 
         self.get_entity().set_pose(EntityPose::Sleeping);
+        let lay_down_from = self.position();
         // Vanilla `setPosToBed`; `to_f64` already centers X and Z.
         self.living_entity
             .entity
             .set_pos(bed_head_pos.to_f64().add_raw(0.0, 0.6875, 0.0));
+        self.keep_move_start(lay_down_from);
         self.get_entity().set_synced_data(
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             Some(bed_head_pos),
@@ -3342,7 +3418,9 @@ impl Player {
             &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
         );
 
+        let woke_at = self.position();
         self.stop_sleeping(!moved_by_handler);
+        self.keep_move_start(woke_at);
 
         self.set_stat(
             statistics::StatisticCategory::Custom,
@@ -3898,6 +3976,11 @@ impl Player {
         true
     }
 
+    /// Whether packets wait for the next tick of the player.
+    pub(crate) fn has_inbound(&self) -> bool {
+        !self.inbound_packets.is_empty()
+    }
+
     const fn inbound_size(packet: &RawPacket) -> usize {
         size_of::<RawPacket>() + packet.payload.len()
     }
@@ -3974,9 +4057,15 @@ impl Player {
         let mut count = 0;
 
         let _exempt = ExemptionScope::enter(Exemption::Items);
-        while owned(self.get_entity().chunk_pos.load())
-            && let Some(mut packet) = self.inbound_packets.pop()
-        {
+        loop {
+            // Another player may have killed this one, also during the last packet.
+            self.run_tick_work();
+            if count >= MAX_PACKETS_PER_TICK || !owned(self.get_entity().chunk_pos.load()) {
+                break;
+            }
+            let Some(mut packet) = self.inbound_packets.pop() else {
+                break;
+            };
             self.inbound_bytes
                 .fetch_sub(Self::inbound_size(&packet), Ordering::Relaxed);
             if self.client.closed() {
@@ -4053,9 +4142,6 @@ impl Player {
             }
 
             count += 1;
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
-            }
         }
     }
 
@@ -4077,7 +4163,8 @@ impl Player {
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
         }
-        self.moves_this_tick.store(MovesThisTick::default());
+        self.moves_this_tick
+            .store(MovesThisTick::from(self.position()));
         crate::world::chunker::follow_settings(self);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
@@ -4311,7 +4398,28 @@ impl Player {
                 .ignore_poison()
                 .ok()
                 .and_then(|mut sender| {
-                    sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                    let level = &world.level;
+                    let seed = level.biome_zoom_seed();
+                    let has_skylight = level.world_gen.load().dimension().has_skylight;
+                    let is_java = self.client.java().is_some();
+                    sender.prepare_batch(
+                        level,
+                        player_chunk,
+                        view_distance,
+                        epoch,
+                        version,
+                        |chunk, waited| {
+                            !is_java
+                                || server.chunk_cache.is_ready(
+                                    &chunk.chunk,
+                                    &level.loaded_chunks,
+                                    seed,
+                                    has_skylight,
+                                    waited,
+                                    &server.compute_pool,
+                                )
+                        },
+                    )
                 })
         };
 
@@ -4357,49 +4465,7 @@ impl Player {
                         },
                     );
                     self.pair_entities_in_chunks(&world, &commit.sent);
-                    if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
-                        // A `PacketSentEvent` handler can still cancel these on the writer.
-                        let world = world.clone();
-                        let uuid = self.gameprofile.id;
-                        self.spawn_task(async move {
-                            let mut deliveries = Vec::new();
-                            let mut dropped = Vec::new();
-                            let mut pending = commit.awaiting.into_iter().peekable();
-                            while let Some(awaiting) = pending.next() {
-                                let key = (awaiting.position, awaiting.delivery_token);
-                                match awaiting.written.await {
-                                    Ok(true) => deliveries.push(key),
-                                    Ok(false) => {
-                                        dropped.push((key.0, key.1, DeliveryFailure::Cancelled));
-                                    }
-                                    Err(_) => {
-                                        dropped.push((key.0, key.1, DeliveryFailure::Deferred));
-                                    }
-                                }
-                                // Settle ready chunks together before waiting on another handler.
-                                if pending.peek().is_none_or(|next| next.written.is_empty()) {
-                                    let _ = Self::settle_chunk_delivery(
-                                        &world,
-                                        uuid,
-                                        &deliveries,
-                                        &dropped,
-                                    );
-                                    deliveries.clear();
-                                    dropped.clear();
-                                }
-                            }
-                            if let Some(end) = commit.batch_end
-                                && let Some(sender_state) = end.wait_for_unsent().await
-                                && let Some(player) = world.get_player_by_uuid(uuid)
-                            {
-                                player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch(&sender_state);
-                            }
-                        });
-                    }
+                    self.settle_when_written(&world, commit);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -4575,7 +4641,8 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
-        if self.respawn_requested.swap(false, Ordering::Relaxed)
+        if !self.is_death_pending()
+            && self.respawn_requested.swap(false, Ordering::Relaxed)
             && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             player.respawn_after_death();
@@ -7961,6 +8028,21 @@ impl Player {
         (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
     }
 
+    /// Whether another player just hit this one to death, but the items didn't fall yet. A respawn
+    /// would clear them. No client asks for one before it hears of the death.
+    pub(crate) fn is_death_pending(&self) -> bool {
+        self.after_death.load().is_none()
+            && (self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty())
+    }
+
+    /// Tells the client of the health again, unless the death still waits for the player's turn:
+    /// plugins may cancel it there.
+    pub(crate) fn decide_death(&self) {
+        if !self.living_entity.dead.load(Ordering::Relaxed) || self.after_death.load().is_some() {
+            self.death_undecided.store(false, Ordering::Relaxed);
+        }
+    }
+
     /// Respawns the player from the world of a world change that still runs.
     pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
         // Whoever waits for this respawn can hold it. A late respawn is better than none.
@@ -9409,9 +9491,15 @@ impl Player {
                 }
             }
 
+            let before = stack.clone();
             stack.repair_item(repair);
-            let updated_stack = stack.clone();
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            let updated_stack = stack;
+            if !self
+                .inventory
+                .replace_slot(slot_index, &before, &updated_stack)
+            {
+                return xp;
+            }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
