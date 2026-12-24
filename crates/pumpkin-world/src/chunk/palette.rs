@@ -1634,6 +1634,15 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
 impl SectionBiomePalette {
+    /// Memory outside of the value itself, about.
+    #[must_use]
+    pub const fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Homogeneous(_) => 0,
+            Self::Heterogeneous(_) => Self::VOLUME,
+        }
+    }
+
     #[must_use]
     pub fn convert_network(&self) -> NetworkSerialization<u8> {
         match self {

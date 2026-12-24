@@ -23,7 +23,7 @@ type Follow = fn(&Server);
 /// comes later doesn't belong here.
 ///
 /// Something runs once per change, even if several of its settings have changed. It runs too if a
-/// setting gets the value it had, because `/whitelist`, `/tick rate`, `/defaultgamemode` and the
+/// setting gets the value it had, because `/tick rate`, `/defaultgamemode` and the
 /// management interface change the copy alone.
 ///
 /// The next change waits for these, so none of them may fire an event.
@@ -208,7 +208,7 @@ impl Server {
     }
 
     /// What a command has set in place of a setting until the server restarts, if it did:
-    /// `/whitelist`, `/tick rate`, `/defaultgamemode`, or the management interface.
+    /// `/tick rate`, `/defaultgamemode`, or the management interface.
     #[must_use]
     pub fn setting_until_restart(&self, path: &str) -> Option<String> {
         let basic = &self.basic_config;

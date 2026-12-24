@@ -1115,7 +1115,7 @@ impl<'a> Explosion<'a> {
                 let base_params = LootContextParameters {
                     // A listener may have changed the yield, also of an explosion without decay.
                     explosion_radius: (drop_yield < 1.0).then(|| 1.0 / drop_yield),
-                    world_time: world.level_info.load().day_time as u64,
+                    world_time: world.folder_info.load().day_time as u64,
                     is_raining: Some(world.is_raining()),
                     is_thundering: Some(world.is_thundering()),
                     // Vanilla `THIS_ENTITY` is the explosion's direct source.

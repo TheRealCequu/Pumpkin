@@ -691,7 +691,6 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
     Ok(())
 }
 
-/// The listener empties the inventory, so whatever is still in there grows nothing for free.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn villager_bone_meal_is_used_up_or_given_back() -> TestResult {
     let folder = tempfile::tempdir()?;

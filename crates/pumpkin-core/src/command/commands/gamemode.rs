@@ -42,7 +42,6 @@ impl CommandExecutor for GamemodeExecutor {
         };
 
         let mut succeeded: i32 = 0;
-        let server = context.source.server();
 
         for target in &targets {
             if target.gamemode.load() != gamemode {
@@ -64,7 +63,14 @@ impl CommandExecutor for GamemodeExecutor {
                         [gamemode_comp],
                     ));
                 } else {
-                    if server.level_info.load().game_rules.send_command_feedback {
+                    if context
+                        .source
+                        .world()
+                        .level_info
+                        .load()
+                        .game_rules
+                        .send_command_feedback
+                    {
                         target.send_system_message(&TextComponent::translate_cross(
                             translation::java::GAMEMODE_CHANGED,
                             translation::bedrock::GAMEMODE_CHANGED,

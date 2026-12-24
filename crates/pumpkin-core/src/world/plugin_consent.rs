@@ -13,6 +13,7 @@ use pumpkin_world::world::BlockFlags;
 
 use super::World;
 use crate::{
+    block::entities::hopper::ContainerPlace,
     entity::{Entity, EntityBase, player::Player},
     plugin::api::events::{
         Cancellable, Payload,
@@ -23,7 +24,7 @@ use crate::{
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_interact::EntityInteractEvent,
         },
-        inventory::inventory_move_item::{InventoryMoveItemEvent, ItemContainer},
+        inventory::inventory_move_item::InventoryMoveItemEvent,
         player::player_interact_event::{InteractAction, PlayerInteractEvent},
         world::{
             portal_create::{PortalCreateEvent, PortalCreateReason, PortalType},
@@ -46,22 +47,21 @@ pub enum ItemMove {
 }
 
 impl World {
-    /// Asks about `count` items of the stack.
+    /// Asks about `count` items of the stack that a block pushes into a container.
     pub(crate) fn item_move(
         self: &Arc<Self>,
-        source: ItemContainer,
-        target: ItemContainer,
-        source_is_initiator: bool,
+        source: BlockPos,
+        target: ContainerPlace,
         stack: &ItemStack,
         count: u8,
     ) -> ItemMove {
         let Some(event) = self.plugin_event(|| {
             InventoryMoveItemEvent::new(
                 self.clone(),
-                source,
+                (source, None),
                 target,
-                source_is_initiator,
                 stack.copy_with_count(count),
+                true,
             )
         }) else {
             return ItemMove::Unchanged;

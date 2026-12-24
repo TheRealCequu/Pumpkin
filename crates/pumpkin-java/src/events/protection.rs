@@ -17,10 +17,6 @@ use pumpkin_core::{
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_interact::EntityInteractEvent,
         },
-        inventory::{
-            inventory_move_item::InventoryMoveItemEvent,
-            inventory_pickup_item::InventoryPickupItemEvent,
-        },
     },
     world::World,
 };
@@ -34,9 +30,9 @@ use super::{
     listen,
 };
 use crate::{
-    calls::{entity::state, itemstack},
+    calls::entity::state,
     host::access::{finish_spawning, start_spawning},
-    proto::patchbukkit::events::{self, Event, ItemContainer, NewBlock, event::Data},
+    proto::patchbukkit::events::{self, Event, NewBlock, event::Data},
 };
 
 pub const EVENTS: &[Connection] = &[
@@ -63,14 +59,6 @@ pub const EVENTS: &[Connection] = &[
     (
         "org.bukkit.event.entity.EntityInteractEvent",
         listen::<EntityInteractEvent>,
-    ),
-    (
-        "org.bukkit.event.inventory.InventoryMoveItemEvent",
-        listen::<InventoryMoveItemEvent>,
-    ),
-    (
-        "org.bukkit.event.inventory.InventoryPickupItemEvent",
-        listen::<InventoryPickupItemEvent>,
     ),
     (
         "org.bukkit.event.world.PortalCreateEvent",
@@ -163,69 +151,6 @@ impl JavaEvent for EntityInteractEvent {
                 entity: Some(state(entity.as_ref())),
                 block: Some(at(&world_of(&entity), self.block_pos)),
             })),
-        })
-    }
-
-    fn apply(&mut self, cancelled: bool, _data: Data) {
-        self.cancelled = cancelled;
-    }
-}
-
-/// `None` if the entity that holds the items is gone.
-fn container(world: &World, position: BlockPos, entity_id: Option<i32>) -> Option<ItemContainer> {
-    let entity = match entity_id {
-        Some(id) => Some(state(world.get_entity_by_id(id)?.as_ref())),
-        None => None,
-    };
-    Some(ItemContainer {
-        block: Some(at(world, position)),
-        entity,
-    })
-}
-
-impl JavaEvent for InventoryMoveItemEvent {
-    fn to_java(&self) -> Option<Event> {
-        Some(Event {
-            cancelled: self.cancelled,
-            data: Some(Data::InventoryMoveItem(events::InventoryMoveItemEvent {
-                source: Some(container(
-                    &self.world,
-                    self.source_pos,
-                    self.source_entity_id,
-                )?),
-                destination: Some(container(
-                    &self.world,
-                    self.target_pos,
-                    self.target_entity_id,
-                )?),
-                source_initiates: self.source_is_initiator,
-                item: Some(itemstack::to_java(&self.item)),
-            })),
-        })
-    }
-
-    fn apply(&mut self, cancelled: bool, data: Data) {
-        self.cancelled = cancelled;
-        if let Data::InventoryMoveItem(data) = data
-            && let Some(item) = data.item
-            && let Ok(item) = itemstack::from_java(&item)
-        {
-            self.item = item;
-        }
-    }
-}
-
-impl JavaEvent for InventoryPickupItemEvent {
-    fn to_java(&self) -> Option<Event> {
-        let world = self.world.as_ref()?;
-        Some(Event {
-            cancelled: self.cancelled,
-            data: Some(Data::InventoryPickupItem(
-                events::InventoryPickupItemEvent {
-                    container: Some(container(world, self.block_pos, self.container_entity_id)?),
-                    item: Some(state(world.get_entity_by_id(self.item_entity_id)?.as_ref())),
-                },
-            )),
         })
     }
 

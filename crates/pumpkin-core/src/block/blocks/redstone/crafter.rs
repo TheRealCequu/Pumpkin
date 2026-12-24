@@ -232,16 +232,18 @@ impl CrafterBlock {
         let opposite_dir = direction.opposite();
         let target_pos = pos.offset(direction.to_offset());
 
-        let target = HopperBlockEntity::get_container_at(world, &target_pos).filter(|(_, at)| {
-            match world.item_move((*pos).into(), *at, true, stack, stack.item_count) {
-                ItemMove::Unchanged => true,
-                ItemMove::Replaced(replacement) => {
-                    *stack = replacement;
-                    true
+        let around = target_pos.to_centered_f64();
+        let target =
+            HopperBlockEntity::find_container(world, &target_pos, around).filter(|(_, entity)| {
+                match world.item_move(*pos, (target_pos, entity.clone()), stack, stack.item_count) {
+                    ItemMove::Unchanged => true,
+                    ItemMove::Replaced(replacement) => {
+                        *stack = replacement;
+                        true
+                    }
+                    ItemMove::Refused => false,
                 }
-                ItemMove::Refused => false,
-            }
-        });
+            });
         if let Some((target_inv, _)) = target {
             let max_stack = target_inv
                 .get_max_count_per_stack()

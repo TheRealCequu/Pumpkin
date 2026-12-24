@@ -43,7 +43,6 @@ impl ItemBehaviour for FireChargeItem {
             location,
             fire_pos,
             block,
-            fire_pos,
             IgniteCause::Fireball,
             |pos| {
                 let pitch = (rng().random::<f32>() - rng().random::<f32>()).mul_add(0.2, 1.0);

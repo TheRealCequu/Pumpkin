@@ -252,9 +252,9 @@ message EntityMountEvent {
 }
 
 message EntityPickupItemEvent {
-  int32 entity_id = 1;
-  string item_name = 2;
-  uint32 count = 3;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState item = 2;
+  uint32 remaining = 3;
 }
 
 message EntityPlaceEvent {

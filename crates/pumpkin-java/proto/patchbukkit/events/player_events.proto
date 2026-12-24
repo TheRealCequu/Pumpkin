@@ -191,8 +191,13 @@ message PlayerCustomPayloadEvent {
 
 message PlayerDropItemEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string item_name = 2;
-  uint32 count = 3;
+  patchbukkit.entity.EntityState item = 2;
+}
+
+message PlayerAttemptPickupItemEvent {
+  patchbukkit.common.UUID player_uuid = 1;
+  patchbukkit.entity.EntityState item = 2;
+  uint32 remaining = 3;
 }
 
 message PlayerEditBookEvent {
@@ -393,7 +398,9 @@ message PlayerPermissionCheckEvent {
 
 message PlayerPickupArrowEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 arrow_id = 2;
+  patchbukkit.entity.EntityState arrow = 2;
+  // What the player gets for it.
+  patchbukkit.itemstack.ItemStack item = 3;
 }
 
 message PlayerPortalEvent {
@@ -498,6 +505,9 @@ message PlayerStatisticIncrementEvent {
 
 message PlayerSwapHandItemsEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  // What each hand gets.
+  patchbukkit.itemstack.ItemStack main_hand = 2;
+  patchbukkit.itemstack.ItemStack off_hand = 3;
 }
 
 message PlayerTakeLecternBookEvent {

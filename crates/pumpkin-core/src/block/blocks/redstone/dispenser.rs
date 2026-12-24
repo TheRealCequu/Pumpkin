@@ -566,14 +566,15 @@ impl DispenserBlock {
         dispenser: &DispenserBlockEntity,
         item: &mut ItemStack,
     ) -> DispenseResult {
-        let Some((container, at)) =
-            HopperBlockEntity::get_container_at(ctx.world, &Self::target_position(ctx))
+        let target = Self::target_position(ctx);
+        let Some((container, entity)) =
+            HopperBlockEntity::find_container(ctx.world, &target, target.to_centered_f64())
         else {
             return DispenseResult::Failure;
         };
         let offered = match ctx
             .world
-            .item_move((*ctx.position).into(), at, true, item, 1)
+            .item_move(*ctx.position, (target, entity), item, 1)
         {
             ItemMove::Unchanged => item.copy_with_count(1),
             ItemMove::Replaced(replacement) => replacement,

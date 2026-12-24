@@ -59,17 +59,12 @@ impl Ignition {
         ))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what a click on a block consists of"
-    )]
     pub(super) fn ignite_by_player(
         world: &Arc<World>,
         player: &Player,
         location: BlockPos,
         fire_pos: BlockPos,
         block: &Block,
-        fire_event_pos: BlockPos,
         cause: IgniteCause,
         before_write: impl FnOnce(BlockPos),
     ) -> Option<BlockPos> {
@@ -90,8 +85,10 @@ impl Ignition {
         // Flint and steel signals at the clicked block, fire charges at the new fire.
         let (event, origin) = if pos == location {
             (GameEvent::BlockChange, location)
+        } else if matches!(cause, IgniteCause::FlintAndSteel) {
+            (GameEvent::BlockPlace, location)
         } else {
-            (GameEvent::BlockPlace, fire_event_pos)
+            (GameEvent::BlockPlace, fire_pos)
         };
         world.emit_game_event_with_context(
             event.name(),

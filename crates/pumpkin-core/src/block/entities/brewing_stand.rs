@@ -6,6 +6,7 @@ use std::sync::{
 };
 
 use crate::block::entities::PropertyDelegate;
+use crate::plugin::inventory::brew::BrewEvent;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_data::data_component_impl::BrewingFuelImpl;
@@ -171,101 +172,68 @@ impl BrewingStandBlockEntity {
         false
     }
 
-    /// Perform the brewing process on all valid potion slots
-    #[expect(clippy::too_many_lines)]
-    fn do_brew(&self, world: &Arc<crate::world::World>, ingredient: &ItemStack) {
-        if ingredient.is_empty() {
-            return;
+    /// What `slot` becomes with `ingredient`, or `None` if they don't fit.
+    fn brew_result(
+        world: &crate::world::World,
+        slot: &ItemStack,
+        ingredient: &ItemStack,
+    ) -> Option<ItemStack> {
+        if slot.is_empty() {
+            return None;
         }
-
         let ingredient_id = ingredient.get_item().id;
+        let slot_item_id = slot.get_item().id;
+        let potion_id = slot
+            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+            .and_then(|pc| pc.potion_id);
 
-        // Fire BrewEvent before mutating items
-        if let Some(server) = world.server.upgrade() {
-            let mut brew_event = crate::plugin::api::events::inventory::brew::BrewEvent::new(
-                self.position,
-                self.fuel.load(Ordering::Relaxed) as u8,
-            );
-            brew_event = server.plugin_manager.fire_blocking(&server, brew_event);
-            if brew_event.cancelled {
-                return;
+        // 1. Try data-driven BREWING_RECIPES
+        for recipe in &BREWING_RECIPES {
+            if slot_item_id == recipe.from_item().id
+                && recipe.ingredient().id == ingredient_id
+                && potion_id == Some(recipe.from_potion().id as i32)
+            {
+                let mut new_slot = ItemStack::new(1, recipe.to_item());
+                let mut pc = slot
+                    .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+                    .cloned()
+                    .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
+                        potion_id: None,
+                        custom_color: None,
+                        custom_effects: Vec::new(),
+                        custom_name: None,
+                    });
+                pc.potion_id = Some(recipe.to_potion().id as i32);
+                new_slot.set_data_component(pc);
+                return Some(new_slot);
             }
         }
 
-        // Brew potion slots
-        let mut ingredient_used = false;
-        let mut dropped_remainder = None;
-        {
-            let Ok(mut items) = self.items.write().ignore_poison() else {
-                return;
-            };
-
-            for slot_idx in 0..3usize {
-                let slot = &mut items[slot_idx];
-                if slot.is_empty() {
-                    continue;
-                }
-
-                let slot_item_id = slot.get_item().id;
-                let potion_id = slot
-                    .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                    .and_then(|pc| pc.potion_id);
-
-                // 1. Try data-driven BREWING_RECIPES
-                let mut item_brewed = false;
-                for recipe in &BREWING_RECIPES {
-                    if slot_item_id == recipe.from_item().id
-                        && recipe.ingredient().id == ingredient_id
-                        && potion_id == Some(recipe.from_potion().id as i32)
-                    {
-                        let mut new_slot = ItemStack::new(1, recipe.to_item());
-                        let mut pc = slot
-                            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                            .cloned()
-                            .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
-                                potion_id: None,
-                                custom_color: None,
-                                custom_effects: Vec::new(),
-                                custom_name: None,
-                            });
-                        pc.potion_id = Some(recipe.to_potion().id as i32);
-                        new_slot.set_data_component(pc);
-                        *slot = new_slot;
-                        item_brewed = true;
-                        ingredient_used = true;
-                        break;
+        // 2. Try dynamic brewing recipes from loaded datapacks
+        if let Some(server) = world.server.upgrade() {
+            let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
+            let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
+            let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
+            for dyn_recipe in &dynamic_recipes {
+                if let DynamicRecipe::Brewing(r) = dyn_recipe
+                    && r.input_item == slot_key
+                    && r.reagent == ing_key
+                {
+                    if let Some(req_pot) = &r.input_potion {
+                        let current_pot = potion_id
+                            .and_then(|id| Potion::from_id(id as u8))
+                            .map(|p| format!("minecraft:{}", p.name));
+                        if current_pot.as_deref() != Some(req_pot.as_str()) {
+                            continue;
+                        }
                     }
-                }
-
-                if item_brewed {
-                    continue;
-                }
-
-                // 2. Try dynamic brewing recipes from loaded datapacks
-                if let Some(server) = world.server.upgrade() {
-                    let dynamic_recipes = server.recipe_manager.get_dynamic_recipes_internal();
-                    let slot_key = format!("minecraft:{}", slot.get_item().registry_key);
-                    let ing_key = format!("minecraft:{}", ingredient.get_item().registry_key);
-                    for dyn_recipe in &dynamic_recipes {
-                        if let DynamicRecipe::Brewing(r) = dyn_recipe
-                            && r.input_item == slot_key
-                            && r.reagent == ing_key
-                        {
-                            if let Some(req_pot) = &r.input_potion {
-                                let current_pot = potion_id
-                                    .and_then(|id| Potion::from_id(id as u8))
-                                    .map(|p| format!("minecraft:{}", p.name));
-                                if current_pot.as_deref() != Some(req_pot.as_str()) {
-                                    continue;
-                                }
-                            }
-                            if let Some(target_item) = Item::from_registry_key(
-                                r.output_item
-                                    .strip_prefix("minecraft:")
-                                    .unwrap_or(&r.output_item),
-                            ) {
-                                let mut new_slot = ItemStack::new(1, target_item);
-                                let mut pc = slot
+                    if let Some(target_item) = Item::from_registry_key(
+                        r.output_item
+                            .strip_prefix("minecraft:")
+                            .unwrap_or(&r.output_item),
+                    ) {
+                        let mut new_slot = ItemStack::new(1, target_item);
+                        let mut pc = slot
                                     .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
                                     .cloned()
                                     .unwrap_or_else(|| pumpkin_data::data_component_impl::PotionContentsImpl {
@@ -274,35 +242,83 @@ impl BrewingStandBlockEntity {
                                         custom_effects: Vec::new(),
                                         custom_name: None,
                                     });
-                                if let Some(out_pot_name) = &r.output_potion
-                                    && let Some(out_pot) = Potion::from_name(
-                                        out_pot_name
-                                            .strip_prefix("minecraft:")
-                                            .unwrap_or(out_pot_name),
-                                    )
-                                {
-                                    pc.potion_id = Some(out_pot.id as i32);
-                                }
-                                new_slot.set_data_component(pc);
-                                *slot = new_slot;
-                                ingredient_used = true;
-                                break;
-                            }
+                        if let Some(out_pot_name) = &r.output_potion
+                            && let Some(out_pot) = Potion::from_name(
+                                out_pot_name
+                                    .strip_prefix("minecraft:")
+                                    .unwrap_or(out_pot_name),
+                            )
+                        {
+                            pc.potion_id = Some(out_pot.id as i32);
                         }
+                        new_slot.set_data_component(pc);
+                        return Some(new_slot);
                     }
+                }
+            }
+        }
+        None
+    }
+
+    /// Perform the brewing process on all valid potion slots
+    fn do_brew(&self, world: &Arc<crate::world::World>, ingredient: &ItemStack) {
+        if ingredient.is_empty() {
+            return;
+        }
+
+        let Ok(bottles) = self
+            .items
+            .read()
+            .ignore_poison()
+            .map(|items| [items[0].clone(), items[1].clone(), items[2].clone()])
+        else {
+            return;
+        };
+        let brewed = bottles
+            .each_ref()
+            .map(|bottle| Self::brew_result(world, bottle, ingredient));
+        if brewed.iter().all(Option::is_none) {
+            return;
+        }
+        let mut results = bottles.clone();
+        for (result, brewed) in results.iter_mut().zip(brewed) {
+            if let Some(brewed) = brewed {
+                *result = brewed;
+            }
+        }
+        let fuel = self.fuel.load(Ordering::Relaxed) as u8;
+        if let Some(event) = world
+            .plugin_event(|| BrewEvent::new(world.clone(), self.position, fuel, results.clone()))
+        {
+            if event.cancelled {
+                return;
+            }
+            results = event.results;
+        }
+
+        let mut dropped_remainder = None;
+        {
+            let Ok(mut items) = self.items.write().ignore_poison() else {
+                return;
+            };
+            // A listener may have put something else there.
+            if !items[3].are_items_and_components_equal(ingredient) {
+                return;
+            }
+            for (slot, (bottle, result)) in bottles.iter().zip(results).enumerate() {
+                if items[slot].are_equal(bottle) || items[slot].is_empty() && bottle.is_empty() {
+                    items[slot] = result;
                 }
             }
 
             // Consume one ingredient
-            if ingredient_used {
-                let remainder = items[3].crafting_remainder();
-                items[3].decrement(1);
-                if let Some(remainder) = remainder {
-                    if items[3].is_empty() {
-                        items[3] = remainder;
-                    } else {
-                        dropped_remainder = Some(remainder);
-                    }
+            let remainder = items[3].crafting_remainder();
+            items[3].decrement(1);
+            if let Some(remainder) = remainder {
+                if items[3].is_empty() {
+                    items[3] = remainder;
+                } else {
+                    dropped_remainder = Some(remainder);
                 }
             }
         }
@@ -310,10 +326,6 @@ impl BrewingStandBlockEntity {
         if let Some(remainder) = dropped_remainder {
             let _exempt = ExemptionScope::enter(Exemption::Items);
             world.drop_stack(&self.position, remainder);
-        }
-
-        if !ingredient_used {
-            return;
         }
 
         // Check if remaining ingredient matches or clear it
@@ -381,12 +393,16 @@ impl BrewingStandBlockEntity {
         };
 
         let initial_power = u16::try_from(default_uses.max(0)).unwrap_or(u16::MAX);
+        let mut consumes_fuel = true;
         let fuel_power = if let Some(server) = world.server.upgrade() {
             let mut fuel_event = crate::plugin::api::events::inventory::brewing_stand_fuel::BrewingStandFuelEvent::new(
+                world.clone(),
                 self.position,
+                expected_fuel.clone(),
                 initial_power,
             );
             fuel_event = server.plugin_manager.fire_blocking(&server, fuel_event);
+            consumes_fuel = fuel_event.consumes_fuel;
 
             if fuel_event.cancelled {
                 return false;
@@ -407,12 +423,16 @@ impl BrewingStandBlockEntity {
             && !items[4].is_empty()
             && items[4].are_equal(&expected_fuel)
         {
-            let remainder = items[4].crafting_remainder();
+            let remainder = items[4]
+                .crafting_remainder()
+                .filter(|_| consumes_fuel && fuel_power > 0);
             self.fuel.store(fuel_power, Ordering::Relaxed);
             self.total_fuel.store(fuel_power, Ordering::Relaxed);
             self.speed_multiplier_bits
                 .store(speed_multiplier.to_bits(), Ordering::Relaxed);
-            items[4].decrement(1);
+            if consumes_fuel && fuel_power > 0 {
+                items[4].decrement(1);
+            }
             if let Some(remainder) = remainder {
                 if items[4].is_empty() {
                     items[4] = remainder;

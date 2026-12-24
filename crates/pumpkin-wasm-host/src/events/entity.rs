@@ -534,8 +534,14 @@ impl ToFromWasmEvent
             entity_id: data.entity_id,
             item_name: data.item_name,
             count: data.count,
+            item: None,
+            remaining: 0,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, _state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
     }
 }
 
