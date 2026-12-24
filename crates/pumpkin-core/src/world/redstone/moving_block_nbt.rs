@@ -85,9 +85,9 @@ mod tests {
         let mut nbt = NbtCompound::new();
         data.write(&mut nbt);
 
+        // A default state is only its name.
         assert_eq!(
-            nbt.get_compound("blockState")
-                .and_then(|block_state| block_state.get_string("id")),
+            nbt.get_string("blockState"),
             Some("minecraft:sticky_piston")
         );
 
