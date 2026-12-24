@@ -216,7 +216,11 @@ impl ItemBehaviour for BrushItem {
                     loot_item,
                 ));
                 let _exempt = ExemptionScope::enter(Exemption::Items);
-                world.spawn_entity(item_entity);
+                if let Some(player) = world.get_player_by_uuid(player.gameprofile.id) {
+                    world.spawn_mined_item(&player, &location, current_state_id, item_entity);
+                } else {
+                    world.spawn_entity(item_entity);
+                }
             }
 
             if player.gamemode.load() != pumpkin_util::GameMode::Creative {

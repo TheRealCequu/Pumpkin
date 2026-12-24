@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use super::while_loaded;
 use crate::host::{
-    access::{Access, claim_block, claim_chunk, claim_entity, claim_player, claim_world},
+    access::{Access, STOPS, claim_block, claim_chunk, claim_entity, claim_player, claim_world},
     ffi::{CallError, CallResult, error_length, error_text, serve_number},
     lock_chunk,
 };
@@ -37,8 +37,9 @@ use crate::host::{
 const SECTION_BLOCKS: usize = BlockPalette::SIZE * BlockPalette::SIZE * BlockPalette::SIZE;
 
 /// The calls by the name under which `NativeFastPathFfi.init` binds them.
-pub fn functions() -> [(&'static str, *const ()); 20] {
+pub fn functions() -> [(&'static str, *const ()); 21] {
     [
+        ("stops", STOPS.as_ptr().cast_const().cast()),
         ("errorText", error_text as *const ()),
         ("errorLength", error_length as *const ()),
         ("getBlockStateId", get_block_state_id as *const ()),

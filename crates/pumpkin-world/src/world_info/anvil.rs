@@ -573,8 +573,13 @@ impl AnvilLevelInfo {
         })
     }
 
-    /// Persist mutable secondary world data without replacing imported generator settings or clocks.
-    pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+    /// Persist mutable secondary world data without replacing imported generator settings.
+    /// Without `day_time`, the clock in the files stays as it is.
+    pub fn write_spawn(
+        info: &LevelData,
+        day_time: Option<i64>,
+        level_folder: &Path,
+    ) -> Result<(), WorldInfoError> {
         update_level_dat(level_folder, |data| {
             if data.is_empty() {
                 level_data_to_nbt(info, data);
@@ -583,8 +588,29 @@ impl AnvilLevelInfo {
                 put_difficulty(info, data);
             }
         })?;
-        write_game_rules(level_folder, info, info.data_version)
+        write_game_rules(level_folder, info, info.data_version)?;
+        day_time.map_or(Ok(()), |day_time| {
+            write_day_time(level_folder, day_time, info.data_version)
+        })
     }
+}
+
+/// Sets the clock of the Overworld and keeps the others.
+fn write_day_time(
+    level_folder: &Path,
+    day_time: i64,
+    data_version: i32,
+) -> Result<(), WorldInfoError> {
+    let mut clocks = read_world_clocks(level_folder);
+    clocks.data_version = data_version;
+    clocks
+        .clocks
+        .entry("minecraft:overworld".to_string())
+        .or_insert(crate::world_info::data_files::DimensionClock {
+            total_ticks: day_time,
+        })
+        .total_ticks = day_time;
+    write_world_clocks(level_folder, &clocks)
 }
 
 impl WorldInfoWriter for AnvilLevelInfo {
@@ -621,17 +647,7 @@ impl WorldInfoWriter for AnvilLevelInfo {
         }
 
         // world_clocks.dat – persist the overworld day_time; preserve other
-        let mut clocks = read_world_clocks(level_folder);
-        clocks.data_version = data_version;
-        clocks
-            .clocks
-            .entry("minecraft:overworld".to_string())
-            .and_modify(|c| c.total_ticks = info.day_time)
-            .or_insert(crate::world_info::data_files::DimensionClock {
-                total_ticks: info.day_time,
-            });
-
-        if let Err(e) = write_world_clocks(level_folder, &clocks) {
+        if let Err(e) = write_day_time(level_folder, info.day_time, data_version) {
             write_failed(format_args!("Failed to write world_clocks.dat: {e}"));
         }
 

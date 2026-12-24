@@ -36,9 +36,17 @@ pub(crate) mod test_support {
         folder: &tempfile::TempDir,
         adjust: impl FnOnce(&mut AdvancedConfiguration),
     ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
+        server_with_nether(folder, false, adjust).await
+    }
+
+    pub async fn server_with_nether(
+        folder: &tempfile::TempDir,
+        allow_nether: bool,
+        adjust: impl FnOnce(&mut AdvancedConfiguration),
+    ) -> Result<Arc<Server>, pumpkin_world::world_info::WorldInfoError> {
         let basic_config = BasicConfiguration {
             default_level_name: folder.path().to_string_lossy().into_owned(),
-            allow_nether: false,
+            allow_nether,
             allow_end: false,
             allow_chat_reports: false,
             // The seed is random, so the spawn can be right where a test builds.

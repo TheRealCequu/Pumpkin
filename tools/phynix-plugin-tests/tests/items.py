@@ -330,7 +330,8 @@ def items_teleport_click(t):
         if full:
             bot.do("click", slot=chance.choice(full), button=0, mode=SHIFT_CLICK)
         t.need(t.server.running() and bot.wait("teleport", since=since) is not None)
-        moved += bot.window() is None or bot.window()["slots"] != slots
+        window = bot.window()  # It can close at any moment.
+        moved += window is None or window["slots"] != slots
         bot.close()
         t.put(bot, t.far())
     if t.broken_by("one item is doubled"):
@@ -412,9 +413,12 @@ class Places:
         slots = (bot.window() or {"slots": bot.state()["inventory"]})["slots"]
         bot.click(next(slot for slot, item in enumerate(slots) if mark_of(item)), **how)
 
-    def kill(self, name):
+    def kill(self, name, by_plugin=False):
         since = self.bots[name].mark()
-        self.t.console(f"kill {self.bots[name].name}")
+        if by_plugin:
+            self.t.server.probe_start(f"condition {self.bots[name].name} 20 0")
+        else:
+            self.t.console(f"kill {self.bots[name].name}")
         self.bots[name].wait("death", since=since)
 
     def lying(self, name):
@@ -481,12 +485,13 @@ def stop_places(t):
 @test(broken={"nobody dies": "the items are on the ground"})
 def death_places(t):
     """Who dies with an open window drops what was on the cursor and in a grid, once."""
-    places = Places(t, ["chest", "table", "menu", "grid"])
+    places = Places(t, ["chest", "table", "plugin", "menu", "grid"])
     places.open("chest", "chest")
     places.click("chest")
-    places.open("table", "crafting_table")
-    places.click("table")
-    places.bots["table"].click(1)
+    for name in ("table", "plugin"):
+        places.open(name, "crafting_table")
+        places.click(name)
+        places.bots[name].click(1, 1)
     since = places.bots["menu"].mark()
     t.server.probe_start(f"window {places.bots['menu'].name} Trade")
     places.bots["menu"].wait("window_opened", since=since)
@@ -495,9 +500,9 @@ def death_places(t):
     places.bots["grid"].click(1)
     if not t.broken_by("nobody dies"):
         for name in places.bots:
-            places.kill(name)
+            places.kill(name, by_plugin=name == "plugin")
     # The own grid stays full until the respawn. The other server deletes what a plugin gives back too late.
-    names = ["chest", "table"] if t.server.is_paper else ["chest", "table", "menu"]
+    names = ["chest", "table", "plugin"] if t.server.is_paper else ["chest", "table", "plugin", "menu"]
     t.equal("the items are on the ground", dict.fromkeys(names, 64),
             {name: places.lying(name).get(places.marks[name], 0) for name in names})
     names.append("grid")
@@ -516,6 +521,7 @@ def stop_plugin_data(t):
         node = f"phynix.{how.lower()}"
         if not t.broken_by("nothing is set"):
             t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        time.sleep(1)  # LuckPerms answers before it has written it down.
         t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
         t.need(t.equal("the server starts again", True, t.server.start()))
         t.rejoin(bot)

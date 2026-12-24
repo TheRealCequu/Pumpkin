@@ -306,7 +306,9 @@ fn put_back(slot: &dyn Slot, mut rest: ItemStack, player: &dyn InventoryPlayer) 
         rest.decrement(count);
         count > 0
     });
-    if !rest.is_empty() && !player.get_inventory().insert_stack_anywhere(&mut rest) {
+    // Only a part of it may have room.
+    player.get_inventory().insert_stack_anywhere(&mut rest);
+    if !rest.is_empty() {
         player.drop_item(rest, false);
     }
 }

@@ -71,7 +71,9 @@ impl CopperBulbBlock {
     ) {
         let mut props = CopperBulbLikeProperties::from_state_id(state_id);
         let is_receiving_power = block_receives_redstone_power(world, position);
-        if props.powered != is_receiving_power {
+        if props.powered != is_receiving_power
+            && super::may_switch(world, position, state_id, is_receiving_power)
+        {
             if !props.powered {
                 props.lit = !props.lit;
                 world.play_block_sound(

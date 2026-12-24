@@ -1403,7 +1403,7 @@ mod tests {
                 title: "Chronicle".to_string().into(),
                 author: "Alex".to_string(),
                 generation: 2,
-                pages: vec![TextComponent::text("Page 1").into()],
+                pages: vec![TextComponent::text("Page 1").into()].into(),
                 resolved: true,
             },
             WrittenBookContentImpl::read_data,

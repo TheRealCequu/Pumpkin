@@ -105,6 +105,7 @@ impl PathFinder {
         max_visited_nodes_multiplier: f32,
         edge_distance: fn(&Node, &Node) -> f32,
     ) -> Option<Path> {
+        const MAX_SEARCHED_BLOCKS: usize = 1 << 20;
         self.open_set.clear();
         self.neighbors_buf.clear();
         if targets.is_empty() {
@@ -131,8 +132,16 @@ impl PathFinder {
 
         let mut count = 0usize;
         let mut reached_targets: Vec<usize> = Vec::new();
-        let max_visited_nodes_adjusted =
-            (self.max_visited_nodes as f32 * max_visited_nodes_multiplier) as usize;
+        // Not in vanilla: each node looks at all blocks the mob would fill there.
+        let base = evaluator.base_mut();
+        let size = [base.entity_width, base.entity_height, base.entity_depth];
+        let blocks_per_node = size
+            .iter()
+            .map(|&side| side.max(1) as usize)
+            .product::<usize>();
+        let max_visited_nodes_adjusted = ((self.max_visited_nodes as f32
+            * max_visited_nodes_multiplier) as usize)
+            .min(MAX_SEARCHED_BLOCKS / blocks_per_node);
 
         while !self.open_set.is_empty() {
             count += 1;
@@ -813,12 +822,13 @@ impl PathNavigation {
         let world_change = self.prepare_evaluator(entity);
 
         let max_path_length = self.mob_max_follow_range(entity);
-        // Vanilla sizes the search from the base follow range until the first update request.
+        // Vanilla sizes the search from the base follow range until the first update request. The
+        // data of a spawn egg can hold any base.
+        let follow_range = Attributes::FOLLOW_RANGE
+            .sanitize_value(entity.get_attribute_base(&Attributes::FOLLOW_RANGE));
         let finder = self.path_finder.get_or_insert_with(|| {
             PathFinder::new(
-                (entity.get_attribute_base(&Attributes::FOLLOW_RANGE)
-                    * f64::from(MAX_VISITED_NODES_MULTIPLIER))
-                .floor() as usize,
+                (follow_range * f64::from(MAX_VISITED_NODES_MULTIPLIER)).floor() as usize,
             )
         });
         if self.update_pathfinder_max_visited_nodes {

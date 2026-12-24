@@ -231,3 +231,74 @@ def block_events(t):
         seen = [settled(normal(t, line)) for line in lines if line["event"] == event]
         t.equal(f"{event} comes", True, bool(counts.get(event)))
         t.same_as_paper(f"{event}, all values", seen)
+
+
+@test(alone=True, broken={"nobody cancels": "a cancelled lever stays off"})
+def drops_and_currents(t):
+    """What a player gets out of a block, and the redstone current of blocks."""
+    bot = t.bot("Builder", op=True)
+    slot(t, bot, "diamond_pickaxe")
+    spot = t.at(2, 0)
+    dig = lambda: bot.do("dig", at=spot, ticks=60)
+    put(t, spot, "coal_ore")
+    during(t, "BlockDropItemEvent", "cancel", dig)
+    t.equal("a cancelled drop doesn't come", [True, False], [t.server_block(spot, "minecraft:air"), items_near(t, spot, "coal")])
+
+    t.chest(spot, mark=2, count=5)
+    names = during(t, "BlockDropItemEvent", "event-drops stone", dig)
+    t.equal("the chest and what was in it are one event", ["[1 CHEST, 5 STONE]"], names)
+    time.sleep(1)
+    t.equal("a removed item doesn't come", False, items_near(t, spot, "stone"))
+    put(t, spot, "oak_door[half=lower]")
+    top = [spot[0], spot[1] + 1, spot[2]]
+    put(t, top, "oak_door[half=upper]")
+    t.equal("the upper half of a door gives the door", ["[1 OAK_DOOR]"],
+            during(t, "BlockDropItemEvent", "event-drops stone", lambda: bot.do("dig", at=top, ticks=120)))
+    put(t, spot, "obsidian")
+    slot(t, bot, "air")
+    slot(t, bot, "netherite_pickaxe")
+    t.console("gamemode creative " + bot.name)
+    t.equal("no drops are an event, too", ["[]"], during(t, "BlockDropItemEvent", "event-drops stone", lambda: bot.do("dig", at=spot, ticks=1)))
+    t.console("gamemode survival " + bot.name)
+    slot(t, bot, "air")
+
+    lever, lamp = t.at(0, 2), t.at(1, 2)
+    put(t, lever, "lever[face=floor,facing=north]")
+    put(t, lamp, "redstone_lamp")
+    use = lambda: bot.do("use_on", at=lever, face=1)
+    is_lit = lambda lit: t.server_block(lamp, f"minecraft:redstone_lamp[lit={lit}]")
+    if t.broken_by("nobody cancels"):
+        use()
+    else:
+        during(t, "BlockRedstoneEvent", "event-set setNewCurrent 0", use)
+    t.equal("a cancelled lever stays off", True, t.server_block(lever, "minecraft:lever[powered=false]"))
+    t.server.probe("record 200 BlockRedstoneEvent")
+    use()
+    time.sleep(0.5)
+    t.equal("it lights the lamp", True, is_lit("true"))
+    use()
+    time.sleep(1)
+    t.equal("and puts it out", True, is_lit("false"))
+
+    wire = t.at(-1, 3)
+    for x in range(-1, 4):
+        put(t, t.at(x, 3), "redstone_wire")
+    put(t, t.at(4, 3), "repeater[facing=west]")
+    put(t, t.at(5, 3), "note_block")
+    put(t, t.at(-2, 3), "redstone_block")
+    time.sleep(1)
+    put(t, t.at(-2, 3), "air")
+    time.sleep(1)
+    button, watched = t.at(-2, 5), t.at(2, 5)
+    put(t, button, "stone_button[face=floor]")
+    bot.do("use_on", at=button, face=1)
+    put(t, t.at(3, 5), "observer[facing=west]")
+    time.sleep(1)
+    put(t, watched, "stone")
+    time.sleep(2)
+    t.equal("the wire is off", True, t.server_block(wire, "minecraft:redstone_wire[power=0]"))
+    changes = sorted(
+        "{} {} to {}".format(values["getBlock"].split("[")[0], values["getOldCurrent"], values["getNewCurrent"])
+        for values in (normal(t, line) for line in t.server.journal() if line.get("event") == "BlockRedstoneEvent")
+    )
+    t.same_as_paper("which blocks change by how much", changes)

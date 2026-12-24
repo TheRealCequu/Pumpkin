@@ -182,7 +182,6 @@ impl From<pumpkin_config::chunk::Compression> for Compression {
             pumpkin_config::chunk::Compression::GZip => Self::GZip,
             pumpkin_config::chunk::Compression::ZLib => Self::ZLib,
             pumpkin_config::chunk::Compression::LZ4 => Self::LZ4,
-            pumpkin_config::chunk::Compression::Custom => Self::Custom,
         }
     }
 }

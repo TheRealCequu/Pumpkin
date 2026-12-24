@@ -3,7 +3,7 @@
 The options are in the sections `[performance]`, `[pvp]` and `[vanilla_fixes]` and in `[world]` of
 `phynix.toml`. "Where" is the code, below `crates/pumpkin-core/src` unless it starts with `crates`.
 
-The region bar, region profiler, health report and everything else about regions are in
+The region bar, the region profiler and everything else about regions are in
 [regions.md](regions.md).
 
 ## Entity limits (`performance.entities.limits`)
@@ -39,7 +39,7 @@ generation aren't refused, but they count.
 | --- | --- | --- | --- |
 | `entities.tick_throttling` | 0.4 to 0.9, skip 3, curve 3 | | `world/load.rs` |
 | `block_entities.tick_throttling` | 0.4 to 0.9, skip 2, curve 3 | | same |
-| `redstone.update_throttling` | 0.4 to 0.9, budget 512 to 64, ratio 0.75, curve 3 | | same, `crates/pumpkin-world/src/tick` |
+| `redstone.update_throttling` | 0.4 to 0.9, budget 512 to 128 (ratio 0.75), never below `min_budget` 64, curve 3 | | same, `crates/pumpkin-world/src/tick` |
 
 The load comes from `World::utilisation()`, which every region measures for itself.
 

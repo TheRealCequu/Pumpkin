@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64},
+    atomic::{AtomicBool, AtomicU32, AtomicU64},
 };
 use tokio::sync::broadcast;
 use tracing::warn;
@@ -15,24 +15,11 @@ use pumpkin_config::{
 };
 
 pub struct ManagementSettings {
-    pub autosave: AtomicBool,
-    pub difficulty: ArcSwap<String>,
     pub enforce_allowlist: AtomicBool,
     pub max_players: AtomicU32,
-    pub pause_when_empty_seconds: AtomicI32,
     pub allow_flight: AtomicBool,
     pub motd: ArcSwap<String>,
-    pub spawn_protection_radius: AtomicU32,
-    pub force_game_mode: AtomicBool,
-    pub game_mode: ArcSwap<String>,
-    pub view_distance: AtomicU32,
-    pub simulation_distance: AtomicU32,
-    pub accept_transfers: AtomicBool,
     pub status_heartbeat_interval: AtomicU64,
-    pub operator_user_permission_level: AtomicU8,
-    pub hide_online_players: AtomicBool,
-    pub status_replies: AtomicBool,
-    pub entity_broadcast_range: AtomicU32,
 }
 
 impl ManagementSettings {
@@ -43,30 +30,11 @@ impl ManagementSettings {
         management: &ManagementServerConfig,
     ) -> Self {
         Self {
-            autosave: AtomicBool::new(true),
-            difficulty: ArcSwap::from_pointee(
-                format!("{:?}", basic.default_difficulty).to_lowercase(),
-            ),
             enforce_allowlist: AtomicBool::new(basic.enforce_whitelist),
             max_players: AtomicU32::new(advanced.networking.java.max_players),
-            pause_when_empty_seconds: AtomicI32::new(60),
             allow_flight: AtomicBool::new(basic.allow_flight),
             motd: ArcSwap::from_pointee(advanced.networking.java.motd.clone()),
-            spawn_protection_radius: AtomicU32::new(basic.spawn_protection),
-            force_game_mode: AtomicBool::new(basic.force_gamemode),
-            game_mode: ArcSwap::from_pointee(
-                format!("{:?}", basic.default_gamemode).to_lowercase(),
-            ),
-            view_distance: AtomicU32::new(advanced.networking.java.view_distance.get() as u32),
-            simulation_distance: AtomicU32::new(
-                advanced.networking.java.simulation_distance.get() as u32
-            ),
-            accept_transfers: AtomicBool::new(basic.accepts_transfers),
             status_heartbeat_interval: AtomicU64::new(management.status_heartbeat_interval.into()),
-            operator_user_permission_level: AtomicU8::new(basic.op_permission_level as u8),
-            hide_online_players: AtomicBool::new(false),
-            status_replies: AtomicBool::new(true),
-            entity_broadcast_range: AtomicU32::new(100),
         }
     }
 }

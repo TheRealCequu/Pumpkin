@@ -53,7 +53,9 @@ use uuid::Uuid;
 
 use super::{
     BlockEvent, BlockTicksThisTick, NaturalSpawnChunkCache, PendingArrival, PendingPortalTeleport,
-    World, entities::entity_islands, natural_spawner::SpawnState,
+    World,
+    entities::entity_islands,
+    natural_spawner::{SpawnState, SpawnableCategories},
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
@@ -151,6 +153,7 @@ pub struct TickState {
     pub tick_data: pumpkin_world::level::TickData,
     pub block_tick_budget: super::load::BlockTickBudget,
     pub spawning_chunks: Vec<(Vector2<i32>, Arc<ChunkData>)>,
+    pub spawnable_categories: SpawnableCategories,
     pub block_change_buffer: Vec<(BlockPos, BlockStateId)>,
     /// The players who could see entities of this region in its last tick.
     pub viewers: FxHashSet<i32>,
