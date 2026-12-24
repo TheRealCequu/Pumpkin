@@ -9006,7 +9006,7 @@ impl Player {
         }
     }
 
-    fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
+    pub(crate) fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
         Arc::ptr_eq(
             screen_handler,
             &self
@@ -9795,7 +9795,7 @@ impl Player {
         }
     }
 
-    fn has_result_listeners(&self) -> bool {
+    pub(crate) fn has_result_listeners(&self) -> bool {
         self.world()
             .server
             .upgrade()
