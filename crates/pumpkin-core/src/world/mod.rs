@@ -6938,7 +6938,7 @@ impl World {
         }
     }
 
-    async fn refresh_java_player_for_bedrock(&self, subject: &Player) {
+    fn refresh_java_player_for_bedrock(&self, subject: &Player) {
         if !matches!(subject.client.as_ref(), ClientPlatform::Java(_)) {
             return;
         }
@@ -7288,7 +7288,7 @@ impl World {
         // Send teleport packet after at least the center chunk was delivered
         player.finish_respawn(position, yaw, pitch);
 
-        target_world.refresh_java_player_for_bedrock(player).await;
+        target_world.refresh_java_player_for_bedrock(player);
     }
 
     /// Puts a dead player into the list of another world. Returns false if it is gone.
