@@ -8212,14 +8212,21 @@ impl Player {
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
-        let (world, position, yaw, pitch) = match self.calculate_respawn_point().await {
-            Ok(Some(point)) => (point.world, point.position, point.yaw, point.pitch),
-            _ => {
-                let world = server.find_respawn_dimension();
-                let (position, yaw, pitch) = world.spawn_place().await;
-                (world, position, yaw, pitch)
-            }
+        let request = self.count_teleport_request();
+        let point = self.calculate_respawn_point().await;
+        let (world, position, yaw, pitch) = if let Ok(Some(point)) = point {
+            (point.world, point.position, point.yaw, point.pitch)
+        } else {
+            let world = server.find_respawn_dimension();
+            let (position, yaw, pitch) = world.spawn_place().await;
+            (world, position, yaw, pitch)
         };
+        // Both can happen while the chunks load.
+        if self.living_entity.is_dead_or_dying()
+            || self.teleport_requests.load(Ordering::Acquire) != request
+        {
+            return;
+        }
         let (yaw, pitch, cause) = (Some(yaw), Some(pitch), TeleportCause::Plugin);
         if Arc::ptr_eq(&world, &self.world()) {
             self.teleport_with_cause(position, yaw, pitch, world, cause);
@@ -8233,6 +8240,10 @@ impl Player {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
+        // Another respawn may have come first.
+        if !self.living_entity.is_dead_or_dying() {
+            return;
+        }
         self.reset_mining();
         self.respawn_in_world(respawning).await;
         // The client rebuilt its attribute state on respawn, so send the held
