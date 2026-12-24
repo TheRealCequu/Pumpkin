@@ -17,7 +17,7 @@ use pumpkin_protocol::{
     MAX_PACKET_SIZE, PacketEncodeError,
     java::{
         client::play::CChunkBatchEnd,
-        packet_encoder::{TCPNetworkEncoder, serialize_packet},
+        packet_encoder::{SharedFrame, TCPNetworkEncoder, serialize_packet},
     },
 };
 use tokio::io::AsyncWrite;
@@ -162,6 +162,8 @@ pub(super) enum OutgoingPacket {
         transform: Option<Transform>,
         completion: Option<Completion>,
         chunk_batch: Option<ChunkBatchPacket>,
+        /// The frame of `data`, when other clients get the same packet.
+        frame: Option<Arc<SharedFrame>>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -174,6 +176,7 @@ struct FramePacket {
     transform: Option<Transform>,
     completion: Option<Completion>,
     chunk_batch: Option<ChunkBatchPacket>,
+    frame: Option<Arc<SharedFrame>>,
 }
 
 impl FramePacket {
@@ -195,6 +198,7 @@ impl OutgoingPacket {
             transform: None,
             completion: None,
             chunk_batch: None,
+            frame: None,
         }
     }
 
@@ -206,6 +210,7 @@ impl OutgoingPacket {
             transform: None,
             completion: Some(Completion::Framed(completion)),
             chunk_batch: None,
+            frame: None,
         }
     }
 
@@ -217,6 +222,7 @@ impl OutgoingPacket {
             transform: None,
             completion: Some(Completion::Flushed(completion)),
             chunk_batch: None,
+            frame: None,
         }
     }
 
@@ -239,6 +245,13 @@ impl OutgoingPacket {
         self
     }
 
+    pub(super) fn with_frame(mut self, shared: Option<Arc<SharedFrame>>) -> Self {
+        if let Self::Data { frame, .. } = &mut self {
+            *frame = shared;
+        }
+        self
+    }
+
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
@@ -249,6 +262,7 @@ impl OutgoingPacket {
                 transform,
                 completion,
                 chunk_batch,
+                frame,
             } => {
                 *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
                 packets.push_back(FramePacket {
@@ -258,6 +272,7 @@ impl OutgoingPacket {
                     transform,
                     completion,
                     chunk_batch,
+                    frame,
                 });
             }
         }
@@ -356,6 +371,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             transform: None,
             completion: None,
             chunk_batch: None,
+            frame: None,
         }));
         return Some(());
     }
@@ -368,6 +384,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         }
         packet.reserved += growth;
         packet.data = data;
+        packet.frame = None;
         if let Some(ChunkBatchPacket::Start(batch)) = &packet.chunk_batch {
             batch.started.store(true, Ordering::Relaxed);
         }
@@ -386,6 +403,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
             transform: None,
             completion: None,
             chunk_batch: None,
+            frame: None,
         });
     }
     Some(())
@@ -446,7 +464,11 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     let mut frame = Vec::new();
     let mut frame_err = None;
     for packet in batch {
-        if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
+        let framed = match &packet.frame {
+            Some(shared) => writer.frame_shared_packet(&packet.data, shared, &mut frame),
+            None => writer.frame_packet(&packet.data, &mut frame),
+        };
+        if let Err(err) = framed {
             frame_err = Some(err);
             break;
         }
@@ -467,9 +489,10 @@ async fn frame_batch_maybe_offload<W: AsyncWrite + Unpin + Send + 'static>(
     ),
     tokio::task::JoinError,
 > {
-    let needs_offload = packet_batch
-        .iter()
-        .any(|packet| writer.is_compressing_packet(&packet.data));
+    let needs_offload = packet_batch.iter().any(|packet| {
+        writer.is_compressing_packet(&packet.data)
+            && !packet.frame.as_ref().is_some_and(|frame| frame.is_ready())
+    });
 
     if needs_offload {
         tokio::task::spawn_blocking(move || {
@@ -1269,6 +1292,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_packet_changed_by_a_plugin_leaves_the_shared_frame() {
+        const CHANGED: &[u8] = &[9; 64];
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let data = Bytes::from_static(&[7; 64]);
+        let shared = Arc::<SharedFrame>::default();
+        let chunk = || OutgoingPacket::normal(data.clone()).with_frame(Some(shared.clone()));
+        tx.send(chunk()).unwrap();
+        tx.send(chunk().with_transform(Some(transform(Some(CHANGED), &[]))))
+            .unwrap();
+        tx.send(chunk()).unwrap();
+        drop(tx);
+
+        let mut writer = TCPNetworkEncoder::new(RecordingWriter {
+            writes: writes.clone(),
+            flushes: Arc::new(AtomicUsize::new(0)),
+        });
+        writer.set_compression((0, 1));
+        let mut expected = Vec::new();
+        for data in [&data, &Bytes::from_static(CHANGED), &data] {
+            writer.frame_packet(data, &mut expected).unwrap();
+        }
+        run_outgoing_packet_writer(
+            rx,
+            writer,
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(3 * data.len())),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert_eq!(*writes.lock().unwrap(), expected);
+        assert!(shared.is_ready());
+    }
+
+    #[tokio::test]
     async fn batch_end_counts_only_chunks_the_writer_keeps() {
         use pumpkin_data::packet::clientbound::play::CHUNK_BATCH_FINISHED;
 
@@ -1381,6 +1443,7 @@ mod tests {
             transform: Some(transform(Some(&[0]), &[&[1], &[2], &[0]])),
             completion: None,
             chunk_batch: None,
+            frame: None,
         })
         .map_err(|_| "writer stopped")?;
         drop(tx);

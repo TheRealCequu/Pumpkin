@@ -714,7 +714,11 @@ impl ProtoChunk {
     }
 
     /// Copies the stored heightmaps into the flat maps.
-    fn copy_heightmaps_from(&mut self, heightmaps: &std::sync::Mutex<ChunkHeightmaps>, min_y: i32) {
+    fn copy_heightmaps_from(
+        &mut self,
+        heightmaps: &crate::chunk::TrackedMutex<ChunkHeightmaps>,
+        min_y: i32,
+    ) {
         let heightmap_data = heightmaps
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
