@@ -3,12 +3,13 @@ use crate::server::Server;
 use crate::world::World;
 use core::f32;
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::Block;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_world::block::BlockStateCodec;
 use std::{
     f64::consts::TAU,
     sync::{
@@ -24,11 +25,13 @@ use std::{
 const AIR_DRAG: f32 = 0.98;
 
 // TODO: `owner` (igniter, projectile owner or explosion source): NBT, kill credit, damage source.
-// TODO: `block_state` NBT tag and `usedPortal` damage calculator.
+// TODO: `usedPortal` damage calculator.
 pub struct TNTEntity {
     entity: Entity,
     power: AtomicCell<f32>,
     fuse: AtomicU32,
+    /// What it looks like.
+    block_state: AtomicCell<BlockStateId>,
     /// Whoever lit it, credited for the explosion.
     pub owner: EntityReference,
 }
@@ -45,6 +48,7 @@ impl TNTEntity {
             entity,
             power: AtomicCell::new(power),
             fuse: AtomicU32::new(fuse),
+            block_state: AtomicCell::new(Block::TNT.default_state.id),
             owner: EntityReference::none(),
         }
     }
@@ -76,6 +80,15 @@ impl TNTEntity {
         Arc::new(tnt)
     }
 
+    #[must_use]
+    pub fn fuse(&self) -> u32 {
+        self.fuse.load(Relaxed)
+    }
+
+    pub fn set_fuse(&self, fuse: u32) {
+        self.fuse.store(fuse, Relaxed);
+    }
+
     /// Vanilla `PrimedTnt.getRandomShortFuse`.
     #[must_use]
     pub fn random_short_fuse(fuse: u32) -> u32 {
@@ -92,6 +105,10 @@ impl EntityBase for TNTEntity {
     /// nearly-detonated fuse and the TNT explodes late.
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("fuse", self.fuse.load(Relaxed) as i16);
+        nbt.put(
+            "block_state",
+            BlockStateCodec::state_to_nbt(self.block_state.load()),
+        );
         let power = self.power.load();
         if (power - Self::DEFAULT_POWER).abs() > f32::EPSILON {
             nbt.put_float("explosion_power", power);
@@ -111,6 +128,15 @@ impl EntityBase for TNTEntity {
                 .clamp(0.0, 128.0),
         );
         self.owner.read_nbt(nbt, "owner");
+        let state = nbt
+            .get("block_state")
+            .and_then(BlockStateCodec::state_from_nbt)
+            .unwrap_or(Block::TNT.default_state.id);
+        self.block_state.store(state);
+        self.entity.set_synced_data(
+            pumpkin_data::tracked_data::tnt::BLOCK_STATE_ID,
+            VarInt(i32::from(state.as_u16())),
+        );
     }
 
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
@@ -172,7 +198,7 @@ impl EntityBase for TNTEntity {
         );
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::tnt::BLOCK_STATE_ID,
-            VarInt(i32::from(Block::TNT.default_state.id.as_u16())),
+            VarInt(i32::from(self.block_state.load().as_u16())),
         );
     }
 

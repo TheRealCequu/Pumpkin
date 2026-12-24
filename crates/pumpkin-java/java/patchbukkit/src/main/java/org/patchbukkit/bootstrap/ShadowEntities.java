@@ -39,10 +39,12 @@ import net.minecraft.world.entity.EntityFluidInteraction;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Leashable;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.projectile.FishingHook;
@@ -54,7 +56,9 @@ import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.entity.animal.equine.AbstractHorse;
+import net.minecraft.world.entity.decoration.LeashFenceKnotEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.vehicle.ContainerEntity;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -72,6 +76,7 @@ import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.network.ShadowPlayers;
 import org.slf4j.Logger;
 import patchbukkit.entity.Attribute;
+import patchbukkit.entity.Box;
 import patchbukkit.entity.ChangeEntityRequest;
 import patchbukkit.entity.ChangePassengerRequest;
 import patchbukkit.entity.EntityCalls;
@@ -94,14 +99,14 @@ public final class ShadowEntities {
 
     /** Saved values that travel in {@link EntityState} or as attributes, and those that only Paper needs. */
     private static final Set<String> NOT_IN_NBT = Set.of(
-        "AbsorptionAmount", "Bukkit.updateLevel", "Health", "Motion", "Passengers", "Pos", "Rotation",
-        "Spigot.ticksLived", "UUID", "WorldUUIDLeast", "WorldUUIDMost", "active_effects", "attributes", "id",
+        "AbsorptionAmount", "Air", "Bukkit.updateLevel", "Fire", "Health", "Motion", "Passengers", "Pos", "Rotation",
+        "Spigot.ticksLived", "UUID", "WorldUUIDLeast", "WorldUUIDMost", "active_effects", "attributes", "fuse", "id",
         "invulnerable_time", "last_hurt_by_player_memory_time", "ticks_since_last_hurt_by_mob"
     );
 
     /** What a player shares with all other entities. The rest of a player has calls of its own. */
     private static final Set<String> OF_PLAYERS = Set.of(
-        "Air", "CustomName", "CustomNameVisible", "FallFlying", "Fire", "Glowing", "HasVisualFire", "Invulnerable",
+        "CustomName", "CustomNameVisible", "FallFlying", "Glowing", "HasVisualFire", "Invulnerable",
         "NoGravity", "PortalCooldown", "Silent", "Tags", "TicksFrozen", "fall_distance"
     );
 
@@ -117,6 +122,7 @@ public final class ShadowEntities {
     private static final VarHandle POSE = staticField(Entity.class, "DATA_POSE", EntityDataAccessor.class);
     private static final VarHandle AIR = staticField(Entity.class, "DATA_AIR_SUPPLY_ID", EntityDataAccessor.class);
     private static final VarHandle STINGERS = staticField(LivingEntity.class, "DATA_STINGER_COUNT_ID", EntityDataAccessor.class);
+    private static final VarHandle DEAD = field(LivingEntity.class, "dead", boolean.class);
     private static final VarHandle ABSORPTION = field(LivingEntity.class, "absorptionAmount", float.class);
     private static final VarHandle EFFECTS = field(LivingEntity.class, "activeEffects", Map.class);
     private static final VarHandle NO_ACTION_TIME = field(LivingEntity.class, "noActionTime", int.class);
@@ -491,6 +497,9 @@ public final class ShadowEntities {
         if (entity instanceof ServerPlayer) return;
         entity.valid = false;
         entity.inWorld = false;
+        PASSENGER_VEHICLE.set(entity, null);
+        for (Entity passenger : entity.passengers) PASSENGER_VEHICLE.set(passenger, null);
+        entity.passengers = com.google.common.collect.ImmutableList.of();
         if (entity.getRemovalReason() == null) {
             boolean died = entity instanceof LivingEntity living && living.getHealth() <= 0.0F;
             REMOVAL_REASON.set(entity, died ? Entity.RemovalReason.KILLED : Entity.RemovalReason.DISCARDED);
@@ -593,6 +602,10 @@ public final class ShadowEntities {
             entity.setSharedFlag(5, state.getInvisible());
             entity.setSharedFlag(7, state.getGliding());
             entity.totalEntityAge = state.getTicksLived();
+            FIRE_TICKS.set(entity, state.getFireTicks());
+            set(entity, AIR, state.getAir());
+            if (entity instanceof PrimedTnt tnt) tnt.setFuse(state.getFuse());
+            if (entity instanceof TamableAnimal animal) animal.setTame(state.getTame(), false);
             TRACKERS.set((EntityFluidInteraction) FLUIDS.get(entity), state.getInWater(), state.getInLava());
             applyRiders(entity, state);
             if (entity instanceof LivingEntity living && state.hasLiving()) applyLiving(living, state.getLiving());
@@ -657,6 +670,8 @@ public final class ShadowEntities {
         ABSORPTION.set(living, state.getAbsorption());
         living.lastHurt = state.getLastDamage();
         living.damageCooldownTime = state.getNoDamageTicks();
+        living.invulnerableDuration = state.getMaxNoDamageTicks();
+        DEAD.set(living, state.getDead());
         NO_ACTION_TIME.set(living, state.getNoActionTicks());
         living.getEntityData().set(LivingEntity.DATA_ARROW_COUNT_ID, state.getArrows());
         living.yBodyRot = state.getBodyYaw();
@@ -694,6 +709,8 @@ public final class ShadowEntities {
             boolean valid = entity.valid;
             entity.valid = false;
             entity.generation = true;
+            // Reading none where there was one tells the other end.
+            if (entity instanceof Leashable leashable) leashable.setLeashData(null);
             ProblemReporter.Collector problems = new ProblemReporter.Collector();
             CompoundTag stack = entity instanceof ItemEntity ? tag.getCompoundOrEmpty("Item") : new CompoundTag();
             int count = stack.getIntOr("count", 1);
@@ -707,6 +724,7 @@ public final class ShadowEntities {
                     Mirrors.withoutItems(entity, () -> entity.load(input));
                 }
                 if (count > Item.ABSOLUTE_MAX_STACK_SIZE) ((ItemEntity) entity).getItem().setCount(count);
+                if (entity instanceof Leashable leashable) holdLeash(entity, leashable);
                 if (entity instanceof LivingEntity living) loadAttributes(living, data.getAttributesList());
             } finally {
                 entity.generation = generation;
@@ -720,6 +738,27 @@ public final class ShadowEntities {
         });
         shadow.loaded = data;
         return true;
+    }
+
+    /** The data only names the other end, but plugins get the entity. */
+    private static void holdLeash(Entity entity, Leashable leashable) {
+        Leashable.LeashData leash = leashable.getLeashData();
+        if (leash == null || leash.delayedLeashInfo == null) return;
+        Entity holder = leash.delayedLeashInfo.map(
+            id -> reference(BridgeUtils.convertUuid(id)), pos -> knot(entity, pos));
+        if (holder != null) leash.setLeashHolder(holder);
+    }
+
+    private static Entity knot(Entity entity, BlockPos pos) {
+        AABB block = new AABB(pos);
+        Box box = Box.newBuilder()
+            .setMin(vector(block.getMinPosition())).setMax(vector(block.getMaxPosition())).build();
+        EntityQuery query = EntityQuery.newBuilder()
+            .setWorld(BridgeUtils.convertUuid(entity.level().getWorld().getUID())).setBox(box).build();
+        for (Entity found : find(query)) {
+            if (found instanceof LeashFenceKnotEntity knot && knot.getPos().equals(pos)) return knot;
+        }
+        return null;
     }
 
     /** Plugins go on with the item that they got before the entity was loaded again. */
@@ -743,9 +782,7 @@ public final class ShadowEntities {
     /** The part of Entity.load that is not about items, abilities and the game mode. */
     private static void loadPlayer(ServerPlayer player, TagValueInput input, CompoundTag tag) {
         player.fallDistance = input.getDoubleOr("fall_distance", 0.0);
-        FIRE_TICKS.set(player, input.getShortOr("Fire", (short) 0));
         player.maxAirTicks = input.getIntOr("Bukkit.MaxAirSupply", player.maxAirTicks);
-        set(player, AIR, input.getIntOr("Air", player.getMaxAirSupply()));
         INVULNERABLE.set(player, input.getBooleanOr("Invulnerable", false));
         PORTAL_COOLDOWN.set(player, input.getIntOr("PortalCooldown", 0));
         player.setCustomName(
@@ -1017,13 +1054,18 @@ public final class ShadowEntities {
             .setSneaking(entity.isShiftKeyDown())
             .setSwimming(entity.isSwimming())
             .setInvisible(entity.isInvisible())
-            .setTicksLived(entity.totalEntityAge);
+            .setTicksLived(entity.totalEntityAge)
+            .setFireTicks(entity.getRemainingFireTicks())
+            .setAir(entity.getAirSupply());
+        if (entity instanceof PrimedTnt tnt) state.setFuse(tnt.getFuse());
+        if (entity instanceof TamableAnimal animal) state.setTame(animal.isTame());
         Map<String, Attribute> attributes = new HashMap<>();
         if (entity instanceof LivingEntity living) {
             state.setHealth(living.getHealth())
                 .setAbsorption(living.getAbsorptionAmount())
                 .setLastDamage(living.lastHurt)
                 .setNoDamageTicks(living.damageCooldownTime)
+                .setMaxNoDamageTicks(living.invulnerableDuration)
                 .setNoActionTicks(living.getNoActionTime())
                 .setArrows(living.getArrowCount())
                 .setStingers(living.getStingerCount())

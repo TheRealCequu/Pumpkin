@@ -344,7 +344,10 @@ impl ItemEntity {
             let Some(item) = other.get_item_entity() else {
                 continue;
             };
-            if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
+            if item.entity.entity_id == self.entity.entity_id
+                || !item.is_mergeable()
+                || item.target.load() != self.target.load()
+            {
                 continue;
             }
 
@@ -684,10 +687,14 @@ impl ItemEntity {
         if age >= LIFETIME {
             let entity_id = entity.entity_id;
             let world = entity.world.load_full();
-            if !world.cancelled_by_plugin(|| {
+            if world.cancelled_by_plugin(|| {
                 crate::plugin::api::events::entity::item_despawn::ItemDespawnEvent::new(entity_id)
-            }) && let Some(e) = world.get_entity_by_id(entity_id)
-            {
+            }) {
+                // It gets a whole new life, or the event would come every tick.
+                self.item_age.store(0, Ordering::Relaxed);
+                return true;
+            }
+            if let Some(e) = world.get_entity_by_id(entity_id) {
                 e.get_entity().remove();
             }
             return false;
@@ -924,12 +931,7 @@ impl EntityBase for ItemEntity {
     #[expect(clippy::too_many_lines)]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
-        if self.pickup_delay.load(Ordering::Relaxed) != 0
-            || self
-                .target
-                .load()
-                .is_some_and(|target| target != player.gameprofile.id)
-        {
+        if self.pickup_delay.load(Ordering::Relaxed) != 0 {
             return;
         }
 
@@ -943,7 +945,12 @@ impl EntityBase for ItemEntity {
             }
         }
 
-        if !self.may_attempt_pickup(player) {
+        if !self.may_attempt_pickup(player)
+            || self
+                .target
+                .load()
+                .is_some_and(|target| target != player.gameprofile.id)
+        {
             return;
         }
 

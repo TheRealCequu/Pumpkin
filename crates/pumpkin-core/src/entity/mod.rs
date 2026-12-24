@@ -5040,7 +5040,7 @@ impl Entity {
 
     /// Sets the number of ticks the entity has been frozen.
     pub fn set_frozen_ticks(&self, ticks: i32) {
-        let new_frozen_ticks = ticks.clamp(0, Self::MAX_FROZEN_TICKS);
+        let new_frozen_ticks = ticks.max(0);
         self.frozen_ticks.store(new_frozen_ticks, Ordering::Relaxed);
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(

@@ -6706,11 +6706,7 @@ impl Player {
 
                 self.reset_mining();
                 self.set_client_loaded(false);
-                // The client rebuilds its player on respawn, so health, hunger
-                // and experience go out again once the client has loaded.
-                self.last_sent_health.store(-1, Ordering::Relaxed);
-                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
-                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.reset_sent_info();
                 self.leave_vehicle_and_passengers_for_world_change();
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
@@ -7824,6 +7820,14 @@ impl Player {
                 player_runtime_id: VarULong(self.entity_id() as u64),
             });
         }
+    }
+
+    /// Vanilla `resetSentInfo`. The client rebuilds its player on respawn, so health, hunger
+    /// and experience go out again once it has loaded.
+    pub fn reset_sent_info(&self) {
+        self.last_sent_health.store(-1, Ordering::Relaxed);
+        self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+        self.last_sent_xp.store(-1, Ordering::Relaxed);
     }
 
     /// Brings a dead player back. Only who clicked on the death screen of a hardcore world becomes a

@@ -33,6 +33,7 @@ import org.bukkit.block.CreatureSpawner;
 import org.bukkit.craftbukkit.damage.CraftDamageSource;
 import org.bukkit.craftbukkit.event.CraftEventFactory;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.entity.AbstractCubeMob;
 import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.Creeper;
 import org.bukkit.entity.Item;
@@ -59,15 +60,19 @@ import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.EntityRegainHealthEvent;
 import org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason;
 import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.entity.EntityTameEvent;
 import org.bukkit.event.entity.EntityTargetEvent.TargetReason;
 import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.EntityUnleashEvent;
 import org.bukkit.event.entity.EntityUnleashEvent.UnleashReason;
+import org.bukkit.event.entity.ItemDespawnEvent;
+import org.bukkit.event.entity.ItemMergeEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.entity.LingeringPotionSplashEvent;
 import org.bukkit.event.entity.PlayerLeashEntityEvent;
 import org.bukkit.event.entity.PotionSplashEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
+import org.bukkit.event.entity.SlimeSplitEvent;
 import org.bukkit.event.entity.SpawnerSpawnEvent;
 import org.bukkit.event.player.PlayerUnleashEntityEvent;
 import org.bukkit.event.vehicle.VehicleCreateEvent;
@@ -121,6 +126,10 @@ final class EntityEvents {
             case ENTITY_UNLEASH -> unleash(event.getEntityUnleash());
             case PLAYER_LEASH_ENTITY -> leash(event.getPlayerLeashEntity());
             case ENTITY_MOUNT -> mount(event.getEntityMount());
+            case ENTITY_TAME -> tame(event.getEntityTame());
+            case ITEM_DESPAWN -> despawn(event.getItemDespawn());
+            case ITEM_MERGE -> merge(event.getItemMerge());
+            case SLIME_SPLIT -> split(event.getSlimeSplit());
             case ENTITY_DISMOUNT -> dismount(event.getEntityDismount());
             case VEHICLE_ENTER -> enter(event.getVehicleEnter());
             case VEHICLE_EXIT -> exit(event.getVehicleExit());
@@ -335,8 +344,8 @@ final class EntityEvents {
             drops,
             data.getDroppedExp()
         );
-        // Reads the attributes, or the check of the health in there takes those of another mob.
-        ((org.bukkit.entity.LivingEntity) victim.getBukkitEntity()).getAttribute(Attribute.MAX_HEALTH);
+        // It reads the greatest health and the age from the object itself.
+        ShadowEntities.refresh(victim, true);
         try {
             POPULATE_DEATH.invoke(null, victim, event);
         } catch (IllegalAccessException | InvocationTargetException e) {
@@ -500,6 +509,25 @@ final class EntityEvents {
     }
 
     // ---- Riding and vehicles ----
+
+    private static Fired tame(patchbukkit.events.EntityTameEvent data) {
+        return new Fired(new EntityTameEvent(
+            (org.bukkit.entity.LivingEntity) bukkit(data.getEntity()), Convert.player(data.getOwnerUuid())));
+    }
+
+    private static Fired despawn(patchbukkit.events.ItemDespawnEvent data) {
+        Item item = (Item) bukkit(data.getItem());
+        return new Fired(new ItemDespawnEvent(item, item.getLocation()));
+    }
+
+    private static Fired merge(patchbukkit.events.ItemMergeEvent data) {
+        return new Fired(new ItemMergeEvent((Item) bukkit(data.getItem()), (Item) bukkit(data.getTarget())));
+    }
+
+    private static Fired split(patchbukkit.events.SlimeSplitEvent data) {
+        SlimeSplitEvent event = new SlimeSplitEvent((AbstractCubeMob) bukkit(data.getEntity()), data.getCount());
+        return new Fired(event, answer -> answer.setSlimeSplit(data.toBuilder().setCount(event.getCount())));
+    }
 
     private static Fired mount(patchbukkit.events.EntityMountEvent data) {
         return new Fired(new EntityMountEvent(bukkit(data.getEntity()), bukkit(data.getMount())));

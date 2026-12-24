@@ -936,16 +936,17 @@ public final class WorldSettings {
             return changed;
         }
 
-        /** The server fires the event and creates the lightning, so the one of Java stays outside of the world. */
+        /** The server fires the event, so that plugins of every kind hear it. */
         public static boolean strikeLightning(
             @This ServerLevel level, @Argument(0) Entity lightning, @Argument(1) LightningStrikeEvent.Cause cause
         ) {
-            return WorldCalls.strikeLightning(StrikeLightningRequest.newBuilder()
+            boolean allowed = WorldCalls.strikeLightning(StrikeLightningRequest.newBuilder()
                 .setWorldUuid(id(level))
                 .setX(lightning.getX()).setY(lightning.getY()).setZ(lightning.getZ())
                 .setEffectOnly(lightning instanceof LightningBolt bolt && bolt.isEffect)
                 .setCause(cause.name())
                 .build()).getDone();
+            return allowed && level.addFreshEntity(lightning);
         }
 
         public static ServerExplosion explode0(

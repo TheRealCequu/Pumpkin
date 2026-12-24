@@ -99,6 +99,13 @@ message EntityState {
   patchbukkit.common.UUID origin_world = 26;
   // Whose projectile it is. The data of a fishing bobber doesn't say it.
   patchbukkit.common.UUID projectile_owner = 24;
+  // The NBT only has room for 16 bits of these.
+  int32 fire_ticks = 28;
+  int32 air = 29;
+  // Only for primed TNT.
+  int32 fuse = 30;
+  // Only for animals with an owner. They can be tame without one, which is not saved.
+  bool tame = 31;
 }
 
 message LivingState {
@@ -114,6 +121,9 @@ message LivingState {
   int32 using_hand = 9;
   int32 using_ticks = 10;
   float body_yaw = 11;
+  // It has died, whatever its health is.
+  bool dead = 12;
+  int32 max_no_damage_ticks = 13;
 }
 
 message AttributeModifier {
@@ -172,6 +182,11 @@ message ChangeEntityRequest {
   repeated string removed_persistent_data = 23;
   // Of a dropped item. NBT only takes 1 to 99.
   optional int32 item_count = 24;
+  optional int32 fire_ticks = 25;
+  optional int32 air = 26;
+  optional int32 fuse = 27;
+  optional bool tame = 28;
+  optional int32 max_no_damage_ticks = 29;
 }
 
 message SpawnEntityRequest {

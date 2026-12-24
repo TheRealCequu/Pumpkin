@@ -7356,6 +7356,7 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        player.reset_sent_info();
         match player.after_death.take() {
             Some(after) if !after.keep_level => {
                 player.total_experience.store(0, Ordering::Relaxed);
@@ -10577,7 +10578,7 @@ impl World {
     }
 
     /// Whether the plugins allow a lightning bolt.
-    pub(crate) fn may_strike(
+    pub fn may_strike(
         self: &Arc<Self>,
         pos: Vector3<f64>,
         effect_only: bool,

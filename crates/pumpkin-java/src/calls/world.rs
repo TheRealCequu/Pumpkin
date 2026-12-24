@@ -360,6 +360,7 @@ pub fn create_world_explosion(
     })
 }
 
+/// Only asks the plugins, Java adds the lightning.
 pub fn strike_lightning(request: world::StrikeLightningRequest) -> CallResult<world::DoneResponse> {
     let position = Vector3::new(request.x, request.y, request.z);
     // Above and below the world it still reaches the blocks of the chunk.
@@ -370,7 +371,7 @@ pub fn strike_lightning(request: world::StrikeLightningRequest) -> CallResult<wo
     )?;
     let cause = named(&LIGHTNING_CAUSES, &request.cause).unwrap_or(LightningCause::Unknown);
     Ok(world::DoneResponse {
-        done: world.strike_lightning_by(position, request.effect_only, cause),
+        done: world.may_strike(position, request.effect_only, cause),
     })
 }
 
