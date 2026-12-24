@@ -73,7 +73,7 @@ pub struct ConversionStats {
 /// What became of the chunks of one region file.
 #[derive(Default)]
 struct Transcoded {
-    count: usize,
+    converted: Vec<usize>,
     damaged: usize,
     /// One of the damaged chunks and what is wrong with it.
     example: Option<(Vector2<i32>, ChunkReadingError)>,
@@ -210,8 +210,8 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
         })
         .collect();
     let encoded = sort_out_damaged(region, encoded, &mut result)?;
-    result.count = encoded.len();
     for (index, chunk) in encoded {
+        result.converted.push(index);
         dst.stage_chunk(index, chunk);
     }
     if dst.has_staged() {
@@ -230,6 +230,22 @@ fn open_known<R: RegionFile>(path: &Path, region: Vector2<i32>) -> Result<R, Chu
         );
     }
     Ok(file?)
+}
+
+/// Reads the new file again, because the old one is deleted after this.
+fn check_converted<R: RegionFile>(
+    path: &Path,
+    region: Vector2<i32>,
+    chunks: &[usize],
+) -> Result<(), ChunkConversionError> {
+    let file = R::open(path, region)?;
+    chunks.par_iter().try_for_each(|&index| {
+        let raw = file
+            .read_chunk(index)?
+            .ok_or(ChunkReadingError::ChunkNotExist)?;
+        R::decode_chunk(raw)?;
+        Ok(())
+    })
 }
 
 fn convert_into_dst<Dst: RegionFile>(
@@ -294,6 +310,9 @@ fn convert_into_dst<Dst: RegionFile>(
         }
     };
     drop(dst);
+    if remove_source {
+        check_converted::<Dst>(dst_path, region, &result.converted)?;
+    }
 
     if result.damaged > 0 {
         let example = result.example.map_or_else(String::new, |(chunk, error)| {
@@ -328,7 +347,7 @@ fn convert_into_dst<Dst: RegionFile>(
         }
     }
 
-    Ok(result.count)
+    Ok(result.converted.len())
 }
 
 /// Converts a single region file at `src_path` into the format configured by `target`.
@@ -1184,5 +1203,25 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read(&kept[0]).unwrap(), headless);
+    }
+
+    #[test]
+    fn a_converted_file_is_only_good_if_it_is_readable() {
+        let dir = TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(PumpFile::file_name(region));
+        let mut file = PumpFile::open(&path, region).unwrap();
+        for index in [0, 1] {
+            let chunk = PumpFile::encode_chunk(vec![7; 64].into(), &()).unwrap();
+            file.stage_chunk(index, chunk);
+        }
+        file.flush(true).unwrap();
+        assert!(check_converted::<PumpFile>(&path, region, &[0, 1]).is_ok());
+        assert!(check_converted::<PumpFile>(&path, region, &[0, 2]).is_err());
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.iter_mut().rfind(|byte| **byte != 0).unwrap() ^= 0xFF;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(check_converted::<PumpFile>(&path, region, &[0, 1]).is_err());
     }
 }
