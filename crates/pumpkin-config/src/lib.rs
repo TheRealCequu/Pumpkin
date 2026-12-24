@@ -1227,7 +1227,11 @@ default_level_name = "my-precious-world"
         fs::write(&path, command).unwrap();
         assert!(PumpkinConfig::load(dir.path()).unwrap().basic.white_list);
         fs::write(&path, "[world.chunk]\ntype = \"Anvil\"\n").unwrap();
-        let chunk = PumpkinConfig::load(dir.path()).unwrap().advanced.world.chunk;
+        let chunk = PumpkinConfig::load(dir.path())
+            .unwrap()
+            .advanced
+            .world
+            .chunk;
         assert!(matches!(chunk, ChunkConfig::Anvil(_)));
         fs::create_dir(dir.path().join("data")).unwrap();
         let list = dir.path().join("data/whitelist.json");
