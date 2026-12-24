@@ -30,6 +30,7 @@ use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, flui
 use pumpkin_region::Section;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_util::world_seed::Seed;
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, Weak};
@@ -942,6 +943,9 @@ impl Level {
         ticks.random_ticks.reserve(active_chunks.len() * 3);
         self.apply_entity_tick_updates(ticks, area);
 
+        // The generator of the thread is too slow for thousands of blocks in every tick.
+        let mut random = SmallRng::from_rng(&mut rand::rng());
+
         // 1. Process active chunks (random ticks, block entities)
         for pos in active_chunks {
             if let Some(chunk) = self.loaded_chunks.get(pos) {
@@ -965,7 +969,7 @@ impl Level {
                     {
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
-                            let r = rand::random::<u32>();
+                            let r = random.next_u32();
                             let x_offset = (r & 0xF) as usize;
                             let z_offset = (r >> 8 & 0xF) as usize;
                             let y_in_section = ((r >> 4) & 0xF) as usize;
