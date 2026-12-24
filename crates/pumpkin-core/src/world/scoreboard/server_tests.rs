@@ -139,6 +139,9 @@ impl Client {
             world,
             GameMode::Survival,
         ));
+        // The login packet did that.
+        let distances = (world.view_distances().0, world.simulation_distance());
+        player.known_distances.store(Some(distances));
         if !server.admit_player(world, &player) {
             return Err("the server did not admit the player".to_string());
         }

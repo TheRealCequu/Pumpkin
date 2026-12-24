@@ -73,7 +73,8 @@ pub fn follow_settings(player: &Player) {
     };
     let new = (view_distance, world.simulation_distance());
     let old = player.known_distances.load();
-    if old == Some(new) {
+    // The login packet will tell a new Java client, and whoever changes its world waits for that.
+    if old == Some(new) || (old.is_none() && player.client.java().is_some()) {
         return;
     }
     let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) else {

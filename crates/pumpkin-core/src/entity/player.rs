@@ -831,11 +831,12 @@ thread_local! {
     static PLUGIN_HITS: Cell<bool> = const { Cell::new(false) };
 }
 
-struct RespawnMoves<'a>(&'a Player);
+/// See [`Player::while_placed`].
+pub(crate) struct PlacesPlayer<'a>(&'a Player);
 
-impl Drop for RespawnMoves<'_> {
+impl Drop for PlacesPlayer<'_> {
     fn drop(&mut self) {
-        self.0.respawn_moves.store(false, Ordering::Release);
+        self.0.being_placed.store(false, Ordering::Release);
         self.0.respawn_decided.store(false, Ordering::Release);
     }
 }
@@ -1057,8 +1058,8 @@ pub struct Player {
     hits: AtomicU32,
     /// Held during a join, a respawn or a world change: all move the player and tell the client.
     pub(crate) moving: tokio::sync::Mutex<()>,
-    /// Whether it is a respawn that holds `moving`.
-    respawn_moves: AtomicBool,
+    /// See [`Self::while_placed`].
+    being_placed: AtomicBool,
     /// Whether plugins had their say about the place of the respawn that holds `moving`.
     pub(crate) respawn_decided: AtomicBool,
     /// Whether a teleport has moved the player away from the place they respawned at, although
@@ -1442,7 +1443,7 @@ impl Player {
             respawning: AtomicBool::new(false),
             hits: AtomicU32::new(0),
             moving: tokio::sync::Mutex::new(()),
-            respawn_moves: AtomicBool::new(false),
+            being_placed: AtomicBool::new(false),
             respawn_decided: AtomicBool::new(false),
             left_respawn_place: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
@@ -6528,8 +6529,8 @@ impl Player {
         let request = self.count_teleport_request();
         let player = self.clone();
         async move {
-            // The respawn can wait for whoever asks, a listener of its events.
-            if player.respawn_moves.load(Ordering::Acquire) {
+            // What places the player can wait for whoever asks, a listener of its events.
+            if player.being_placed.load(Ordering::Acquire) {
                 let after = player.clone();
                 player.spawn_task(async move {
                     drop(after.moving.lock().await);
@@ -6638,6 +6639,11 @@ impl Player {
                 {
                     return false;
                 }
+                // The login packet did not tell the client of any world yet.
+                if self.client.java().is_some() && self.known_distances.load().is_none() {
+                    return false;
+                }
+                let placed = self.while_placed();
                 // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
@@ -6655,6 +6661,8 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
+                // No listener runs from here on until `moving` is free.
+                drop(placed);
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
@@ -8043,6 +8051,13 @@ impl Player {
         }
     }
 
+    /// World changes that are asked for come after this one, and nobody waits for them. For whoever
+    /// holds `moving` while listeners run, which could wait for it in vain. Drop it before `moving`.
+    pub(crate) fn while_placed(&self) -> PlacesPlayer<'_> {
+        self.being_placed.store(true, Ordering::Release);
+        PlacesPlayer(self)
+    }
+
     /// Respawns the player from the world of a world change that still runs.
     pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
         // Whoever waits for this respawn can hold it. A late respawn is better than none.
@@ -8052,8 +8067,7 @@ impl Player {
         }
         // A world change that already waits is older. One requested from now on comes after this.
         self.count_teleport_request();
-        self.respawn_moves.store(true, Ordering::Release);
-        let _moves = RespawnMoves(self);
+        let _placed = self.while_placed();
         self.world().respawn_player(self, false, respawning).await;
     }
 

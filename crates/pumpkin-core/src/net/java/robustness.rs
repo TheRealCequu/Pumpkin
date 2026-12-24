@@ -61,13 +61,16 @@ use crate::{
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{
-            player_kick::PlayerKickEvent, player_login::PlayerLoginEvent,
+            player_kick::PlayerKickEvent,
+            player_login::PlayerLoginEvent,
             player_tab_complete::PlayerTabCompleteEvent,
+            player_teleport::{PlayerTeleportEvent, TeleportCause},
         },
         server::packet::PacketReceivedEvent,
     },
     serve_java_connection,
     server::Server,
+    world::World,
 };
 
 /// A join takes long while all other tests run too.
@@ -484,8 +487,14 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     let change = || player.teleport_world(nether.clone(), place, None, None);
     tokio::time::timeout(LIMIT, async { while !change().await {} }).await?;
     end_of_join(&player).await?;
-    assert!(Arc::ptr_eq(&player.world(), &nether));
+    enters(&player, &nether).await?;
     assert_eq!(player.position(), place);
+    assert!(
+        !overworld
+            .entity_tracker
+            .has_entity_with_id(player.entity_id()),
+        "the world of the join must not keep the player"
+    );
 
     let java = player.client.java().ok_or("a Java client")?;
     // More than the connection holds even compressed, so its writer is stuck from here on.
@@ -545,6 +554,59 @@ async fn neither_a_slow_line_nor_a_slow_server_ends_a_connection() -> TestResult
     client
         .wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION))
         .await?;
+    server.stop();
+    Ok(())
+}
+
+async fn enters(player: &Player, world: &Arc<World>) -> TestResult {
+    tokio::time::timeout(LIMIT, async {
+        while !Arc::ptr_eq(&player.world(), world) || player.moving.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+/// Sends whoever joins to another world and waits for it, instead of the place of the join.
+struct SendOn(Arc<World>);
+
+impl EventRwHandler<PlayerTeleportEvent> for SendOn {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerTeleportEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.cause == TeleportCause::Spawn {
+                let place = Vector3::new(8.5, 100.0, 8.5);
+                let change = event
+                    .player
+                    .teleport_world(self.0.clone(), place, None, None);
+                // It took the 10 seconds that a world change waits for the one before.
+                event.cancelled = tokio::time::timeout(Duration::from_secs(5), change)
+                    .await
+                    .unwrap_or(false);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_listener_of_the_join_sends_the_player_to_another_world() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with_nether(&folder, true, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+    server.plugin_manager.register_blocking(
+        Arc::new(SendOn(nether.clone())),
+        EventPriority::Normal,
+        None,
+    );
+    let (_client, player) = Client::join(&server, "Guest").await?;
+    enters(&player, &nether).await?;
     server.stop();
     Ok(())
 }

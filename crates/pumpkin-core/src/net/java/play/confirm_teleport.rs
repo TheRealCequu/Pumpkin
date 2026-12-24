@@ -261,6 +261,9 @@ mod view_tests {
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             client.set_player(player.clone());
         }
+        // The login packet did that.
+        let distances = (world.view_distances().0, world.simulation_distance());
+        player.known_distances.store(Some(distances));
         world.add_player(&player)?;
         Ok((player, peer))
     }
