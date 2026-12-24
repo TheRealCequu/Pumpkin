@@ -261,3 +261,27 @@ def left_in_a_fight(t):
     t.equal("where the last teleport went", ["true true", "minecraft:overworld"],
             [t.server.probe("moved-out"), bot.state()["dimension"]])
     near(t, "at that place", bot, t.at(6))
+
+
+@test(alone=True)
+def sent_on_for_an_advancement(t):
+    """A plugin sends whoever enters the nether elsewhere when it hears of the advancement."""
+    bot = t.bot("Visitor")
+    t.console("execute in minecraft:the_nether run forceload add 0 0")
+    x, y, z = t.at(5)
+    listener = t.server.when("PlayerAdvancementDoneEvent", f"advanced-to story/enter_the_nether world {x} {y} {z}")
+    t.server.process.send(f"execute in minecraft:the_nether run tp {bot.name} 0.5 100 0.5")
+    slowest, answers = 0, []
+    since = time.monotonic()
+    while time.monotonic() - since < 20 and not any("enter_the_nether" in answer for answer in answers):
+        before = time.monotonic()
+        t.query("time query daytime", "time")
+        slowest = max(slowest, time.monotonic() - before)
+        answers = [str(line.get("answer")) for line in t.server.probe_answers(listener)]
+        time.sleep(0.1)
+    t.equal("the teleport works", True, "story/enter_the_nether true" in answers)
+    t.at_most("the server goes on meanwhile", 3, slowest, " seconds")
+    # The original server finishes the first teleport after the second one.
+    if not t.server.is_paper:
+        time.sleep(1)
+        near(t, "at the place of the plugin", bot, t.at(5))

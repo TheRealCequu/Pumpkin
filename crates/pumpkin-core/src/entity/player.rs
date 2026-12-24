@@ -6496,16 +6496,6 @@ impl Player {
                 player.get_entity().set_rotation(yaw, pitch);
                 player.get_entity().last_pos.store(position);
 
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
-                }
-
                 let last_death_location = self
                     .last_death_location
                     .lock()
@@ -6596,6 +6586,13 @@ impl Player {
                 }
 
                 drop(moving);
+                let entered = if new_world.dimension == Dimension::THE_NETHER {
+                    Some("the_nether")
+                } else if new_world.dimension == Dimension::THE_END {
+                    Some("the_end")
+                } else {
+                    None
+                };
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
@@ -6603,6 +6600,13 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                // Plugins hear of the advancement and may send the player on to another world, so
+                // `moving` has to be free.
+                if let Some(dimension) = entered {
+                    self.trigger_advancement(advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: dimension.to_string(),
+                    });
+                }
                 return true;
             }
         }}

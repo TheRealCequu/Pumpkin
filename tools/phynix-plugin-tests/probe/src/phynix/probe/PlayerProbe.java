@@ -278,6 +278,12 @@ final class PlayerProbe {
             event.message(Component.text(call.word(0)));
             return event.getAdvancement().getKey().asString();
         });
+        // Whoever gets this advancement goes to a place.
+        actions.put("advanced-to", call -> {
+            PlayerAdvancementDoneEvent event = (PlayerAdvancementDoneEvent) call.event();
+            String key = event.getAdvancement().getKey().getKey();
+            return key.equals(call.word(0)) ? key + " " + event.getPlayer().teleport(call.location(1)) : key;
+        });
         actions.put("bed", call -> {
             PlayerBedEnterEvent event = (PlayerBedEnterEvent) call.event();
             event.setCancelled(true);
