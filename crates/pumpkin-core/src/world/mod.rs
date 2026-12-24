@@ -1881,10 +1881,13 @@ impl World {
     }
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
-        self.save_forced_chunks().await;
-        self.save_custom_data().await;
+        let forced = self.save_forced_chunks().await;
+        let custom_data = self.save_custom_data().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
-        self.write_dimension_data().await
+        self.write_dimension_data()
+            .await
+            .and(forced)
+            .and(custom_data)
     }
 
     pub(crate) async fn close_storage(&self) {
@@ -1897,18 +1900,20 @@ impl World {
             self.save_block_entities(chunk_pos);
         }
 
-        self.save_poi().await;
+        if let Err(err) = self.save_poi().await {
+            write_failed(format_args!("{err}"));
+        }
         self.level.shutdown().await;
     }
 
-    async fn save_poi(&self) {
+    async fn save_poi(&self) -> Result<(), String> {
         let portal_poi = self.portal_poi.clone();
         let save = move || portal::PortalPoiStorage::save_all(&portal_poi);
-        match tokio::task::spawn_blocking(save).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => write_failed(format_args!("Failed to save POI: {e}")),
-            Err(e) => write_failed(format_args!("Failed to save POI: {e}")),
-        }
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|result| result.map_err(|err| err.to_string()))
+            .map_err(|err| format!("Failed to save POI: {err}"))
     }
 
     // Java's radius 3 portal ticket keeps the central 3x3 entity-ticking for 300 ticks.
@@ -11987,7 +11992,7 @@ impl World {
         }
     }
 
-    async fn save_forced_chunks(&self) {
+    async fn save_forced_chunks(&self) -> Result<(), String> {
         // Two saves at once would also share the temporary file.
         let _saving = self.forced_chunks_save.lock().await;
         let forced_chunks = self
@@ -11996,15 +12001,13 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced_chunks)
         })
         .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => write_failed(format_args!("Failed to save forced chunks: {error}")),
-            Err(error) => write_failed(format_args!("Failed to save forced chunks: {error}")),
-        }
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| err.to_string()))
+        .map_err(|err| format!("Failed to save forced chunks: {err}"))
     }
 
     async fn snapshot_entities(&self) {
@@ -12126,7 +12129,7 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
-    async fn save_custom_data(&self) {
+    pub(crate) async fn save_custom_data(&self) -> Result<(), String> {
         let _save_guard = self.dimension_data_save_lock.lock().await;
         let data = self
             .custom_data
@@ -12147,11 +12150,11 @@ impl World {
                 true,
             )
         };
-        match tokio::task::spawn_blocking(save).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
-            Err(e) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
-        }
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|err| err.to_string())
+            .and_then(|result| result.map_err(|err| err.to_string()))
+            .map_err(|err| format!("Failed to save the data of plugins: {err}"))
     }
 
     pub async fn save(self: &Arc<Self>) -> Result<(), String> {
@@ -12168,9 +12171,10 @@ impl World {
         let chunks = self.level.request_save();
         let result = self.save_dimension_data().await;
 
-        self.save_forced_chunks().await;
-        self.save_poi().await;
-        self.save_custom_data().await;
+        let result = result
+            .and(self.save_forced_chunks().await)
+            .and(self.save_poi().await)
+            .and(self.save_custom_data().await);
 
         result.and(self.level.finish_save(chunks).await)?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(

@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -502,9 +502,8 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 
     async fn sync_changed(&self) -> Result<(), ChunkWritingError> {
-        let mut entries = self.entries();
-        entries.retain(|entry| entry.has_pending_writes(true));
-        self.sync_entries(entries).await
+        // All of them: a save that still runs shows neither pending nor written chunks.
+        self.sync_entries(self.entries()).await
     }
 
     /// Writes and syncs all of them, and returns the first error.
@@ -595,10 +594,15 @@ where
                 if let Err(err) = entry.open().await {
                     error!("Failed to open region file {}: {err}", path.display());
                     for pos in disk_chunks {
-                        // Not as damage, whatever it is: the file may be fine the next time.
-                        let err = ChunkReadingError::IoError(std::io::Error::other(
-                            "region file could not be opened",
-                        ));
+                        let err = match err {
+                            ChunkReadingError::UnsupportedRegionVersion(version) => {
+                                ChunkReadingError::UnsupportedRegionVersion(version)
+                            }
+                            // Not as damage, whatever it is: the file may be fine the next time.
+                            _ => ChunkReadingError::IoError(std::io::Error::other(
+                                "region file could not be opened",
+                            )),
+                        };
                         if stream.send(LoadedData::Error((pos, err))).await.is_err() {
                             return;
                         }
@@ -915,7 +919,7 @@ mod tests {
     use crate::chunk::{ChunkEntityData, ChunkSerializingError, io::Dirtiable};
     use bytes::Bytes;
     use pumpkin_config::chunk::AnvilChunkConfig;
-    use std::sync::atomic::AtomicBool;
+    use std::{path::Path, sync::atomic::AtomicBool};
 
     fn folder(root: &Path) -> LevelFolder {
         LevelFolder {
@@ -1152,45 +1156,43 @@ mod tests {
         assert!(!reopened.has_chunk(region_chunk_index(pos)));
     }
 
-    /// The disk has the header of the last sync and all data written after it.
+    /// The disk may still have the header from before the last write.
     fn check_power_loss<R: RegionFile>(header_len: usize, config: &R::Config) {
         let dir = tempfile::TempDir::new().unwrap();
         let region = Vector2::new(0, 0);
         let path = dir.path().join(R::file_name(region));
         let mut file = R::open(&path, region).unwrap();
-        let mut stage = |file: &mut R, index: usize, value: u8| {
-            let chunk = R::encode_chunk(vec![value; 500].into(), config);
-            file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
-        };
-        for index in 0..4 {
-            stage(&mut file, index, 1);
-        }
-        file.flush(true).unwrap();
-        let header = std::fs::read(&path).unwrap()[..header_len].to_vec();
-
-        for value in 2..5 {
-            stage(&mut file, 0, value);
-            stage(&mut file, 1, value);
+        let write = |file: &mut R, value: u8| {
+            for index in 0..4 {
+                let chunk = R::encode_chunk(vec![value; 500].into(), config);
+                file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
+            }
             file.flush(false).unwrap();
-        }
-        file.delete_chunk(2).unwrap();
-        file.delete_chunk(3).unwrap();
-        stage(&mut file, 4, 5);
-        file.flush(false).unwrap();
-        let mut on_disk = std::fs::read(&path).unwrap();
-        on_disk[..header_len].copy_from_slice(&header);
-        let path = dir.path().join("after");
-        std::fs::write(&path, on_disk).unwrap();
-
-        let file = R::open(&path, region).unwrap();
-        for index in 0..4 {
-            let raw = file.read_chunk(index).unwrap().unwrap();
-            assert_eq!(R::decode_chunk(raw).unwrap(), vec![1; 500], "chunk {index}");
+        };
+        write(&mut file, 1);
+        for value in 1..5 {
+            let header = std::fs::read(&path).unwrap()[..header_len].to_vec();
+            if value < 4 {
+                write(&mut file, value + 1);
+            } else {
+                file.delete_chunk(2).unwrap();
+                file.delete_chunk(3).unwrap();
+            }
+            let mut on_disk = std::fs::read(&path).unwrap();
+            on_disk[..header_len].copy_from_slice(&header);
+            let after = dir.path().join("after");
+            std::fs::write(&after, on_disk).unwrap();
+            let after = R::open(&after, region).unwrap();
+            for index in 0..4 {
+                let raw = after.read_chunk(index).unwrap().unwrap();
+                let chunk = R::decode_chunk(raw).unwrap();
+                assert!(chunk == vec![value; 500], "chunk {index} of write {value}");
+            }
         }
     }
 
     #[test]
-    fn synced_chunks_survive_a_power_loss() {
+    fn a_power_loss_keeps_the_chunks_of_the_old_header() {
         check_power_loss::<PumpFile>(33 * 256, &());
         check_power_loss::<AnvilRegion>(2 * 4096, &AnvilChunkConfig::default());
     }

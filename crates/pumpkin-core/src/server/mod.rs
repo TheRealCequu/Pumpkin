@@ -1107,6 +1107,11 @@ impl Server {
         {
             world.metadata_save = sibling.metadata_save.clone();
         }
+        if let Some(first) = self.worlds.load().first() {
+            // `/save-off` is for all worlds.
+            let is_held = first.level.writes_held.load(Ordering::Relaxed);
+            world.level.writes_held.store(is_held, Ordering::Relaxed);
+        }
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
@@ -1421,6 +1426,9 @@ impl Server {
         }
         world.close_storage().await;
         world.unload().await;
+        if let Err(err) = world.save_custom_data().await {
+            error!("{err}");
+        }
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
@@ -2796,7 +2804,10 @@ impl Server {
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let mut worlds = self.worlds.load().to_vec();
-        worlds.retain(|world| world.level.save_enabled.load(Ordering::Relaxed));
+        worlds.retain(|world| {
+            world.level.save_enabled.load(Ordering::Relaxed)
+                && !world.level.writes_held.load(Ordering::Relaxed)
+        });
         if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }

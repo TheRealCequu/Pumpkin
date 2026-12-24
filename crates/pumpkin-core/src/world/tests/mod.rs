@@ -4483,7 +4483,7 @@ async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dy
     let chunk = Vector2::new(3, -4);
     world.forced_chunks.lock().unwrap().insert(chunk);
     drop(first);
-    second.await;
+    second.await?;
     let saved: Vec<_> = read_forced_chunks(&world.level.level_folder.dim_folder)
         .into_iter()
         .collect();
