@@ -1063,6 +1063,8 @@ pub struct Player {
     /// the client doesn't know that place yet.
     pub(crate) left_respawn_place: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
+    /// Vanilla `recipeBook`. Nothing here uses it yet.
+    recipe_book: std::sync::Mutex<Option<NbtCompound>>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
@@ -1444,6 +1446,7 @@ impl Player {
             respawn_decided: AtomicBool::new(false),
             left_respawn_place: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
+            recipe_book: std::sync::Mutex::default(),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
@@ -6799,6 +6802,8 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
+                // The client makes a new player for the new world.
+                player.send_active_effects();
                 if !new_world.send_center_chunk(&player).await {
                     return false;
                 }
@@ -11518,6 +11523,14 @@ impl EntityBase for Player {
             nbt.put_compound(PLACE_LEFT, place);
         }
 
+        if let Some(recipe_book) = &*self
+            .recipe_book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            nbt.put_compound("recipeBook", recipe_book.clone());
+        }
+
         if let Some(respawn) = self
             .respawn_point
             .lock()
@@ -11543,7 +11556,7 @@ impl EntityBase for Player {
                     respawn.position.0.z,
                 ]),
             );
-            respawn_compound.put_float("angle", respawn.yaw);
+            respawn_compound.put_float("yaw", respawn.yaw);
             respawn_compound.put_float("pitch", respawn.pitch);
             respawn_compound.put_bool("forced", respawn.force);
             if let Some(name) = &respawn.extra_world {
@@ -11742,6 +11755,12 @@ impl EntityBase for Player {
             );
         }
 
+        *self
+            .recipe_book
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_compound("recipeBook").cloned();
+
         // Load any saved spawnpoint data (both vanilla "respawn" compound and legacy SpawnX/SpawnY/SpawnZ)
         if let Some(respawn_compound) = nbt.get_compound("respawn") {
             let dim = respawn_compound
@@ -11755,7 +11774,11 @@ impl EntityBase for Player {
             } else {
                 BlockPos(Vector3::new(0, 0, 0))
             };
-            let yaw = respawn_compound.get_float("angle").unwrap_or(0.0);
+            let yaw = respawn_compound
+                .get_float("yaw")
+                // Saved by this server before
+                .or_else(|| respawn_compound.get_float("angle"))
+                .unwrap_or(0.0);
             let pitch = respawn_compound.get_float("pitch").unwrap_or(0.0);
             let force = respawn_compound.get_bool("forced").unwrap_or(false);
             *self

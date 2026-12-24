@@ -299,6 +299,16 @@ impl OldWorld {
                 ],
             ),
         )?;
+        if let Some(bars) = level.get_compound("CustomBossEvents") {
+            write_data(&data.join("custom_boss_events.dat"), version, bars.clone())?;
+        }
+        if let Some(events) = level.get_list("ScheduledEvents") {
+            let events = events.iter().filter_map(NbtTag::extract_compound);
+            let events = events.map(|event| NbtTag::Compound(scheduled_event(event)));
+            let mut scheduled = NbtCompound::new();
+            scheduled.put_list("events", events.collect());
+            write_data(&data.join("scheduled_events.dat"), version, scheduled)?;
+        }
         if let Some(fight) = self
             .end_level
             .as_ref()
@@ -380,6 +390,22 @@ fn renamed(tag: &NbtCompound, names: &[(&str, &str)]) -> NbtCompound {
         }
     }
     tag
+}
+
+fn scheduled_event(event: &NbtCompound) -> NbtCompound {
+    let mut event = renamed(
+        event,
+        &[
+            ("Name", "id"),
+            ("TriggerTime", "trigger_time"),
+            ("Callback", "callback"),
+        ],
+    );
+    if let Some(callback) = event.get_compound("callback") {
+        let callback = renamed(callback, &[("Type", "type"), ("Name", "id")]);
+        event.put_compound("callback", callback);
+    }
+    event
 }
 
 fn picked(tag: &NbtCompound, names: &[(&str, &str)]) -> NbtCompound {

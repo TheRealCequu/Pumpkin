@@ -13,8 +13,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::client::CUpdateBlock;
 use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::resource_location::ToResourceLocation;
-use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
+use pumpkin_world::block::BlockStateCodec;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -40,21 +39,11 @@ const TIME_MAX: i32 = 600;
 /// Ticks until a block tries to fall again when the entity limits left no room.
 const FULL_AREA_RETRY_DELAY: u8 = 20;
 
-fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
-    let block = Block::from_state_id(state_id);
-    let properties = block
-        .properties(state_id)
-        .map(|props| props.to_props())
-        .unwrap_or_default();
-    PaletteEntry::with_properties(block.to_resource_location(), properties).to_nbt_compound()
-}
-
 /// Vanilla falls back to sand when `BlockState` is missing or unknown.
 fn state_from_nbt(nbt: &NbtCompound) -> BlockStateId {
-    nbt.get_compound("BlockState")
-        .and_then(|state| PaletteEntry::from_nbt_compound(state).ok())
-        .and_then(|entry| BlockStateResolver::resolve_simple(&entry))
-        .map_or(Block::SAND.default_state.id, |state| state.id)
+    nbt.get("BlockState")
+        .and_then(BlockStateCodec::state_from_nbt)
+        .unwrap_or(Block::SAND.default_state.id)
 }
 
 pub struct FallingEntity {
@@ -378,7 +367,10 @@ impl EntityBase for FallingEntity {
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put_compound("BlockState", state_to_nbt(self.block_state_id.load()));
+        nbt.put(
+            "BlockState",
+            BlockStateCodec::state_to_nbt(self.block_state_id.load()),
+        );
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
         nbt.put_bool("HurtEntities", self.hurt_entities.load(Ordering::Relaxed));
@@ -481,14 +473,15 @@ impl EntityBase for FallingEntity {
 
 #[cfg(test)]
 mod tests {
-    use super::{state_from_nbt, state_to_nbt};
+    use super::state_from_nbt;
     use pumpkin_data::Block;
     use pumpkin_data::block_properties::Facing;
     use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_world::block::BlockStateCodec;
 
     fn wrapped(state: pumpkin_data::BlockStateId) -> NbtCompound {
         let mut nbt = NbtCompound::new();
-        nbt.put_compound("BlockState", state_to_nbt(state));
+        nbt.put("BlockState", BlockStateCodec::state_to_nbt(state));
         nbt
     }
 

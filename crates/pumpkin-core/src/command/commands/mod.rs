@@ -11,7 +11,7 @@ mod attribute;
 mod ban;
 mod banip;
 mod banlist;
-mod bossbar;
+pub mod bossbar;
 mod clear;
 mod clone;
 mod compute;

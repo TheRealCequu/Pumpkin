@@ -4601,7 +4601,8 @@ impl LivingEntity {
             .last_damage_type
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.entity.world.load().get_world_age() - stamp > 40 {
+        // A time in the future is from another world.
+        if !(0..=40).contains(&(self.entity.world.load().get_world_age() - stamp)) {
             *last = None;
         }
         last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))

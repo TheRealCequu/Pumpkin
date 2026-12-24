@@ -22,7 +22,7 @@ use crate::{
 };
 use arc_swap::ArcSwap;
 use crossbeam::queue::SegQueue;
-use dashmap::{DashMap, Entry};
+use dashmap::{DashMap, DashSet, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
@@ -106,6 +106,8 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    /// Chunks whose last loading failed, until one succeeds.
+    pub failed_chunks: Arc<DashSet<Vector2<i32>, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
@@ -597,6 +599,7 @@ impl Level {
             tick_clock: AtomicI64::new(0),
             region_clock: OnceLock::new(),
             loaded_chunks: Arc::default(),
+            failed_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
@@ -1672,6 +1675,19 @@ impl Level {
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
+    }
+
+    /// Whether the chunk is not loaded, but a ticket has it loaded completely and nothing failed.
+    pub fn is_chunk_on_its_way(&self, pos: &Vector2<i32>) -> bool {
+        !self.is_chunk_loaded(pos)
+            && !self.failed_chunks.contains(pos)
+            && self
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pos_level
+                .get(pos)
+                .is_some_and(|level| *level <= ChunkLoading::FULL_CHUNK_LEVEL)
     }
 
     /// Reserve before checking identity. The scheduler checks this set and

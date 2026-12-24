@@ -28,7 +28,9 @@ pub struct ExperienceOrbEntity {
     entity: Entity,
     amount: AtomicU32,
     health: AtomicI32,
-    orb_age: AtomicU32,
+    orb_age: AtomicI32,
+    /// Vanilla `count`: how many orbs of `amount` this one stands for.
+    count: AtomicU32,
     following_player: WeakSlot<Player>,
 }
 
@@ -49,7 +51,8 @@ impl ExperienceOrbEntity {
             entity,
             amount: AtomicU32::new(amount),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
-            orb_age: AtomicU32::new(0),
+            orb_age: AtomicI32::new(0),
+            count: AtomicU32::new(1),
             following_player: WeakSlot::new(),
         }
     }
@@ -293,6 +296,7 @@ impl EntityBase for ExperienceOrbEntity {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
         nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
         nbt.put_int("Value", self.amount.load(Ordering::Relaxed).cast_signed());
+        nbt.put_int("Count", self.count.load(Ordering::Relaxed).cast_signed());
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -302,9 +306,11 @@ impl EntityBase for ExperienceOrbEntity {
             Ordering::Relaxed,
         );
         let age = nbt.get_numeric_short("Age").unwrap_or(0);
-        self.orb_age.store(age.max(0) as u32, Ordering::Relaxed);
+        self.orb_age.store(i32::from(age), Ordering::Relaxed);
         let value = nbt.get_numeric_int("Value").unwrap_or(0);
         self.amount.store(value.max(0) as u32, Ordering::Relaxed);
+        let count = nbt.get_numeric_int("Count").unwrap_or(1);
+        self.count.store(count.max(1) as u32, Ordering::Relaxed);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -436,7 +442,9 @@ impl EntityBase for ExperienceOrbEntity {
         };
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
-            self.entity.remove();
+            if self.count.fetch_sub(1, Ordering::Relaxed) <= 1 {
+                self.entity.remove();
+            }
             let amount = i32::try_from(self.amount.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {

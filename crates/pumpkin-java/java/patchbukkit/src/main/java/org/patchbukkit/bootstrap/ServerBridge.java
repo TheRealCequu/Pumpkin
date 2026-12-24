@@ -53,7 +53,7 @@ public final class ServerBridge {
             .visit(Advice.to(Get.class).on(
                 namedOneOf(
                     "motd", "getMotd", "getMaxPlayers", "hasWhitelist", "isWhitelistEnforced", "getIdleTimeout",
-                    "getDefaultGameMode", "getTPS", "getAverageTickTime", "getTickTimes"
+                    "getDefaultGameMode", "getAllowFlight", "getTPS", "getAverageTickTime", "getTickTimes"
                 ).and(takesNoArguments())
             ))
             .visit(Advice.to(Change.class).on(
@@ -117,6 +117,7 @@ public final class ServerBridge {
             case "isWhitelistEnforced" -> info().getIsWhitelistEnforced();
             case "getIdleTimeout" -> info().getIdleTimeout();
             case "getDefaultGameMode" -> GameMode.valueOf(info().getDefaultGamemode());
+            case "getAllowFlight" -> info().getAllowFlight();
             case "getAverageTickTime" -> ticks().getAverageMillis();
             case "getTickTimes" -> ticks().getTimesNanosList().stream().mapToLong(Long::longValue).toArray();
             case "getTPS" -> {

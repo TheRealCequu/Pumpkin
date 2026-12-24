@@ -670,7 +670,7 @@ impl EntityBase for BlockDisplayEntity {
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         let id = self.block_state.load(Ordering::Relaxed) as u16;
-        nbt.put_compound(
+        nbt.put(
             "block_state",
             BlockStateCodec::state_to_nbt(BlockStateId::new_or_air(id)),
         );
@@ -680,7 +680,7 @@ impl EntityBase for BlockDisplayEntity {
         self.display.read_display_nbt(nbt);
         // Older saves of Pumpkin hold the number of the state.
         let state = nbt.get_int("block_state").unwrap_or_else(|| {
-            nbt.get_compound("block_state")
+            nbt.get("block_state")
                 .and_then(BlockStateCodec::state_from_nbt)
                 .map_or(0, |state| i32::from(state.as_u16()))
         });
