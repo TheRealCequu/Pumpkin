@@ -778,9 +778,32 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
 /// in which they are written.
 fn translate(translator: &mut ToClient, packets: &mut VecDeque<FramePacket>, ctx: &WriterCtx) {
     for mut packet in std::mem::take(packets) {
-        match translator.change(Phase::Play, &packet.data) {
-            Ok(Change::Same) => packets.push_back(packet),
-            Ok(Change::To(data)) => {
+        if !packet.ends.is_empty() {
+            let mut list = PacketList::default();
+            for data in packet.packets() {
+                match translate_packet(translator, data, ctx.id) {
+                    Change::Same => list.push(data),
+                    Change::To(data) => {
+                        list.push(&data);
+                        if let Some(data) = translator.following() {
+                            list.push(&data);
+                        }
+                    }
+                    Change::Drop => {}
+                }
+            }
+            if list.is_empty() {
+                packet.discard(ctx);
+            } else {
+                packet.data = list.data.into();
+                packet.ends = list.ends;
+                packets.push_back(packet);
+            }
+            continue;
+        }
+        match translate_packet(translator, &packet.data, ctx.id) {
+            Change::Same => packets.push_back(packet),
+            Change::To(data) => {
                 packet.data = data;
                 // The shared frame is the one of the current version.
                 packet.frame = None;
@@ -793,19 +816,24 @@ fn translate(translator: &mut ToClient, packets: &mut VecDeque<FramePacket>, ctx
                     completion: None,
                     chunk_batch: None,
                     frame: None,
+                    ends: Vec::new(),
                 }));
             }
-            Ok(Change::Drop) => packet.discard(ctx),
-            Err(error) => {
-                warn!(
-                    "Failed to translate a packet for client {} (it starts with {:02x?}): {error}",
-                    ctx.id,
-                    &packet.data[..packet.data.len().min(8)]
-                );
-                packet.discard(ctx);
-            }
+            Change::Drop => packet.discard(ctx),
         }
     }
+}
+
+fn translate_packet(translator: &mut ToClient, data: &[u8], client: u64) -> Change {
+    translator
+        .change(Phase::Play, data)
+        .unwrap_or_else(|error| {
+            warn!(
+                "Failed to translate a packet for client {client} (it starts with {:02x?}): {error}",
+                &data[..data.len().min(8)]
+            );
+            Change::Drop
+        })
 }
 
 async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
@@ -991,7 +1019,10 @@ async fn drain_on_close<W: AsyncWrite + Unpin + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::JavaClient;
     use super::*;
+    use pumpkin_protocol::java::client::play::CKeepAlive;
+    use pumpkin_util::version::JavaMinecraftVersion;
     use std::pin::Pin;
     use std::task::{Context, Poll};
     struct RecordingWriter {
@@ -1417,48 +1448,63 @@ mod tests {
         }
     }
 
+    /// What a client gets when the packets take one place each or a single one in the queue.
+    async fn written_packets(
+        packets: &[&[u8]],
+        as_list: bool,
+        version: JavaMinecraftVersion,
+    ) -> Vec<u8> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(packets.concat().len()));
+        if as_list {
+            let mut list = PacketList::default();
+            for packet in packets {
+                list.push(packet);
+            }
+            assert!(list.packets().eq(packets.iter().copied()));
+            pending.store(list.len(), Ordering::SeqCst);
+            tx.send(OutgoingPacket::list(list)).unwrap();
+        } else {
+            for packet in packets {
+                tx.send(OutgoingPacket::normal(Bytes::copy_from_slice(packet)))
+                    .unwrap();
+            }
+        }
+        drop(tx);
+        let mut writer = TCPNetworkEncoder::new(RecordingWriter {
+            writes: writes.clone(),
+            flushes: Arc::new(AtomicUsize::new(0)),
+        });
+        writer.set_compression((256, 1));
+        run_outgoing_packet_writer(
+            rx,
+            writer,
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+            ToClient::new(version),
+        )
+        .await;
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+        std::mem::take(&mut *writes.lock().unwrap())
+    }
+
     #[tokio::test]
     async fn a_packet_list_arrives_like_single_packets() {
-        let packets: [&[u8]; 4] = [&[1, 2], &[3; 300], &[4], &[5; 20]];
-        let mut written = Vec::new();
-        for as_list in [false, true] {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let pending = Arc::new(AtomicUsize::new(packets.concat().len()));
-            if as_list {
-                let mut list = PacketList::default();
-                for packet in packets {
-                    list.push(packet);
-                }
-                assert!(list.packets().eq(packets));
-                pending.store(list.len(), Ordering::SeqCst);
-                tx.send(OutgoingPacket::list(list)).unwrap();
-            } else {
-                for packet in packets {
-                    tx.send(OutgoingPacket::normal(Bytes::from_static(packet)))
-                        .unwrap();
-                }
-            }
-            drop(tx);
-            let mut writer = TCPNetworkEncoder::new(RecordingWriter {
-                writes: writes.clone(),
-                flushes: Arc::new(AtomicUsize::new(0)),
-            });
-            writer.set_compression((256, 1));
-            run_outgoing_packet_writer(
-                rx,
-                writer,
-                CancellationToken::new(),
-                Arc::new(AtomicBool::new(false)),
-                pending.clone(),
-                0,
-                Arc::new(AtomicBool::new(false)),
-            )
-            .await;
-            assert_eq!(pending.load(Ordering::SeqCst), 0);
-            written.push(std::mem::take(&mut *writes.lock().unwrap()));
+        let keep_alive = JavaClient::encode_packet(&CKeepAlive::new(7)).unwrap();
+        for (version, packets) in [
+            (
+                CURRENT_MC_VERSION,
+                &[&[1, 2][..], &[3; 300], &[4], &[5; 20]][..],
+            ),
+            (JavaMinecraftVersion::V_26_3, &[&keep_alive, &keep_alive]),
+        ] {
+            let single = written_packets(packets, false, version).await;
+            assert_eq!(written_packets(packets, true, version).await, single);
         }
-        assert_eq!(written[0], written[1]);
     }
 
     #[tokio::test]
