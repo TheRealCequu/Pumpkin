@@ -15,7 +15,6 @@ use crate::command::{
 use crate::entity::EntityBase;
 use pumpkin_data::translation;
 use pumpkin_util::text::TextComponent;
-use rustc_hash::FxHashSet;
 use uuid::Uuid;
 
 const NO_WILDCARD_RESULTS: CommandErrorType<0> = CommandErrorType::new(
@@ -188,19 +187,14 @@ impl ScoreHolderArgumentType {
                     .scoreboard
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut names: Vec<String> = Vec::new();
-                let mut seen = FxHashSet::default();
-                for objective_scores in scoreboard.get_scores().values() {
-                    for holder in objective_scores.keys() {
-                        if seen.insert(holder) {
-                            names.push(holder.clone());
-                        }
-                    }
-                }
+                let names = scoreboard.tracked_names();
                 if names.is_empty() {
                     return Err(NO_WILDCARD_RESULTS.create_without_context());
                 }
-                names.into_iter().map(ResolvedScoreHolder::named).collect()
+                names
+                    .into_iter()
+                    .map(|name| ResolvedScoreHolder::named(name.to_owned()))
+                    .collect()
             }
         };
         if holders.is_empty() {

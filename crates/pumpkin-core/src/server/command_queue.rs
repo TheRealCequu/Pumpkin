@@ -62,7 +62,9 @@ fn needs_pause(command: &str) -> bool {
     let command = command.trim().trim_start_matches('/');
     let command = command.strip_prefix("minecraft:").unwrap_or(command);
     let name = command.split_whitespace().next().unwrap_or_default();
-    !WITHOUT_PAUSE.contains(&name) && !works_without_pause(command)
+    // A text can show the NBT of blocks and entities.
+    let reads_world = name == "tellraw" && (command.contains("nbt") || command.contains('\\'));
+    reads_world || !WITHOUT_PAUSE.contains(&name) && !works_without_pause(command)
 }
 
 impl Server {

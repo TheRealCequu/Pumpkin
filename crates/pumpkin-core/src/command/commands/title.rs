@@ -10,6 +10,7 @@ use crate::command::argument_types::time::TimeArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::text_resolver::TextResolver;
 use crate::entity::EntityBase;
 use crate::entity::player::TitleMode;
 
@@ -61,6 +62,8 @@ impl CommandExecutor for TitleExecutor {
         let mode = self.0;
 
         for target in &targets {
+            let text =
+                TextResolver::for_reader(&context.source, Some(target.as_ref())).resolve(&text)?;
             target.show_title(&text, &mode);
         }
 

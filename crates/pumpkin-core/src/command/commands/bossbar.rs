@@ -24,6 +24,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::command::text_resolver::TextResolver;
 use crate::containment::IgnorePoison;
 use crate::server::Server;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
@@ -177,7 +178,7 @@ struct AddExecutor;
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let namespace = IdentifierArgumentType::get(context, "id")?.to_string();
-        let text_component = ComponentArgumentType::get(context, "name")?;
+        let text_component = TextResolver::argument(context, "name")?;
         let server = context.source.server();
 
         if lock_bossbars(server).has_bossbar(&namespace) {
@@ -450,7 +451,7 @@ impl CommandExecutor for SetExecutor {
                 Ok(max_value)
             }
             CommandValueSet::Name => {
-                let name = ComponentArgumentType::get(context, "name")?;
+                let name = TextResolver::argument(context, "name")?;
                 lock_bossbars(server)
                     .update_name(server, &namespace, &name)
                     .map_err(handle_bossbar_error)?;

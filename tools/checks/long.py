@@ -22,6 +22,8 @@ def wrong(*text):
     global bad; bad += 1; say('WRONG', *text)
 def start():
     n = len(list(directory.glob('server*.log')))
+    if os.environ.get('TURNS'):
+        whole = [['world'], []][n % 2]; config['region_threading']['whole_worlds'] = whole; (directory / 'phynix.toml').write_text(bench.to_toml(config)); say('whole worlds', whole)
     began = time.monotonic(); server = bench.Server(binary, directory, dict(os.environ), directory / f'server{n:03}.log')
     if not server.wait_line('Server is now running', 180): wrong('no start'); sys.exit(1)
     say('started in', round(time.monotonic() - began, 1), 's'); return server

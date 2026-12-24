@@ -24,6 +24,9 @@ async fn play(address: SocketAddr, name: String, mut lines: mpsc::UnboundedRecei
     let mut respawning = false;
     let mut window = 0;
     let mut other = 0;
+    let mut others: Vec<i32> = Vec::new();
+    let mut strike = 0usize;
+    let mut dead = false;
     let mut falling = 0u32;
     let mut ticks = tokio::time::interval(Duration::from_millis(50));
     let mut n = 0u32;
@@ -39,6 +42,8 @@ async fn play(address: SocketAddr, name: String, mut lines: mpsc::UnboundedRecei
                         let int = |i: usize| words[i].parse::<i32>().unwrap();
                         match words[0] {
                             "cmd" => send!(SChatCommand { command: &part[4..] }),
+                            "strike" if !others.is_empty() => { strike += 1; send!(SAttack { entity_id: VarInt(others[strike % others.len()]) }) }
+                            "strike" => {}
                             "attack" => send!(SAttack { entity_id: VarInt(other) }),
                             "respawn" => send!(SClientCommand::new(VarInt(SClientCommand::PERFORM_RESPAWN))),
                             "close" => { send!(SCloseContainer { window_id: VarInt(window) }); window = 0 }
@@ -94,7 +99,8 @@ async fn play(address: SocketAddr, name: String, mut lines: mpsc::UnboundedRecei
             if std::mem::take(&mut respawning) { send!(SPlayerLoaded); println!("{name} respawned"); }
         } else if id == CSetHealth::to_id(V) {
             let health = CSetHealth::read(&mut payload, &V).map_err(|e| e.to_string())?;
-            if health.health <= 0.0 { println!("{name} died"); }
+            if health.health <= 0.0 && !dead { println!("{name} died"); }
+            dead = health.health <= 0.0;
         } else if id == CRespawn::to_id(V) {
             respawning = true; window = 0;
         } else if id == COpenScreen::to_id(V) {
@@ -102,7 +108,7 @@ async fn play(address: SocketAddr, name: String, mut lines: mpsc::UnboundedRecei
             println!("{name} opened {window}");
         } else if id == CSpawnEntity::to_id(V) {
             let spawned = CSpawnEntity::read_packet_data(&mut payload, &V).map_err(|e| e.to_string())?;
-            if spawned.r#type.0 == i32::from(EntityType::PLAYER.id) { other = spawned.entity_id.0; println!("{name} sees {other}"); }
+            if spawned.r#type.0 == i32::from(EntityType::PLAYER.id) { other = spawned.entity_id.0; if !others.contains(&other) { others.push(other); } println!("{name} sees {other}"); }
         } else if id == CPlayDisconnect::to_id(V) {
             return Err("kicked".into());
         }

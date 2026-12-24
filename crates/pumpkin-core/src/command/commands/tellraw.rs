@@ -7,6 +7,7 @@ use crate::command::argument_types::entity::EntityArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::text_resolver::TextResolver;
 
 const DESCRIPTION: &str = "Send raw message to players.";
 const PERMISSION: &str = "minecraft:command.tellraw";
@@ -16,9 +17,11 @@ struct TellRawExecutor;
 impl CommandExecutor for TellRawExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = EntityArgumentType::get_players(context, "targets")?;
-        let text = ComponentArgumentType::get(context, "message")?;
+        let message = ComponentArgumentType::get(context, "message")?;
 
         for target in &targets {
+            let text = TextResolver::for_reader(&context.source, Some(target.as_ref()))
+                .resolve(&message)?;
             target.send_text(&text, false);
         }
 

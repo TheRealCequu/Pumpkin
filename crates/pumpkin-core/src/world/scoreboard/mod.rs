@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -219,6 +220,13 @@ impl Scoreboard {
             }
         }
         entity_scores
+    }
+
+    /// Everybody who has a score, in the order of their names.
+    #[must_use]
+    pub fn tracked_names(&self) -> BTreeSet<&str> {
+        let scores = self.scores.values().flat_map(FxHashMap::keys);
+        scores.map(String::as_str).collect()
     }
 
     #[must_use]

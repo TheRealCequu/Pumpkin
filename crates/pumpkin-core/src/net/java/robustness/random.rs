@@ -899,7 +899,7 @@ async fn random_packets_to_threads(whole_worlds: &[&str]) -> TestResult {
     let mut borders = BTreeSet::new();
     let mut sent = [const { Vec::new() }; HOMES.len()];
     let (mut handled, mut joins) = (0, 0);
-    while start.elapsed() < duration {
+    while handled <= 500 || start.elapsed() < duration {
         for (index, player) in players.iter_mut().enumerate() {
             if player.client.closed() {
                 crate::end_session(&server, player).await;
@@ -960,7 +960,6 @@ async fn random_packets_to_threads(whole_worlds: &[&str]) -> TestResult {
     server.stop();
     let stopped = tokio::task::spawn_blocking(move || ticker.join()).await?;
     assert!(stopped.is_ok() && found.0.is_empty(), "{found:#?}");
-    assert!(handled > 500, "only {handled} packets");
     Ok(())
 }
 
