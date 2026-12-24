@@ -337,7 +337,7 @@ impl WitchEntity {
                 living,
                 effects,
                 scale,
-                crate::item::potion::PotionApplicationSource::Normal,
+                crate::item::potion::PotionApplicationSource::Witch,
                 None,
                 None,
             );

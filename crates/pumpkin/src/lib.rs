@@ -214,7 +214,10 @@ mod tests {
     #[test]
     fn benchmark_starts_with_the_start_command_of_a_server() {
         let parse = |args: &str| {
-            parse_startup_command(args.split(' ').map(str::to_owned), |arg| panic!("{arg}")).ok()
+            parse_startup_command(args.split(' ').map(str::to_owned), |arg| {
+                assert_eq!(arg, "");
+            })
+            .ok()
         };
         let plain = parse("--benchmark --players 5");
         assert!(matches!(plain, Some(StartupCommand::Benchmark(_))));

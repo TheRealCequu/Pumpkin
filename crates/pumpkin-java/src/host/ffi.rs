@@ -128,6 +128,7 @@ fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -> Ca
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "one test needs a panic")]
 mod tests {
     use super::*;
     use crate::proto::patchbukkit::common;

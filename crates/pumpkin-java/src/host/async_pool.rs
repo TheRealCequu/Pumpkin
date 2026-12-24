@@ -10,6 +10,7 @@ use std::{
 };
 
 use jni::{Env, JavaVM, strings::JNIString, vm::AttachConfig};
+use pumpkin_core::containment;
 use tokio::sync::oneshot;
 use tracing::error;
 use uuid::Uuid;
@@ -114,12 +115,22 @@ impl AsyncPool {
         if server_thread::is_current() || IS_POOL_THREAD.get() {
             return work();
         }
+        let is_contained = containment::is_contained();
         let (answer, result) = oneshot::channel();
         self.push(
             player.map(|player| (what, player)),
             Box::new(move || {
+                let result = if is_contained {
+                    // Whoever waits hears that the job is gone.
+                    let Ok(result) = containment::contain(what, work) else {
+                        return;
+                    };
+                    result
+                } else {
+                    work()
+                };
                 // Nobody waits for it any more if this fails.
-                let _ = answer.send(work());
+                let _ = answer.send(result);
             }),
         )?;
         wait_for_java(result).await.unwrap_or(Err(JobError::Closed))

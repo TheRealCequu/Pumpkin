@@ -5,7 +5,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 impl PendingConnection {
     pub async fn handle_login_acknowledged(
         &mut self,
-        server: &Server,
+        server: &Arc<Server>,
     ) -> Option<PacketHandlerResult> {
         debug!("Handling login acknowledgement");
         // Only valid once `CLoginSuccess` went out. Without this the claimed
@@ -98,6 +98,7 @@ impl PendingConnection {
                 },
             );
 
+            self.resource_pack_sent = true;
             self.send_packet_now(&resource_pack).await;
         } else {
             self.start_known_packs(server).await;
@@ -108,7 +109,7 @@ impl PendingConnection {
 
     /// Starts the known packs exchange. Clients before 1.20.5 have no known packs, so
     /// the registries follow right away.
-    pub async fn start_known_packs(&mut self, server: &Server) {
+    pub async fn start_known_packs(&mut self, server: &Arc<Server>) {
         if std::mem::replace(&mut self.known_packs_started, true) {
             return;
         }

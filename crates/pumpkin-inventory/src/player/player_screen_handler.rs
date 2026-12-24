@@ -337,12 +337,17 @@ mod tests {
 
     /// A plugin can still make such a stack.
     #[test]
-    fn offering_a_stack_that_fits_nowhere_ends() {
-        let (_, player) = make_handler(true);
+    fn moving_a_stack_that_may_hold_nothing_ends() {
+        let (mut handler, player) = make_handler(false);
         let mut stack = ItemStack::new(5, &Item::STONE);
         stack.set_data_component(MaxStackSizeImpl { size: 0 });
+        handler.get_slot(9).set_stack(stack.clone());
+        handler.on_slot_click(9, 0, SlotActionType::QuickMove, &player);
         player.inventory.offer(stack, true, &player);
-        assert!(player.inventory.is_empty());
+        let count: u32 = (0..36)
+            .map(|slot| u32::from(player.inventory.get_stack(slot).item_count))
+            .sum();
+        assert_eq!(count, 10);
     }
 
     #[test]

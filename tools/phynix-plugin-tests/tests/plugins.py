@@ -114,6 +114,10 @@ def essentials_home(t):
 def essentials_vanish(t):
     """/vanish hides a player from the others, and shows him again."""
     admin, guest = t.bot("Hidden", op=True), t.bot("Seer", at=t.at(4))
+    # The plugin takes new players to the spawn a moment after they came.
+    time.sleep(2)
+    t.put(admin, t.at())
+    t.put(guest, t.at(4))
 
     def visible(expected):
         deadline = time.monotonic() + 5
@@ -236,12 +240,12 @@ def worldedit_set(t):
     select(t, bot)
     stone, air = ["minecraft:stone"] * 16, ["minecraft:air"] * 16
     if not t.broken_by("nothing is set"):
-        t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|rror"))
+        t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|error|Error"))
     time.sleep(1)
     t.equal("every block is stone", stone, bot.blocks(box(t)))
     t.equal("the server has stone too", True, t.server_block(t.at(1, 1), "minecraft:stone"))
     if not t.broken_by("no undo"):
-        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|rror|othing"))
+        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|error|Error|othing"))
     time.sleep(1)
     t.equal("the blocks are back", air, bot.blocks(box(t)))
     t.equal("the server has air again", True, t.server_block(t.at(1, 1), "minecraft:air"))
@@ -255,12 +259,12 @@ def worldedit_chest(t):
     bot = t.bot("Chest", op=True)
     t.chest(t.at(1, 1), mark=3, count=100)
     select(t, bot)
-    t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|rror"))
+    t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|error|Error"))
     t.equal("the chest is stone", "minecraft:stone", bot.wait_block(*t.at(1, 1), "minecraft:stone"))
     items = bot.entities("item")
     t.equal("no item fell out", [], items)
     if not t.broken_by("no undo"):
-        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|rror|othing"))
+        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|error|Error|othing"))
     x, y, z = t.at(1, 1)
     said = t.query(f"data get block {x} {y} {z} Items", "block data|not a block|Found no|no elements")
     t.equal("the chest has its items again", 100, sum(map(int, re.findall(r"count: (\d+)", said))))

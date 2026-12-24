@@ -22,6 +22,7 @@ use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos};
 use pumpkin_world::chunk::ChunkHeightmapType;
 
 use super::{BlockEntity, ContainerMetadata};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{
     entity::player::{Player, advancement::trigger::AdvancementTrigger},
     world::World,
@@ -258,15 +259,18 @@ impl BeaconBlockEntity {
         let apply = |effect_type: &'static StatusEffect, amplifier| {
             for player in &players {
                 if !player.is_spectator() {
-                    player.add_effect(Effect {
-                        effect_type,
-                        duration: (9 + levels * 2) * 20,
-                        amplifier,
-                        ambient: true,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    });
+                    player.add_effect(
+                        Effect {
+                            effect_type,
+                            duration: (9 + levels * 2) * 20,
+                            amplifier,
+                            ambient: true,
+                            show_particles: true,
+                            show_icon: true,
+                            blend: false,
+                        },
+                        EffectCause::Beacon,
+                    );
                 }
             }
         };
@@ -806,7 +810,7 @@ mod tests {
             player.get_effect(&StatusEffect::SPEED).map(|e| e.amplifier),
             Some(1)
         );
-        player.remove_effect(&StatusEffect::SPEED);
+        player.remove_effect(&StatusEffect::SPEED, EffectCause::Beacon);
 
         for (level, radius, duration) in
             [(1, 20., 220), (2, 30., 260), (3, 40., 300), (4, 50., 340)]
@@ -825,7 +829,7 @@ mod tests {
                 .ok_or("missing Speed at beacon edge")?;
             assert_eq!(effect.duration, duration);
             assert_eq!(effect.amplifier, u8::from(level == 4));
-            player.remove_effect(&StatusEffect::SPEED);
+            player.remove_effect(&StatusEffect::SPEED, EffectCause::Beacon);
         }
         assert!(beacon.select_effects(
             player.as_ref(),

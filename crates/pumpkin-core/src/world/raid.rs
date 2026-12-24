@@ -18,6 +18,8 @@ use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 
@@ -503,7 +505,10 @@ impl Raid {
                 }
 
                 self.join_raid(group_number, uuid, &entity_base);
-                world.spawn_entity_non_save(entity_base.clone());
+                effects.push(RaidEffect::Spawn {
+                    raider: entity_base.clone(),
+                    vehicle: None,
+                });
 
                 if *raider_type.entity_type() == EntityType::RAVAGER {
                     let mut riding_type: Option<&'static EntityType> = None;
@@ -527,10 +532,9 @@ impl Raid {
                             raider.apply_raid_buffs(self, group_number, false);
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base.clone());
-                        effects.push(RaidEffect::Mount {
-                            vehicle: entity_base,
-                            rider: rider_base,
+                        effects.push(RaidEffect::Spawn {
+                            raider: rider_base,
+                            vehicle: Some(entity_base),
                         });
                     }
                 }
@@ -539,7 +543,8 @@ impl Raid {
 
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
-        self.update_bossbar(world);
+        // The raiders are not in the world yet, but all of them are healthy.
+        self.show_bossbar(world, self.total_health);
     }
 
     /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
@@ -668,6 +673,10 @@ impl Raid {
 
     pub fn update_bossbar(&mut self, world: &World) {
         let living_health = self.get_health_of_living_raiders(world);
+        self.show_bossbar(world, living_health);
+    }
+
+    fn show_bossbar(&mut self, world: &World, living_health: f32) {
         let progress = if self.total_health > 0.0 {
             (living_health / self.total_health).clamp(0.0, 1.0)
         } else {
@@ -872,9 +881,9 @@ impl Raid {
 /// raids are unlocked and back in the world.
 #[must_use]
 pub enum RaidEffect {
-    Mount {
-        vehicle: Arc<dyn EntityBase>,
-        rider: Arc<dyn EntityBase>,
+    Spawn {
+        raider: Arc<dyn EntityBase>,
+        vehicle: Option<Arc<dyn EntityBase>>,
     },
     Reward {
         heroes: Vec<Arc<Player>>,
@@ -885,12 +894,25 @@ pub enum RaidEffect {
 impl RaidEffect {
     pub fn apply(self) {
         match self {
-            Self::Mount { vehicle, rider } => {
-                vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            Self::Spawn { raider, vehicle } => {
+                let world = raider.get_entity().world.load_full();
+                if !world.approves_spawn(&raider, CreatureSpawnReason::Raid) {
+                    return;
+                }
+                world.spawn_entity_non_save(raider.clone());
+                let vehicle = vehicle.filter(|vehicle| {
+                    world
+                        .entities
+                        .by_uuid(vehicle.get_entity().entity_uuid)
+                        .is_some()
+                });
+                if let Some(vehicle) = vehicle {
+                    vehicle.get_entity().add_passenger(vehicle.clone(), raider);
+                }
             }
             Self::Reward { heroes, effect } => {
                 for player in heroes {
-                    player.add_effect((*effect).clone());
+                    player.add_effect((*effect).clone(), EffectCause::Unknown);
                     player.increment_stat(
                         pumpkin_data::statistic::StatisticCategory::Custom,
                         pumpkin_data::statistic::CustomStatistic::RaidWin as i32,

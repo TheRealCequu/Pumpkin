@@ -16,6 +16,7 @@ use crate::entity::EntityBase;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::villager::VillagerEntity;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 const DURATION: i32 = 350;
@@ -120,7 +121,9 @@ fn spawn_child(
     child.get_entity().set_pos(body.get_entity().pos.load());
     child.get_entity().yaw.store(0.0);
     child.get_entity().pitch.store(0.0);
-    if !world.spawn_entity(child.clone()) || !is_present_in(world, child.as_ref()) {
+    if !world.spawn_entity_for(child.clone(), CreatureSpawnReason::Breeding)
+        || !is_present_in(world, child.as_ref())
+    {
         return false;
     }
     world.send_entity_status(

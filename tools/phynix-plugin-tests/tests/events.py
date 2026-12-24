@@ -68,7 +68,8 @@ EXPECTED = {
     "EntityExplodeEvent": (1, {"getEntity": "minecraft:tnt"}),
     "PlayerDeathEvent": (1, {"getEntity": "Player", "getDeathMessage": "Player was killed"}),
     "PlayerRespawnEvent": (1, {"getPlayer": "Player", "getRespawnReason": "DEATH", "isBedSpawn": "False"}),
-    "WorldSaveEvent": (None, {"getWorld": "world"}),
+    # The server saves its worlds at the same time, any of them can be the first.
+    "WorldSaveEvent": (None, {}),
 }
 
 
@@ -141,7 +142,7 @@ def normal(t, line):
     values = {"async": line["async"], "cancelled": line["cancelled"]}
     for getter, value in line["values"].items():
         text = str(value)
-        for label in ("Player", "Other"):
+        for label in ("Player", "Other", "Builder"):
             text = text.replace(t.name_of(label), label)
         values[getter] = re.sub(
             r"\b(world) (-?\d+) (-?\d+) (-?\d+)",

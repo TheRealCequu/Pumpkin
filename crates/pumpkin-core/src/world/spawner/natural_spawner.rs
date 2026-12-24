@@ -2,6 +2,7 @@ use crate::block::PathComputationType;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::block_properties::CampfireLikeProperties;
@@ -816,12 +817,15 @@ pub fn spawn_category_for_position(
                         }
                         group_data =
                             finalize_spawn(&entity, world, EntitySpawnReason::Natural, group_data);
-                        cluster_size += 1;
-                        group_size += 1;
                         let max_group_size_reached = entity
                             .get_mob()
-                            .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
+                            .is_some_and(|mob| mob.is_max_group_size_reached(group_size + 1));
                         entity.init_data_tracker();
+                        if !world.approves_spawn(&entity, CreatureSpawnReason::Natural) {
+                            continue;
+                        }
+                        cluster_size += 1;
+                        group_size += 1;
                         world.spawn_entity_non_save(entity);
                         if cluster_size >= entity_type.limit_per_chunk {
                             return;

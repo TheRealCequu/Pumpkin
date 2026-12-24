@@ -17,6 +17,7 @@ use crate::entity::{
     },
     r#type::from_type,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
@@ -132,6 +133,7 @@ impl Mob for HuskEntity {
                     blend: false,
                 },
                 Some(self),
+                EffectCause::Attack,
             );
         }
         true

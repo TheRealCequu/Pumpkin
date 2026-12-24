@@ -37,6 +37,7 @@ pub mod host;
     clippy::all,
     clippy::nursery,
     clippy::pedantic,
+    clippy::empty_structs_with_brackets,
     unreachable_pub,
     reason = "generated from proto/"
 )]
@@ -130,6 +131,7 @@ impl JavaPlugins {
             bridge.main.close(CLOSE_TIME);
             return Err(error);
         }
+        commands::connect(server);
         Ok(RunningPlugins(bridge))
     }
 }

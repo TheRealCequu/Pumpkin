@@ -813,8 +813,8 @@ impl EntityBase for ItemEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
@@ -845,6 +845,7 @@ impl EntityBase for ItemEntity {
                 damage_type,
                 amount,
             )
+            .with_source(source, cause, position)
         }) {
             Some(event) if event.cancelled => return false,
             Some(event) => event.damage,
@@ -1005,7 +1006,11 @@ impl EntityBase for ItemEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn bedrock_y_offset(&self) -> f64 {

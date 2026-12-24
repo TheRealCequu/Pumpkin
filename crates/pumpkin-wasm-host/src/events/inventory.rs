@@ -34,6 +34,8 @@ use pumpkin_core::plugin::inventory::{
     prepare_item_craft::PrepareItemCraftEvent, prepare_smithing::PrepareSmithingEvent,
     smith_item::SmithItemEvent, trade_select::TradeSelectEvent,
 };
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_util::text::TextComponent;
 
 impl ToFromWasmEvent for InventoryOpenEvent {
     type Wit = InventoryOpenEventData;
@@ -61,8 +63,14 @@ impl ToFromWasmEvent for InventoryOpenEvent {
             player: consume_player(state, &data.player),
             block_pos: data.block_pos.map(from_wasm_block_position),
             window_type: data.window_type.map(crate::gui::from_wit_screen),
+            sync_id: 0,
+            title: TextComponent::text(""),
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = Self::from_wasm_event(data, state).cancelled;
     }
 }
 
@@ -83,8 +91,16 @@ impl ToFromWasmEvent for InventoryDragEvent {
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
+            single_items: false,
+            old_cursor: ItemStack::EMPTY.clone(),
+            cursor: ItemStack::EMPTY.clone(),
+            slots: Vec::new(),
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = Self::from_wasm_event(data, state).cancelled;
     }
 }
 
@@ -289,8 +305,13 @@ impl ToFromWasmEvent for InventoryCreativeEvent {
             slot: data.slot,
             item_id: data.item_id,
             item_count: data.item_count,
+            item: ItemStack::EMPTY.clone(),
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = Self::from_wasm_event(data, state).cancelled;
     }
 }
 

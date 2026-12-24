@@ -21,6 +21,7 @@ use crate::entity::{
     ai::goal::look_at_entity::LookAtEntityGoal,
     ai::target_match::TargetMatch,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_spawn_position_ok;
@@ -411,6 +412,7 @@ impl ZombieEntityBase {
             afflicted,
             converts_to,
             conversion_sound,
+            CreatureSpawnReason::Drowned,
             Self::reroll_conversion_attributes,
         );
     }
@@ -428,6 +430,7 @@ impl ZombieEntityBase {
             afflicted,
             converts_to,
             conversion_sound,
+            CreatureSpawnReason::Frozen,
             Self::reroll_conversion_attributes,
         );
     }
@@ -520,14 +523,14 @@ impl ZombieEntityBase {
             {
                 continue;
             }
-            reinforcement_mob.set_mob_target(Some(target), TargetReason::Unknown);
+            reinforcement_mob.set_mob_target(Some(target), TargetReason::Reinforcement);
             finalize_spawn(
                 &reinforcement,
                 &world,
                 EntitySpawnReason::Reinforcement,
                 None,
             );
-            world.spawn_entity(reinforcement.clone());
+            world.spawn_entity_for(reinforcement.clone(), CreatureSpawnReason::Reinforcements);
             self.mob_entity.living_entity.update_attribute(
                 &Attributes::SPAWN_REINFORCEMENTS,
                 |attribute| {
@@ -653,7 +656,7 @@ fn convert_villager_to_zombie_villager(
     convert_to(
         villager,
         &EntityType::ZOMBIE_VILLAGER,
-        ConversionParams::single(true, true),
+        ConversionParams::single(true, true, CreatureSpawnReason::Infection),
         |converted| {
             let zombie_villager = converted.cast_any().downcast_ref::<ZombieVillagerEntity>();
             if let Some(zombie_villager) = zombie_villager {

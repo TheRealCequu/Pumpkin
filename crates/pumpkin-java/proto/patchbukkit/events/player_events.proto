@@ -2,6 +2,10 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/events/block_events.proto";
+import "patchbukkit/events/inventory_events.proto";
+import "patchbukkit/itemstack.proto";
+import "patchbukkit/entity.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
@@ -45,28 +49,29 @@ message PlayerExpChangeEvent {
 
 message PlayerFishEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  patchbukkit.common.UUID caught_uuid = 2;
-  string caught_type = 3;
-  patchbukkit.common.UUID hook_uuid = 4;
-  string state = 5;
-  string hand = 6;
-  int32 exp_to_drop = 7;
+  optional patchbukkit.common.UUID caught_uuid = 2;
+  // The world does not have the hook yet in the state FISHING.
+  patchbukkit.common.UUID hook_uuid = 3;
+  string state = 4;
+  bool off_hand = 5;
+  int32 exp_to_drop = 6;
 }
 
 message InventoryCloseEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  Window window = 2;
+  // The name of Bukkit's InventoryCloseEvent.Reason.
+  string reason = 3;
 }
 
 message InventoryClickEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string click_type = 2;
+  Window window = 2;
+  // These three are as in the packet of the client.
   int32 slot = 3;
-  int32 raw_slot = 4;
-  string clicked_item_name = 5;
-  int32 clicked_item_count = 6;
-  string cursor_name = 7;
-  int32 cursor_count = 8;
-  int32 hotbar_button = 9;
+  int32 button = 4;
+  // The number of Minecraft's ContainerInput.
+  uint32 mode = 5;
 }
 
 message PlayerItemHeldEvent {
@@ -78,6 +83,8 @@ message PlayerItemHeldEvent {
 message PlayerAdvancementDoneEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string advancement_id = 2;
+  // Not set if nobody hears of it.
+  optional string message = 3;
 }
 
 message PlayerAnimationEvent {
@@ -96,6 +103,7 @@ message PlayerBedEnterEvent {
   int32 bed_pos_x = 2;
   int32 bed_pos_y = 3;
   int32 bed_pos_z = 4;
+  patchbukkit.common.UUID world_uuid = 5;
 }
 
 message PlayerBedLeaveEvent {
@@ -107,18 +115,20 @@ message PlayerBedLeaveEvent {
 
 message PlayerBucketEmptyEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
+  BlockAt block = 2;
+  BlockAt clicked = 3;
+  int32 face = 4;
   string bucket = 5;
+  bool off_hand = 6;
 }
 
 message PlayerBucketFillEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string bucket = 5;
+  BlockAt block = 2;
+  BlockAt clicked = 3;
+  int32 face = 4;
+  string filled_bucket = 5;
+  bool off_hand = 6;
 }
 
 message PlayerBucketEntityEvent {
@@ -153,6 +163,9 @@ message PlayerChatEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string message = 2;
   repeated patchbukkit.common.UUID recipients_uuids = 3;
+  // Whether Java has sent the message to its events. Then only the deliveries count.
+  bool handled = 4;
+  repeated ChatDelivery deliveries = 5;
 }
 
 message PlayerCommandPreprocessEvent {
@@ -162,7 +175,7 @@ message PlayerCommandPreprocessEvent {
 
 message PlayerCommandSendEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string command = 2;
+  repeated string commands = 2;
 }
 
 message PlayerCustomPayloadEvent {
@@ -197,8 +210,7 @@ message PlayerExpCooldownChangeEvent {
 
 message PlayerGamemodeChangeEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string previous_gamemode = 2;
-  string new_gamemode = 3;
+  int32 new_gamemode = 2;
 }
 
 message PlayerHarvestBlockEvent {
@@ -231,20 +243,27 @@ message PlayerInteractAtEntityEvent {
 message PlayerInteractEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
   patchbukkit.common.UUID target_uuid = 2;
-  string action = 3;
-  double target_position_x = 4;
-  double target_position_y = 5;
-  double target_position_z = 6;
-  bool sneaking = 7;
+  // Where on the entity the click was.
+  optional patchbukkit.common.Vec3 position = 3;
+  bool off_hand = 4;
 }
 
 message PlayerInteractEvent {
   patchbukkit.common.UUID player_uuid = 1;
+  // The name of the Bukkit action.
   string action = 2;
-  int32 clicked_pos_x = 3;
-  int32 clicked_pos_y = 4;
-  int32 clicked_pos_z = 5;
-  string block = 6;
+  patchbukkit.common.UUID world_uuid = 3;
+  // Not set for a click into the air.
+  optional patchbukkit.common.Vec3 block = 4;
+  // The number of the side.
+  int32 face = 5;
+  // From the corner of the block.
+  optional patchbukkit.common.Vec3 cursor = 6;
+  bool off_hand = 7;
+  patchbukkit.itemstack.ItemStack item = 8;
+  // The names of Bukkit results.
+  string use_block = 9;
+  string use_item = 10;
 }
 
 message PlayerInteractUnknownEntityEvent {
@@ -260,7 +279,10 @@ message PlayerItemBreakEvent {
 
 message PlayerItemConsumeEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string item_name = 2;
+  patchbukkit.itemstack.ItemStack item = 2;
+  bool off_hand = 3;
+  // What the hand holds afterwards, if a plugin decides that.
+  optional patchbukkit.itemstack.ItemStack replacement = 4;
 }
 
 message PlayerItemDamageEvent {
@@ -276,6 +298,17 @@ message PlayerItemMendEvent {
   int32 exp_consumed = 4;
 }
 
+// A chat message as one player gets it.
+message ChatDelivery {
+  patchbukkit.common.UUID recipient = 1;
+  // Not set if the player gets the message itself.
+  optional string message = 2;
+  // The key of the chat type without its namespace.
+  string chat_type = 3;
+  string sender_name = 4;
+  optional string target_name = 5;
+}
+
 message PlayerJoinEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string join_message = 2;
@@ -286,18 +319,21 @@ message PlayerJoinEvent {
 message PlayerKickEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string reason = 2;
+  string leave_message = 3;
+  bool timeout = 4;
 }
 
 message PlayerLeashEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  int32 holder_id = 3;
+  patchbukkit.entity.EntityState entity = 2;
+  patchbukkit.entity.EntityState holder = 3;
 }
 
 message PlayerLeaveEvent {
   patchbukkit.common.UUID player_uuid = 1;
   string leave_message = 2;
   bool clear_leave_message = 3;
+  bool kicked = 4;
 }
 
 message PlayerLevelChangeEvent {
@@ -321,20 +357,13 @@ message PlayerLoginEvent {
   string kick_message = 2;
   string ip_address = 3;
   string hostname = 4;
+  bool server_full = 5;
 }
 
 message PlayerMoveEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  double from_x = 2;
-  double from_y = 3;
-  double from_z = 4;
-  double to_x = 5;
-  double to_y = 6;
-  double to_z = 7;
-  float from_yaw = 8;
-  float from_pitch = 9;
-  float to_yaw = 10;
-  float to_pitch = 11;
+  patchbukkit.common.Location from = 2;
+  patchbukkit.common.Location to = 3;
 }
 
 message PlayerNameEntityEvent {
@@ -345,10 +374,9 @@ message PlayerNameEntityEvent {
 
 message PlayerOpenSignEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  bool is_front = 5;
+  BlockAt block = 2;
+  bool front = 3;
+  string cause = 4;
 }
 
 message PlayerPermissionCheckEvent {
@@ -418,6 +446,9 @@ message PlayerRespawnEvent {
   float yaw = 7;
   float pitch = 8;
   bool alive = 9;
+  bool bed = 10;
+  bool anchor = 11;
+  bool missing_block = 12;
 }
 
 message PlayerRiptideEvent {
@@ -427,8 +458,9 @@ message PlayerRiptideEvent {
 
 message PlayerShearEntityEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 entity_id = 2;
-  uint32 hand = 3;
+  patchbukkit.common.UUID entity_uuid = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  bool off_hand = 4;
 }
 
 message PlayerShowEntityEvent {
@@ -484,6 +516,8 @@ message PlayerTeleportEvent {
   float to_pitch = 11;
   patchbukkit.common.UUID from_world_uuid = 12;
   patchbukkit.common.UUID to_world_uuid = 13;
+  // A name of Bukkit's TeleportCause.
+  string cause = 14;
 }
 
 message PlayerToggleFlightEvent {

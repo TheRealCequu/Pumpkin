@@ -32,6 +32,7 @@ use crate::entity::{
     item::ItemEntity,
     mob::Mob,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 
 const ITEM_SEARCH_RANGE: f64 = 8.0;
 const STEPS_TO_CHECK: [i32; 6] = [0, 1, 4, 5, 6, 7];
@@ -299,6 +300,7 @@ impl DolphinSwimWithPlayerGoal {
                     blend: false,
                 },
                 source,
+                EffectCause::Dolphin,
             );
         }
     }

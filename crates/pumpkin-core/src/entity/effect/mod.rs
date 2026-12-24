@@ -12,6 +12,7 @@ pub mod weaving;
 pub mod wind_charged;
 pub mod wither;
 
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
@@ -122,6 +123,7 @@ pub fn add_effect_to_players_around(
     radius: f64,
     effect: &Effect,
     display_limit: i32,
+    cause: EffectCause,
 ) -> Vec<Arc<Player>> {
     let players: Vec<_> = world
         .get_nearby_players(position, radius)
@@ -146,7 +148,7 @@ pub fn add_effect_to_players_around(
     for player in &players {
         player
             .living_entity
-            .add_effect_with_source(effect.clone(), source);
+            .add_effect_with_source(effect.clone(), source, cause);
     }
     players
 }

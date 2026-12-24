@@ -94,24 +94,34 @@ impl BlockBehaviour for BedBlock {
         bed_props.to_state_id(args.block)
     }
 
+    fn second_half(
+        &self,
+        _world: &World,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> Option<(BlockPos, BlockStateId)> {
+        let mut head = BedProperties::from_state_id(state);
+        if head.part == BedPart::Head {
+            return None;
+        }
+        head.part = BedPart::Head;
+        Some((
+            position.offset(head.facing.to_offset()),
+            head.to_state_id(state.to_block()),
+        ))
+    }
+
     fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            let bed_entity = BedBlockEntity::new(*args.position);
-            args.world.add_block_entity(Arc::new(bed_entity));
-
-            let mut bed_head_props = BedProperties::default(args.block);
-            bed_head_props.facing = BedProperties::from_state_id(args.state_id).facing;
-            bed_head_props.part = BedPart::Head;
-
-            let bed_head_pos = args.position.offset(bed_head_props.facing.to_offset());
+        args.world
+            .add_block_entity(Arc::new(BedBlockEntity::new(*args.position)));
+        if let Some((head, state)) = self.second_half(args.world, args.position, args.state_id) {
             args.world.set_block_state(
-                &bed_head_pos,
-                bed_head_props.to_state_id(args.block),
+                &head,
+                state,
                 BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
             );
-
-            let bed_head_entity = BedBlockEntity::new(bed_head_pos);
-            args.world.add_block_entity(Arc::new(bed_head_entity));
+            args.world
+                .add_block_entity(Arc::new(BedBlockEntity::new(head)));
         }
     }
 
@@ -223,6 +233,7 @@ impl BedBlock {
 
         // BedRule.destroyOnUse: BedBlock explodes
         if world.dimension.bed_rule.destroy_on_use {
+            let exploded = world.get_block_state_id(&bed_head_pos);
             world.break_block(&bed_head_pos, None, BlockFlags::SKIP_DROPS);
             world.break_block(&bed_foot_pos, None, BlockFlags::SKIP_DROPS);
 
@@ -231,7 +242,9 @@ impl BedBlock {
                 bed_head_pos.to_centered_f64(),
                 world.get_block_interaction(ExplosionInteraction::Block),
             )
-            .with_damage_type(DamageType::BAD_RESPAWN_POINT);
+            .with_damage_type(DamageType::BAD_RESPAWN_POINT)
+            .with_exploded_block(exploded)
+            .with_fire(true);
             world.run_explosion(&explosion);
 
             return BlockActionResult::SuccessServer;

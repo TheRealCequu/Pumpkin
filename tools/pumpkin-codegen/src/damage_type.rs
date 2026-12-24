@@ -82,6 +82,7 @@ pub fn build() -> TokenStream {
     let mut constants = Vec::new();
     let mut type_from_name = TokenStream::new();
     let mut type_from_id = TokenStream::new();
+    let mut type_to_name = TokenStream::new();
 
     for (id, (name, data)) in damage_types.iter().enumerate() {
         let const_ident = format_ident!("{}", name.to_shouty_snake_case());
@@ -94,6 +95,9 @@ pub fn build() -> TokenStream {
         let id_lit = LitInt::new(&id.to_string(), proc_macro2::Span::call_site());
         type_from_id.extend(quote! {
             #id_lit => Some(Self::#const_ident),
+        });
+        type_to_name.extend(quote! {
+            #id_lit => #resource_name,
         });
 
         let data = data;
@@ -184,6 +188,15 @@ pub fn build() -> TokenStream {
                 match id {
                     #type_from_id
                     _ => None
+                }
+            }
+
+            #[doc = r" The path of the resource location, the counterpart of `from_name`."]
+            #[must_use]
+            pub const fn name(&self) -> &'static str {
+                match self.id {
+                    #type_to_name
+                    _ => ""
                 }
             }
         }

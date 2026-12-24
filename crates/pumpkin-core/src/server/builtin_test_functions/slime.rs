@@ -16,6 +16,7 @@ use pumpkin_util::{
 
 use super::TestEventHandlers;
 
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{
     block::entities::trial_spawner::{TrialSpawner, TrialSpawnerFullConfig},
     entity::{EntityBase, mob::cube_mob::CubeMob},
@@ -139,15 +140,18 @@ pub(super) async fn test_slime_splits_into_named_halves(
     let name = TextComponent::text("Splitter");
     slime.set_custom_name(name.clone());
     if let Some(living) = slime.get_living_entity() {
-        living.add_effect(Effect {
-            effect_type: &StatusEffect::SPEED,
-            duration: 1200,
-            amplifier: 0,
-            ambient: false,
-            show_particles: true,
-            show_icon: true,
-            blend: false,
-        });
+        living.add_effect(
+            Effect {
+                effect_type: &StatusEffect::SPEED,
+                duration: 1200,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            },
+            EffectCause::Unknown,
+        );
     }
     let parent_id = slime.get_entity().entity_id;
 
@@ -167,8 +171,7 @@ pub(super) async fn test_slime_splits_into_named_halves(
     let center = test.absolute_vec(CENTER);
     test.succeed_when(move |test| {
         let world = world.clone();
-        let (team, name) = (team.clone(), name.clone());
-        let parent = slime.clone();
+        let (team, name, parent) = (team.clone(), name.clone(), slime.clone());
         async move {
             let halves: Vec<_> = world
                 .get_all_at_box(&BoundingBox::of_size(center, 8.0, 8.0, 8.0))

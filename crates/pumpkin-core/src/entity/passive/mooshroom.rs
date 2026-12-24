@@ -45,6 +45,7 @@ use crate::entity::{
     shearable::{Shearable, shear_by_player},
 };
 use crate::item::items::bucket::{create_filled_result, fill_bucket_stack};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 const MUTATE_CHANCE: i32 = 1024;
@@ -239,7 +240,7 @@ impl Shearable for MooshroomEntity {
         convert_to(
             self,
             &EntityType::COW,
-            ConversionParams::single(false, false),
+            ConversionParams::single(false, false, CreatureSpawnReason::Sheared),
             |_| {
                 let pos = entity.pos.load();
                 world.spawn_particle(

@@ -11,6 +11,7 @@ use pumpkin_util::{
 use pumpkin_world::chunk::ChunkData;
 
 use super::{IllusionerEntity, spell_effect};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::{
     entity::{
         Entity, EntityBase,
@@ -135,7 +136,7 @@ async fn mirror_warms_up_and_survives_a_reload() -> Result<(), Box<dyn std::erro
         reloaded
             .mob_entity
             .living_entity
-            .remove_effect(&StatusEffect::INVISIBILITY)
+            .remove_effect(&StatusEffect::INVISIBILITY, EffectCause::Illusion)
     );
     assert!(!reloaded.get_entity().invisible.load(Relaxed));
     world.level.shutdown().await;
@@ -191,7 +192,7 @@ async fn blindness_requires_local_difficulty_and_a_new_target()
             .map(|e| e.duration),
         Some(400)
     );
-    first.remove_effect(&StatusEffect::BLINDNESS);
+    first.remove_effect(&StatusEffect::BLINDNESS, EffectCause::Illusion);
     run_ai(&mob, 182);
     assert!(!first.has_effect(&StatusEffect::BLINDNESS));
     mob.mob_entity.set_target(Some(second.clone()));
@@ -208,9 +209,10 @@ async fn blindness_remembers_the_target_at_warmup_but_hits_the_current_target()
     let world = test_support::world(&folder);
     world.set_difficulty(Difficulty::Hard);
     let mob = illusioner(&world);
-    mob.mob_entity
-        .living_entity
-        .add_effect(spell_effect(&StatusEffect::INVISIBILITY, 1200));
+    mob.mob_entity.living_entity.add_effect(
+        spell_effect(&StatusEffect::INVISIBILITY, 1200),
+        EffectCause::Illusion,
+    );
     let first = target(&world);
     let second = target(&world);
     mob.mob_entity.set_target(Some(first.clone()));

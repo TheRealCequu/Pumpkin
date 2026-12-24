@@ -14,7 +14,12 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.patchbukkit.inventory.Mirrors;
+import org.patchbukkit.network.ShadowPlayers;
 import org.patchbukkit.network.VirtualChannelManager;
+import org.patchbukkit.world.ChunkValues;
+import org.patchbukkit.world.ShadowBlockEntities;
+import org.patchbukkit.world.WorldSettings;
 
 /** What Paper does for its plugins in a server tick. Called by src/calls/scheduler.rs, once per tick. */
 public final class SchedulerBridge {
@@ -42,7 +47,11 @@ public final class SchedulerBridge {
         DedicatedServer server = HeadlessPaperServer.get();
         int tick = ++MinecraftServer.currentTick;
         TICK_COUNT.set(server, tick);
+        Mirrors.begin();
 
+        run("The time of the worlds", WorldSettings::tick);
+        run("The data of the chunks", ChunkValues::flush);
+        run("The entities", ShadowEntities::tick);
         run("The queued tasks", () -> runAllTasks(server));
         run("The start of the tick", () -> new ServerTickStartEvent(tick).callEvent());
         run("The Bukkit scheduler", () -> ((CraftScheduler) Bukkit.getScheduler()).mainThreadHeartbeat());
@@ -57,8 +66,11 @@ public final class SchedulerBridge {
         for (Runnable queued; (queued = server.processQueue.poll()) != null; ) {
             run("A queued task", queued);
         }
+        run("The players", ShadowPlayers::tick);
         run("The virtual channels", VirtualChannelManager.getInstance()::tickChannels);
         run("The commands", CommandBridge::sync);
+        run("The inventories", Mirrors::flushAll);
+        Mirrors.end();
     }
 
     private static void runAllTasks(DedicatedServer server) {
@@ -74,7 +86,7 @@ public final class SchedulerBridge {
     /** A plugin that fails must not take the tick away from the others. */
     private static void run(String what, Runnable work) {
         try {
-            work.run();
+            ShadowBlockEntities.job(work);
         } catch (Throwable t) {
             LOGGER.log(Level.SEVERE, what + " failed", t);
         }

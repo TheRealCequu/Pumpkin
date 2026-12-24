@@ -30,6 +30,7 @@ use crate::block::{
 use crate::entity::EntityBase;
 use crate::entity::passive::copper_golem::CopperGolemEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -555,7 +556,8 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 }
                 {
                     let _exempt = ExemptionScope::enter(Exemption::All);
-                    args.world.spawn_entity(golem)
+                    args.world
+                        .spawn_entity_for(golem, CreatureSpawnReason::BuildCoppergolem)
                 };
 
                 if args.player.gamemode.load() != GameMode::Creative {

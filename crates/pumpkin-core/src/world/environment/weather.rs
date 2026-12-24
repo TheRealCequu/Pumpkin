@@ -60,14 +60,16 @@ impl Weather {
         raining: bool,
         thundering: bool,
     ) {
-        let was_raining = self.raining;
-
         self.clear_weather_time = clear_time;
         self.rain_time = rain_time;
         self.thunder_time = rain_time;
-        self.raining = raining;
         self.thundering = thundering;
+        self.set_raining(world, raining);
+    }
 
+    pub(in crate::world) fn set_raining(&mut self, world: &World, raining: bool) {
+        let was_raining = self.raining;
+        self.raining = raining;
         if was_raining != raining {
             if was_raining {
                 world.broadcast_packet_all(&CGameEvent::new(GameEvent::EndRaining, 0.0));
@@ -77,14 +79,11 @@ impl Weather {
         }
     }
 
-    pub fn tick_weather(&mut self, world: &World) {
+    /// Moves the rain and thunder levels towards the weather.
+    pub fn tick_levels(&mut self, world: &World) {
         if !world.can_have_weather() {
             return;
         }
-        if self.should_advance_cycle(world) {
-            self.advance_weather_cycle();
-        }
-
         // Update visual transitions
         self.old_rain_level = self.rain_level;
         self.old_thunder_level = self.thunder_level;
@@ -121,20 +120,23 @@ impl Weather {
         self.weather_cycle_enabled && world.level_info.load().game_rules.advance_weather
     }
 
-    fn advance_weather_cycle(&mut self) {
-        // Removed async since there are no await calls
+    /// Counts the weather down and returns whether it shall rain and thunder now. The plugins
+    /// are asked before that happens.
+    #[must_use]
+    pub fn advance_cycle(&mut self) -> (bool, bool) {
+        let (mut raining, mut thundering) = (self.raining, self.thundering);
         if self.clear_weather_time > 0 {
             self.clear_weather_time -= 1;
             self.thunder_time = i32::from(!self.thundering);
             self.rain_time = i32::from(!self.raining);
-            self.thundering = false;
-            self.raining = false;
+            thundering = false;
+            raining = false;
         } else {
             // Handle thunder timing
             if self.thunder_time > 0 {
                 self.thunder_time -= 1;
                 if self.thunder_time == 0 {
-                    self.thundering = !self.thundering;
+                    thundering = !thundering;
                 }
             } else if self.thundering {
                 self.thunder_time =
@@ -147,7 +149,7 @@ impl Weather {
             if self.rain_time > 0 {
                 self.rain_time -= 1;
                 if self.rain_time == 0 {
-                    self.raining = !self.raining;
+                    raining = !raining;
                 }
             } else if self.raining {
                 self.rain_time = rand::rng().random_range(RAIN_DURATION_MIN..=RAIN_DURATION_MAX);
@@ -155,10 +157,7 @@ impl Weather {
                 self.rain_time = rand::rng().random_range(RAIN_DELAY_MIN..=RAIN_DELAY_MAX);
             }
         }
-    }
-
-    pub fn reset_weather_cycle(&mut self, world: &World) {
-        self.set_weather_parameters(world, 0, 0, false, false);
+        (raining, thundering)
     }
 }
 
@@ -194,15 +193,13 @@ mod tests {
         weather.set_weather_parameters(&world, 0, 2, true, true);
 
         world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(false));
-        weather.tick_weather(&world);
-        assert_eq!((weather.rain_time, weather.thunder_time), (2, 2));
-        assert!(weather.rain_level > 0.0 && weather.thunder_level > 0.0);
+        assert!(!weather.should_advance_cycle(&world));
 
         world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(true));
-        weather.tick_weather(&world);
+        assert!(weather.should_advance_cycle(&world));
+        assert_eq!(weather.advance_cycle(), (true, true));
         assert_eq!((weather.rain_time, weather.thunder_time), (1, 1));
-        weather.tick_weather(&world);
-        assert!(!weather.raining && !weather.thundering);
+        assert_eq!(weather.advance_cycle(), (false, false));
 
         world.level.shutdown().await;
         Ok(())

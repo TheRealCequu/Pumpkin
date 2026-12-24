@@ -9,6 +9,8 @@ commands:
   probe:
     description: probe ID now|when EVENT|every TICKS|later TICKS|async|at WORLD X Z ACTION [ARGUMENTS]
     permission: probe.use
+  probe-who:
+    description: WORD, keeps who ran it for the action senders
 permissions:
   probe.use:
     default: op

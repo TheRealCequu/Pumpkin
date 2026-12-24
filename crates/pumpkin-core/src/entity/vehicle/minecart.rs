@@ -439,7 +439,12 @@ impl AbstractMinecart {
     }
 
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
-    fn destroy(&self, damage_type: &DamageType, source: Option<&dyn EntityBase>) {
+    fn destroy(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
             && (tnt::damage_source_ignites_tnt(damage_type, source)
@@ -454,7 +459,10 @@ impl AbstractMinecart {
         }
 
         // `destroy(level, dropItem)`
-        if !self.vehicle.destroy_event_allows(source) {
+        if !self
+            .vehicle
+            .destroy_event_allows(*damage_type, source, cause)
+        {
             return;
         }
         self.vehicle.kill();
@@ -732,9 +740,12 @@ impl EntityBase for AbstractMinecart {
             return true;
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.
-        if !self.vehicle.damage_event_allows(amount, source) {
+        let Some(amount) = self
+            .vehicle
+            .fire_damage_event(amount, damage_type, source, cause)
+        else {
             return false;
-        }
+        };
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
         // invulnerability check. Only arrows do (MC-119000), whatever `mobGriefing` says
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
@@ -763,8 +774,12 @@ impl EntityBase for AbstractMinecart {
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
         if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source);
-        } else if creative_attacker(cause) && self.vehicle.destroy_event_allows(source) {
+            self.destroy(&damage_type, source, cause);
+        } else if creative_attacker(cause)
+            && self
+                .vehicle
+                .destroy_event_allows(damage_type, source, cause)
+        {
             // A creative player's projectile discards the cart too (MC-21098).
             self.discard();
         }

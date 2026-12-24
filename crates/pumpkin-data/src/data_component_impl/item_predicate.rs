@@ -17,6 +17,7 @@ use pumpkin_nbt::{
     compound::NbtCompound,
     tag::{NbtTag, compare_compound},
 };
+use pumpkin_util::text::TextComponent;
 
 pub(super) fn matches(test: &NbtCompound, stack: &ItemStack) -> bool {
     if let Some(items) = test.get("items")
@@ -325,18 +326,18 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
             .get_data_component::<WritableBookContentImpl>()
             .is_some_and(|value| {
                 collection(test.get("pages"), value.pages.iter(), |page, actual| {
-                    page.extract_string() == Some(actual.as_str())
+                    page.extract_string() == Some(actual.raw.as_str())
                 })
             }),
         "written_book_content" => stack
             .get_data_component::<WrittenBookContentImpl>()
             .is_some_and(|value| {
                 text(test, "author", &value.author)
-                    && text(test, "title", &value.title)
+                    && text(test, "title", &value.title.raw)
                     && in_range(test.get("generation"), value.generation)
                     && flag(test, "resolved", value.resolved)
                     && collection(test.get("pages"), value.pages.iter(), |page, actual| {
-                        super::book::read_component(page).as_ref() == Some(actual)
+                        TextComponent::try_from_nbt(page).as_ref() == Some(&actual.raw)
                     })
             }),
         "attribute_modifiers" => stack
