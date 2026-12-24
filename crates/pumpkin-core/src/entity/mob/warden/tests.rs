@@ -2630,7 +2630,7 @@ async fn warden_hears_only_a_committed_placement() -> TestResult {
         clicked_face: BlockDirection::Up,
         cursor_pos: Vector3::new(0.5, 1.0, 0.5),
     };
-    for (placed, expected) in [(false, &Block::DIRT), (true, &Block::STONE)] {
+    for (placed, expected) in [(false, &Block::AIR), (true, &Block::STONE)] {
         let result = server
             .block_registry
             .place_block(

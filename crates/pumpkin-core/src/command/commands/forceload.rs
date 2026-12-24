@@ -22,9 +22,9 @@ static ERROR_FAILED_REMOVE: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_FORCELOAD_REMOVED_FAILURE,
     "No world in source",
 );
-static ERROR_FAILED_QUERY: CommandErrorType<0> = CommandErrorType::new(
+static ERROR_NOT_TICKING: CommandErrorType<2> = CommandErrorType::new(
     translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
-    "No world in source",
+    translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
 );
 static ERROR_TOO_MANY: CommandErrorType<2> = CommandErrorType::new(
     translation::java::COMMANDS_FORCELOAD_TOOBIG,
@@ -262,99 +262,80 @@ struct ForceloadQueryExecutor;
 
 impl CommandExecutor for ForceloadQueryExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let world = context
-            .source
-            .world
-            .as_ref()
-            .ok_or_else(|| ERROR_FAILED_QUERY.create_without_context())?;
+        let pos = ColumnPosArgumentType::get_column_pos(context, "pos")?;
+        let chunk = Vector2::new(pos.0.x >> 4, pos.0.y >> 4);
+        let world = context.source.world();
+        let is_forced = world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&chunk);
 
-        let chunk_pos = if context.get_argument::<Coordinates>("pos").is_ok() {
-            let pos = ColumnPosArgumentType::get_column_pos(context, "pos")?;
-            Vector2::new(pos.0.x >> 4, pos.0.y >> 4)
-        } else {
-            let block_x = context.source.position.x.floor() as i32;
-            let block_z = context.source.position.z.floor() as i32;
-            Vector2::new(block_x >> 4, block_z >> 4)
-        };
-
-        let is_forced = {
-            let forced = world
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            forced.contains(&chunk_pos)
-        };
-
-        let dimension_name = world.dimension.minecraft_name.to_string();
-
-        if is_forced {
-            let text = TextComponent::translate_cross(
+        let chunk = TextComponent::text(format!("[{}, {}]", chunk.x, chunk.y));
+        let dimension = TextComponent::text(world.dimension.minecraft_name);
+        if !is_forced {
+            return Err(ERROR_NOT_TICKING.create_without_context(chunk, dimension));
+        }
+        context.source.send_feedback(
+            TextComponent::translate_cross(
                 translation::java::COMMANDS_FORCELOAD_QUERY_SUCCESS,
                 translation::java::COMMANDS_FORCELOAD_QUERY_SUCCESS,
-                [
-                    TextComponent::text(format!("[{}, {}]", chunk_pos.x, chunk_pos.y)),
-                    TextComponent::text(dimension_name),
-                ],
-            );
-            context.source.send_feedback(text, false);
-        } else {
-            let text = TextComponent::translate_cross(
-                translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
-                translation::java::COMMANDS_FORCELOAD_QUERY_FAILURE,
-                [
-                    TextComponent::text(format!("[{}, {}]", chunk_pos.x, chunk_pos.y)),
-                    TextComponent::text(dimension_name),
-                ],
-            );
-            context.source.send_error(text);
-        }
+                [chunk, dimension],
+            ),
+            false,
+        );
+        Ok(1)
+    }
+}
 
-        let all_forced = {
-            let forced = world
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            forced
-                .iter()
-                .map(|pos| format!("[{}, {}]", pos.x, pos.y))
-                .collect::<Vec<_>>()
+struct ForceloadListExecutor;
+
+impl CommandExecutor for ForceloadListExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let world = context.source.world();
+        let mut chunks: Vec<_> = world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect();
+        // Vanilla sorts the packed positions, which have z in the upper half.
+        chunks.sort_unstable_by_key(|chunk| (chunk.y, chunk.x as u32));
+
+        let dimension = TextComponent::text(world.dimension.minecraft_name);
+        if chunks.is_empty() {
+            context.source.send_error(TextComponent::translate_cross(
+                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
+                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
+                [dimension],
+            ));
+            return Ok(0);
+        }
+        let list = chunks
+            .iter()
+            .map(|chunk| format!("[{}, {}]", chunk.x, chunk.y))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let text = if chunks.len() == 1 {
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
+                translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
+                [dimension, TextComponent::text(list)],
+            )
+        } else {
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
+                translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
+                [
+                    TextComponent::text(chunks.len().to_string()),
+                    dimension,
+                    TextComponent::text(list),
+                ],
+            )
         };
-
-        if all_forced.is_empty() {
-            let text = TextComponent::translate_cross(
-                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
-                translation::java::COMMANDS_FORCELOAD_ADDED_NONE,
-                [TextComponent::text(
-                    world.dimension.minecraft_name.to_string(),
-                )],
-            );
-            context.source.send_error(text);
-        } else {
-            let list_str = all_forced.join(", ");
-            let text = if all_forced.len() == 1 {
-                TextComponent::translate_cross(
-                    translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
-                    translation::java::COMMANDS_FORCELOAD_LIST_SINGLE,
-                    [
-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
-                        TextComponent::text(list_str),
-                    ],
-                )
-            } else {
-                TextComponent::translate_cross(
-                    translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
-                    translation::java::COMMANDS_FORCELOAD_LIST_MULTIPLE,
-                    [
-                        TextComponent::text(all_forced.len().to_string()),
-                        TextComponent::text(world.dimension.minecraft_name.to_string()),
-                        TextComponent::text(list_str),
-                    ],
-                )
-            };
-            context.source.send_feedback(text, false);
-        }
-
-        Ok(i32::from(is_forced))
+        context.source.send_feedback(text, false);
+        Ok(chunks.len() as i32)
     }
 }
 
@@ -387,7 +368,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         )
         .then(
             literal("query")
-                .executes(ForceloadQueryExecutor)
+                .executes(ForceloadListExecutor)
                 .then(argument("pos", ColumnPosArgumentType).executes(ForceloadQueryExecutor)),
         );
 

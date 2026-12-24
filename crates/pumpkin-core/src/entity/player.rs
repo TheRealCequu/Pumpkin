@@ -3935,7 +3935,7 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.moves_this_tick.store(MovesThisTick::default());
-        crate::world::chunker::follow_settings(self, server);
+        crate::world::chunker::follow_settings(self);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
@@ -5366,10 +5366,14 @@ impl Player {
     pub fn send_difficulty_update(&self) {
         let world = self.world();
         let level_info = world.level_info.load();
+        self.send_difficulty(level_info.difficulty, level_info.difficulty_locked);
+    }
+
+    pub(crate) fn send_difficulty(&self, difficulty: Difficulty, locked: bool) {
         self.client.try_enqueue_packet_editioned(
-            &CChangeDifficulty::new(level_info.difficulty as u8, level_info.difficulty_locked),
+            &CChangeDifficulty::new(difficulty as u8, locked),
             &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                difficulty: (level_info.difficulty as u32).into(),
+                difficulty: (difficulty as u32).into(),
             },
         );
     }
@@ -6055,7 +6059,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) -> impl Future<Output = bool> + Send + use<> {
-        let level_info = new_world.level_info.load();
+        let level_info = new_world.folder_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
         drop(level_info);
@@ -6492,6 +6496,7 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                self.send_difficulty_update();
                 self.send_permission_lvl_update();
 
                 // Registered after positioning, so spawns carry the new position.

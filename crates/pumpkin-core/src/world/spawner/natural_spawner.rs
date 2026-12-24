@@ -72,8 +72,8 @@ impl MobCounts {
     }
 
     #[inline]
-    pub fn can_spawn(&self, category: &'static MobCategory) -> bool {
-        self.0[category.id].load(Relaxed) < category.max
+    pub fn is_below(&self, category: &'static MobCategory, limit: i32) -> bool {
+        self.0[category.id].load(Relaxed) < limit
     }
 }
 
@@ -167,9 +167,15 @@ impl LocalMobCapCalculator {
         }
     }
 
-    fn can_spawn(&self, category: &'static MobCategory, chunk_pos: Vector2<i32>) -> bool {
+    fn can_spawn(
+        &self,
+        category: &'static MobCategory,
+        world: &World,
+        chunk_pos: Vector2<i32>,
+    ) -> bool {
+        let limit = world.spawn_limit(category);
         self.players_near(chunk_pos)
-            .any(|player| player.mob_counts.can_spawn(category))
+            .any(|player| player.mob_counts.is_below(category, limit))
     }
 }
 
@@ -380,17 +386,24 @@ impl SpawnState {
     }
 
     #[inline]
-    pub fn can_spawn_for_category_global(&self, category: &'static MobCategory) -> bool {
-        self.mob_category_counts.0[category.id].load(Relaxed)
-            < category.max * self.spawnable_chunk_count / MAGIC_NUMBER
+    pub fn can_spawn_for_category_global(
+        &self,
+        category: &'static MobCategory,
+        world: &World,
+    ) -> bool {
+        let limit = i64::from(world.spawn_limit(category)) * i64::from(self.spawnable_chunk_count)
+            / i64::from(MAGIC_NUMBER);
+        i64::from(self.mob_category_counts.0[category.id].load(Relaxed)) < limit
     }
 
     pub fn can_spawn_for_category_local(
         &self,
         category: &'static MobCategory,
+        world: &World,
         chunk_pos: Vector2<i32>,
     ) -> bool {
-        self.local_mob_cap_calculator.can_spawn(category, chunk_pos)
+        self.local_mob_cap_calculator
+            .can_spawn(category, world, chunk_pos)
     }
 
     pub fn can_spawn(
@@ -413,6 +426,7 @@ impl SpawnState {
 #[must_use]
 pub fn get_filtered_spawning_categories(
     state: &SpawnState,
+    world: &World,
     spawn_friendlies: bool,
     spawn_enemies: bool,
     spawn_passives: bool,
@@ -433,7 +447,7 @@ pub fn get_filtered_spawning_categories(
             continue;
         }
 
-        if state.can_spawn_for_category_global(category) {
+        if state.can_spawn_for_category_global(category, world) {
             ret.push(category);
         }
     }
@@ -449,7 +463,7 @@ pub fn spawn_for_chunk(
     is_thundering: bool,
 ) {
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(category, chunk_pos) {
+        if spawn_state.can_spawn_for_category_local(category, world, chunk_pos) {
             let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
             if random_pos.0.y > world.min_y {
                 spawn_category_for_position(
@@ -867,7 +881,7 @@ pub fn is_right_distance_to_player_and_spawn_point(
         return false;
     }
 
-    let level_info = world.level_info.load();
+    let level_info = world.folder_info.load();
     if level_info.spawn_dimension == world.dimension.minecraft_name {
         let dx = f64::from(level_info.spawn_x - pos.0.x);
         let dy = (f64::from(level_info.spawn_y) + 0.5) - f64::from(pos.0.y);
@@ -1364,14 +1378,14 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
-        let mut info = (**world.level_info.load()).clone();
+        let mut info = (**world.folder_info.load()).clone();
         let pos = BlockPos::new(info.spawn_x, info.spawn_y, info.spawn_z);
         let allowed = || {
             is_right_distance_to_player_and_spawn_point(&world, &pos, &pos.chunk_position(), 625.0)
         };
         assert!(allowed());
         info.spawn_dimension = world.dimension.minecraft_name.to_owned();
-        world.level_info.store(Arc::new(info));
+        world.folder_info.store(Arc::new(info));
         assert!(!allowed());
         world.level.shutdown().await;
         Ok(())
