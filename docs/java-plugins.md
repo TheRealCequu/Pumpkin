@@ -53,6 +53,8 @@ order. If it finds none that fits, it lists where it looked.
   wants and does not get. If a plugin protects something with one of them, that protection does not work.
 - Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
 - Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet.
+- For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you
+  trust place command blocks or add data packs.
 - `/reload` is not supported. Restart the server.
 - `/restart` stops the server. Your panel or your start script has to start it again.
 

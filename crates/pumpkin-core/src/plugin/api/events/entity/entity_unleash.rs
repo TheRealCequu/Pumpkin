@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::Hand;
 
 use crate::entity::player::Player;
 
@@ -30,6 +31,10 @@ impl UnleashReason {
 }
 
 /// An event that occurs when an entity is unleashed.
+///
+/// A [`PlayerUnleashEntityEvent`] follows when a player did it.
+///
+/// [`PlayerUnleashEntityEvent`]: crate::plugin::api::events::player::PlayerUnleashEntityEvent
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityUnleashEvent {
@@ -38,6 +43,8 @@ pub struct EntityUnleashEvent {
     pub reason: UnleashReason,
     /// The player that takes the leash off.
     pub player: Option<Arc<Player>>,
+    /// The hand of that player.
+    pub hand: Hand,
     /// Whether the lead is dropped.
     pub drop_leash: bool,
 }
@@ -54,6 +61,7 @@ impl EntityUnleashEvent {
             entity_id,
             reason,
             player,
+            hand: Hand::Right,
             drop_leash,
             cancelled: false,
         }

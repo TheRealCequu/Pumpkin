@@ -24,17 +24,8 @@ pub struct FarmlandBlock;
 
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        // TODO: push up entities
-        if !can_place_at(args.world.as_ref(), args.position)
-            && args
-                .world
-                .may_fade(args.position, Block::DIRT.default_state.id)
-        {
-            args.world.set_block_state(
-                args.position,
-                Block::DIRT.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+        if !can_place_at(args.world.as_ref(), args.position) {
+            dry_out(args.world, args.position);
         }
     }
 
@@ -79,12 +70,14 @@ impl BlockBehaviour for FarmlandBlock {
                     |player| !args.world.is_in_spawn_protection(player, &pos),
                 );
                 let dim = entity.entity_dimension.load();
-                if can_trample && dim.width * dim.width * dim.height > 0.512 {
-                    args.world.set_block_state(
-                        &pos,
-                        Block::DIRT.default_state.id,
-                        BlockFlags::NOTIFY_ALL,
-                    );
+                let dirt = Block::DIRT.default_state.id;
+                if can_trample
+                    && dim.width * dim.width * dim.height > 0.512
+                    && args.world.may_trigger_block(args.entity, &pos)
+                    && args.world.entity_may_change_block(entity, &pos, dirt)
+                {
+                    args.world
+                        .set_block_state(&pos, dirt, BlockFlags::NOTIFY_ALL);
                 }
             }
         }
@@ -126,12 +119,7 @@ impl BlockBehaviour for FarmlandBlock {
                     .world
                     .may_fade(args.position, Block::DIRT.default_state.id)
             {
-                //TODO push entities up
-                args.world.set_block_state(
-                    args.position,
-                    Block::DIRT.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
-                );
+                dry_out(args.world, args.position);
             }
         } else {
             let event =
@@ -157,6 +145,15 @@ impl BlockBehaviour for FarmlandBlock {
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
         false
+    }
+}
+
+/// Vanilla `turnToBaseBlock` without an entity.
+fn dry_out(world: &Arc<World>, position: &BlockPos) {
+    // TODO: push up entities
+    let dirt = Block::DIRT.default_state.id;
+    if world.may_fade(position, dirt) {
+        world.set_block_state(position, dirt, BlockFlags::NOTIFY_ALL);
     }
 }
 

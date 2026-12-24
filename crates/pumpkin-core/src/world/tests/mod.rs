@@ -4,6 +4,10 @@ mod late_peaceful_tests;
 mod listener_lock_tests;
 mod menu_count_tests;
 mod menu_tests;
+mod protection_entity_tests;
+mod protection_tests;
+mod protection_world_tests;
+mod result_slot_tests;
 mod tnt_bench;
 
 #[tokio::test]

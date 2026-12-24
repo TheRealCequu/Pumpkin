@@ -92,14 +92,18 @@ impl PressurePlate for PressurePlateBlock {
         let aabb = detection_box_at(pos);
         let require_living = block == &Block::STONE_PRESSURE_PLATE
             || block == &Block::POLISHED_BLACKSTONE_PRESSURE_PLATE;
+        // Plugins are only asked about pressing it, not about staying on it.
+        let pressed = self.get_redstone_output(block, world.get_block_state_id(pos)) > 0;
+        let may_press = |e: &dyn EntityBase| pressed || world.may_trigger_block(e, pos);
         let has_entity = world.get_entities_at_box(&aabb).iter().any(|e| {
             !e.get_entity().is_spectator()
                 && !e.is_ignoring_block_triggers()
                 && (!require_living || e.get_living_entity().is_some())
+                && may_press(e.as_ref())
         }) || world
             .get_players_at_box(&aabb)
             .iter()
-            .any(|p| !p.get_entity().is_spectator());
+            .any(|p| !p.get_entity().is_spectator() && may_press(p.as_ref()));
         if has_entity { 15 } else { 0 }
     }
 

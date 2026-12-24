@@ -20,7 +20,7 @@ message VehicleCollisionEvent {
 }
 
 message VehicleCreateEvent {
-  int32 vehicle_id = 1;
+  patchbukkit.entity.EntityState vehicle = 1;
 }
 
 message VehicleDamageEvent {
@@ -50,13 +50,9 @@ message VehicleExitEvent {
 }
 
 message VehicleMoveEvent {
-  int32 vehicle_id = 1;
-  double from_x = 2;
-  double from_y = 3;
-  double from_z = 4;
-  double to_x = 5;
-  double to_y = 6;
-  double to_z = 7;
+  patchbukkit.entity.EntityState vehicle = 1;
+  patchbukkit.common.Location from = 2;
+  patchbukkit.common.Location to = 3;
 }
 
 message VehicleUpdateEvent {

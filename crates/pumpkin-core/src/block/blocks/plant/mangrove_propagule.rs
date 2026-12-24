@@ -17,6 +17,8 @@ use crate::block::{
     BlockBehaviour, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, OnPlaceArgs,
     RandomTickArgs,
 };
+use crate::entity::player::Player;
+use crate::plugin::api::events::world::structure_grow::TreeType;
 use crate::world::World;
 
 pub const MAX_AGE: u8 = 4;
@@ -66,25 +68,23 @@ impl MangrovePropaguleBlock {
         block: &Block,
         mut props: MangrovePropaguleLikeProperties,
         bone_meal: bool,
+        player: Option<&Player>,
     ) {
         if props.stage == 0 {
             props.stage = 1;
             world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
         } else {
-            use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
-            let event = StructureGrowEvent::new(*pos, TreeType::Mangrove, bone_meal);
-            if world.fire_block_event(pos, block, event).is_none() {
-                return;
-            }
             let mut random =
                 RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random::<u64>()));
-            TreeGrower::MANGROVE.grow_tree(
-                world,
-                pos,
-                block,
-                props.to_state_id(block),
-                &mut random,
-            );
+            world.grow_structure(pos, TreeType::Mangrove, bone_meal, player, || {
+                TreeGrower::MANGROVE.grow_tree(
+                    world,
+                    pos,
+                    block,
+                    props.to_state_id(block),
+                    &mut random,
+                )
+            });
         }
     }
 }
@@ -128,7 +128,7 @@ impl BlockBehaviour for MangrovePropaguleBlock {
         let mut props = MangrovePropaguleLikeProperties::from_state_id(state_id);
         if !props.hanging {
             if rand::random::<u8>().is_multiple_of(7) {
-                Self::advance_tree(args.world, args.position, args.block, props, false);
+                Self::advance_tree(args.world, args.position, args.block, props, false, None);
             }
         } else if props.age < MAX_AGE {
             props.age += 1;
@@ -164,7 +164,14 @@ impl BlockBehaviour for MangrovePropaguleBlock {
                 BlockFlags::NOTIFY_ALL,
             );
         } else {
-            Self::advance_tree(args.world, args.position, args.block, props, true);
+            Self::advance_tree(
+                args.world,
+                args.position,
+                args.block,
+                props,
+                true,
+                args.player,
+            );
         }
     }
 }

@@ -15,6 +15,9 @@ use crate::pumpkin::{
 };
 use crate::{plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::plugin::events::player::PlayerTeleportEvent;
+use pumpkin_core::plugin::events::player::player_interact_event::{
+    InteractAction, PlayerInteractEvent,
+};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
@@ -1788,6 +1791,13 @@ pub(super) fn consume_world(
 impl DynEventHandler for WasmPluginEventHandler {
     fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // TODO: `interact-action` has no case for it, and a new one breaks compiled plugins.
+            if event
+                .read::<PlayerInteractEvent>()
+                .is_some_and(|event| event.action == InteractAction::Physical)
+            {
+                return;
+            }
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);

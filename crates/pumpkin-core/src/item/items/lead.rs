@@ -5,6 +5,7 @@ use crate::entity::decoration::leash_knot::LeashKnotEntity;
 use crate::entity::player::Player;
 use crate::entity::{can_have_a_leash_attached_to, leashable_in_area};
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::hanging::HangingPlaceEvent;
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::Block;
@@ -13,6 +14,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
+use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -23,6 +25,7 @@ impl LeadItem {
         player: &Player,
         world: &Arc<World>,
         pos: BlockPos,
+        hand: Hand,
     ) -> BlockActionResult {
         let center = pos.to_centered_f64();
         let entities_to_leash = leashable_in_area(world, center, player.entity_id());
@@ -34,12 +37,30 @@ impl LeadItem {
         let active_knot = existing_knot
             .clone()
             .unwrap_or_else(|| LeashKnotEntity::create_knot(world, pos));
+        if existing_knot.is_none()
+            && world.cancelled_by_plugin(|| {
+                HangingPlaceEvent::new(
+                    active_knot.clone(),
+                    world.get_player_by_uuid(player.gameprofile.id),
+                    pos,
+                    None,
+                    hand,
+                    None,
+                )
+            })
+        {
+            active_knot.get_entity().remove();
+            return BlockActionResult::Pass;
+        }
         let mut any_leashed = false;
         for leashable in entities_to_leash {
             if can_have_a_leash_attached_to(leashable.as_ref(), active_knot.as_ref())
-                && leashable
-                    .get_entity()
-                    .leash_to_if_held_by(player.entity_id(), &active_knot)
+                && leashable.get_entity().leash_to_if_held_by(
+                    player.entity_id(),
+                    &active_knot,
+                    player,
+                    hand,
+                )
             {
                 any_leashed = true;
             }
@@ -67,7 +88,7 @@ impl ItemMetadata for LeadItem {
 impl ItemBehaviour for LeadItem {
     fn use_on_block(
         &self,
-        _item: &mut ItemStack,
+        item: &mut ItemStack,
         player: &Player,
         location: BlockPos,
         _face: BlockDirection,
@@ -78,7 +99,7 @@ impl ItemBehaviour for LeadItem {
         if !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FENCES) {
             return BlockActionResult::Pass;
         }
-        Self::bind_player_mobs(player, &player.world(), location)
+        Self::bind_player_mobs(player, &player.world(), location, player.hand_with(item))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

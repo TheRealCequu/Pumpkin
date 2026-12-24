@@ -66,7 +66,6 @@ import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
-import org.bukkit.event.player.PlayerShearEntityEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 import org.bukkit.event.player.PlayerToggleSneakEvent;
@@ -141,13 +140,6 @@ final class PlayerEvents {
             case PLAYER_BED_ENTER -> bedEnter(event.getPlayerBedEnter());
             case PLAYER_EGG_THROW -> eggThrow(event.getPlayerEggThrow());
             case PLAYER_FISH -> fish(event.getPlayerFish());
-            case PLAYER_SHEAR_ENTITY -> {
-                var data = event.getPlayerShearEntity();
-                // What falls off is only decided afterwards.
-                yield new Fired(new PlayerShearEntityEvent(
-                    Convert.player(data.getPlayerUuid()), entity(data.getEntityUuid()), item(data.getItem()),
-                    hand(data.getOffHand()), List.of()));
-            }
             case PLAYER_DEATH -> death(event.getPlayerDeath());
             case PLAYER_CUSTOM_PAYLOAD -> {
                 var data = event.getPlayerCustomPayload();

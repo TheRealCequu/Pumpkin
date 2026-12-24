@@ -24,6 +24,7 @@ use crate::entity::{
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
+use crate::world::entity_consent::Combuster;
 use crate::world::natural_spawner::is_spawn_position_ok;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -583,7 +584,7 @@ impl ZombieEntityBase {
             && entity.is_on_fire()
             && mob.get_random().random::<f32>() < difficulty * 0.3
         {
-            target.set_on_fire_for((2 * difficulty as i32) as f32);
+            target.set_on_fire_by((2 * difficulty as i32) as f32, Combuster::Entity(entity));
         }
         true
     }
@@ -657,6 +658,11 @@ fn convert_villager_to_zombie_villager(
         villager,
         &EntityType::ZOMBIE_VILLAGER,
         ConversionParams::single(true, true, CreatureSpawnReason::Infection),
+        |into| {
+            villager
+                .get_entity()
+                .may_transform(std::slice::from_ref(into), "INFECTION")
+        },
         |converted| {
             let zombie_villager = converted.cast_any().downcast_ref::<ZombieVillagerEntity>();
             if let Some(zombie_villager) = zombie_villager {

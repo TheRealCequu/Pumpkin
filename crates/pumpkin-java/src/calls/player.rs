@@ -125,8 +125,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
         experience: Some(Experience {
             level,
             progress: player.experience_progress.load(),
-            total: experience::points_to_level(level)
-                .saturating_add(player.experience_points.load(Relaxed)),
+            total: player.total_experience.load(Relaxed),
         }),
         abilities: Some(abilities),
         sneaking: entity.is_sneaking(),
@@ -213,6 +212,7 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
         Change::Experience(change) => {
             let points = experience::points_in_level(change.level) as f32 * change.progress;
             player.set_experience(change.level, change.progress, points.round() as i32);
+            player.total_experience.store(change.total, Relaxed);
             true
         }
         Change::Abilities(change) => {
@@ -301,6 +301,17 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
                 .properties
                 .store(Arc::new(properties.collect()));
             player.refresh_profile();
+            true
+        }
+        Change::Save(_) => {
+            crate::server()?
+                .player_data_storage
+                .extract_data_and_save_player(&player)
+                .map_err(|error| error.to_string())?;
+            true
+        }
+        Change::Respawn(_) => {
+            player.respawn_requested.store(true, Relaxed);
             true
         }
         Change::ReloadClient(_) => {

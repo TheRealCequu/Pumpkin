@@ -77,7 +77,9 @@ impl ToFromWasmEvent for HangingPlaceEvent {
             entity_id: self.entity.get_entity().entity_id,
             player,
             block_pos: to_wasm_block_position(self.block_pos),
-            block_face: format!("{:?}", self.block_face),
+            block_face: self
+                .block_face
+                .map_or_else(|| "Self".to_string(), |face| format!("{face:?}")),
             cancelled: self.cancelled,
         }
     }

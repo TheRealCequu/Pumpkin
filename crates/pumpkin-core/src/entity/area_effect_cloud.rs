@@ -151,8 +151,8 @@ impl AreaEffectCloudEntity {
             radius_on_use: Mutex::new(radius_on_use_in),
             duration_on_use: Mutex::new(duration_on_use_in),
             wait_time: Mutex::new(wait_time_in),
-            potion_duration_scale: AtomicCell::new(Self::LINGERING_DURATION_SCALE),
             owner: EntityReference::new(owner),
+            potion_duration_scale: AtomicCell::new(Self::LINGERING_DURATION_SCALE),
             ..Self::base(entity)
         })
     }

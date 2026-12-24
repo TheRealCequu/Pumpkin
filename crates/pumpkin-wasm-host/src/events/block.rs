@@ -692,10 +692,16 @@ impl ToFromWasmEvent for SpongeAbsorbEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = data.cancelled;
+        data.cleanup_event(state);
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
+            blocks: Vec::new(),
             cancelled: data.cancelled,
         }
     }

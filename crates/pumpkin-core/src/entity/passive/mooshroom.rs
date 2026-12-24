@@ -42,11 +42,10 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     passive::animal::Animal,
     player::Player,
-    shearable::{Shearable, shear_by_player},
+    shearable::{Shearable, shear_by_player, shearing_loot},
 };
 use crate::item::items::bucket::{create_filled_result, fill_bucket_stack};
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 const MUTATE_CHANCE: i32 = 1024;
 const SOUND_VOLUME: f32 = 0.4;
@@ -230,17 +229,25 @@ impl MooshroomEntity {
 }
 
 impl Shearable for MooshroomEntity {
-    fn shear(&self, category: SoundCategory, tool: &ItemStack) -> bool {
+    fn shearing_drops(&self, tool: &ItemStack) -> Vec<ItemStack> {
+        shearing_loot(self, SHEAR_MOOSHROOM_LOOT_TABLE, tool)
+    }
+
+    fn shear(&self, category: SoundCategory, drops: Vec<ItemStack>) -> bool {
         if self.sheared.swap(true, Ordering::Relaxed) {
             return false;
         }
         let entity = self.get_entity();
         let world = entity.world.load_full();
         world.play_sound(Sound::EntityMooshroomShear, category, &entity.pos.load());
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::COW,
             ConversionParams::single(false, false, CreatureSpawnReason::Sheared),
+            |into| {
+                self.get_entity()
+                    .may_transform(std::slice::from_ref(into), "SHEARED")
+            },
             |_| {
                 let pos = entity.pos.load();
                 world.spawn_particle(
@@ -250,19 +257,8 @@ impl Shearable for MooshroomEntity {
                     1,
                     Particle::Explosion,
                 );
-                let Some(table) = world.get_loot_table(SHEAR_MOOSHROOM_LOOT_TABLE) else {
-                    return;
-                };
-                let params = LootContextParameters {
-                    world: Some(&world),
-                    position: Some(pos),
-                    this_entity: Some(self),
-                    tool: Some(tool.clone()),
-                    ..Default::default()
-                };
                 let drop_pos = Vector3::new(pos.x, entity.get_y(1.0), pos.z);
-                for stack in generate_loot_from_handle(&table, self.get_random().random(), &params)
-                {
+                for stack in &drops {
                     for _ in 0..stack.item_count {
                         let item_entity = ItemEntity::new(
                             Entity::new(world.clone(), drop_pos, &EntityType::ITEM),
@@ -274,6 +270,9 @@ impl Shearable for MooshroomEntity {
                 }
             },
         );
+        if converted.is_none() {
+            self.sheared.store(false, Ordering::Relaxed);
+        }
         true
     }
 

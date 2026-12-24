@@ -47,12 +47,12 @@ impl MobEffect for WeavingMobEffect {
             }
         }
 
+        let cobweb = Block::COBWEB.default_state.id;
         for target_pos in positions_to_transform {
-            world.set_block_state(
-                &target_pos,
-                Block::COBWEB.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+            if !world.entity_may_change_block(&living.entity, &target_pos, cobweb) {
+                continue;
+            }
+            world.set_block_state(&target_pos, cobweb, BlockFlags::NOTIFY_ALL);
             world.sync_world_event(WorldEvent::AnimationSpawnCobweb, target_pos, 0);
         }
     }

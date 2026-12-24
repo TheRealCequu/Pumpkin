@@ -47,31 +47,35 @@ use crate::{
     },
 };
 
-/// The bridge always listens to these.
-const fn always() {}
-
 pub const EVENTS: &[Connection] = &[
-    ("org.bukkit.event.inventory.InventoryOpenEvent", always),
-    ("org.bukkit.event.inventory.InventoryCloseEvent", always),
+    (
+        "org.bukkit.event.inventory.InventoryOpenEvent",
+        listen::<InventoryOpenEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.InventoryCloseEvent",
+        listen::<InventoryCloseEvent>,
+    ),
+    // These share their listeners, so a plugin that wants one gets asked for all.
     (
         "org.bukkit.event.inventory.InventoryClickEvent",
-        listen::<InventoryClickEvent>,
+        listen_to_clicks,
     ),
     (
         "org.bukkit.event.inventory.InventoryCreativeEvent",
-        listen::<InventoryCreativeEvent>,
+        listen_to_clicks,
     ),
     (
         "org.bukkit.event.inventory.CraftItemEvent",
-        listen::<InventoryClickEvent>,
+        listen_to_clicks,
     ),
     (
         "org.bukkit.event.inventory.SmithItemEvent",
-        listen::<InventoryClickEvent>,
+        listen_to_clicks,
     ),
     (
         "io.papermc.paper.event.player.CartographyItemEvent",
-        listen::<InventoryClickEvent>,
+        listen_to_clicks,
     ),
     (
         "org.bukkit.event.inventory.InventoryDragEvent",
@@ -155,6 +159,11 @@ pub const EVENTS: &[Connection] = &[
         listen::<InventoryPickupItemEvent>,
     ),
 ];
+
+fn listen_to_clicks() {
+    listen::<InventoryClickEvent>();
+    listen::<InventoryCreativeEvent>();
+}
 
 /// Java has the screens that players have open, even if no plugin wants the events.
 pub fn always_listen() {

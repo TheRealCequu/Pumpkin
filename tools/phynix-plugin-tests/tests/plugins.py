@@ -45,13 +45,13 @@ def luckperms_permission(t):
         )
 
     permission("true" if t.broken_by("the permission is given at once") else "false")
-    bot.command("gamemode creative")
+    bot.command(t.server.vanilla("gamemode creative"))
     time.sleep(1)
     t.equal("refused while the permission is false", SURVIVAL, bot.state()["game_mode"])
     permission("false" if t.broken_by("the permission stays false") else "true")
     deadline = time.monotonic() + 8
     while bot.state()["game_mode"] != CREATIVE and time.monotonic() < deadline:
-        bot.command("gamemode creative")
+        bot.command(t.server.vanilla("gamemode creative"))
         time.sleep(0.5)
     t.equal("works when the permission is true", CREATIVE, bot.state()["game_mode"])
     answer = t.server.probe(f"permission {bot.name} minecraft.command.gamemode")
@@ -339,7 +339,7 @@ def worldguard_region(t):
 
         def health():
             said = t.query(f"data get entity @e[tag={tag},limit=1] Health", r"entity data|No entity")
-            return "10.0f" not in said
+            return not re.search(r" 10(\.0)?f", said)  # Paper writes 10.0f.
 
         act("attack", lambda: guest.do("attack", entity=near[0]["id"]), health)
         t.console(f"kill @e[tag={tag}]")

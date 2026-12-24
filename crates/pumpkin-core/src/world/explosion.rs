@@ -1,6 +1,7 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::fire::{FireBlockBase, fire::FireBlock};
 use crate::plugin::api::events::block::block_ignite::IgniteCause;
+use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -730,6 +731,7 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         // Explosion is too small
         if self.power < 1.0e-5 {
@@ -759,12 +761,8 @@ impl<'a> Explosion<'a> {
 
         for entity_base in entities {
             let entity = entity_base.get_entity();
-            if entity_base.ignore_explosion(self, world) {
-                continue;
-            }
-
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
+            // Spectators get no damage and no knockback.
+            if entity_base.ignore_explosion(self, world) || entity_base.is_spectator() {
                 continue;
             }
 
@@ -798,6 +796,7 @@ impl<'a> Explosion<'a> {
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
             {
+                entity.last_damage_cancelled.store(false, Relaxed);
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
                 entity_base.damage_with_context(
@@ -808,6 +807,10 @@ impl<'a> Explosion<'a> {
                     self.source,
                     self.indirect_source(),
                 );
+                // A plugin spared it, so it isn't pushed either.
+                if entity.last_damage_cancelled.load(Relaxed) {
+                    continue;
+                }
             }
 
             // Calculate and apply knockback
@@ -838,7 +841,10 @@ impl<'a> Explosion<'a> {
             if pushed {
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
-                    entity.fire_knockback_events(knockback_power, knockback, None)
+                    let by = self.indirect_source().or(self.source);
+                    let by = by.map(EntityBase::get_entity);
+                    let cause = KnockbackCause::Explosion;
+                    entity.fire_knockback_events(knockback_power, knockback, by, cause)
                 } else {
                     Some(knockback)
                 };
