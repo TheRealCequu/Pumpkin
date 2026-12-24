@@ -313,7 +313,7 @@ def worldguard_region(t):
 
         def health():
             said = t.query(f"data get entity @e[tag={tag},limit=1] Health", r"entity data|No entity")
-            return "10.0f" not in said
+            return not re.search(r" 10(\.0)?f", said)  # Paper writes 10.0f.
 
         act("attack", lambda: guest.do("attack", entity=near[0]["id"]), health)
         t.console(f"kill @e[tag={tag}]")
