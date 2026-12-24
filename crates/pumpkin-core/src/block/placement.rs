@@ -46,7 +46,7 @@ pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) ->
 }
 
 /// Vanilla `GameMasterBlock`: only operators in creative mode place and break these.
-pub(crate) fn is_game_master_block(block: &Block) -> bool {
+pub(crate) const fn is_game_master_block(block: &Block) -> bool {
     // TODO: Extractor game_master flag, replace this list
     matches!(
         block.id,

@@ -385,7 +385,7 @@ impl JavaClient {
     /// Whether the player may do with a packet what the command `name` does. The configuration and
     /// permission plugins only know the command.
     fn may_use_command(server: &Server, player: &Arc<Player>, name: &str) -> bool {
-        !server.command_dispatcher.load().is_disabled(name)
+        !server.command_dispatcher.load().is_turned_off(name)
             && player.has_permission(server, &format!("minecraft:command.{name}"))
     }
 

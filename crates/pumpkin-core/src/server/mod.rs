@@ -1822,9 +1822,11 @@ impl Server {
         // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
         player.client.set_player(player.clone());
         let player_clone = player.clone();
+        let stop_token = self.stop_token.clone();
         self.spawn_task(async move {
             let properties = player_clone.gameprofile.properties.load().clone();
-            if let Some(mut skin) = Player::fetch_skin(&properties).await {
+            let fetch = stop_token.run_until_cancelled(Player::fetch_skin(&properties));
+            if let Some(mut skin) = fetch.await.flatten() {
                 if skin.skin_id == "Standard_Custom" {
                     let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
                     skin.skin_id.clone_from(&skin_id);
@@ -1900,6 +1902,15 @@ impl Server {
                     player.client.clear_player();
                     return None;
                 }
+                // `/deop` may have missed them until now, too.
+                let level = self
+                    .data
+                    .operator_config
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_entry(&player.gameprofile.id)
+                    .map_or(self.advanced_config.commands.default_op_level, |op| op.level);
+                player.permission_lvl.store(level);
                 // They may have been banned while they waited for their last session to end. Who
                 // bans somebody now finds them in the list.
                 if !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
@@ -1909,7 +1920,9 @@ impl Server {
                     player.client.try_kick(DisconnectReason::Kicked, &reason);
                 }
                 Some({
-                    if player.client.should_persist_player_data() {
+                    if player.client.should_persist_player_data()
+                        && self.has_checked_name(player.client.java().is_some())
+                    {
                         let mut user_cache = self
                             .data
                             .user_cache
@@ -2458,6 +2471,14 @@ impl Server {
         );
 
         players
+    }
+
+    /// Whether commands may later take the name of this player for the one of an account. Without a
+    /// check of its account a Bedrock client could join with the name of an operator, and `/op` for
+    /// that name would mean it.
+    pub(crate) fn has_checked_name(&self, is_java: bool) -> bool {
+        let bedrock = &self.advanced_config.networking.bedrock;
+        is_java || bedrock.online_mode && bedrock.authentication.enabled || !self.has_account_ids()
     }
 
     /// Whether the players have the ids of their Mojang accounts, not ones made from their names.

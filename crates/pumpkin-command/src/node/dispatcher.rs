@@ -243,6 +243,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
             || Self::contains_command_name(&self.inactive_plugin_commands, name)
     }
 
+    /// Whether the configuration turns off the command of the server with this name, even if a
+    /// plugin has its own.
+    #[must_use]
+    pub fn is_turned_off(&self, name: &str) -> bool {
+        Self::contains_command_name(&self.disabled, name)
+    }
+
     /// The children of `node` that can match the next word, for this source.
     fn relevant_nodes(
         &self,

@@ -474,6 +474,8 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server_with_nether(&folder, true, |config| {
         config.networking.java.encryption = false;
+        // Only a world change that does not wait can end in time.
+        config.networking.java.keep_alive_time = 10 * LIMIT.as_secs();
     })
     .await?;
     let (_client, player) = Client::join(&server, "Deaf").await?;
@@ -496,14 +498,13 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     for _ in 0..4 {
         assert!(java.try_enqueue_packet_data(filler.clone()));
     }
-    let at_once = Duration::from_secs(20);
     for world in [&overworld, &nether] {
         let teleport = player.teleport_world(world.clone(), place, None, None);
-        assert!(tokio::time::timeout(at_once, teleport).await?);
+        assert!(tokio::time::timeout(LIMIT, teleport).await?);
         assert!(Arc::ptr_eq(&player.world(), world));
     }
     player.living_entity.set_health(0.0);
-    tokio::time::timeout(at_once, player.respawn()).await?;
+    tokio::time::timeout(LIMIT, player.respawn()).await?;
     assert!(Arc::ptr_eq(&player.world(), &overworld));
     assert!(!java.is_closed());
     assert!(java.pending_bytes.load(Ordering::Relaxed) > 1 << 20);

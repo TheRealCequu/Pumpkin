@@ -465,7 +465,7 @@ async fn execute_method(
                                     .map(|p| p.client.address().ip())
                             })
                         },
-                        |ip_str| ip_str.parse().ok(),
+                        |ip_str| ip_str.parse::<IpAddr>().ok().map(|ip| ip.to_canonical()),
                     );
 
                     if let Some(ip) = target_ip {

@@ -302,12 +302,14 @@ impl BedrockClient {
             return false;
         }
 
-        server
-            .data
-            .user_cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upsert(profile.id, profile.name.clone());
+        if server.has_checked_name(false) {
+            server
+                .data
+                .user_cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .upsert(profile.id, profile.name.clone());
+        }
         true
     }
 }
@@ -340,6 +342,23 @@ mod tests {
         assert_ne!(id, operator);
         assert_eq!(id, id_of(operator).await?);
         assert_ne!(id, id_of(other).await?);
+
+        // Nor may a later `/op` for the name mean them.
+        let client = test_client(&server).await?;
+        client.start_outgoing_packet_task();
+        let profile = GameProfile {
+            id,
+            name: "Thief".into(),
+            properties: ArcSwap::default(),
+            profile_actions: None,
+        };
+        assert!(client.can_complete_login(&profile, &server).await);
+        let mut users = server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(users.get_by_uuid(id).is_none());
         Ok(())
     }
 

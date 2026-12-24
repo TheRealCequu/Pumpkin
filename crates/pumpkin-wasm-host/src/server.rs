@@ -38,6 +38,13 @@ use pumpkin_core::data::SaveJSONConfiguration;
 use pumpkin_core::data::datapack::dynamic_registry_manager::RegisterEntryError;
 use pumpkin_core::plugin::permissions;
 
+/// Clients and bans have the canonical form of an address, not `::ffff:a.b.c.d`.
+fn parse_address(ip: &str) -> wasmtime::Result<std::net::IpAddr> {
+    ip.parse::<std::net::IpAddr>()
+        .map(|ip| ip.to_canonical())
+        .map_err(|_| wasmtime::Error::msg("Invalid IP address"))
+}
+
 impl pumpkin::plugin::server::Host for PluginHostState {}
 
 impl pumpkin::plugin::server::HostServer for PluginHostState {
@@ -1150,9 +1157,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
         ip: String,
     ) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
-        let ip_addr: std::net::IpAddr = ip
-            .parse()
-            .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
+        let ip_addr = parse_address(&ip)?;
         let now = time::OffsetDateTime::now_utc();
         let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         list.banned_ips
@@ -1167,9 +1172,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
         ip: String,
     ) -> wasmtime::Result<Option<BannedIpEntry>> {
         let server = self.require_server()?;
-        let ip_addr: std::net::IpAddr = ip
-            .parse()
-            .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
+        let ip_addr = parse_address(&ip)?;
         let now = time::OffsetDateTime::now_utc();
         let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         list.banned_ips
@@ -1196,9 +1199,7 @@ impl pumpkin::plugin::server::HostBanManager for PluginHostState {
 
     fn unban_ip(&mut self, _res: Resource<WitBanManager>, ip: String) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
-        let ip_addr: std::net::IpAddr = ip
-            .parse()
-            .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
+        let ip_addr = parse_address(&ip)?;
         let mut list = server.data.banned_ip_list.write().ignore_poison().unwrap();
         Ok(list
             .banned_ips
@@ -1326,9 +1327,7 @@ impl pumpkin::plugin::server::HostBanManagerWithStore<PluginHostState>
         options: BanIpOptions,
     ) -> wasmtime::Result<()> {
         let server = accessor.server()?;
-        let ip_addr: std::net::IpAddr = ip
-            .parse()
-            .map_err(|_| wasmtime::Error::msg("Invalid IP address"))?;
+        let ip_addr = parse_address(&ip)?;
         let reason_text = accessor.with(|mut host| -> wasmtime::Result<_> {
             let state = host.get();
             let reason_text = options

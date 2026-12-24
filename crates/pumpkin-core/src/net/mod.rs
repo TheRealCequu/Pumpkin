@@ -89,7 +89,7 @@ where
 /// The address of a client as people write it: a socket for IPv6 also takes IPv4 clients and calls
 /// them `::ffff:a.b.c.d`.
 #[must_use]
-pub fn canonical_address(address: SocketAddr) -> SocketAddr {
+pub const fn canonical_address(address: SocketAddr) -> SocketAddr {
     SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
