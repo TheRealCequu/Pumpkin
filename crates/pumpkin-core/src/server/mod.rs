@@ -1415,9 +1415,6 @@ impl Server {
         }
         world.close_storage().await;
         world.unload().await;
-        if let Err(err) = world.save_custom_data().await {
-            error!("{err}");
-        }
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
