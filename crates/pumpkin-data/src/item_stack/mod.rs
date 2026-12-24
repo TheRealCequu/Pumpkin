@@ -995,6 +995,9 @@ impl ItemStack {
             );
             return None;
         }
+        if let Some(item) = self.item_to_save() {
+            return Some(item.clone());
+        }
         let mut compound = NbtCompound::new();
         compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
         compound.put_int("count", i32::from(self.item_count));
@@ -1020,7 +1023,9 @@ impl ItemStack {
         let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
 
         // Try to get item by registry key
-        let item = Item::from_registry_key(registry_key)?;
+        let Some(item) = Item::from_registry_key(registry_key) else {
+            return Some(Self::stand_in(compound));
+        };
 
         // Vanilla `ItemStack.CODEC`: `count` defaults to 1 and must be within 1..=99.
         let count = u8::try_from(compound.get_numeric_int("count").unwrap_or(1))
@@ -1034,12 +1039,19 @@ impl ItemStack {
             item_stack.patch = read_components(components);
         }
 
+        // This server may know now what it didn't the last time.
+        if let Some(unread) = item_stack.unread_item() {
+            return Self::read_item_stack(unread);
+        }
         Some(item_stack)
     }
 
     /// Encodes a non-empty stack as vanilla `ItemStackTemplate.MAP_CODEC`.
     #[must_use]
     pub fn write_item_stack_template(&self) -> NbtTag {
+        if let Some(item) = self.item_to_save() {
+            return NbtTag::Compound(item.clone());
+        }
         let mut compound = NbtCompound::new();
         compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
         if self.item_count != 1 {
