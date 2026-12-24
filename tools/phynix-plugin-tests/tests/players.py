@@ -595,3 +595,10 @@ def respawned_by_plugins(t):
     t.console(f"kill {bot.name}")
     time.sleep(1)
     t.equal("a cancelled death is not shown", None, bot.wait("death", since=mark, seconds=1))
+
+
+@test(alone=True)
+def asked_by_packet_plugins(t):
+    """A plugin asks the player something for every packet, while threads send and the main thread changes the player."""
+    bot = t.bot("Asked")
+    t.equal("nobody waits for ever", "through", t.server.probe(f"packet-plugin {bot.name}", seconds=40))
