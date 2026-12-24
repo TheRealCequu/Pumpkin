@@ -8,6 +8,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::{PermissionLvl, text::TextComponent};
+use tracing::info;
 
 use crate::{
     calls, commands,
@@ -34,32 +35,35 @@ pub fn register_commands(request: RegisterCommandsRequest) -> CallResult<Registe
 pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
     let server = crate::server()?;
     let from = request.sender.ok_or("a command needs a sender")?;
-    let messages = Arc::new(Mutex::new(Vec::new()));
+    // `None` once the command has ended. Some commands answer later, when nobody waits here.
+    let messages = Arc::new(Mutex::new(Some(Vec::new())));
     let line = request.line.trim_start_matches('/');
     // The command changes things as long as it runs, so the claims stay until it ends.
     let mut claimed_player = None;
     let mut claimed_world = None;
-    let sender = match from.kind {
-        Some(Kind::Player(id)) => {
-            let player = claim_player(calls::id(Some(&id))?, Access::Write)?;
-            let sender = CommandSender::Player(Arc::clone(&*player));
-            claimed_player = Some(player);
-            sender
-        }
-        _ => {
-            // A command that no player runs can change anything anywhere.
-            let main = server.worlds.load().first().map(|world| world.uuid);
-            claimed_world = main
-                .map(|main| claim_world(main, Access::Write))
-                .transpose()?;
-            let messages = Arc::clone(&messages);
-            CommandSender::Plugin(
-                level(from.permission_level),
-                Arc::new(move |text: TextComponent| {
-                    lock(&messages).push(text.to_json_for_version(&CURRENT_MC_VERSION));
-                }),
-            )
-        }
+    let sender = if let Some(Kind::Player(id)) = from.kind {
+        let player = claim_player(calls::id(Some(&id))?, Access::Write)?;
+        let sender = CommandSender::Player(Arc::clone(&*player));
+        claimed_player = Some(player);
+        sender
+    } else {
+        // A command that no player runs can change anything anywhere.
+        let main = server.worlds.load().first().map(|world| world.uuid);
+        claimed_world = main
+            .map(|main| claim_world(main, Access::Write))
+            .transpose()?;
+        let messages = Arc::clone(&messages);
+        let name = from.name.clone();
+        CommandSender::Plugin(
+            level(from.permission_level),
+            Arc::new(move |text: TextComponent| {
+                if let Some(messages) = &mut *lock(&messages) {
+                    messages.push(text.to_json_for_version(&CURRENT_MC_VERSION));
+                } else {
+                    info!("Answer to {name}: {}", text.to_pretty_console());
+                }
+            }),
+        )
     };
     let is_player = matches!(sender, CommandSender::Player(_));
     let mut source = sender.into_source(server);
@@ -92,7 +96,7 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
         dispatcher.handle_command(&source, line);
     }
     drop((claimed_player, claimed_world));
-    let messages = std::mem::take(&mut *lock(&messages));
+    let messages = lock(&messages).take().unwrap_or_default();
     Ok(CommandResult {
         known,
         messages,

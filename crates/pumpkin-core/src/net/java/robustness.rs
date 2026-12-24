@@ -11,8 +11,13 @@ use std::{
 };
 
 use bytes::Bytes;
-use pumpkin_data::{item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION};
-use pumpkin_inventory::Inventory;
+use pumpkin_data::{
+    dimension::Dimension, item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
+};
+use pumpkin_inventory::{
+    Inventory,
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+};
 use pumpkin_protocol::{
     ClientPacket, RawPacket,
     codec::var_int::VarInt,
@@ -313,6 +318,38 @@ async fn a_panic_during_the_join_leaves_room_for_the_next_try() -> TestResult {
     Ok(())
 }
 
+static MENU_BROKE: AtomicBool = AtomicBool::new(false);
+
+struct BrokenMenu(ScreenHandlerBehaviour);
+
+impl ScreenHandler for BrokenMenu {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
+        &self.0
+    }
+
+    fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
+        &mut self.0
+    }
+
+    fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot: i32) -> ItemStack {
+        ItemStack::EMPTY.clone()
+    }
+
+    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
+        // It is closed more than once while the player leaves.
+        MENU_BROKE.store(true, Ordering::Relaxed);
+        assert!(player.is_creative(), "broken menu");
+    }
+}
+
 /// The player holds diamonds, breaks something, and has to find the same diamonds after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
@@ -358,8 +395,46 @@ async fn a_panic_ends_only_the_connection_that_caused_it() -> TestResult {
         assert!(!other.client.closed());
         session = Some(Client::join(&server, "Breaker").await?);
     }
-    let (_client, player) = session.ok_or("no session")?;
+    let (client, player) = session.ok_or("no session")?;
     assert_eq!(diamonds(&player), Some(7));
+
+    let menu = BrokenMenu(ScreenHandlerBehaviour::new(1, None));
+    *player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(Mutex::new(menu));
+    player
+        .inventory()
+        .set_stack(3, ItemStack::new(9, &Item::DIAMOND));
+    let Client {
+        read,
+        write,
+        connection,
+    } = client;
+    drop((read, write));
+    tokio::time::timeout(LIMIT, connection).await??;
+    assert_eq!(fatal_panics("broken menu"), Vec::<String>::new());
+    assert!(MENU_BROKE.load(Ordering::Relaxed));
+    let (_client, player) = Client::join(&server, "Breaker").await?;
+    assert_eq!(diamonds(&player), Some(9));
+    server.stop();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_that_wait_for_a_tick_cannot_fill_the_memory() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Flood")?;
+    let packet = || RawPacket {
+        id: SPlayPingRequest::to_id(CURRENT_MC_VERSION),
+        payload: Bytes::from(vec![0; 1 << 20]),
+    };
+    let queued = (0..100).take_while(|_| player.queue_inbound(packet()));
+    assert!((8..=17).contains(&queued.count()));
+    player.process_inbound_packets(|_| true);
+    assert!(player.queue_inbound(packet()));
     server.stop();
     Ok(())
 }

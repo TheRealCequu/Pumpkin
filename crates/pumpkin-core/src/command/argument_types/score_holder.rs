@@ -129,7 +129,7 @@ impl ArgumentType<CommandSource> for ScoreHolderArgumentType {
         );
         let _ = parser.parse();
         parser.fill_suggestions(&builder, |mut suggestions| {
-            for player in context.server().get_all_players() {
+            for player in context.source.visible_players() {
                 suggestions = suggestions.filter_and_suggest_one(player.gameprofile.name.clone());
             }
             suggestions

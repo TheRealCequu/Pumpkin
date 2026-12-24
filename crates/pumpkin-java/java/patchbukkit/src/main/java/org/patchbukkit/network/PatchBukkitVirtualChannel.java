@@ -37,6 +37,8 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     net.minecraft.nbt.CompoundTag data;
     /** Which state of the server the player has. See {@link org.patchbukkit.bridge.NativeCall#version()}. */
     volatile long version = -1;
+    /** What the server did not take. */
+    net.minecraft.nbt.CompoundTag refused;
     ShadowStatistics statistics;
     /** Whether the client reads the packets of Java. */
     private final boolean readsJava;

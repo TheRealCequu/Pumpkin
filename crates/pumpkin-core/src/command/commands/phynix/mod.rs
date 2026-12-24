@@ -18,7 +18,7 @@ use crate::command::argument_builder::{
 };
 use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::context::command_context::CommandContext;
-use crate::command::context::command_source::CommandSource;
+use crate::command::context::command_source::{CommandSource, Origin};
 use crate::command::node::CommandExecutorResult;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
@@ -43,7 +43,7 @@ mod tests;
 mod worlds;
 
 pub use access::may_change_plugins;
-pub use config::hide_secret;
+pub use config::{hide_secret, works_without_pause};
 
 const DESCRIPTION: &str = "Shows and changes everything about the server.";
 const PERMISSION: &str = "pumpkin:command.phynix";
@@ -200,15 +200,15 @@ impl SuggestionProvider for Names {
     }
 }
 
-/// Leaves something to the command that does it already, with the rights of the source. Its answer
-/// is in the chat, so a menu makes room for it.
+/// Leaves something to the command that does it already, with the rights of the source. A plugin
+/// can't take its place. Its answer is in the chat, so a menu makes room for it.
 fn run(source: &CommandSource, line: &str) {
     close(source);
     source
         .server()
         .command_dispatcher
         .load()
-        .handle_command(source, line);
+        .handle_command(&source.clone().with_origin(Origin::Menu), line);
 }
 
 /// Like [`run`], for commands that ask Mojang about a name or write a list. Neither a region nor the

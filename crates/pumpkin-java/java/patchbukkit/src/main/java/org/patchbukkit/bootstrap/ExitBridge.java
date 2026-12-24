@@ -2,6 +2,7 @@ package org.patchbukkit.bootstrap;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.Map;
 import net.bytebuddy.agent.ByteBuddyAgent;
 import net.bytebuddy.asm.Advice;
@@ -24,6 +25,8 @@ public final class ExitBridge {
     public static void patch(File folder) throws IOException {
         // Runtime only sees classes of Java itself. Nothing may touch the hook before.
         String hook = "org.patchbukkit.bootstrap.ExitHook";
+        // It is missing with PHYNIX_JAVA_BRIDGE.
+        Files.createDirectories(folder.toPath());
         byte[] code = ClassFileLocator.ForClassLoader.of(ExitBridge.class.getClassLoader()).locate(hook).resolve();
         ClassInjector.UsingInstrumentation
             .of(folder, ClassInjector.UsingInstrumentation.Target.BOOTSTRAP, ByteBuddyAgent.install())

@@ -48,7 +48,7 @@ use crate::{
         entity::{potion_effect, spawns_for_java, state, vector},
         itemstack,
     },
-    host::access::{finish_spawning, start_spawning},
+    host::access::{find_spawning_by_id, finish_spawning, start_spawning},
     proto::patchbukkit::{
         common,
         entity::EntityState,
@@ -71,6 +71,8 @@ pub const EVENTS: &[Connection] = &[
     ),
     ("org.bukkit.event.entity.EntityDeathEvent", || {
         listen::<EntityDeathEvent>();
+        // Its listeners ask for `getLastDamageCause`.
+        listen::<EntityDamageEvent>();
         listen::<PlayerDeathEvent>();
     }),
     (
@@ -150,16 +152,16 @@ pub const EVENTS: &[Connection] = &[
         listen::<SpawnerSpawnEvent>,
     ),
     ("org.bukkit.event.entity.CreatureSpawnEvent", || {
-        listen_to_spawns(Kind::Creature as u8)
+        listen_to_spawns(Kind::Creature as u8);
     }),
     ("org.bukkit.event.entity.ItemSpawnEvent", || {
-        listen_to_spawns(Kind::Item as u8)
+        listen_to_spawns(Kind::Item as u8);
     }),
     ("org.bukkit.event.entity.ProjectileLaunchEvent", || {
-        listen_to_spawns(Kind::Other as u8)
+        listen_to_spawns(Kind::Other as u8);
     }),
     ("org.bukkit.event.vehicle.VehicleCreateEvent", || {
-        listen_to_spawns(Kind::Vehicle as u8)
+        listen_to_spawns(Kind::Vehicle as u8);
     }),
     // All but the vehicles are one of these too.
     ("org.bukkit.event.entity.EntitySpawnEvent", || {
@@ -212,7 +214,10 @@ fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
         return world.get_entity_by_id(id);
     }
     let worlds = crate::server().ok()?.worlds.load();
-    worlds.iter().find_map(|world| world.get_entity_by_id(id))
+    worlds
+        .iter()
+        .find_map(|world| world.get_entity_by_id(id))
+        .or_else(|| find_spawning_by_id(id))
 }
 
 /// How far a block that hurts by touch may be away.
@@ -421,10 +426,6 @@ const fn position(block: BlockPos) -> events::BlockPosition {
         y: block.0.y,
         z: block.0.z,
     }
-}
-
-const fn block_pos(position: &events::BlockPosition) -> BlockPos {
-    BlockPos::new(position.x, position.y, position.z)
 }
 
 const fn heal_reason(reason: HealReason) -> &'static str {

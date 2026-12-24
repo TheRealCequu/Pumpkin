@@ -17,7 +17,6 @@ use crate::{
         player::{HeldChunkTickets, Player},
     },
     net::ClientPlatform,
-    server::Server,
     world::World,
 };
 
@@ -33,13 +32,7 @@ impl ViewDistanceLimits {
     #[must_use]
     pub fn of(world: &World) -> Self {
         let min = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
-        let (java, bedrock) = world.server.upgrade().map_or((min, min), |server| {
-            let networking = &server.advanced_config.networking;
-            (
-                networking.java.view_distance,
-                networking.bedrock.view_distance,
-            )
-        });
+        let (java, bedrock) = world.view_distances();
         Self { min, java, bedrock }
     }
 
@@ -68,16 +61,17 @@ pub fn is_within_chebyshev_distance(
     (target.x - center.x).abs().max((target.y - center.y).abs()) <= distance
 }
 
-/// Follows a change of the view or simulation distance in the settings. The tick of the player
+/// Follows a change of the view or simulation distance in the settings or of the world. The tick of the player
 /// calls it, so it runs where the player is.
-pub fn follow_settings(player: &Player, server: &Server) {
-    let networking = &server.advanced_config.networking;
+pub fn follow_settings(player: &Player) {
+    let world = player.world();
+    let (java, bedrock) = world.view_distances();
     let view_distance = match player.client.as_ref() {
-        ClientPlatform::Java(_) => networking.java.view_distance,
-        ClientPlatform::Bedrock(_) => networking.bedrock.view_distance,
+        ClientPlatform::Java(_) => java,
+        ClientPlatform::Bedrock(_) => bedrock,
         ClientPlatform::SimulatedPlayer(_) => return,
     };
-    let new = (view_distance, networking.java.simulation_distance);
+    let new = (view_distance, world.simulation_distance());
     let old = player.known_distances.load();
     if old == Some(new) {
         return;
@@ -191,10 +185,8 @@ fn update_chunks(player: &Arc<Player>, renew_tickets: bool) {
     });
 
     let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        let sim_dist = world.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        });
-        pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
+        let distance = world.simulation_distance().get();
+        pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(distance)
     });
 
     let new_tickets = HeldChunkTickets {

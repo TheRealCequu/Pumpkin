@@ -144,7 +144,7 @@ impl Slots {
         };
         match self {
             // The next tick tells the client, also about armor and its attributes.
-            Self::Player(player) => player.inventory().update_stack(slot, &mut swap),
+            Self::Player(player) => player.inventory().update_locked(slot, &mut swap),
             Self::Inventory(inventory) => {
                 let written = inventory.update_stack(slot, &mut swap);
                 if written {
@@ -172,7 +172,8 @@ impl Slots {
                 written
             }
             Self::Screen(player, screen, slots) => {
-                let _held = HeldCalls::start(player);
+                // The mirror is locked, and the listeners would need it.
+                let _held = HeldCalls::start_quietly(player);
                 let mut screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
                 let behaviour = screen.get_behaviour();
                 let written = match slots.get(slot) {
@@ -185,6 +186,7 @@ impl Slots {
                 };
                 if written {
                     // Works out what an anvil or a crafting grid makes of it.
+                    screen.inputs_changed(player.as_ref());
                     screen.send_content_updates();
                 }
                 written
@@ -203,7 +205,8 @@ impl Source {
         let player = |id: &common::Uuid| {
             claim_player(calls::id(Some(id))?, Access::Write).map(|player| Arc::downgrade(&player))
         };
-        Ok(match place.kind.as_ref().ok_or("a place is missing")? {
+        let kind = place.kind.as_ref().ok_or("a place is missing")?;
+        Ok(match kind {
             Kind::Player(id) => Self::Player(player(id)?),
             Kind::EnderChest(id) => Self::EnderChest(player(id)?),
             Kind::Equipment(id) => Self::Equipment(calls::id(Some(id))?),
@@ -365,7 +368,8 @@ pub fn shared(mirror: u64) -> CallResult<(Arc<dyn Inventory>, ValidityCheck)> {
         .cloned()
         .ok_or("the server does not know this mirror")?;
     let mirror = lock(&mirror);
-    let inventory: Arc<dyn Inventory> = match mirror.source.slots()? {
+    let slots = mirror.source.slots()?;
+    let inventory: Arc<dyn Inventory> = match slots {
         Some(Slots::Player(player)) => player.inventory().clone(),
         Some(Slots::Inventory(inventory)) => inventory,
         Some(Slots::Equipment(_) | Slots::Screen(..)) => {
@@ -509,6 +513,11 @@ pub fn update_inventory(player: common::Uuid) -> CallResult<()> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .sync_state();
+    Ok(())
+}
+
+pub fn ask_about_result(player: common::Uuid) -> CallResult<()> {
+    claim_player(calls::id(Some(&player))?, Access::Write)?.ask_about_result();
     Ok(())
 }
 

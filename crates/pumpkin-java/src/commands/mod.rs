@@ -201,7 +201,7 @@ impl CommandExecutor for JavaCommand {
         // The line may hold a password, so it stays out of the log.
         let answer = bridge.main.run_on_tick("a command", move |env| {
             let answer = call(env, jni_str!("CommandBridge"), jni_str!("run"), &request)?;
-            CommandResult::decode(answer.as_slice()).map_err(unreadable)
+            CommandResult::decode(answer.as_slice()).map_err(|error| unreadable(&error))
         });
         let Ok(Ok(result)) = crate::wait(answer) else {
             return Err(CommandSyntaxError::reported());
@@ -372,7 +372,7 @@ impl PluginRuntime for Bukkit {
             .run("the commands of a player", move |env| {
                 let tree = jni_str!("CommandTreeBridge");
                 let answer = call(env, tree, jni_str!("tree"), &player)?;
-                CommandTree::decode(answer.as_slice()).map_err(unreadable)
+                CommandTree::decode(answer.as_slice()).map_err(|error| unreadable(&error))
             });
         crate::wait(job).ok()?.ok().map(tree)
     }
@@ -391,7 +391,8 @@ impl PluginRuntime for Bukkit {
                 )?
                 .l()?;
             let list = JByteArray::cast_local(env, list)?;
-            PluginList::decode(env.convert_byte_array(list)?.as_slice()).map_err(unreadable)
+            PluginList::decode(env.convert_byte_array(list)?.as_slice())
+                .map_err(|error| unreadable(&error))
         });
         let Ok(Ok(list)) = crate::wait(job) else {
             return Vec::new();
@@ -531,7 +532,7 @@ fn call(
     Ok(env.convert_byte_array(answer)?)
 }
 
-fn unreadable(error: prost::DecodeError) -> JobError {
+fn unreadable(error: &prost::DecodeError) -> JobError {
     JobError::Java(format!("the answer can't be read: {error}"))
 }
 

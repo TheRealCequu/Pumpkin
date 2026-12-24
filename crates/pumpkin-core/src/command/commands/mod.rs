@@ -296,20 +296,23 @@ fn apply_command_overrides(
 
 /// Finds the permission node associated with a command name.
 ///
-/// Follows the `<namespace>:command.<name>` convention by probing the registry.
+/// Follows the `<namespace>:command.<name>` convention by probing the registry, also with the
+/// name that `name` is an alias of.
 fn resolve_permission_node(
-    _dispatcher: &CommandDispatcher,
+    dispatcher: &CommandDispatcher,
     registry: &PermissionRegistry,
     name: &str,
 ) -> Option<String> {
-    for namespace in ["minecraft", "pumpkin"] {
-        let candidate = format!("{namespace}:command.{name}");
-        if registry.get_permission(&candidate).is_some() {
-            return Some(candidate);
-        }
-    }
-
-    None
+    let primary = dispatcher.primary_command_name(name);
+    let shared = match &*primary {
+        "tpsbar" | "rambar" | "regionbar" => "statusbar",
+        _ => &primary,
+    };
+    // The nodes of `ban-ip` and `pardon-ip` have no hyphen.
+    [name, shared, &shared.replace('-', "")]
+        .into_iter()
+        .flat_map(|name| ["minecraft", "pumpkin"].map(|space| format!("{space}:command.{name}")))
+        .find(|node| registry.get_permission(node).is_some())
 }
 
 fn register_permissions(registry: &PermissionRegistry) {
@@ -337,7 +340,7 @@ mod override_tests {
     use pumpkin_util::PermissionLvl;
     use pumpkin_util::permission::{PermissionDefault, PermissionManager};
 
-    use super::default_dispatcher;
+    use super::{default_dispatcher, resolve_permission_node};
 
     fn disabled(config: &mut CommandsConfig, name: &str) {
         config.overrides.insert(
@@ -423,6 +426,18 @@ mod override_tests {
         let dispatcher = default_dispatcher(&manager, &commands);
 
         assert!(dispatcher.is_disabled("gamemode"));
+    }
+
+    #[test]
+    fn every_command_has_a_permission_level_that_can_be_set() {
+        let manager = PermissionManager::new();
+        let dispatcher = default_dispatcher(&manager, &CommandsConfig::default());
+        let without: Vec<_> = dispatcher
+            .get_all_commands()
+            .into_keys()
+            .filter(|name| resolve_permission_node(&dispatcher, &manager.registry, name).is_none())
+            .collect();
+        assert_eq!(without, [""; 0]);
     }
 
     #[test]

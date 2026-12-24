@@ -23,6 +23,7 @@ thread_local! {
 pub struct HeldCalls<'a> {
     /// `None` when an outer one already holds back the calls.
     player: Option<&'a Player>,
+    asks_about_result: bool,
 }
 
 impl<'a> HeldCalls<'a> {
@@ -40,7 +41,15 @@ impl<'a> HeldCalls<'a> {
         });
         Self {
             player: is_outermost.then_some(player),
+            asks_about_result: true,
         }
+    }
+
+    /// For a caller that calls [`Player::ask_about_result`] itself, later on.
+    pub fn start_quietly(player: &'a Player) -> Self {
+        let mut held = Self::start(player);
+        held.asks_about_result = false;
+        held
     }
 }
 
@@ -55,6 +64,9 @@ impl Drop for HeldCalls<'_> {
             } else {
                 call(player);
             }
+        }
+        if self.asks_about_result && !std::thread::panicking() {
+            player.ask_about_result();
         }
     }
 }

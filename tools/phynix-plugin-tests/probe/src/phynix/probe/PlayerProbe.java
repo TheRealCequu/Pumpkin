@@ -1,6 +1,7 @@
 package phynix.probe;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,8 +11,10 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.Statistic;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachment;
@@ -115,6 +118,24 @@ final class PlayerProbe {
         actions.put("say", call -> {
             call.player(0).chat(call.rest(1));
             return "said";
+        });
+        // Somebody who is not here, found by the name and then by the UUID alone.
+        actions.put("gone-player", call -> {
+            OfflinePlayer named = Bukkit.getOfflinePlayer(call.word(0));
+            OfflinePlayer player = Bukkit.getOfflinePlayer(named.getUniqueId());
+            Map<String, Object> state = new LinkedHashMap<>();
+            state.put("online", player.isOnline());
+            state.put("name", player.getName());
+            state.put("playedBefore", named.hasPlayedBefore());
+            state.put("listed", Arrays.asList(Bukkit.getOfflinePlayers()).contains(player));
+            if (!player.hasPlayedBefore()) return state;
+            Location place = player.getLocation();
+            state.put("place", List.of(place.getWorld().getName(), place.getBlockX(), place.getBlockY(), place.getBlockZ()));
+            state.put("mark", player.getPersistentDataContainer().get(Journal.MARK, PersistentDataType.INTEGER));
+            long now = System.currentTimeMillis();
+            state.put("times", player.getFirstPlayed() <= player.getLastSeen()
+                && now - player.getFirstPlayed() < 600_000 && now - player.getLastSeen() < 600_000);
+            return state;
         });
         // What the player of an event is at this moment.
         actions.put("presence", call -> {
@@ -305,6 +326,27 @@ final class PlayerProbe {
         actions.put("kick", call -> {
             call.player(0).kick(Component.text(call.rest(1)));
             return "kicked";
+        });
+        actions.put("other-mode", call -> {
+            Player player = call.player(0);
+            player.setGameMode(player.getGameMode() == GameMode.CREATIVE ? GameMode.SURVIVAL : GameMode.CREATIVE);
+            return player.getGameMode();
+        });
+        actions.put("nap", call -> {
+            Thread.sleep(call.number(0));
+            return "awake";
+        });
+        actions.put("save", call -> {
+            call.player(0).saveData();
+            return "saved";
+        });
+        actions.put("total-experience", call -> {
+            call.player(0).setTotalExperience(call.number(1));
+            return call.player(0).getTotalExperience();
+        });
+        actions.put("respawn", call -> {
+            call.player(0).spigot().respawn();
+            return "asked";
         });
     }
 }

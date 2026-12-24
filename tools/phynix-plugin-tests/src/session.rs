@@ -23,8 +23,8 @@ use pumpkin_protocol::{
             SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
             SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SPlayPong,
             SPlayResourcePack, SPlayerAction, SPlayerInput, SPlayerLoaded, SPlayerPosition,
-            SPlayerPositionRotation, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem, SUseItemOn,
-            SlotActionType, Status,
+            SPlayerPositionRotation, SRenameItem, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem,
+            SUseItemOn, SlotActionType, Status,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -141,6 +141,7 @@ pub enum Action {
     Interact {
         entity: i32,
     },
+    SwapHands,
     Drop {
         #[serde(default)]
         all: bool,
@@ -151,6 +152,9 @@ pub enum Action {
         button: i8,
         #[serde(default)]
         mode: i32,
+    },
+    Rename {
+        name: String,
     },
     Button {
         button: i32,
@@ -555,7 +559,9 @@ impl Session {
                 })
                 .await?;
             }
+            Action::SwapHands => self.player_action(Status::SwapItem, [0; 3], false).await?,
             Action::Drop { all } => {
+                self.view.expect_drop(all);
                 let status = if all {
                     Status::DropItemStack
                 } else {
@@ -579,6 +585,9 @@ impl Session {
                     carried_item: OptionalItemStackHash(None),
                 })
                 .await?;
+            }
+            Action::Rename { name } => {
+                self.send(&SRenameItem { item_name: &name }).await?;
             }
             Action::Button { button } => {
                 let window = self.view.window.as_ref().map_or(0, |window| window.id);

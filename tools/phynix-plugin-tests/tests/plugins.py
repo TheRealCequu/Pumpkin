@@ -45,13 +45,13 @@ def luckperms_permission(t):
         )
 
     permission("true" if t.broken_by("the permission is given at once") else "false")
-    bot.command("gamemode creative")
+    bot.command(t.server.vanilla("gamemode creative"))
     time.sleep(1)
     t.equal("refused while the permission is false", SURVIVAL, bot.state()["game_mode"])
     permission("false" if t.broken_by("the permission stays false") else "true")
     deadline = time.monotonic() + 8
     while bot.state()["game_mode"] != CREATIVE and time.monotonic() < deadline:
-        bot.command("gamemode creative")
+        bot.command(t.server.vanilla("gamemode creative"))
         time.sleep(0.5)
     t.equal("works when the permission is true", CREATIVE, bot.state()["game_mode"])
     answer = t.server.probe(f"permission {bot.name} minecraft.command.gamemode")
@@ -240,12 +240,12 @@ def worldedit_set(t):
     select(t, bot)
     stone, air = ["minecraft:stone"] * 16, ["minecraft:air"] * 16
     if not t.broken_by("nothing is set"):
-        t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|rror"))
+        t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|error|Error"))
     time.sleep(1)
     t.equal("every block is stone", stone, bot.blocks(box(t)))
     t.equal("the server has stone too", True, t.server_block(t.at(1, 1), "minecraft:stone"))
     if not t.broken_by("no undo"):
-        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|rror|othing"))
+        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|error|Error|othing"))
     time.sleep(1)
     t.equal("the blocks are back", air, bot.blocks(box(t)))
     t.equal("the server has air again", True, t.server_block(t.at(1, 1), "minecraft:air"))
@@ -259,12 +259,12 @@ def worldedit_chest(t):
     bot = t.bot("Chest", op=True)
     t.chest(t.at(1, 1), mark=3, count=100)
     select(t, bot)
-    t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|rror"))
+    t.like("//set answers", "Operation completed", bot.command("/set stone", "Operation completed|error|Error"))
     t.equal("the chest is stone", "minecraft:stone", bot.wait_block(*t.at(1, 1), "minecraft:stone"))
     items = bot.entities("item")
     t.equal("no item fell out", [], items)
     if not t.broken_by("no undo"):
-        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|rror|othing"))
+        t.like("//undo answers", "Undid 1 available edit", bot.command("/undo", "Undid|error|Error|othing"))
     x, y, z = t.at(1, 1)
     said = t.query(f"data get block {x} {y} {z} Items", "block data|not a block|Found no|no elements")
     t.equal("the chest has its items again", 100, sum(map(int, re.findall(r"count: (\d+)", said))))
@@ -277,6 +277,9 @@ def worldedit_chest(t):
 def worldguard_region(t):
     """What a stranger may not do in a region, each first without the region."""
     owner, guest = t.bot("Lord", op=True), t.bot("Thief", at=t.at(2, 2))
+    # EssentialsX gives a new player tools, and no fights in the first five seconds.
+    time.sleep(5)
+    t.console(f"clear {guest.name}")
     t.give(guest, 1, 64)
     t.chest(t.at(4, 2))
 
@@ -305,6 +308,19 @@ def worldguard_region(t):
         window = []
         act("open", lambda: window.append(guest.open(*t.at(4, 2), seconds=2)), lambda: window[0] is not None)
         guest.close()
+        lever = "minecraft:lever[face=floor,facing=north,powered={}]"
+        t.console("setblock {} {} {} {}".format(*t.at(3, 2), lever.format("false")))
+        act("use", lambda: guest.do("use_on", at=t.at(3, 2), face=1), lambda: t.server_block(t.at(3, 2), lever.format("true")))
+        t.put(owner, t.at(1, 3))
+        t.console("gamerule minecraft:natural_health_regeneration false")
+
+        def owner_health():
+            return t.query(f"data get entity {owner.name} Health", r"entity data: (.*)")
+
+        unhurt = owner_health()
+        seen = next(e for e in guest.entities("player") if e["name"] == owner.name)
+        act("hit", lambda: guest.do("attack", entity=seen["id"]), lambda: owner_health() != unhurt)
+        t.console("gamerule minecraft:natural_health_regeneration true")
         tag = f"cow{t.number}{prefix}"
         x, y, z = t.at(3, 1)
         t.console(f"summon minecraft:cow {x}.5 {y} {z}.5 {{NoAI:1b,Tags:[\"{tag}\"]}}")
@@ -313,7 +329,7 @@ def worldguard_region(t):
 
         def health():
             said = t.query(f"data get entity @e[tag={tag},limit=1] Health", r"entity data|No entity")
-            return "10.0f" not in said
+            return not re.search(r" 10(\.0)?f", said)  # Paper writes 10.0f.
 
         act("attack", lambda: guest.do("attack", entity=near[0]["id"]), health)
         t.console(f"kill @e[tag={tag}]")
@@ -336,7 +352,7 @@ def worldguard_region(t):
             lambda: t.server_block(t.at(7, -1), "minecraft:air"))
         return result, texts
 
-    names = ("break", "place", "open", "attack", "piston", "tnt")
+    names = ("break", "place", "open", "use", "hit", "attack", "piston", "tnt")
     before, _ = everything("a")
     t.need(t.equal("everything works without a region", dict.fromkeys(names, True), before))
     if not t.broken_by("no region"):
@@ -344,9 +360,10 @@ def worldguard_region(t):
         owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
         member = "" if t.broken_by("the owner isn't in it") else f" {owner.name}"
         t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define test{t.number}{member}", "region"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|rror"))
     after, texts = everything("b")
-    for name, verb in zip(names, ("break", "place", "open", "hurt", None, None)):
-        noun = {"break": "breaking", "place": "placing", "open": "opening", "attack": "attacking"}.get(name, f"a {name} from outside")
+    for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt", None, None)):
+        noun = {"break": "breaking", "place": "placing", "open": "opening", "use": "using a lever", "hit": "hitting a player", "attack": "attacking"}.get(name, f"a {name} from outside")
         t.equal(f"{noun} is refused", False, after[name])
         if verb:
             t.like(f"the text for {noun}", r"Hey! Sorry, but you can't .* that( block)? here\.", texts[name])

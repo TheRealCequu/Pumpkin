@@ -18,7 +18,7 @@ use std::{
 };
 
 use pumpkin_core::{
-    entity::{EntityBase, player::Player},
+    entity::{Entity, EntityBase, player::Player},
     world::{RegionScope, World},
 };
 use pumpkin_region::Stopped;
@@ -222,9 +222,18 @@ pub fn finish_spawning(entity: &dyn EntityBase) {
 
 #[must_use]
 pub fn find_spawning(id: Uuid) -> Option<Arc<dyn EntityBase>> {
+    spawning(|entity| entity.entity_uuid == id)
+}
+
+#[must_use]
+pub fn find_spawning_by_id(id: i32) -> Option<Arc<dyn EntityBase>> {
+    spawning(|entity| entity.entity_id == id)
+}
+
+fn spawning(is_wanted: impl Fn(&Entity) -> bool) -> Option<Arc<dyn EntityBase>> {
     lock(&SPAWNING)
         .iter()
-        .find(|entity| entity.get_entity().entity_uuid == id)
+        .find(|entity| is_wanted(entity.get_entity()))
         .cloned()
 }
 

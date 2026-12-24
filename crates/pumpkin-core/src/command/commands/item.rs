@@ -157,7 +157,10 @@ impl CommandExecutor for EntityReplaceExecutor {
                         if let Some(slot) = mapped_slot
                             && slot < inventory.size()
                         {
-                            player_arc.inventory().set_stack(slot, item_stack.clone());
+                            let stack = item_stack.clone();
+                            player_arc.run_in_tick(move |player| {
+                                player.inventory().set_stack(slot, stack);
+                            });
 
                             let eq_slot = if slot == 36 {
                                 Some(EquipmentSlot::FEET)

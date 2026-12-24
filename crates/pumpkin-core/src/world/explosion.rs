@@ -759,12 +759,8 @@ impl<'a> Explosion<'a> {
 
         for entity_base in entities {
             let entity = entity_base.get_entity();
-            if entity_base.ignore_explosion(self, world) {
-                continue;
-            }
-
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
+            // Spectators get no damage and no knockback.
+            if entity_base.ignore_explosion(self, world) || entity_base.is_spectator() {
                 continue;
             }
 
@@ -798,6 +794,7 @@ impl<'a> Explosion<'a> {
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
             {
+                entity.last_damage_cancelled.store(false, Relaxed);
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
                 entity_base.damage_with_context(
@@ -808,6 +805,10 @@ impl<'a> Explosion<'a> {
                     self.source,
                     self.indirect_source(),
                 );
+                // A plugin spared it, so it isn't pushed either.
+                if entity.last_damage_cancelled.load(Relaxed) {
+                    continue;
+                }
             }
 
             // Calculate and apply knockback
@@ -1111,7 +1112,7 @@ impl<'a> Explosion<'a> {
                 let base_params = LootContextParameters {
                     // A listener may have changed the yield, also of an explosion without decay.
                     explosion_radius: (drop_yield < 1.0).then(|| 1.0 / drop_yield),
-                    world_time: world.level_info.load().day_time as u64,
+                    world_time: world.folder_info.load().day_time as u64,
                     is_raining: Some(world.is_raining()),
                     is_thundering: Some(world.is_thundering()),
                     // Vanilla `THIS_ENTITY` is the explosion's direct source.

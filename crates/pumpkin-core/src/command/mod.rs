@@ -429,7 +429,7 @@ impl CommandSender {
     fn get_world_and_spawn_point(server: &Arc<Server>) -> (Arc<World>, Vector3<f64>) {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let spawn_point = {
-            let level_data = world.level_info.load();
+            let level_data = world.folder_info.load();
 
             Vector3::new(level_data.spawn_x, level_data.spawn_y, level_data.spawn_z)
         };

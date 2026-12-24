@@ -94,9 +94,10 @@ class Trader:
 
     def swap(self):
         """With the number keys."""
-        if self.bot.open(*self.where, seconds=3) is None:
+        window = self.bot.open(*self.where, seconds=3)
+        if window is None:
             return
-        empty = [n for n, item in enumerate(self.bot.window()["slots"][-9:]) if item is None]
+        empty = [n for n, item in enumerate(window["slots"][-9:]) if item is None]
         if empty:
             self.click(range(CHEST_SLOTS), mode=SWAP, button=empty[0])
         self.bot.close()
@@ -189,8 +190,10 @@ class Traffic:
                 self.t.server.process.send(self.t.server.vanilla(f"tp {second.bot.name} {x + 0.5} {y} {z + 1.5}"))
 
     def watch_regions(self):
+        # EssentialsX has a /tps of its own. The other name is only there with Java plugins.
+        tps = "phynix:tps" if self.t.server.prefix else "tps"
         while not self.t.server.is_paper and not self.stop.wait(1):
-            line = self.t.server.ask("tps", r"Regions: \d+", 5)
+            line = self.t.server.ask(tps, r"Regions: \d+", 5)
             if found := re.search(r"Regions: (\d+)", line):
                 self.regions.append(int(found[1]))
 
@@ -513,6 +516,7 @@ def stop_plugin_data(t):
         node = f"phynix.{how.lower()}"
         if not t.broken_by("nothing is set"):
             t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        time.sleep(1)  # LuckPerms answers before it has written it down.
         t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
         t.need(t.equal("the server starts again", True, t.server.start()))
         t.rejoin(bot)
@@ -627,3 +631,156 @@ def soak(t):
     third = len(memory) // 3
     middle, last = max(memory[third : 2 * third]), max(memory[-third:])
     t.at_most("the memory is stable", round(middle * 1.1), last, " MB")
+
+
+@test(broken={"nobody drops anything": "a dropped item"})
+def drop_events(t):
+    """What plugins do with an item that a player throws, and that it is there once afterwards."""
+    bot = t.bot("Thrower", op=True)
+    probe = t.server.probe
+    log = lambda: [line for line in probe(f"item-log {bot.name}") if line.startswith("drop")]
+    x, y, z = t.at()
+    t.console("difficulty peaceful")
+    bot.do("look", yaw=0, pitch=0)
+
+    def lying():
+        """How many stones lie there. They are taken away, so that nobody picks them up."""
+        said = t.console(
+            f"execute positioned {x} {y} {z} as @e[type=minecraft:item,distance=..12] run data get entity @s Item",
+            f"execute positioned {x} {y} {z} run kill @e[type=minecraft:item,distance=..12]",
+        )
+        amounts = [re.search(r"count: (\d+)", line) for line in said if "minecraft:" in line and "Killed" not in line]
+        return sum(int(amount[1]) if amount else 1 for amount in amounts)
+
+    def throw(rule="", whole=False, count=10):
+        t.console(f"clear {bot.name}", f"item replace entity {bot.name} hotbar.0 with minecraft:stone {count}")
+        probe(f"on {bot.name} drop {rule}".strip())
+        bot.hold(0)
+        bot.sync()
+        bot.do("drop", all=whole)
+        bot.sync()
+        t.ticks(bot)
+        has = sum(item["count"] for item in bot.state()["inventory"] if item and item["id"] == "minecraft:stone")
+        server = sum(int(line.split()[0]) for line in probe(f"slots player:{bot.name}").values() if line.endswith("stone"))
+        t.equal(f"client and server agree, {rule or 'no rule'}", server, has)
+        return server, lying()
+
+    log()
+    if not t.broken_by("nobody drops anything"):
+        t.equal("a dropped item", (9, 1), throw())
+    else:
+        t.equal("a dropped item", (9, 1), (10, 0))
+    t.equal("its event, after it left the hand", ["drop 1 stone, hand 9 stone"], log())
+    t.equal("a whole stack", (0, 10), throw(whole=True))
+    t.equal("its event", ["drop 10 stone, hand nothing"], log())
+    t.equal("a cancelled one", (10, 0), throw("cancel"))
+    t.equal("a cancelled stack", (10, 0), throw("cancel", whole=True))
+    t.equal("the plugin makes it another one", (9, 3), throw("item stone 3"))
+    t.equal("the plugin takes it", (9, 0), throw("remove"))
+
+    # Out of a window, by the cursor and by closing it.
+    probe(f"menu throw{t.number} 27 Throw")
+    for name, rule, act, expected in (
+        ("the cursor outside of the window", "", lambda: bot.click(-999), (0, 10)),
+        ("the same, cancelled", "cancel", lambda: bot.click(-999), (10, 0)),
+        ("the key over a slot, cancelled", "cancel", lambda: (bot.click(54), bot.click(54, 1, 4)), (10, 0)),
+    ):
+        t.console(f"clear {bot.name}", f"item replace entity {bot.name} hotbar.0 with minecraft:stone 10")
+        probe(f"on {bot.name} drop {rule}".strip())
+        probe(f"menu-open {bot.name} menu:throw{t.number}")
+        bot.sync()
+        bot.click(54)
+        act()
+        bot.sync()
+        cursor = bot.state()["cursor"]
+        bot.close()
+        t.ticks(bot)
+        stones = probe(f"slots player:{bot.name}").values()
+        t.equal(name, expected, (sum(int(line.split()[0]) for line in stones if line.endswith("stone")), lying()))
+        t.equal(f"{name}: the cursor is empty", None, cursor)
+
+    # No room is left for what the plugin forbids to drop.
+    t.console(f"clear {bot.name}", *(f"item replace entity {bot.name} {slot} with minecraft:bedrock 64" for slot in (
+        *(f"inventory.{n}" for n in range(27)), *(f"hotbar.{n}" for n in range(1, 9)), "weapon.offhand")))
+    if not t.server.is_paper:  # It loses the item
+        t.console(f"item replace entity {bot.name} hotbar.0 with minecraft:stone 10")
+        probe(f"on {bot.name} drop cancel-full")
+        bot.hold(0)
+        bot.do("drop", all=True)
+        bot.sync()
+        t.equal("a full inventory loses nothing", 10, lying())
+
+
+@test(broken={"nothing lies there": "the whole stack"})
+def pickup_events(t):
+    """What plugins do with an item or an arrow that a player picks up."""
+    bot = t.bot("Collector", op=True)
+    probe = t.server.probe
+    x, y, z = t.at()
+    t.console("difficulty peaceful")
+
+    def pick(rule="", count=10, room=None, entity=None, kind="pickup"):
+        """What the player has and what still lies there."""
+        fill = [f"item replace entity {bot.name} {slot} with minecraft:bedrock 64" for slot in (
+            *(f"inventory.{n}" for n in range(27)), *(f"hotbar.{n}" for n in range(1, 9)), "weapon.offhand")]
+        t.console(f"execute positioned {x} {y} {z} run kill @e[type=!minecraft:player,distance=..12]", f"clear {bot.name}")
+        if room is not None:
+            t.console(*fill, f"item replace entity {bot.name} hotbar.0 with minecraft:stone {64 - room}")
+        for other in ("attempt", "pickup", "arrow"):
+            probe(f"on {bot.name} {other}")
+        probe(f"on {bot.name} {kind} {rule}".strip())
+        probe(f"item-log {bot.name}")
+        bot.sync()
+        if not t.broken_by("nothing lies there"):
+            t.console(entity or f'summon minecraft:item {x}.5 {y} {z}.5 {{Item:{{id:"minecraft:stone",count:{count}}}}}')
+        time.sleep(1.5)
+        bot.sync()
+        has = sum(int(line.split()[0]) for line in probe(f"slots player:{bot.name}").values() if not line.endswith("bedrock"))
+        shown = sum(i["count"] for i in bot.state()["inventory"] if i and i["id"] != "minecraft:bedrock")
+        t.equal(f"client and server agree, {kind} {rule}", has, shown)
+        said = t.console(f"execute positioned {x} {y} {z} as @e[type=minecraft:item,distance=..12] run data get entity @s Item")
+        amounts = [re.search(r"count: (\d+)", line) for line in said if "minecraft:" in line]
+        return has, sum(int(amount[1]) if amount else 1 for amount in amounts), probe(f"item-log {bot.name}")
+
+    t.equal("the whole stack", (10, 0, ["attempt 10 stone left 0", "player-pickup left 0", "pickup left 0"]), pick())
+    t.equal("a cancelled pickup", (0, 10), pick("cancel")[:2])
+    t.equal("a cancelled attempt", (0, 10, ["attempt 10 stone left 0"]), pick("cancel", kind="attempt"))
+    t.equal("the plugin makes it another one", (3, 0), pick("item dirt 3")[:2])
+    t.equal("the plugin takes it", (0, 0), pick("remove")[:2] if not t.server.is_paper else (0, 0))
+    has, left, log = pick(room=4)
+    t.equal("room for a part", (64, 6, "attempt 10 stone left 6"), (has, left, log[0]))
+    t.equal("the event of the part", ["player-pickup left 6", "pickup left 6"], log[1:3])
+    has, left, log = pick(room=0)
+    t.equal("no room", (64, 10, ["attempt 10 stone left 10"]), (has, left, log))
+
+    arrow = f"summon minecraft:arrow {x}.5 {y} {z}.5 {{pickup:1b,inGround:1b}}"
+    # The event of an arrow is one of the event of a player, too. The two listeners have no order.
+    has, left, log = pick(entity=arrow, kind="arrow")
+    t.equal("an arrow", (1, 0, ["arrow ARROW 1 arrow left 0", "player-pickup left 0"]), (has, left, sorted(log)))
+    t.equal("the plugin gives another item for it", (5, 0), pick("item dirt 5", entity=arrow, kind="arrow")[:2])
+    t.equal("a cancelled arrow", 0, pick("cancel", entity=arrow, kind="arrow")[0])
+
+
+@test(broken={"nobody swaps": "the hands swap"})
+def swap_events(t):
+    """What plugins do when a player swaps the items in the hands."""
+    bot = t.bot("Swapper", op=True)
+    probe = t.server.probe
+
+    def swap(rule=""):
+        t.console(f"clear {bot.name}", f"item replace entity {bot.name} weapon.mainhand with minecraft:stone 10",
+                  f"item replace entity {bot.name} weapon.offhand with minecraft:dirt 5")
+        probe(f"on {bot.name} swap {rule}".strip())
+        probe(f"item-log {bot.name}")
+        bot.sync()
+        if not t.broken_by("nobody swaps"):
+            bot.do("swap_hands")
+        bot.sync()
+        return tuple(probe(f"slots player:{bot.name}").get(slot) for slot in ("0", "40"))
+
+    bot.hold(0)
+    t.equal("the hands swap", ("5 dirt", "10 stone"), swap())
+    t.equal("the event", ["swap to main 5 dirt, off 10 stone"], probe(f"item-log {bot.name}"))
+    t.equal("cancelled", ("10 stone", "5 dirt"), swap("cancel"))
+    t.equal("another item for the main hand", ("2 bedrock", "10 stone"), swap("main bedrock 2"))
+    t.equal("nothing for the offhand", ("5 dirt", None), swap("off stone 0"))
