@@ -304,7 +304,7 @@ impl<'a> EnvironmentAttributes<'a> {
 }
 
 #[must_use]
-pub fn spawners_of(biome: &'static Biome, category: &MobCategory) -> &'static [Spawner] {
+pub const fn spawners_of(biome: &'static Biome, category: &MobCategory) -> &'static [Spawner] {
     let spawners = &biome.spawners;
     match category.id {
         id if id == MobCategory::MONSTER.id => spawners.monster,
