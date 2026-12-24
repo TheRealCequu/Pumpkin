@@ -365,6 +365,7 @@ impl PumpkinServer {
             plugin_loaders,
         )
         .await?;
+        server.finish_loading().await;
 
         // Before the plugins, so that they find these worlds. Not on this thread, as a world can
         // wait for the runtime.

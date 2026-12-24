@@ -8,6 +8,7 @@ use std::{
 use futures::executor;
 use jni::{Env, JavaVM, errors::Error, jni_sig, jni_str, objects::JString};
 use pumpkin_region::gate;
+use pumpkin_world::chunk::{TrackedMutex, TrackedMutexGuard};
 use tokio::task::unconstrained;
 
 pub mod access;
@@ -87,6 +88,11 @@ async fn wait_for_java<F: Future>(answer: F) -> F::Output {
 
 /// Locks a mutex, no matter whether a thread panicked with it.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Like [`lock`], for what a chunk keeps the version of.
+pub fn lock_chunk<T>(mutex: &TrackedMutex<T>) -> TrackedMutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

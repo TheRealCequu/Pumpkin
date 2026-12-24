@@ -10,6 +10,7 @@ use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::entity::player::{CustomScoreboard, EXTRA_WORLD, PLACE_LEFT, RespawnPoint};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
+use crate::net::chunk_cache::ChunkCache;
 use crate::net::{
     ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
 };
@@ -41,11 +42,11 @@ use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::read_world_gen_settings;
+use pumpkin_world::world_info::data_files::{adopt_dimension_rules, read_world_gen_settings};
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::java::client::play::{CPlayerInfoUpdate, CTabList};
 use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -239,6 +240,8 @@ pub struct Server {
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
     /// Runs the plugins that have commands and permissions of their own, if there are any.
     pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -536,6 +539,7 @@ impl Server {
             dimensions,
             command_dispatcher,
             plugin_runtime: std::sync::OnceLock::new(),
+            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
@@ -718,13 +722,37 @@ impl Server {
         server.worlds.store(Arc::new(worlds_vec));
 
         info!("All worlds loaded successfully.");
-
-        let source = crate::command::CommandSender::Console.into_source(&server);
-        let _ = server
-            .datapack_manager
-            .execute_function(&server, &source, "#minecraft:load");
-
         Ok(server)
+    }
+
+    /// The last steps of a start, which need all worlds. The functions of the data packs come
+    /// after the spawn point, as they may move it.
+    pub async fn finish_loading(self: &Arc<Self>) {
+        self.choose_initial_spawn().await;
+        let source = crate::command::CommandSender::Console.into_source(self);
+        let _ = self
+            .datapack_manager
+            .execute_function(self, &source, "#minecraft:load");
+    }
+
+    /// Gives a new main world its spawn point.
+    async fn choose_initial_spawn(&self) {
+        if !self.level_info.load().spawn_is_open {
+            return;
+        }
+        let world = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        let spawn = world.find_initial_spawn().await;
+        self.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.spawn_is_open = false;
+            info.spawn_x = spawn.0.x;
+            info.spawn_y = spawn.0.y;
+            info.spawn_z = spawn.0.z;
+            info
+        });
+        if let Err(error) = self.save_world_spawn(&world) {
+            error!("Failed to save the spawn point: {error}");
+        }
     }
 
     /// Spawns a task associated with this server. All tasks spawned with this method are awaited
@@ -832,6 +860,7 @@ impl Server {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
                 is_new = is_new_world(&path);
+                info.difficulty = primary.difficulty;
                 if let Some(custom_seed) = seed {
                     if is_new {
                         info.world_gen_settings
@@ -960,6 +989,7 @@ impl Server {
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
+                info.difficulty = self.level_info.load().difficulty;
                 if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_dimension = dimension.minecraft_name.to_string();
@@ -1014,7 +1044,7 @@ impl Server {
             .iter()
             .find(|world| same_folder(&world.level.level_folder.root_folder, path))
         {
-            return Ok(Some(world.level_info.clone()));
+            return Ok(Some(world.folder_info.clone()));
         }
         let info = match AnvilLevelInfo.read_world_info(path) {
             Ok(info) => info,
@@ -1024,6 +1054,8 @@ impl Server {
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
                 info.world_gen_settings = settings;
+                info.difficulty = self.level_info.load().difficulty;
+                adopt_dimension_rules(path, &info).map_err(|err| err.to_string())?;
                 info
             }
             Err(err) => {
@@ -1061,7 +1093,7 @@ impl Server {
             .worlds
             .load()
             .iter()
-            .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
+            .find(|other| Arc::ptr_eq(&other.folder_info, &world.folder_info))
         {
             world.metadata_save = sibling.metadata_save.clone();
         }
@@ -1381,9 +1413,13 @@ impl Server {
         world.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
-        if !Arc::ptr_eq(&world.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(world)
-        {
+        if let Err(err) = Self::save_world_rules(world).and(
+            if Arc::ptr_eq(&world.folder_info, &self.level_info) {
+                Ok(())
+            } else {
+                self.save_world_spawn(world)
+            },
+        ) {
             error!(
                 "Failed to save level.dat for {}: {err}",
                 world.get_world_name()
@@ -1411,7 +1447,7 @@ impl Server {
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
-        if Arc::ptr_eq(&world.level_info, &self.level_info) {
+        if Arc::ptr_eq(&world.folder_info, &self.level_info) {
             return self.save_world_info();
         }
         let _save = world
@@ -1419,8 +1455,23 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
+            &world.folder_info.load(),
             &world.level.level_folder.root_folder,
+        )
+    }
+
+    /// Writes the game rules and the difficulty of a world that `level.dat` doesn't have.
+    fn save_world_rules(world: &World) -> Result<(), WorldInfoError> {
+        if world.dimension == Dimension::OVERWORLD {
+            return Ok(());
+        }
+        let _save = world
+            .metadata_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        world.level_info.load().write(
+            &world.folder_info.load(),
+            &world.level.level_folder.dim_folder,
         )
     }
 
@@ -1429,9 +1480,10 @@ impl Server {
         let mut saved = std::collections::HashSet::new();
         saved.insert(Arc::as_ptr(&self.level_info));
         for world in self.worlds.load().iter() {
-            if saved.insert(Arc::as_ptr(&world.level_info)) {
+            if saved.insert(Arc::as_ptr(&world.folder_info)) {
                 result = result.and(self.save_world_spawn(world));
             }
+            result = result.and(Self::save_world_rules(world));
         }
         result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
@@ -1444,7 +1496,7 @@ impl Server {
         let mut level_data = (**self.level_info.load()).clone();
         if let Some(world) = self.worlds.load().iter().find(|world| {
             world.dimension == Dimension::OVERWORLD
-                && Arc::ptr_eq(&world.level_info, &self.level_info)
+                && Arc::ptr_eq(&world.folder_info, &self.level_info)
         }) {
             level_data.day_time = world.get_time_of_day();
         }
@@ -1498,6 +1550,11 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.save_with(&self.worlds.load_full()).await
+    }
+
+    /// Saves the players and what all worlds share, and of the worlds only these.
+    async fn save_with(&self, worlds: &[Arc<World>]) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
@@ -1521,7 +1578,6 @@ impl Server {
 
         // Both take their snapshots before they wait for a file, so they fit together.
         let players = self.player_data_storage.save_in_background(self);
-        let worlds = self.worlds.load_full();
         let saves = worlds.iter().map(World::save);
         for saved in futures::future::join_all(saves).await {
             if let Err(err) = saved {
@@ -2284,68 +2340,21 @@ impl Server {
         self.level_info.load().difficulty
     }
 
-    /// Sets the difficulty of the server.
+    /// Sets the difficulty of every world and tells the players there.
     ///
-    /// This function updates the difficulty level of the server and broadcasts the change to all players.
-    /// It also iterates through all worlds to ensure the difficulty is applied consistently.
-    /// If `force_update` is `Some(true)`, the difficulty will be set regardless of the current state.
-    /// If `force_update` is `Some(false)` or `None`, the difficulty will only be updated if it is not locked.
-    ///
-    /// # Arguments
-    ///
-    /// * `difficulty`: The new difficulty level to set. This should be one of the variants of the `Difficulty` enum.
-    /// * `force_update`: An optional boolean that, if set to `Some(true)`, forces the difficulty to be updated even if it is currently locked.
-    ///
-    /// # Note
-    ///
-    /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
+    /// With `force_update` also in the worlds where it is locked.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let new_difficulty = if self.basic_config.hardcore {
-            Difficulty::Hard
-        } else {
-            difficulty
-        };
-
-        let previous_info = self.level_info.rcu(|current_info| {
-            if current_info.difficulty_locked && !force_update {
-                return current_info.clone();
-            }
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty = new_difficulty;
-            Arc::new(new_info)
-        });
-        let locked = previous_info.difficulty_locked;
-        if locked && !force_update {
-            return;
-        }
-
         for world in self.worlds.load().iter() {
-            world.set_difficulty(new_difficulty);
-            world.broadcast_editioned(
-                &CChangeDifficulty::new(new_difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                    difficulty: (new_difficulty as u32).into(),
-                },
-            );
+            if force_update || !world.level_info.load().difficulty_locked {
+                world.set_difficulty(difficulty);
+            }
         }
     }
 
-    /// Sets the difficulty lock status of the server and broadcasts the update to all players.
+    /// Locks the difficulty of every world, or unlocks it, and tells all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let previous_info = self.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty_locked = locked;
-            new_info
-        });
-        let difficulty = previous_info.difficulty;
-
         for world in self.worlds.load().iter() {
-            world.broadcast_editioned(
-                &CChangeDifficulty::new(difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                    difficulty: (difficulty as u32).into(),
-                },
-            );
+            world.set_difficulty_locked(locked);
         }
     }
 
@@ -2730,13 +2739,14 @@ impl Server {
     /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
-        let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
-        if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
+        let mut worlds = self.worlds.load().to_vec();
+        worlds.retain(|world| world.level.save_enabled.load(Ordering::Relaxed));
+        if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }
         let server = self.clone();
         self.spawn_task(async move {
-            if let Err(error) = server.save_all().await {
+            if let Err(error) = server.save_with(&worlds).await {
                 error!("Failed to autosave: {error}");
             }
             server.autosaving.store(false, Ordering::Release);
@@ -3159,7 +3169,7 @@ mod worldgen_tests {
         })
         .await??;
         assert_eq!(reopened.level.seed.0, 1234);
-        assert_eq!(reopened.level_info.load().world_gen_settings.seed, 1234);
+        assert_eq!(reopened.folder_info.load().world_gen_settings.seed, 1234);
         let settings = read_world_gen_settings(&path).ok_or("missing settings")?;
         assert_eq!(settings.seed, 1234);
         assert_eq!(settings.dimensions, original.dimensions);
@@ -3226,6 +3236,11 @@ mod worldgen_tests {
         }
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
+        server.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.difficulty = pumpkin_util::Difficulty::Hard;
+            info
+        });
         let primary = server.level_info.load_full();
         let world = tokio::task::spawn_blocking({
             let server = server.clone();
@@ -3240,6 +3255,10 @@ mod worldgen_tests {
         })
         .await??;
         assert_eq!(world.get_spawn_location().0, BlockPos::new(42, 80, -10));
+        assert_eq!(
+            world.level_info.load().difficulty,
+            pumpkin_util::Difficulty::Hard
+        );
         assert!(Arc::ptr_eq(&primary, &server.level_info.load_full()));
         let path = folder.path().join("worker");
         assert_eq!(
@@ -3254,7 +3273,7 @@ mod worldgen_tests {
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
         .await??;
-        assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
+        assert!(Arc::ptr_eq(&overworld.folder_info, &world.folder_info));
         let conflict = server.create_world_with_generator(
             "worker".into(),
             Dimension::THE_END,
@@ -3272,16 +3291,16 @@ mod worldgen_tests {
                 .seed,
             1234
         );
-        let mut changed = (*world.level_info.load_full()).clone();
+        let mut changed = (*world.folder_info.load_full()).clone();
         changed.spawn_x = 100;
         changed.game_rules.mob_griefing = false;
-        world.level_info.store(Arc::new(changed));
+        world.folder_info.store(Arc::new(changed));
         server.save_all_world_info()?;
         assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
-        let mut changed = (*world.level_info.load_full()).clone();
+        let mut changed = (*world.folder_info.load_full()).clone();
         changed.spawn_x = 101;
         changed.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();
-        world.level_info.store(Arc::new(changed));
+        world.folder_info.store(Arc::new(changed));
         server.unload_world("worker").await?;
         let saved = AnvilLevelInfo.read_world_info(&path)?;
         assert_eq!(saved.spawn_x, 101);

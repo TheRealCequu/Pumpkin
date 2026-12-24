@@ -71,6 +71,9 @@ pub struct LevelData {
     pub spawn_dimension: String,
     #[serde(default)]
     pub spawn_x: i32,
+    /// A new world that has no spawn point yet.
+    #[serde(skip)]
+    pub spawn_is_open: bool,
     #[serde(default = "default_spawn_y")]
     pub spawn_y: i32,
     #[serde(default)]
@@ -593,6 +596,7 @@ impl LevelData {
             level_name: DEFAULT_LEVEL_NAME.to_string(),
             spawn_dimension: DEFAULT_SPAWN_DIMENSION.to_string(),
             spawn_x: 0,
+            spawn_is_open: false,
             spawn_y: DEFAULT_SPAWN_Y,
             spawn_z: 0,
             spawn_yaw: 0.0,
@@ -628,6 +632,7 @@ impl LevelData {
         let spawn_pos = generator.find_spawn_position();
         data.spawn_x = spawn_pos.0.x;
         data.spawn_z = spawn_pos.0.z;
+        data.spawn_is_open = true;
         data
     }
 
@@ -654,6 +659,48 @@ impl LevelData {
             }
             _ => true,
         }
+    }
+}
+
+/// What each world decides for itself, also one that shares its folder with others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldRules {
+    pub game_rules: GameRuleRegistry,
+    pub difficulty: Difficulty,
+    pub difficulty_locked: bool,
+}
+
+impl WorldRules {
+    /// Reads the rules of one dimension. `level.dat` holds those of the overworld, and also those
+    /// of a dimension that has none of its own yet.
+    #[must_use]
+    pub fn read(info: &LevelData, dimension: &str, dimension_folder: &Path) -> Self {
+        let mut rules = Self {
+            game_rules: info.game_rules.clone(),
+            difficulty: info.difficulty,
+            difficulty_locked: info.difficulty_locked,
+        };
+        if dimension == DEFAULT_SPAWN_DIMENSION {
+            return rules;
+        }
+        let Some((difficulty, locked)) = data_files::read_difficulty(dimension_folder) else {
+            return rules;
+        };
+        rules.difficulty = difficulty;
+        rules.difficulty_locked = locked;
+        if let Some(game_rules) = data_files::read_dimension_game_rules(dimension_folder) {
+            rules.game_rules = game_rules;
+        }
+        rules
+    }
+
+    /// Writes the rules of a dimension other than the overworld.
+    pub fn write(&self, info: &LevelData, dimension_folder: &Path) -> Result<(), WorldInfoError> {
+        let mut level = info.clone();
+        level.game_rules.clone_from(&self.game_rules);
+        data_files::write_game_rules(dimension_folder, &level, level.data_version)?;
+        // Last, because the rules only count with it.
+        data_files::write_difficulty(dimension_folder, self.difficulty, self.difficulty_locked)
     }
 }
 
@@ -895,5 +942,85 @@ mod tests {
             void.settings.structure_overrides_vec(),
             Some(Vec::<String>::new())
         );
+    }
+
+    const NETHER: &str = "minecraft:the_nether";
+
+    /// Reads the folder again and gives the rules of its overworld and its nether.
+    fn read_rules(
+        folder: &Path,
+    ) -> Result<(LevelData, WorldRules, WorldRules), Box<dyn std::error::Error>> {
+        let info = anvil::AnvilLevelInfo.read_world_info(folder)?;
+        let read = |dimension: &str, name: &str| {
+            WorldRules::read(
+                &info,
+                dimension,
+                &folder.join("dimensions/minecraft").join(name),
+            )
+        };
+        let overworld = read(DEFAULT_SPAWN_DIMENSION, "overworld");
+        let nether = read(NETHER, "the_nether");
+        Ok((info, overworld, nether))
+    }
+
+    #[test]
+    fn a_dimension_keeps_the_shared_rules_until_it_has_its_own()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path();
+        let nether_folder = folder.join("dimensions/minecraft/the_nether");
+        let mut info = LevelData::default(Seed(1));
+        info.game_rules.keep_inventory = true;
+        info.difficulty = Difficulty::Hard;
+        anvil::AnvilLevelInfo.write_world_info(&info, folder)?;
+        // Left over from before the rules were shared.
+        data_files::write_game_rules(&nether_folder, &LevelData::default(Seed(1)), 1)?;
+
+        let (info, _, mut nether) = read_rules(folder)?;
+        assert!(nether.game_rules.keep_inventory);
+        assert_eq!(nether.difficulty, Difficulty::Hard);
+
+        nether.game_rules.keep_inventory = false;
+        nether.difficulty = Difficulty::Easy;
+        nether.write(&info, &nether_folder)?;
+        let (_, overworld, saved) = read_rules(folder)?;
+        assert_eq!(saved, nether);
+        assert!(overworld.game_rules.keep_inventory);
+        assert_eq!(overworld.difficulty, Difficulty::Hard);
+        Ok(())
+    }
+
+    #[test]
+    fn a_folder_with_rules_per_dimension_is_taken_over() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path();
+        let info = LevelData::default(Seed(1));
+        anvil::AnvilLevelInfo.write_world_info(&info, folder)?;
+        std::fs::remove_file(folder.join("data/minecraft/game_rules.dat"))?;
+        for (name, difficulty, speed) in [
+            ("overworld", Difficulty::Hard, 5),
+            ("the_nether", Difficulty::Peaceful, 7),
+        ] {
+            let dimension = folder.join("dimensions/minecraft").join(name);
+            let mut rules = info.clone();
+            rules.game_rules.random_tick_speed = speed;
+            data_files::write_game_rules(&dimension, &rules, 1)?;
+            data_files::write_difficulty(&dimension, difficulty, false)?;
+            std::fs::create_dir_all(dimension.join("data/paper"))?;
+            std::fs::rename(
+                dimension.join("data/pumpkin/difficulty.dat"),
+                dimension.join("data/paper/level_overrides.dat"),
+            )?;
+        }
+
+        // Also if the nether isn't loaded when the folder is saved for the first time.
+        let (info, ..) = read_rules(folder)?;
+        anvil::AnvilLevelInfo.write_world_info(&info, folder)?;
+        let (_, overworld, nether) = read_rules(folder)?;
+        assert_eq!(overworld.difficulty, Difficulty::Hard);
+        assert_eq!(overworld.game_rules.random_tick_speed, 5);
+        assert_eq!(nether.difficulty, Difficulty::Peaceful);
+        assert_eq!(nether.game_rules.random_tick_speed, 7);
+        Ok(())
     }
 }

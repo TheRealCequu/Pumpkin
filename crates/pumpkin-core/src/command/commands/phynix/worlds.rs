@@ -32,7 +32,7 @@ pub fn build() -> LiteralArgumentBuilder {
                     // The main island. The spawn point is far outside of it.
                     Vector2::new(0, 20)
                 } else {
-                    let info = world.level_info.load();
+                    let info = world.folder_info.load();
                     Vector2::new(info.spawn_x, info.spawn_z)
                 };
                 go(&context.source, &world, spawn, PART);
@@ -84,7 +84,7 @@ pub fn build() -> LiteralArgumentBuilder {
         .then(named(
             PART,
             "load",
-            |server| server.worlds_to_load(),
+            Server::worlds_to_load,
             |context, name| Ok(open(context, name, false)),
         ))
         .then(named(

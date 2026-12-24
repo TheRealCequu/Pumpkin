@@ -52,13 +52,13 @@ pub struct RegionReport {
 }
 
 /// A world name as [`is_called`] compares it.
-pub(crate) fn plain_name(name: &str) -> String {
+pub fn plain_name(name: &str) -> String {
     let name = name.trim().to_lowercase();
     name.strip_prefix("minecraft:").unwrap_or(&name).to_owned()
 }
 
 /// Whether `name`, a [`plain_name`], means this world.
-pub(crate) fn is_called(world: &World, name: &str) -> bool {
+pub fn is_called(world: &World, name: &str) -> bool {
     plain_name(world.own_name()) == name
         || (world.is_in_main_folder() && plain_name(world.dimension.minecraft_name) == name)
 }

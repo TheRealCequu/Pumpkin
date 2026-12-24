@@ -10,15 +10,23 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.HumanEntity;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryInteractEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerPickupArrowEvent;
+import org.bukkit.event.player.PlayerPickupItemEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
@@ -29,6 +37,7 @@ final class MenuProbe implements Listener {
     private final Map<String, Inventory> menus = new ConcurrentHashMap<>();
     /** What happened to each player since somebody asked. */
     private final Map<String, List<String>> logs = new ConcurrentHashMap<>();
+    private final Map<String, List<String>> itemLogs = new ConcurrentHashMap<>();
     /** "PLAYER click", "PLAYER close" and so on to what the plugin does then. */
     private final Map<String, Action.Call> rules = new ConcurrentHashMap<>();
 
@@ -83,7 +92,7 @@ final class MenuProbe implements Listener {
             call.player(0).closeInventory();
             return describe(call.player(0).getOpenInventory());
         });
-        // on PLAYER open|click|drag|close WHAT...   Without WHAT nothing happens any more.
+        // on PLAYER open|click|drag|close|drop|attempt|pickup|arrow|swap WHAT...   Without WHAT nothing happens any more.
         actions.put("on", call -> {
             String key = call.word(0) + " " + call.word(1);
             if (call.has(2)) {
@@ -93,10 +102,14 @@ final class MenuProbe implements Listener {
             }
             return true;
         });
-        actions.put("menu-log", call -> {
-            List<String> log = logs.remove(call.word(0));
-            return log == null ? List.of() : new ArrayList<>(log);
-        });
+        actions.put("menu-log", call -> taken(logs, call.word(0)));
+        actions.put("item-log", call -> taken(itemLogs, call.word(0)));
+    }
+
+    /** The lines since the last time. */
+    private static List<String> taken(Map<String, List<String>> logs, String player) {
+        List<String> log = logs.remove(player);
+        return log == null ? List.of() : new ArrayList<>(log);
     }
 
     @EventHandler
@@ -138,6 +151,71 @@ final class MenuProbe implements Listener {
         if (rule != null) act(event.getPlayer(), rule);
     }
 
+    @EventHandler
+    public void onDrop(PlayerDropItemEvent event) {
+        logItem(event.getPlayer(), "drop " + text(event.getItemDrop().getItemStack())
+            + ", hand " + text(event.getPlayer().getInventory().getItemInMainHand()));
+        act(event.getPlayer(), "drop", event, event.getItemDrop());
+    }
+
+    @EventHandler
+    public void onAttempt(PlayerAttemptPickupItemEvent event) {
+        // It comes each tick.
+        String line = "attempt " + text(event.getItem().getItemStack()) + " left " + event.getRemaining();
+        List<String> log = itemLogs.get(event.getPlayer().getName());
+        if (log == null || !log.contains(line)) logItem(event.getPlayer(), line);
+        act(event.getPlayer(), "attempt", event, event.getItem());
+    }
+
+    @EventHandler
+    @SuppressWarnings("deprecation")
+    public void onPlayerPickup(PlayerPickupItemEvent event) {
+        logItem(event.getPlayer(), "player-pickup left " + event.getRemaining());
+    }
+
+    @EventHandler
+    public void onPickup(EntityPickupItemEvent event) {
+        if (!(event.getEntity() instanceof Player player)) return;
+        logItem(player, "pickup left " + event.getRemaining());
+        act(player, "pickup", event, event.getItem());
+    }
+
+    @EventHandler
+    public void onArrow(PlayerPickupArrowEvent event) {
+        logItem(event.getPlayer(), "arrow " + event.getArrow().getType() + " " + text(event.getItem().getItemStack())
+            + " left " + event.getRemaining());
+        act(event.getPlayer(), "arrow", event, event.getItem());
+    }
+
+    @EventHandler
+    public void onSwap(PlayerSwapHandItemsEvent event) {
+        logItem(event.getPlayer(), "swap to main " + text(event.getMainHandItem()) + ", off " + text(event.getOffHandItem()));
+        Action.Call rule = rules.get(event.getPlayer().getName() + " swap");
+        if (rule == null) return;
+        switch (rule.word(0)) {
+            case "cancel" -> event.setCancelled(true);
+            case "main" -> event.setMainHandItem(stack(rule.word(1), rule.number(2)));
+            case "off" -> event.setOffHandItem(stack(rule.word(1), rule.number(2)));
+            default -> act(event.getPlayer(), rule);
+        }
+    }
+
+    private void act(Player player, String kind, Cancellable event, Item item) {
+        Action.Call rule = rules.get(player.getName() + " " + kind);
+        if (rule == null) return;
+        switch (rule.word(0)) {
+            case "cancel" -> event.setCancelled(true);
+            case "item" -> item.setItemStack(stack(rule.word(1), rule.number(2)));
+            case "remove" -> item.remove();
+            // Takes the last place that the item could go back to.
+            case "cancel-full" -> {
+                event.setCancelled(true);
+                player.getInventory().setItemInMainHand(stack("bedrock", 64));
+            }
+            default -> act(player, rule);
+        }
+    }
+
     private void act(InventoryInteractEvent event, String kind) {
         Action.Call rule = rules.get(event.getWhoClicked().getName() + " " + kind);
         if (rule == null) return;
@@ -170,7 +248,15 @@ final class MenuProbe implements Listener {
         }
     }
 
+    private void logItem(Player player, String line) {
+        log(itemLogs, player, line);
+    }
+
     private void log(HumanEntity player, String line) {
+        log(logs, player, line);
+    }
+
+    private static void log(Map<String, List<String>> logs, HumanEntity player, String line) {
         logs.computeIfAbsent(player.getName(), key -> java.util.Collections.synchronizedList(new ArrayList<>())).add(line);
     }
 

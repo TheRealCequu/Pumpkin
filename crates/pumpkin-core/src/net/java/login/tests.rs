@@ -20,6 +20,7 @@ use super::*;
 use crate::{
     data::VanillaData,
     entity::ai::test_support::server_with,
+    entity::player::PLACE_LEFT,
     net::{ClientPlatform, PacketRateLimiter, PlayerConfig, java::JavaClient},
 };
 
@@ -392,12 +393,30 @@ async fn players_come_back_to_the_world_they_left() -> TestResult {
     }
 
     server.unload_world("arena").await?;
-    let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
-    assert!(Arc::ptr_eq(&joined, &main));
-    assert!(data.ok_or("no data")?.get_list("Pos").is_none());
+    for (health, comes_back) in [(0.0, false), (20.0, true)] {
+        player.living_entity.health.store(health);
+        server
+            .player_data_storage
+            .extract_data_and_save_player(&player)?;
+        let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+        assert!(Arc::ptr_eq(&joined, &main));
+        let data = data.ok_or("no data")?;
+        assert!(data.get_list("Pos").is_none());
+        assert_eq!(data.has(PLACE_LEFT), comes_back);
+    }
+
+    // Another world goes missing meanwhile.
+    crate::end_session(&server, &player).await;
+    let pit = server.create_world("pit".into(), Dimension::OVERWORLD)?;
+    let (player, _) = join()?;
+    player.living_entity.entity.world.store(pit);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    server.unload_world("pit").await?;
+    crate::end_session(&server, &player).await;
 
     // They play in the main world meanwhile.
-    crate::end_session(&server, &player).await;
     let (player, _) = join()?;
     assert!(Arc::ptr_eq(&player.world(), &main));
     player.living_entity.entity.set_pos(Vector3::default());

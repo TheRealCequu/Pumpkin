@@ -161,7 +161,7 @@ final class Mirror {
             knownSelected = answer.getSelected();
             selection.set(knownSelected);
         }
-        if (request.getChangedCount() > 0) Mirrors.wrote();
+        if (request.getChangedCount() > 0) Mirrors.wrote(place);
     }
 
     private void receive(int slot, ItemStack stack) {

@@ -13,7 +13,7 @@ use crate::world::World;
 use crate::world::region::threads::{is_called, plain_name};
 
 /// The setting with the worlds to load at every start.
-pub(crate) const EXTRA_WORLDS: &str = "world.extra_worlds";
+pub const EXTRA_WORLDS: &str = "world.extra_worlds";
 
 /// The dimensions that a world can be loaded with.
 const DIMENSIONS: [Dimension; 3] = [
@@ -287,9 +287,9 @@ mod tests {
         let main = server.worlds.load()[0].clone();
         let arena = server.create_world("Arena".into(), Dimension::OVERWORLD)?;
         let spawn_of = |world: &Arc<World>, x: i32| {
-            let mut info = (**world.level_info.load()).clone();
+            let mut info = (**world.folder_info.load()).clone();
             (info.spawn_x, info.spawn_y, info.spawn_z) = (x, 70, 8);
-            world.level_info.store(Arc::new(info));
+            world.folder_info.store(Arc::new(info));
             for chunk in [BlockPos::new(x, 0, 8), BlockPos::new(x + 100, 0, 8)] {
                 let chunk = chunk.chunk_position();
                 let empty = ChunkData::empty_sync(chunk.x, chunk.y);
