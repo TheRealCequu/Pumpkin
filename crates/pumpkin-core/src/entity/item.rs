@@ -877,7 +877,10 @@ impl EntityBase for ItemEntity {
             )
             .with_source(source, cause, position)
         }) {
-            Some(event) if event.cancelled => return false,
+            Some(event) if event.cancelled => {
+                entity.last_damage_cancelled.store(true, Relaxed);
+                return false;
+            }
             Some(event) => event.damage,
             None => amount,
         };

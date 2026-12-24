@@ -77,7 +77,10 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::{Player, Respawning},
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{
+            init_loaded_data_tracker, load_entity_from_nbt, load_static_entity_from_nbt,
+            self_and_passengers,
+        },
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -2081,6 +2084,7 @@ impl World {
         for (entity, pos) in saved {
             // It can leave the world while a save writes the ones before it.
             if entity.get_entity().removal_reason.load() == expected
+                && entity.get_entity().is_persistent.load(Relaxed)
                 && saving_vehicle(entity.as_ref()).is_none()
             {
                 let mut nbt = NbtCompound::new();
@@ -7397,10 +7401,7 @@ impl World {
                 continue;
             };
             for entity in self_and_passengers(&root) {
-                match entity.get_mob() {
-                    Some(mob) => mob.mob_init_data_tracker(),
-                    None => entity.init_data_tracker(),
-                }
+                init_loaded_data_tracker(entity.as_ref());
 
                 entity.clear_motion_on_chunk_load();
                 let is_restored_raider = entity
@@ -8323,21 +8324,20 @@ impl World {
                 .map(|vehicle| vehicle.get_mob_entity().take_pending_riders())
                 .unwrap_or_default();
             // A jockey can mount a mob that is already in the world.
-            if self
+            let in_world = self
                 .get_entity_by_id(own_vehicle.get_entity().entity_id)
-                .is_none()
-                && !Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount)
-            {
-                return;
-            }
-            own_vehicle
-                .get_entity()
-                .add_passenger(own_vehicle.clone(), vehicle.clone());
-            for rider in riders {
-                if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
-                    own_vehicle
-                        .get_entity()
-                        .add_passenger(own_vehicle.clone(), rider);
+                .is_some()
+                || Self::add_part_of_group(&own_vehicle, CreatureSpawnReason::Mount);
+            if in_world {
+                own_vehicle
+                    .get_entity()
+                    .add_passenger(own_vehicle.clone(), vehicle.clone());
+                for rider in riders {
+                    if Self::add_part_of_group(&rider, CreatureSpawnReason::Jockey) {
+                        own_vehicle
+                            .get_entity()
+                            .add_passenger(own_vehicle.clone(), rider);
+                    }
                 }
             }
         }

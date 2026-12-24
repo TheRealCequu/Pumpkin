@@ -1,6 +1,8 @@
 package org.patchbukkit.bootstrap;
 
 import ca.spottedleaf.moonrise.patches.chunk_system.level.entity.EntityLookup;
+import com.destroystokyo.paper.entity.PaperPathfinder;
+import com.destroystokyo.paper.entity.ai.PaperMobGoals;
 import com.google.common.base.Preconditions;
 import io.papermc.paper.FeatureHooks;
 import io.papermc.paper.entity.TeleportFlag;
@@ -37,19 +39,26 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.entity.Visibility;
 import net.minecraft.world.phys.AABB;
+import org.bukkit.EntityEffect;
 import org.bukkit.Location;
 import org.bukkit.craftbukkit.attribute.CraftAttributeInstance;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
+import org.bukkit.craftbukkit.entity.CraftItem;
 import org.bukkit.craftbukkit.entity.CraftLivingEntity;
+import org.bukkit.craftbukkit.entity.CraftMob;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
 import org.bukkit.craftbukkit.inventory.CraftEntityEquipment;
 import org.bukkit.event.entity.EntityRegainHealthEvent.RegainReason;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.patchbukkit.bridge.BridgeUtils;
 import patchbukkit.entity.AddPotionEffectRequest;
+import patchbukkit.entity.AnimateEntityRequest;
+import patchbukkit.entity.AttackEntityRequest;
 import patchbukkit.entity.Box;
 import patchbukkit.entity.ChangeEntityRequest;
 import patchbukkit.entity.ChangePassengerRequest;
@@ -76,25 +85,27 @@ public final class EntityBridge {
         STATE,
         /** Everything that is saved with it. */
         DATA,
+        /** Like {@link #DATA}, but the plugin can change what it gets. */
+        LENDS,
         CHANGE,
         UNSUPPORTED,
     }
 
     private static final Set<String> NO_STATE = Set.of(
-        "addAttachment", "addAdditionalAlliedRule", "equals", "getAdditionalAlliedRules", "getCategory",
-        "getEffectivePermissions", "getEntityId", "getEquipment", "getHandle", "getHandleRaw", "getHolder", "getLastDamageCause",
+        "addAttachment", "addAdditionalAlliedRule", "attack", "equals", "getAdditionalAlliedRules", "getCategory",
+        "getEffectivePermissions", "getEquipment", "getHandle", "getHandleRaw", "getHolder", "getLastDamageCause",
         "getMetadata", "getScheduler", "getServer", "getSpawnCategory", "getType", "getUniqueId", "hasMetadata",
         "hasPermission", "hashCode", "isOp", "isPermissionSet", "pointers", "readBukkitValues",
         "recalculatePermissions", "removeAdditionalAlliedRule", "removeAttachment", "removeMetadata", "sendMessage",
         "setHandle", "setLastDamageCause", "setMetadata", "setOp", "spigot", "storeBukkitValues", "toString",
         // These have hooks of their own.
         "addPassenger", "addPotionEffect", "addPotionEffects", "clearActivePotionEffects", "damage", "eject", "heal",
-        "leaveVehicle", "remove", "removePassenger", "removePotionEffect", "setPassenger", "setVelocity",
+        "leaveVehicle", "playEffect", "playHurtAnimation", "remove", "removePassenger", "removePotionEffect", "setPassenger", "setVelocity",
         "swingMainHand", "swingOffHand", "teleport", "teleport0", "teleportAsync"
     );
 
     private static final Set<String> STATE = Set.of(
-        "getBoundingBox", "getFacing", "getLocation", "getPassenger", "getPassengers", "getPitch", "getPose",
+        "getBodyYaw", "getBoundingBox", "getEntityId", "getFacing", "getLocation", "getPassenger", "getPassengers", "getPitch", "getPose",
         "getRemovalReason", "getTicksLived", "getVehicle", "getVelocity", "getWorld", "getX", "getY", "getYaw",
         "getZ", "isDead", "isEmpty", "isInLava", "isInWater", "isInWorld", "isInsideVehicle", "isOnGround",
         "isSneaking", "isSwimming", "isTicking", "isValid", "getNearbyEntities"
@@ -103,11 +114,12 @@ public final class EntityBridge {
     /** They only change something the server does not have. */
     private static final Set<String> UNSUPPORTED = Set.of(
         "broadcastHurtAnimation", "broadcastSlotBreak", "completeUsingActiveItem",
-        "lockFreezeTicks", "playEffect", "playHurtAnimation", "playPickupItemAnimation", "registerAttribute",
-        "setActiveItemRemainingTime", "setArrowCooldown", "setBeeStingerCooldown", "setCollidable",
+        "getTrackedBy", "lockFreezeTicks", "playPickupItemAnimation",
+        "registerAttribute", "setActiveItemRemainingTime", "setArrowCooldown", "setBeeStingerCooldown", "setBodyYaw",
+        "setCollidable",
         "setDespawnInPeacefulOverride", "setHurtDirection", "setItemInUseTicks", "setJumping",
-        "setMaximumNoDamageTicks", "setMemory", "setNoPhysics", "setRiptiding", "setTicksLived", "setVisibleByDefault",
-        "spawnAt", "startUsingItem", "swingHand"
+        "setMaximumAir", "setMaximumNoDamageTicks", "setMemory", "setNoPhysics", "setRiptiding", "setShouldBurnInDay",
+        "setVisibleByDefault", "setWaypointColor", "setWaypointStyle", "spawnAt", "startUsingItem", "swingHand"
     );
 
     private static final Pattern READS = Pattern.compile(
@@ -124,17 +136,23 @@ public final class EntityBridge {
         }
         if (NO_STATE.contains(name)) return Kind.NONE;
         if (UNSUPPORTED.contains(name)) return Kind.UNSUPPORTED;
+        // What a mob looks at is not where it is turned to.
+        if (name.equals("lookAt") && method.getDeclaringType().represents(CraftMob.class)) return Kind.UNSUPPORTED;
         if (STATE.contains(name)) return Kind.STATE;
         // A name that is both, like customName, reads without an argument.
         boolean reads = READS.matcher(name).matches()
             || method.getParameters().isEmpty() && !method.getReturnType().represents(void.class);
-        return reads ? Kind.DATA : Kind.CHANGE;
+        if (!reads) return Kind.CHANGE;
+        boolean lends = method.getDeclaringType().represents(CraftItem.class) && name.equals("getItemStack")
+            || method.getReturnType().asErasure().isAssignableTo(Inventory.class);
+        return lends ? Kind.LENDS : Kind.DATA;
     }
 
     public static void patch() {
         Map<Kind, Class<?>> adviceByKind = Map.of(
             Kind.STATE, StateAdvice.class,
             Kind.DATA, DataAdvice.class,
+            Kind.LENDS, LendAdvice.class,
             Kind.CHANGE, ChangeAdvice.class,
             Kind.UNSUPPORTED, UnsupportedAdvice.class
         );
@@ -181,7 +199,17 @@ public final class EntityBridge {
     }
 
     private static void patchDirectCalls() {
+        BridgePatcher.register(CraftPersistentDataContainer.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(CopyDataAdvice.class).on(ElementMatchers.named("copyTo"))));
+        BridgePatcher.register(PaperPathfinder.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(RefuseAdvice.class).on(ElementMatchers.isPublic().and(ElementMatchers.nameMatches(
+                "(moveTo|findPath|stopPathfinding|getCurrentPath|(set)?[cC]an(OpenDoors|PassDoors|Float))")))));
+        BridgePatcher.register(PaperMobGoals.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(RefuseAdvice.class).on(ElementMatchers.isPublic().and(ElementMatchers.isMethod())
+                .and(ElementMatchers.not(ElementMatchers.isSynthetic())))));
         BridgePatcher.register(CraftEntity.class, "EntityBridge", builder -> builder
+            .visit(Advice.to(NewEntityAdvice.class).on(ElementMatchers.isConstructor()))
+            .visit(Advice.to(PlayEffectAdvice.class).on(ElementMatchers.named("playEffect")))
             .visit(Advice.to(SetVelocityAdvice.class).on(ElementMatchers.named("setVelocity")))
             .visit(Advice.to(TeleportAdvice.class).on(ElementMatchers.named("teleport0")))
             .visit(Advice.to(TeleportAsyncAdvice.class).on(ElementMatchers.named("teleportAsync")
@@ -196,6 +224,8 @@ public final class EntityBridge {
         BridgePatcher.register(CraftLivingEntity.class, "EntityBridge", builder -> builder
             .visit(Advice.to(DamageAdvice.class).on(
                 ElementMatchers.named("damage").and(ElementMatchers.takesArguments(double.class, DamageSource.class))))
+            .visit(Advice.to(AttackAdvice.class).on(ElementMatchers.named("attack")))
+            .visit(Advice.to(PlayHurtAdvice.class).on(ElementMatchers.named("playHurtAnimation")))
             .visit(Advice.to(HealAdvice.class).on(
                 ElementMatchers.named("heal").and(ElementMatchers.takesArguments(double.class, RegainReason.class))))
             .visit(Advice.to(AddPotionEffectAdvice.class).on(
@@ -256,7 +286,7 @@ public final class EntityBridge {
     }
 
     private static void change(CraftEntity entity, java.util.function.Consumer<ChangeEntityRequest.Builder> fields) {
-        if (!ShadowEntities.isShadow(entity.getHandle()) || ShadowEntities.isLoading()) return;
+        if (!isOnServer(entity)) return;
         ChangeEntityRequest.Builder request = ChangeEntityRequest.newBuilder().setUuid(id(entity));
         fields.accept(request);
         EntityCalls.changeEntity(request.build());
@@ -290,6 +320,11 @@ public final class EntityBridge {
         if (entity != null) ShadowEntities.refresh(entity, data);
     }
 
+    public static void lend(Object object, Object given) {
+        Entity entity = owner(object);
+        if (entity != null) ShadowEntities.lend(entity, given);
+    }
+
     public static Object begin(Object object) {
         Entity entity = owner(object);
         return entity == null ? null : ShadowEntities.begin(entity);
@@ -311,20 +346,53 @@ public final class EntityBridge {
         }
     }
 
-    /** Whether the server has to do it. An entity that no world has yet is only Paper's. */
+    /** Whether the server has to do it. An entity that no world has yet, or no longer, is only an object. */
     public static boolean isOnServer(CraftEntity entity) {
-        return !ShadowEntities.isLoading() && ShadowEntities.isShadow(entity.getHandleRaw());
+        return ShadowEntities.isThere(entity.getHandleRaw());
     }
 
     public static boolean isOnServer(Entity entity) {
-        return !ShadowEntities.isLoading() && ShadowEntities.isShadow(entity);
+        return ShadowEntities.isThere(entity);
+    }
+
+    public static void installData(CraftEntity entity) {
+        // ShadowPlayers has that of players.
+        if (!(entity instanceof CraftPlayer)) PersistentData.install(entity);
+    }
+
+    public static boolean copy(CraftPersistentDataContainer from, Object target, boolean replace) {
+        if (!(target instanceof PersistentData data)) return false;
+        data.take(from.getRaw(), replace);
+        return true;
+    }
+
+    public static UnsupportedOperationException notSupported(String method) {
+        return ShadowEntities.notSupported(method);
+    }
+
+    public static void attack(CraftLivingEntity entity, org.bukkit.entity.Entity target) {
+        Preconditions.checkArgument(target != null, "target == null");
+        if (!isOnServer((CraftEntity) target)) return;
+        ShadowEntities.direct(entity.getHandleRaw(), () -> EntityCalls.attackEntity(
+            AttackEntityRequest.newBuilder().setUuid(id(entity)).setTarget(id(target)).build()));
+    }
+
+    public static void playEffect(CraftEntity entity, EntityEffect effect) {
+        Preconditions.checkArgument(effect != null, "Entity effect cannot be null");
+        Preconditions.checkArgument(effect.isApplicableTo(entity), "Entity effect cannot apply to this entity");
+        EntityCalls.animateEntity(AnimateEntityRequest.newBuilder().setUuid(id(entity)).setStatus(effect.getData()).build());
+    }
+
+    public static void playHurt(CraftEntity entity, float yaw) {
+        EntityCalls.animateEntity(AnimateEntityRequest.newBuilder().setUuid(id(entity)).setHurtYaw(yaw + 90.0F).build());
     }
 
     public static void velocity(CraftEntity entity) {
-        if (isOnServer(entity)) ShadowEntities.pushVelocity(entity.getHandleRaw());
+        ShadowEntities.pushVelocity(entity.getHandleRaw());
     }
 
     public static boolean teleport(CraftEntity entity, Location location, TeleportCause cause) {
+        if (!entity.getHandleRaw().isAlive()) return false;
         return ShadowEntities.direct(entity.getHandleRaw(), () -> EntityCalls.teleportEntity(TeleportEntityRequest.newBuilder()
             .setUuid(id(entity)).setLocation(BridgeUtils.convertLocation(location)).setCause(cause.name()).build()).getSuccess());
     }
@@ -445,6 +513,73 @@ public final class EntityBridge {
         }
     }
 
+    public static final class LendAdvice {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.This Object entity) {
+            EntityBridge.read(entity, true);
+        }
+
+        @Advice.OnMethodExit
+        public static void exit(
+            @Advice.This Object entity, @Advice.Return(typing = Assigner.Typing.DYNAMIC) Object given
+        ) {
+            EntityBridge.lend(entity, given);
+        }
+    }
+
+    public static final class NewEntityAdvice {
+        @Advice.OnMethodExit
+        public static void exit(@Advice.This CraftEntity entity) {
+            EntityBridge.installData(entity);
+        }
+    }
+
+    public static final class CopyDataAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(
+            @Advice.This CraftPersistentDataContainer from, @Advice.Argument(0) Object target,
+            @Advice.Argument(1) boolean replace
+        ) {
+            return EntityBridge.copy(from, target, replace);
+        }
+    }
+
+    public static final class RefuseAdvice {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.Origin("#t.#m") String method) {
+            throw EntityBridge.notSupported(method);
+        }
+    }
+
+    public static final class AttackAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(
+            @Advice.This CraftLivingEntity entity, @Advice.Argument(0) org.bukkit.entity.Entity target
+        ) {
+            if (!EntityBridge.isOnServer(entity)) return false;
+            EntityBridge.attack(entity, target);
+            return true;
+        }
+    }
+
+    public static final class PlayEffectAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftEntity entity, @Advice.Argument(0) EntityEffect effect) {
+            if (!EntityBridge.isOnServer(entity)) return false;
+            EntityBridge.playEffect(entity, effect);
+            return true;
+        }
+    }
+
+    public static final class PlayHurtAdvice {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.This CraftLivingEntity entity, @Advice.Argument(0) float yaw) {
+            if (!EntityBridge.isOnServer(entity)) return false;
+            EntityBridge.playHurt(entity, yaw);
+            return true;
+        }
+    }
+
     public static final class ChangeAdvice {
         @Advice.OnMethodEnter
         public static Object enter(@Advice.This Object entity) {
@@ -465,9 +600,15 @@ public final class EntityBridge {
     }
 
     public static final class SetVelocityAdvice {
+        /** Not later, because this may bring the velocity of the server. */
+        @Advice.OnMethodEnter
+        public static boolean enter(@Advice.This CraftEntity entity) {
+            return EntityBridge.isOnServer(entity);
+        }
+
         @Advice.OnMethodExit
-        public static void exit(@Advice.This CraftEntity entity) {
-            EntityBridge.velocity(entity);
+        public static void exit(@Advice.This CraftEntity entity, @Advice.Enter boolean onServer) {
+            if (onServer) EntityBridge.velocity(entity);
         }
     }
 

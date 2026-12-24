@@ -381,7 +381,7 @@ public final class ShadowBlockEntities {
         return ByteString.copyFrom(bytes.toByteArray());
     }
 
-    static CompoundTag read(ByteString data) {
+    public static CompoundTag read(ByteString data) {
         try {
             return NbtIo.read(new DataInputStream(new ByteArrayInputStream(data.toByteArray())));
         } catch (IOException e) {

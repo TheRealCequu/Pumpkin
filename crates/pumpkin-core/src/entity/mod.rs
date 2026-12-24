@@ -85,8 +85,9 @@ use pumpkin_util::math::{
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
+use std::marker::PhantomData;
 use std::sync::{
     Arc, Weak,
     atomic::{
@@ -1907,10 +1908,47 @@ pub enum LeashTick {
     CloseRange(Arc<dyn EntityBase>),
 }
 
+thread_local! {
+    static DEPARTED: RefCell<Vec<Arc<dyn EntityBase>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Until this is dropped, events of this thread find an entity that has left its world but still
+/// does something.
+#[must_use]
+pub(crate) struct DepartedScope {
+    _not_send: PhantomData<*const ()>,
+}
+
+impl DepartedScope {
+    pub fn enter(entity: Arc<dyn EntityBase>) -> Self {
+        DEPARTED.with_borrow_mut(|departed| departed.push(entity));
+        Self {
+            _not_send: PhantomData,
+        }
+    }
+}
+
+impl Drop for DepartedScope {
+    fn drop(&mut self) {
+        DEPARTED.with_borrow_mut(Vec::pop);
+    }
+}
+
 /// The entity as an event can keep it. The world has the owner of a borrowed one.
 pub(crate) fn event_entity(entity: Option<&dyn EntityBase>) -> Option<Arc<dyn EntityBase>> {
     let entity = entity?.get_entity();
-    let found = entity.world.load().get_entity_or_part(entity.entity_id);
+    let found = entity
+        .world
+        .load()
+        .get_entity_or_part(entity.entity_id)
+        .or_else(|| {
+            DEPARTED.with_borrow(|departed| {
+                departed
+                    .iter()
+                    .find(|departed| departed.get_entity().entity_id == entity.entity_id)
+                    .cloned()
+            })
+        });
     if found.is_none() {
         tracing::warn!(
             "Plugins can't see what a {} did, because it was removed before",
@@ -2055,6 +2093,14 @@ pub struct Entity {
     pub fire_immune: AtomicBool,
     pub fire_ticks: AtomicI32,
     pub has_visual_fire: AtomicBool,
+    /// What a plugin wants [`Self::has_visual_fire`] to be, whether it burns or not.
+    pub fire_override: AtomicCell<Option<bool>>,
+    /// Cleared by plugins for a mob that shall do nothing on its own.
+    pub is_aware: AtomicBool,
+    /// Cleared by plugins for an entity that must not be saved.
+    pub is_persistent: AtomicBool,
+    /// A plugin cancelled the last damage.
+    pub last_damage_cancelled: AtomicBool,
     /// The number of ticks the entity has been frozen (in powder snow)
     /// Max is 140 ticks (7 seconds). Increases by 1/tick in powder snow, decreases by 2/tick outside.
     pub frozen_ticks: AtomicI32,
@@ -2487,6 +2533,10 @@ impl Entity {
             fire_immune: AtomicBool::new(false),
             fire_ticks: AtomicI32::new(-1),
             has_visual_fire: AtomicBool::new(false),
+            fire_override: AtomicCell::new(None),
+            is_aware: AtomicBool::new(true),
+            is_persistent: AtomicBool::new(true),
+            last_damage_cancelled: AtomicBool::new(false),
             frozen_ticks: AtomicI32::new(0),
             is_in_powder_snow: AtomicBool::new(false),
             was_in_powder_snow: AtomicBool::new(false),
@@ -5999,10 +6049,7 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
-        match new_entity.get_mob() {
-            Some(mob) => mob.mob_init_data_tracker(),
-            None => new_entity.init_data_tracker(),
-        }
+        crate::entity::r#type::init_loaded_data_tracker(new_entity.as_ref());
 
         let old_passengers = self
             .passengers
@@ -7505,7 +7552,10 @@ impl Entity {
         let passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
-                passenger.get_player().is_none() && passenger.get_entity().is_saved_with(self)
+                let entity = passenger.get_entity();
+                passenger.get_player().is_none()
+                    && entity.is_saved_with(self)
+                    && entity.is_persistent.load(Relaxed)
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();
@@ -7996,6 +8046,24 @@ impl Entity {
         }
     }
 
+    /// Takes over what changed in [`Self::bukkit_data`] and also means something to the server.
+    pub fn apply_bukkit_data(&self) {
+        let data = self
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.fire_override
+            .store(match data.get_string("Paper.FireOverride") {
+                Some("TRUE") => Some(true),
+                Some("FALSE") => Some(false),
+                _ => None,
+            });
+        self.is_aware
+            .store(data.get_bool("Bukkit.Aware").unwrap_or(true), Relaxed);
+        self.is_persistent
+            .store(data.get_bool("Bukkit.persist").unwrap_or(true), Relaxed);
+    }
+
     /// Whether the entity NBT key `key` is one that only Bukkit servers have.
     #[must_use]
     pub fn is_bukkit_key(key: &str) -> bool {
@@ -8099,23 +8167,36 @@ impl Entity {
         self.has_visual_fire
             .store(nbt.get_bool("HasVisualFire").unwrap_or(false), Relaxed);
 
-        let custom_data = nbt
+        let mut custom_data = nbt
             .get_compound("data")
-            .or_else(|| nbt.get_compound("PumpkinCustomData"));
+            .or_else(|| nbt.get_compound("PumpkinCustomData"))
+            .cloned()
+            .unwrap_or_default();
+        // Plugins of all kinds share the data of a player. A Bukkit server kept it here.
+        let is_player = self.entity_type == &EntityType::PLAYER;
+        if is_player && let Some(saved) = nbt.get_compound("BukkitValues") {
+            for (key, value) in &saved.child_tags {
+                if !custom_data.child_tags.contains_key(key) {
+                    custom_data.put(key, value.clone());
+                }
+            }
+        }
         *self
             .custom_data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            custom_data.cloned().unwrap_or_default();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_data;
         self.bukkit_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .child_tags = nbt
             .child_tags
             .iter()
-            .filter(|(key, _)| Self::is_bukkit_key(key))
+            .filter(|(key, _)| {
+                Self::is_bukkit_key(key) && !(is_player && key.as_ref() == "BukkitValues")
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        self.apply_bukkit_data();
 
         {
             let mut tags = self
@@ -8196,7 +8277,7 @@ impl Entity {
                 .behavior
                 .as_ref()
                 .is_none_or(|behavior| behavior.renders_fire());
-        self.set_on_fire(should_render_fire);
+        self.set_on_fire(self.fire_override.load().unwrap_or(should_render_fire));
 
         let riding_cooldown = self.riding_cooldown.load(Ordering::Relaxed);
         if riding_cooldown > 0 {
@@ -8484,6 +8565,32 @@ mod tests {
         drop(knot);
         assert!(cow.drop_leash());
         assert!(!cow.has_leash_data());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn players_keep_what_plugins_of_a_bukkit_server_stored()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut values = NbtCompound::new();
+        values.put_int("shop:coins", 41);
+        let mut saved = NbtCompound::new();
+        saved.put_compound("BukkitValues", values.clone());
+        let save_again = |kind| {
+            let entity = Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), kind);
+            entity.read_nbt_non_mut(&saved);
+            let mut nbt = NbtCompound::new();
+            entity.write_nbt(&mut nbt);
+            ["BukkitValues", "data"].map(|key| nbt.get_compound(key).cloned())
+        };
+        // Plugins of all kinds share that of a player.
+        assert_eq!(
+            save_again(&EntityType::PLAYER),
+            [None, Some(values.clone())]
+        );
+        assert_eq!(save_again(&EntityType::COW), [Some(values), None]);
         world.level.shutdown().await;
         Ok(())
     }
