@@ -3435,6 +3435,8 @@ impl LivingEntity {
             if player.is_gone() {
                 return;
             }
+            // `None` for who leaves, and still dies here.
+            let _hit = player.begin_death();
             player.living_entity.die(
                 player,
                 Some(&dead),
@@ -4107,7 +4109,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.checkTotemDeathProtection`: checks both hands in `MAIN_HAND`,
     /// `OFF_HAND` order for `minecraft:death_protection`, consumes 1 item, sets health to `1.0`,
     /// executes `DeathProtection.death_effects`, and broadcasts entity status `35`.
-    fn check_totem_death_protection(
+    pub(crate) fn check_totem_death_protection(
         &self,
         caller: &dyn EntityBase,
         damage_type: &DamageType,

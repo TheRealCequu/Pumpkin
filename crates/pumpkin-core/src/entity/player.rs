@@ -4594,7 +4594,7 @@ impl Player {
             && self.respawn_requested.swap(false, Ordering::Relaxed)
             && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
-            player.respawn_after_death();
+            player.respawn_after_death(false);
         }
         self.tick_recorded_scores();
         self.tick_raid_omen();
@@ -7682,8 +7682,9 @@ impl Player {
         }
     }
 
-    /// Brings a dead player back, as the button on the death screen does.
-    pub fn respawn_after_death(self: &Arc<Self>) {
+    /// Brings a dead player back. Only who clicked on the death screen of a hardcore world becomes a
+    /// spectator: a plugin that does it decides itself what the death costs.
+    pub fn respawn_after_death(self: &Arc<Self>, clicked: bool) {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
@@ -7694,7 +7695,7 @@ impl Player {
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
-        let hardcore = server.basic_config.hardcore;
+        let hardcore = clicked && server.basic_config.hardcore;
         self.spawn_task(async move {
             player.respawn_in_world(respawning).await;
             if hardcore {
@@ -7942,8 +7943,12 @@ impl Player {
     /// Whether another player just hit this one to death, but the items didn't fall yet. A respawn
     /// would clear them. No client asks for one before it hears of the death.
     pub(crate) fn is_death_pending(&self) -> bool {
-        self.after_death.load().is_none()
-            && (self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty())
+        self.after_death.load().is_none() && self.may_be_dying()
+    }
+
+    /// Whether a death may wait or run. Also true for other hits and other work.
+    fn may_be_dying(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty()
     }
 
     /// Tells the client of the health again, unless the death still waits for the player's turn:
@@ -8077,6 +8082,16 @@ impl Player {
             });
         })
         .is_some()
+    }
+
+    /// [`Self::respawn`] for a plugin, which may ask for it in an event of the death or before that.
+    /// The rest of the death would hit the respawned player, so the next tick does it then.
+    pub async fn respawn_by_plugin(self: &Arc<Self>) {
+        if self.living_entity.is_dead_or_dying() && self.may_be_dying() {
+            self.respawn_requested.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.respawn().await;
     }
 
     pub async fn respawn(self: &Arc<Self>) {
