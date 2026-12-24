@@ -171,10 +171,9 @@ impl VehicleEntity {
                 damage_type: Some(hit.damage_type),
                 cancelled: false,
             });
-        match event {
-            Some(event) => (!event.cancelled && self.entity.is_alive()).then_some(event.damage),
-            None => Some(hit.amount),
-        }
+        event.map_or(Some(hit.amount), |event| {
+            (!event.cancelled && self.entity.is_alive()).then_some(event.damage)
+        })
     }
 
     /// Vanilla `VehicleEntity.hurtServer` after the invulnerability check and the damage event.

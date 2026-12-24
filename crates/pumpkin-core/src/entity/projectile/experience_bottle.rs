@@ -88,17 +88,17 @@ impl EntityBase for ExperienceBottleEntity {
 
         let mut rng = rand::rng();
         let mut xp_count = 3 + rng.random_range(0..5) + rng.random_range(0..5);
-        let mut show_effect = true;
-        if let Some(event) = world.plugin_event(|| {
+        let event = world.plugin_event(|| {
             let mut event = ExpBottleEvent::new(entity.entity_id, xp_count, block_pos, true);
             match &hit {
                 ProjectileHit::Entity { entity, .. } => event.hit_entity = Some(entity.clone()),
                 ProjectileHit::Block { pos, face, .. } => event.hit_block = Some((*pos, *face)),
             }
             event
-        }) {
+        });
+        let show_effect = event.as_ref().is_none_or(|event| event.show_effect);
+        if let Some(event) = event {
             xp_count = if event.cancelled { 0 } else { event.experience };
-            show_effect = event.show_effect;
         }
         if xp_count > 0 {
             ExperienceOrbEntity::spawn(&world, hit_pos, xp_count as u32);

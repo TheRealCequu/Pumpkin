@@ -41,7 +41,7 @@ pub struct PotionSplashEvent {
 
 impl PotionSplashEvent {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         entity_id: i32,
         location: BlockPos,
         potion_item: String,
