@@ -107,7 +107,7 @@ fn is_dynamic(tag: &mut NbtTag, depth: usize) -> bool {
 }
 
 /// Empties the scores and NBT of a component and keeps its literal siblings and styles.
-pub(crate) fn remove_unresolved(tag: &mut NbtTag, depth: usize) {
+pub fn remove_unresolved(tag: &mut NbtTag, depth: usize) {
     if depth > DEPTH_LIMIT {
         return;
     }
@@ -131,7 +131,7 @@ pub(crate) fn remove_unresolved(tag: &mut NbtTag, depth: usize) {
 }
 
 /// Vanilla `ComponentUtils.resolve` with its `ResolutionContext`.
-pub(crate) struct TextResolver<'a> {
+pub struct TextResolver<'a> {
     source: &'a CommandSource,
     /// Whose score a `*` shows.
     reader: Option<&'a dyn EntityBase>,
@@ -185,10 +185,12 @@ impl<'a> TextResolver<'a> {
 
     /// Returns `None` if there is too much on the page now.
     fn page(&mut self, page: &Filterable<TextComponent>) -> Option<Filterable<TextComponent>> {
-        let mut resolve = |text: &TextComponent| match self.resolve(text) {
-            Ok(text) => (text.to_json_for_version(&CURRENT_MC_VERSION).len() <= MAX_PAGE_LENGTH)
-                .then_some(text),
-            Err(_) => Some(text.clone()),
+        let mut resolve = |text: &TextComponent| {
+            let Ok(text) = self.resolve(text) else {
+                return Some(text.clone());
+            };
+            let length = text.to_json_for_version(&CURRENT_MC_VERSION).len();
+            (length <= MAX_PAGE_LENGTH).then_some(text)
         };
         Some(Filterable {
             raw: resolve(&page.raw)?,
@@ -439,7 +441,7 @@ fn add_siblings(component: &mut NbtCompound, mut siblings: Vec<NbtTag>) {
 
 fn to_component(tag: &NbtTag) -> Result<TextComponent, CommandSyntaxError> {
     TextComponent::try_from_nbt(tag).ok_or_else(|| {
-        ERROR_INVALID_COMPONENT.create_without_context(TextComponent::text(tag.to_string()))
+        ERROR_INVALID_COMPONENT.create_without_context(TextComponent::text("Too much text"))
     })
 }
 
@@ -512,13 +514,13 @@ mod tests {
 
         // Texts that show themselves over and over, in lists in lists and twice each.
         let itself = "{nbt:x,storage:'test:deep',interpret:1b}";
-        for text in [
-            format!("{}{itself}{}", "[".repeat(200), "]".repeat(200)),
-            format!("[{itself},{itself}]"),
-        ] {
-            run(&format!("data modify storage test:deep x set value {text}"))?;
-            run(&format!("bossbar add test:{} {itself}", text.len()))?;
-        }
+        let deep = format!("{}{itself}{}", "[".repeat(200), "]".repeat(200));
+        run(&format!("data modify storage test:deep x set value {deep}"))?;
+        run(&format!("bossbar add test:deep {itself}"))?;
+        run(&format!(
+            "data modify storage test:deep x set value [{itself},{itself}]"
+        ))?;
+        assert!(run(&format!("bossbar add test:wide {itself}")).is_err());
 
         let mut book = ItemStack::new(1, &Item::WRITTEN_BOOK);
         let score = r#"{"score":{"name":"Ann","objective":"kills"}}"#;
@@ -536,6 +538,25 @@ mod tests {
         let page = read.map(|content| content.pages[0].raw.clone().get_text());
         assert_eq!(page.as_deref(), Some("3"));
 
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn objectives_and_scores_change_how_they_look() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (_ben, _peer) = test_support::java_sound_recipient(&server, &world, "Ben")?;
+        let source = CommandSender::Console.into_source(&server);
+        let run = |command: &str| {
+            let dispatcher = server.command_dispatcher.load();
+            let done = dispatcher.execute_input(command, &source);
+            done.map_err(|error| format!("{command}: {error:?}"))
+        };
+        run("scoreboard objectives add kills dummy {text:Kills,color:red}")?;
+        run("scoreboard players set Ann kills 3")?;
+        run("scoreboard players set Ben kills 5")?;
         run("scoreboard players display numberformat Ann kills fixed {text:many}")?;
         run("scoreboard players display name Ann kills {selector:'@a[name=Ben]'}")?;
         run("scoreboard objectives modify kills numberformat styled {color:gold}")?;
@@ -556,7 +577,7 @@ mod tests {
                 objective.number_format,
                 Some(NumberFormat::Styled(_))
             ));
-        }
+        };
         run("scoreboard players display name Ann kills")?;
         run("scoreboard players display numberformat Ann kills")?;
         let board = world.scoreboard.lock().unwrap();
