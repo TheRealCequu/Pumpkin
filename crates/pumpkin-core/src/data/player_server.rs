@@ -2,7 +2,7 @@ use crate::{
     containment::contain,
     entity::{
         NBTStorage,
-        player::{Player, held_calls::HeldCalls},
+        player::{Player, TICK_WAIT, held_calls::HeldCalls},
     },
     plugin::player::InventoryCloseReason,
     server::Server,
@@ -10,6 +10,7 @@ use crate::{
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_world::data::PLAYER_STATISTICS;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
@@ -88,12 +89,16 @@ impl ServerPlayerData {
     ) -> tokio::task::JoinHandle<Result<(), PlayerDataError>> {
         self.last_save.store(Instant::now());
         let mut snapshots = Vec::new();
+        let end = Instant::now() + TICK_WAIT;
         if self.storage.is_save_enabled() {
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    // A death that waits for the turn of the player comes before the save.
+                    let _claim =
+                        player.wait_for_tick(end.saturating_duration_since(Instant::now()));
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.clone(), nbt));
@@ -141,6 +146,19 @@ impl ServerPlayerData {
 
         debug!("Saved data for {total_players} online players");
         Ok(())
+    }
+
+    /// What there is to read into a player without other data.
+    pub(crate) fn load_statistics(
+        &self,
+        uuid: &uuid::Uuid,
+    ) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let statistics = self.storage.load_statistics(uuid)?;
+        Ok(statistics.map(|statistics| {
+            let mut data = NbtCompound::new();
+            data.put_compound(PLAYER_STATISTICS, statistics);
+            data
+        }))
     }
 
     /// Loads player data and applies it to a player.

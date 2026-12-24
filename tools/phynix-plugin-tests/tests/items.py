@@ -330,7 +330,8 @@ def items_teleport_click(t):
         if full:
             bot.do("click", slot=chance.choice(full), button=0, mode=SHIFT_CLICK)
         t.need(t.server.running() and bot.wait("teleport", since=since) is not None)
-        moved += bot.window() is None or bot.window()["slots"] != slots
+        window = bot.window()  # It can close at any moment.
+        moved += window is None or window["slots"] != slots
         bot.close()
         t.put(bot, t.far())
     if t.broken_by("one item is doubled"):
@@ -520,6 +521,7 @@ def stop_plugin_data(t):
         node = f"phynix.{how.lower()}"
         if not t.broken_by("nothing is set"):
             t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        time.sleep(1)  # LuckPerms answers before it has written it down.
         t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
         t.need(t.equal("the server starts again", True, t.server.start()))
         t.rejoin(bot)

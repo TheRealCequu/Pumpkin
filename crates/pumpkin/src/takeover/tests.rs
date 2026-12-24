@@ -2,6 +2,8 @@ use std::{fs, path::Path};
 
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes};
+use pumpkin_util::{Difficulty, world_seed::Seed};
+use pumpkin_world::world_info::{LevelData, WorldRules};
 use tempfile::{TempDir, tempdir};
 
 use super::{RECORD, STAGING, run};
@@ -24,16 +26,38 @@ fn old_server(properties: &str) -> TempDir {
     folder
 }
 
-fn level(version: i32) -> Vec<u8> {
+fn level_data(version: i32) -> NbtCompound {
     let mut data = NbtCompound::new();
     data.put_int("DataVersion", version);
     data.put_int("version", 19133);
     let mut settings = NbtCompound::new();
     settings.put_long("seed", 42);
     data.put_compound("WorldGenSettings", settings);
+    let mut values = NbtCompound::new();
+    values.put_int("shop:owner", 1);
+    data.put_compound("BukkitValues", values);
+    data
+}
+
+fn packed(data: NbtCompound) -> Vec<u8> {
     let mut root = NbtCompound::new();
     root.put_compound("Data", data);
     write_gzip_compound_tag_to_bytes(root).unwrap()
+}
+
+fn level(version: i32) -> Vec<u8> {
+    packed(level_data(version))
+}
+
+/// Of a Nether that was a world of its own, with rules of its own.
+fn nether_level() -> Vec<u8> {
+    let mut rules = NbtCompound::new();
+    rules.put_bool("minecraft:keep_inventory", true);
+    let mut data = level_data(4671);
+    data.put_byte("Difficulty", 3);
+    data.put_bool("DifficultyLocked", true);
+    data.put_compound("game_rules", rules);
+    packed(data)
 }
 
 fn refusal(folder: &TempDir) -> String {
@@ -176,6 +200,15 @@ fn refuses_what_would_open_the_server() {
 }
 
 #[test]
+fn says_that_the_program_is_in_the_way() {
+    let folder = old_server("online-mode=true");
+    write(folder.path(), "phynix", "program");
+    let error = run(folder.path(), false).err().unwrap();
+    assert!(error.contains("rename it"), "{error}");
+    assert_eq!(read(folder.path(), "phynix"), "program");
+}
+
+#[test]
 fn takes_over_forwarding_with_its_secret() {
     let folder = old_server("online-mode=false");
     write(
@@ -221,7 +254,7 @@ fn old_world() -> TempDir {
     let folder = old_server("online-mode=true\nlevel-name=lobby");
     write(folder.path(), "lobby/level.dat", level(4671));
     write(folder.path(), "lobby/stats/a.json", "stats");
-    write(folder.path(), "lobby_nether/level.dat", level(4671));
+    write(folder.path(), "lobby_nether/level.dat", nether_level());
     write(folder.path(), "lobby_nether/DIM-1/region/x", "nether");
     write(folder.path(), "lobby_nether/uid.dat", "id of the nether");
     write(folder.path(), "other/level.dat", level(4671));
@@ -250,6 +283,21 @@ fn copies_the_world_and_leaves_the_old_one() {
     ] {
         assert_eq!(read(folder.path(), file), content);
     }
+    for dimension in ["overworld", "the_nether"] {
+        let folder = folder.path().join("phynix/lobby/dimensions/minecraft");
+        let values = folder
+            .join(dimension)
+            .join("data/paper/persistent_data_container.dat");
+        assert!(values.exists(), "what plugins stored on {dimension}");
+    }
+    let overworld = LevelData::default(Seed(42));
+    let nether = folder
+        .path()
+        .join("phynix/lobby/dimensions/minecraft/the_nether");
+    let rules = WorldRules::read(&overworld, "minecraft:the_nether", &nether);
+    assert!(rules.game_rules.keep_inventory);
+    assert_eq!(rules.difficulty, Difficulty::Hard);
+    assert!(rules.difficulty_locked);
     assert!(
         report
             .notes

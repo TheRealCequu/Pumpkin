@@ -47,6 +47,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.command.CommandCalls;
@@ -239,6 +240,7 @@ public final class CommandBridge {
 
     /** Runs a command of a plugin for the server. */
     public static byte[] run(byte[] message) throws InvalidProtocolBufferException {
+        NativeCall.changed();
         CommandRequest request = CommandRequest.parseFrom(message);
         CommandResult.Builder result = CommandResult.newBuilder().setKnown(true);
         CommandSourceStack source = source(request.getSender(), result).withCallback((success, value) -> result

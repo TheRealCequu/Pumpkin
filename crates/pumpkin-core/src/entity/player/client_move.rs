@@ -43,6 +43,17 @@ pub struct MovesThisTick {
     packets: u32,
 }
 
+impl MovesThisTick {
+    #[must_use]
+    pub const fn from(start: Vector3<f64>) -> Self {
+        Self {
+            start,
+            last: start,
+            packets: 0,
+        }
+    }
+}
+
 /// One client move this tick, from Java `ServerboundMovePlayerPacket` or Bedrock `PlayerAuthInput`.
 #[derive(Clone, Copy)]
 pub struct ClientMove {
@@ -389,6 +400,15 @@ impl Player {
         ClientMoveOutcome::Applied
     }
 
+    /// Vehicles and beds move their player without giving it a new way for this tick.
+    pub fn keep_move_start(&self, moved_from: Vector3<f64>) {
+        let mut moves = self.moves_this_tick.load();
+        if moves.last == moved_from {
+            moves.last = self.get_entity().pos.load();
+            self.moves_this_tick.store(moves);
+        }
+    }
+
     /// Vanilla `handlePlayerPositionChange`: measures the way since the start of the tick, against
     /// what the packets since then may cover.
     fn moved_too_quickly(&self, server: &Server, from: Vector3<f64>, to: Vector3<f64>) -> bool {
@@ -396,8 +416,8 @@ impl Player {
             return false;
         }
         let mut moves = self.moves_this_tick.load();
-        if moves.packets == 0 || moves.last != from {
-            // Also after the server moved the player, by a teleport for example.
+        if moves.last != from {
+            // The server moved the player, by a teleport for example.
             moves.start = from;
         }
         moves.packets += 1;
@@ -478,6 +498,19 @@ impl Player {
         }
     }
 
+    fn look_changed(&self, requested: ClientMove) -> bool {
+        let entity = self.get_entity();
+        requested
+            .yaw
+            .is_some_and(|yaw| (wrap_degrees(yaw) % 360.0 - entity.yaw.load()).abs() > f32::EPSILON)
+            || requested.pitch.is_some_and(|pitch| {
+                (wrap_degrees(pitch).clamp(-90.0, 90.0) - entity.pitch.load()).abs() > f32::EPSILON
+            })
+            || requested.head_yaw.is_some_and(|head_yaw| {
+                (wrap_degrees(head_yaw) % 360.0 - entity.head_yaw.load()).abs() > f32::EPSILON
+            })
+    }
+
     pub(super) fn apply_look(&self, requested: ClientMove) {
         let entity = self.get_entity();
         match (requested.yaw, requested.pitch) {
@@ -495,19 +528,6 @@ impl Player {
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
-    }
-
-    fn look_changed(&self, requested: ClientMove) -> bool {
-        let entity = self.get_entity();
-        requested
-            .yaw
-            .is_some_and(|yaw| (wrap_degrees(yaw) % 360.0 - entity.yaw.load()).abs() > f32::EPSILON)
-            || requested.pitch.is_some_and(|pitch| {
-                (wrap_degrees(pitch).clamp(-90.0, 90.0) - entity.pitch.load()).abs() > f32::EPSILON
-            })
-            || requested.head_yaw.is_some_and(|head_yaw| {
-                (wrap_degrees(head_yaw) % 360.0 - entity.head_yaw.load()).abs() > f32::EPSILON
-            })
     }
 
     fn kick_invalid_movement(&self) {

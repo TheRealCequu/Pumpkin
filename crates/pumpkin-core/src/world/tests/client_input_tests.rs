@@ -19,11 +19,20 @@ use pumpkin_data::{
     game_rules::GameRuleValue,
     item::Item,
     item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::Inventory;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
-use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::{
+    ClientPacket, RawPacket,
+    codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt},
+    java::server::play::{SSetCreativeSlot, SUseItemOn},
+    packet::MultiVersionJavaPacket,
+};
+use pumpkin_util::{
+    GameMode,
+    math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+};
 use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 use uuid::Uuid;
 
@@ -75,11 +84,11 @@ pub(super) fn finishes_in<T: Send + 'static>(
 }
 
 pub(super) struct Fixture {
-    _folder: tempfile::TempDir,
+    pub(super) _folder: tempfile::TempDir,
     pub(super) server: Arc<Server>,
     pub(super) world: Arc<World>,
     pub(super) player: Arc<Player>,
-    _peer: tokio::io::DuplexStream,
+    pub(super) _peer: tokio::io::DuplexStream,
 }
 
 pub(super) async fn fixture() -> TestResult<Fixture> {
@@ -199,6 +208,132 @@ async fn many_moves_in_one_tick_cover_no_more_than_vanilla_allows() -> TestResul
     // So does one that the server teleported far away in between.
     entity.set_pos(start);
     assert_eq!(move_by(0.3), ClientMoveOutcome::Applied);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vehicle_and_a_bed_do_not_start_a_new_count_of_the_way() -> TestResult {
+    let fixture = fixture().await?;
+    let (server, player) = (&fixture.server, &fixture.player);
+    let entity = player.get_entity();
+    let move_by = |blocks: f64| {
+        *player.awaiting_teleport.lock().unwrap() = None;
+        let target = entity.pos.load().add_raw(blocks, 0.0, 0.0);
+        player.apply_client_move(server, move_to(target))
+    };
+
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
+    let boat = from_type(
+        &EntityType::OAK_BOAT,
+        entity.pos.load(),
+        &fixture.world,
+        Uuid::new_v4(),
+    );
+    assert!(fixture.world.add_entity_silent(boat.clone()));
+    boat.interact(player, &mut ItemStack::EMPTY.clone());
+    assert!(entity.has_vehicle());
+    assert!(entity.stop_riding());
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+
+    // A tick can also start on a vehicle.
+    boat.interact(player, &mut ItemStack::EMPTY.clone());
+    assert!(entity.has_vehicle());
+    player.tick(server);
+    boat.get_entity()
+        .set_pos(entity.pos.load().add_raw(9.0, 0.0, 0.0));
+    let before = entity.pos.load();
+    entity.set_pos(before.add_raw(9.0, 0.0, 0.0));
+    player.keep_move_start(before);
+    assert!(entity.stop_riding());
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+
+    player.tick(server);
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Applied);
+    player.sleep(BlockPos::floored_v(entity.pos.load()));
+    player.stop_sleep_in_bed(true, false);
+    assert_eq!(move_by(9.0), ClientMoveOutcome::Rejected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creative_slot_of_a_survival_player_is_ignored() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let stone = ItemStack::new(1, &Item::STONE);
+    let mut payload = Vec::new();
+    SSetCreativeSlot::new(36, ItemStackSerializer::from(stone))
+        .write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+    let packet = RawPacket {
+        id: SSetCreativeSlot::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    };
+    let client = player.client.java().ok_or("no Java client")?;
+    for (gamemode, count) in [(GameMode::Survival, 0), (GameMode::Creative, 1)] {
+        player.gamemode.store(gamemode);
+        client
+            .handle_play_packet(player, &fixture.server, &packet)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(player.inventory().get_stack(0).item_count, count);
+    }
+    Ok(())
+}
+
+fn mob_from_egg(
+    world: &Arc<World>,
+    entity_type: &'static EntityType,
+    attribute: &str,
+    base: f64,
+) -> Arc<dyn EntityBase> {
+    let mob = from_type(
+        entity_type,
+        Vector3::new(8.5, 100.0, 8.5),
+        world,
+        Uuid::new_v4(),
+    );
+    let mut scale = NbtCompound::new();
+    scale.put_string("id", attribute.to_string());
+    scale.put_double("base", base);
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("Size", 126);
+    nbt.put_list("attributes", vec![NbtTag::Compound(scale)]);
+    mob.read_nbt_non_mut(&nbt);
+    mob
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_largest_slime_does_not_stop_the_tick() -> TestResult {
+    let fixture = fixture().await?;
+    let slime = mob_from_egg(&fixture.world, &EntityType::SLIME, "minecraft:scale", 16.0);
+    let server = fixture.server.clone();
+    finishes(move || slime.tick(slime.as_ref(), &server))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_search_for_a_way_ends_with_any_follow_range() -> TestResult {
+    let fixture = fixture().await?;
+    let range = "minecraft:follow_range";
+    let parrot = mob_from_egg(&fixture.world, &EntityType::PARROT, range, 1.0e30);
+    let target = BlockPos::new(8, 100, 14);
+    let stone = Block::STONE.default_state.id;
+    for pos in BlockPos::iterate(target.add(-1, -1, -1), target.add(1, 1, 1)) {
+        fixture
+            .world
+            .set_block_state(&pos, stone, BlockFlags::empty());
+    }
+    finishes(move || {
+        let mob = parrot.get_mob().unwrap().get_mob_entity();
+        let mut navigator = mob.navigator.lock().unwrap();
+        navigator.create_path_to_targets(&mob.living_entity, &[target], 0);
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_remembers_only_so_many_cooldowns() -> TestResult {
+    let player = fixture().await?.player;
+    for group in 0..3000 {
+        player.start_cooldown(group.to_string(), if group < 2000 { i32::MAX } else { 1 });
+    }
+    assert_eq!(player.item_cooldowns.lock().unwrap().len(), 1024);
     Ok(())
 }
 

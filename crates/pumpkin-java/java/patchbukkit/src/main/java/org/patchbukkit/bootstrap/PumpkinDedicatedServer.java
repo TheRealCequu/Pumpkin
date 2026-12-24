@@ -34,6 +34,7 @@ import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.world.ShadowChunks;
+import org.patchbukkit.world.WorldSettings;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ServerCalls;
 import patchbukkit.server.ServerInfoResponse;
@@ -103,6 +104,8 @@ final class PumpkinDedicatedServer {
 
     /** Creates the level of a further world. */
     static World addWorld(DedicatedServer server, patchbukkit.common.UUID id) {
+        World known = server.server.getWorld(BridgeUtils.convertUuid(id));
+        if (known != null) return known;
         return addWorld(server, id, info(id));
     }
 
@@ -155,7 +158,8 @@ final class PumpkinDedicatedServer {
 
         PaperWorldLoader.LoadedWorldData saved = PaperWorldLoader.loadWorldData(server, key, info.getName());
         PaperWorldLoader.LoadedWorldData data =
-            new PaperWorldLoader.LoadedWorldData(info.getName(), BridgeUtils.convertUuid(id), saved.pdc(), saved.levelOverrides());
+            new PaperWorldLoader.LoadedWorldData(
+                info.getName(), BridgeUtils.convertUuid(id), WorldSettings.loadValues(server, key, info), saved.levelOverrides());
         BlockPos spawn = new BlockPos(info.getSpawnX(), info.getSpawnY(), info.getSpawnZ());
         data.levelOverrides().setSpawn(LevelData.RespawnData.of(key, spawn, info.getSpawnAngle(), 0.0F));
         data.levelOverrides().setInitialized(true);

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -203,7 +203,6 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -213,8 +212,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -438,6 +436,53 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
                 .collect(),
         ),
         NbtTag::End => serde_json::Value::Null,
+    }
+}
+
+#[must_use]
+/// Whether the world has a file for its seed, even a damaged one.
+pub fn has_world_gen_settings(level_folder: &Path) -> bool {
+    find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
+}
+
+/// Whether something of a world is there, so that a new one would damage it. A folder that can't be
+/// read right now counts, as its chunks can be back at the next start.
+#[must_use]
+pub fn holds_a_world(folder: &Path) -> bool {
+    has_world_gen_settings(folder)
+        || folder.join("level.dat").is_symlink()
+        || may_have_files(&folder.join("region"))
+        || ["DIM-1", "DIM1", "dimensions"]
+            .iter()
+            .any(|dimensions| may_have_chunks(&folder.join(dimensions), 0))
+}
+
+fn may_have_chunks(folder: &Path, depth: usize) -> bool {
+    /// The name of a dimension can have several parts, but a link can also lead in circles.
+    const MAX_DEPTH: usize = 16;
+    let Ok(entries) = entries_of(folder) else {
+        return true;
+    };
+    depth > MAX_DEPTH
+        || entries.iter().any(|entry| {
+            if entry.ends_with("region") {
+                may_have_files(entry)
+            } else {
+                (entry.is_dir() || !entry.exists()) && may_have_chunks(entry, depth + 1)
+            }
+        })
+}
+
+fn may_have_files(folder: &Path) -> bool {
+    entries_of(folder).map_or(true, |entries| !entries.is_empty())
+}
+
+/// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
+fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
 }
 
@@ -868,10 +913,7 @@ pub fn write_world_clocks(
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads trader spawn settings, preferring root data over the copy in the overworld directory.
@@ -921,15 +963,13 @@ pub fn write_wandering_trader(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("wandering_trader.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("spawn_delay", data.spawn_delay);
     data_comp.put_int("spawn_chance", data.spawn_chance);
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 pub fn write_custom_boss_events_stub(

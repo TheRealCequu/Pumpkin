@@ -7,6 +7,7 @@ use crate::command::argument_builder::{ArgumentBuilder, command};
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::data::datapack::DatapackManager;
 
 const DESCRIPTION: &str = "Reloads the server's datapacks.";
 const PERMISSION: &str = "minecraft:command.reload";
@@ -27,7 +28,9 @@ impl CommandExecutor for ReloadExecutor {
         );
 
         let server = context.server().clone();
-        server.reload_datapacks(&server);
+        if let Err(error) = DatapackManager::reload(&server) {
+            tracing::warn!("Failed to execute reload: {error}");
+        }
 
         Ok(0)
     }

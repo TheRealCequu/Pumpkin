@@ -135,12 +135,14 @@ message BlockDispenseLootEvent {
 }
 
 message BlockDropItemEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID player_uuid = 5;
-  repeated string items_names = 6;
+  BlockAt block = 1;
+  int32 broken_state = 2;
+  patchbukkit.common.UUID player_uuid = 3;
+  // An item without anything in it does not appear. More of them than positions are new ones.
+  repeated patchbukkit.itemstack.ItemStack items = 4;
+  repeated patchbukkit.common.Vec3 positions = 5;
+  // Of the block entity of the broken block.
+  optional bytes broken_entity = 6;
 }
 
 message BlockExpEvent {
@@ -239,13 +241,9 @@ message BlockReceiveGameEvent {
 }
 
 message BlockRedstoneEvent {
-  patchbukkit.common.UUID world_uuid = 1;
-  int32 block_state_id = 2;
-  int32 block_x = 3;
-  int32 block_y = 4;
-  int32 block_z = 5;
-  int32 old_current = 6;
-  int32 new_current = 7;
+  BlockAt block = 1;
+  int32 old_current = 2;
+  int32 new_current = 3;
 }
 
 message BlockShearEntityEvent {

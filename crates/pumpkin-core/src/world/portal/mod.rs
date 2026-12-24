@@ -15,6 +15,7 @@ pub mod end;
 pub mod nether;
 pub mod poi;
 
+use nether::CREATE_RADIUS;
 pub(crate) use nether::NewPortal;
 pub use nether::{NetherPortal, PortalSearchResult};
 pub use poi::PortalPoiStorage;
@@ -173,20 +174,15 @@ impl PortalType {
         if let Some(player) = player
             && let Some(server) = current_level.server.upgrade()
         {
-            let respawn_dimension = player
+            let point = player
                 .respawn_point
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .map(|point| point.dimension.clone());
-            if let Some(dimension) = respawn_dimension
-                && server.get_loaded_world(&dimension).is_some()
-            {
-                if let Some(respawn) = player.calculate_respawn_point(false).await
-                    && let Some(respawn_world) = server.get_loaded_world(&respawn.dimension)
-                {
+                .clone();
+            if point.is_some_and(|point| server.world_of_respawn_point(&point).is_some()) {
+                if let Some(respawn) = player.calculate_respawn_point(false).await {
                     return Some(TeleportTransition {
-                        new_world: respawn_world,
+                        new_world: respawn.world,
                         position: respawn.position,
                         yaw: Some(respawn.yaw),
                         pitch: Some(respawn.pitch),
@@ -290,12 +286,14 @@ impl PortalType {
                     return Some(PortalDestination::Ready(transition));
                 }
 
-                let center_chunk = approximate_exit_pos.chunk_position();
-                for dx in -1..=1 {
-                    for dz in -1..=1 {
+                // The frame reaches two blocks further than the search.
+                let reach = CREATE_RADIUS + 2;
+                let chunks = |center: i32| (center - reach) >> 4..=(center + reach) >> 4;
+                for x in chunks(approximate_exit_pos.0.x) {
+                    for z in chunks(approximate_exit_pos.0.z) {
                         dest_world
                             .level
-                            .try_get_or_fetch_chunk(center_chunk.add_raw(dx, dz), |_| ())
+                            .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
                             .await?;
                     }
                 }

@@ -50,7 +50,7 @@ impl LightningRodBlock {
     pub fn trigger(world: &Arc<World>, pos: &BlockPos) {
         let (block, state_id) = world.get_block_and_state_id(pos);
         let mut props = LightningRodLikeProperties::from_state_id(state_id);
-        if !props.powered {
+        if !props.powered && super::may_switch(world, pos, state_id, true) {
             props.powered = true;
             world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 
@@ -139,7 +139,7 @@ impl BlockBehaviour for LightningRodBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let state = args.world.get_block_state(args.position);
         let mut props = LightningRodLikeProperties::from_state_id(state.id);
-        if props.powered {
+        if props.powered && super::may_switch(args.world, args.position, state.id, false) {
             props.powered = false;
             args.world.set_block_state(
                 args.position,

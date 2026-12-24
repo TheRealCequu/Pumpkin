@@ -69,7 +69,8 @@ public final class NativeCall {
      * same number need not be read again. This is only so on the main thread.
      */
     public static long version() {
-        return VERSION.get();
+        // The ticks that were still running have ended when the others stand still.
+        return VERSION.get() + NativeFastPathFfi.stops();
     }
 
     /** The server has done something on its own. */
