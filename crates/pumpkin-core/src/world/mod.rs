@@ -1,5 +1,6 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
+use crate::block::blocks::redstone::tripwire::TripwireBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
@@ -9482,6 +9483,11 @@ impl World {
                 broken_block_state,
                 cause,
             );
+        let broken_block_state = cause
+            .filter(|_| mining)
+            .map_or(broken_block_state, |player| {
+                TripwireBlock::player_will_destroy(self, position, broken_block_state, player)
+            });
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
