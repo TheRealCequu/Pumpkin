@@ -43,7 +43,7 @@ pub async fn prepare(
     info!("Found {plugins} Java plugin files");
     found();
     if !jvm::has_bridge() {
-        bail!("This build has no Java plugin support.");
+        bail!("This build has no Java plugin support. See crates/pumpkin-java/README.md");
     }
     eula::check(&layout.root, &settings.arguments)?;
     let chosen = settings.java_home.clone();

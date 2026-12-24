@@ -23,7 +23,10 @@ use axum::{
     routing::get,
 };
 use futures::{SinkExt, StreamExt};
-use pumpkin_config::networking::management::ManagementServerConfig;
+use pumpkin_config::{
+    networking::management::ManagementServerConfig,
+    settings::{Actor, Change, To},
+};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -37,6 +40,8 @@ use self::{
     dto::{PlayerDto, ServerState, VersionDto},
     rpc::{RpcError, RpcRequest, RpcResponse},
 };
+
+const SECRET_SETTING: &str = "networking.management.secret";
 
 pub struct ManagementServer;
 
@@ -52,6 +57,18 @@ impl ManagementServer {
         if !config.enabled {
             return;
         }
+
+        let secret = if config.secret.is_empty() {
+            match keep_new_secret(server.clone()).await {
+                Ok(secret) => secret,
+                Err(error) => {
+                    error!("The management server stays off, as it has no secret: {error}");
+                    return;
+                }
+            }
+        } else {
+            config.secret.clone()
+        };
 
         let address = config.address;
         let listener = match TcpListener::bind(address).await {
@@ -73,7 +90,7 @@ impl ManagementServer {
 
         let state = AppState {
             server: server.clone(),
-            secret: config.secret.clone(),
+            secret,
             allowed_origins: Arc::new(allowed_origins),
         };
 
@@ -99,6 +116,22 @@ impl ManagementServer {
             error!("Management server error: {e}");
         }
     }
+}
+
+/// Makes a secret and writes it into the settings file, where the owner can find it.
+async fn keep_new_secret(server: Arc<Server>) -> Result<String, String> {
+    let secret = ManagementServerConfig::generate_secret();
+    let change = Change::new(SECRET_SETTING, To::Value(secret.clone()));
+    let who = Actor {
+        name: "Server".to_owned(),
+        console: true,
+    };
+    tokio::task::spawn_blocking(move || server.change_settings(&who, &[change]))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())?;
+    info!("There is a new secret for the management server in {SECRET_SETTING}");
+    Ok(secret)
 }
 
 async fn run_heartbeat_loop(server: Arc<Server>) {
@@ -266,5 +299,26 @@ async fn handle_json_text(text: &str, server: &Arc<Server>) -> Option<String> {
             let err = RpcResponse::error(Value::Null, RpcError::invalid_request(None));
             serde_json::to_string(&err).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_new_secret_is_in_the_file_or_there_is_none() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        assert!(keep_new_secret(server.clone()).await.is_err());
+
+        let file = folder.path().join("phynix.toml");
+        std::fs::write(&file, "")?;
+        server.use_settings_file(file.clone(), Vec::new());
+        let secret = keep_new_secret(server).await?;
+        assert!(ManagementServerConfig::is_valid_secret(&secret));
+        assert!(std::fs::read_to_string(file)?.contains(&secret));
+        Ok(())
     }
 }

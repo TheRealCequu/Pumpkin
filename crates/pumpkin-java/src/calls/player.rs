@@ -8,7 +8,7 @@
     reason = "every call gets its message by value"
 )]
 
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
 use pumpkin_config::op::Op;
 use pumpkin_core::{
@@ -137,7 +137,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
             .load()
             .filter(|_| player.is_sleeping())
             .map(|bed| vector(bed.0.to_f64())),
-        op: player.permission_lvl.load() > PermissionLvl::Zero,
+        op: is_operator(&player),
         ping: player.ping.load(Relaxed).cast_signed(),
         brand: match player.client.as_ref() {
             ClientPlatform::Java(client) => client.brand.load().as_ref().clone(),
@@ -159,6 +159,17 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
         }),
         respawn_point: respawn_point(&player),
         sleeping_ignored: player.sleeping_ignored.load(Relaxed),
+    })
+}
+
+/// Everyone can have a level through `commands.default_op_level`. That makes nobody an operator.
+fn is_operator(player: &Player) -> bool {
+    crate::server().is_ok_and(|server| {
+        let operators = server.data.operator_config.read();
+        operators
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_entry(&player.gameprofile.id)
+            .is_some_and(|entry| entry.level > PermissionLvl::Zero)
     })
 }
 

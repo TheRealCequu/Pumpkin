@@ -1513,13 +1513,13 @@ impl JavaClient {
             }
             id if id == SSetCreativeSlot::to_id(version) => {
                 // Before reading the item, which is much more work than any other packet.
-                if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-                    return Err(pumpkin_inventory::InventoryError::PermissionError.into());
+                // The game mode may have changed while the packet was on its way.
+                if player.gamemode.load() == pumpkin_util::GameMode::Creative {
+                    self.handle_set_creative_slot(
+                        player,
+                        SSetCreativeSlot::read(&mut payload, &version)?,
+                    )?;
                 }
-                self.handle_set_creative_slot(
-                    player,
-                    SSetCreativeSlot::read(&mut payload, &version)?,
-                )?;
             }
             id if id == SSwingArm::to_id(version) => {
                 self.handle_swing_arm(server, player, &SSwingArm::read(&mut payload, &version)?);
@@ -1832,11 +1832,23 @@ mod tests {
         server
             .plugin_manager
             .register_blocking(handler.clone(), EventPriority::Normal, None);
-        player.tick(&server);
 
         let deadline = Duration::from_secs(3);
+        // The packets are made between the ticks.
+        timeout(deadline, async {
+            loop {
+                player.tick(&server);
+                let entered = handler.entered.notified();
+                if timeout(Duration::from_millis(20), entered).await.is_ok() {
+                    break;
+                }
+            }
+        })
+        .await?;
         for pos in [center, next] {
-            timeout(deadline, handler.entered.notified()).await?;
+            if pos == next {
+                timeout(deadline, handler.entered.notified()).await?;
+            }
             let ready = timeout(deadline, async {
                 while !player.chunk_sender.lock().unwrap().is_chunk_ready(&pos) {
                     tokio::time::sleep(Duration::from_millis(1)).await;

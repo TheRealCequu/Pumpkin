@@ -219,6 +219,9 @@ pub struct Server {
     pub advanced_config: Live<AdvancedConfiguration>,
     pub telemetry_config: Live<TelemetryConfig>,
     settings_file: std::sync::OnceLock<SettingsFile>,
+    /// What [`Self::keep_setting`] still has to write.
+    settings_to_keep: std::sync::Mutex<Vec<(&'static str, String)>>,
+    settings_writer: std::sync::Mutex<()>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -241,10 +244,10 @@ pub struct Server {
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: Arc<ChunkCache>,
     /// Runs the plugins that have commands and permissions of their own, if there are any.
     pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
-    /// Chunk packets shared by all players.
-    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -525,6 +528,8 @@ impl Server {
             advanced_config: advanced_config.into(),
             telemetry_config: telemetry_config.into(),
             settings_file: std::sync::OnceLock::new(),
+            settings_to_keep: std::sync::Mutex::default(),
+            settings_writer: std::sync::Mutex::default(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
@@ -541,8 +546,8 @@ impl Server {
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
+            chunk_cache: Arc::default(),
             plugin_runtime: std::sync::OnceLock::new(),
-            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
@@ -1115,6 +1120,11 @@ impl Server {
         {
             world.metadata_save = sibling.metadata_save.clone();
         }
+        if let Some(first) = self.worlds.load().first() {
+            // `/save-off` is for all worlds.
+            let is_held = first.level.writes_held.load(Ordering::Relaxed);
+            world.level.writes_held.store(is_held, Ordering::Relaxed);
+        }
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
@@ -1429,6 +1439,9 @@ impl Server {
         }
         world.close_storage().await;
         world.unload().await;
+        if let Err(err) = world.save_custom_data().await {
+            error!("{err}");
+        }
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
         if let Err(err) = Self::save_world_rules(world).and(
@@ -2632,6 +2645,16 @@ impl Server {
         (configured > 0 || max_players > 0).then_some(max_players)
     }
 
+    /// All active plugins, also those of another runtime. That one can let the caller wait.
+    #[must_use]
+    pub fn active_plugins(&self) -> Vec<crate::plugin::PluginMetadata> {
+        let mut plugins = self.plugin_manager.active_plugins();
+        if let Some(runtime) = self.plugin_runtime.get() {
+            plugins.extend(runtime.plugins());
+        }
+        plugins
+    }
+
     /// Changes the maximum number of players until the next start.
     pub fn set_max_players(&self, max_players: u32) {
         let settings = &self.management_hub.settings;
@@ -2833,7 +2856,10 @@ impl Server {
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let mut worlds = self.worlds.load().to_vec();
-        worlds.retain(|world| world.level.save_enabled.load(Ordering::Relaxed));
+        worlds.retain(|world| {
+            world.level.save_enabled.load(Ordering::Relaxed)
+                && !world.level.writes_held.load(Ordering::Relaxed)
+        });
         if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -3237,6 +3263,7 @@ mod worldgen_tests {
             ("region/r.0.0.mca", true),
             ("DIM-1/region/r.0.0.mca", true),
             ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
+            ("dimensions/pack/deep/world/region/r.0.0.mca", true),
             ("datapacks/pack/pack.mcmeta", false),
         ] {
             let folder = tempfile::tempdir()?;
@@ -3253,6 +3280,18 @@ mod worldgen_tests {
                 server.shutdown().await;
             }
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_world_waits_for_the_disk_with_the_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/not/there", folder.path().join("region"))?;
+        let server = crate::entity::ai::test_support::server(&folder).await;
+        assert!(server.is_err());
+        assert!(!folder.path().join("level.dat").exists());
         Ok(())
     }
 

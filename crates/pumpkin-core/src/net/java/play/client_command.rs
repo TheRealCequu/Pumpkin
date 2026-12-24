@@ -17,6 +17,9 @@ impl JavaClient {
                 if player.finish_end_credits() {
                     return;
                 }
+                if player.is_death_pending() {
+                    return;
+                }
                 player.respawn_after_death();
             }
             SClientCommand::REQUEST_STATS => {

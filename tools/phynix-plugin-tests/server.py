@@ -124,6 +124,7 @@ class Server:
         self.directory = Path(directory)
         self.port = free_port()
         self.tty = tty
+        self.nether = nether
         self.process = None
         self.number = 0
         self.numbers = threading.Lock()
@@ -140,7 +141,8 @@ class Server:
         folder, options = self.directory, self.options
         plugins = folder / "plugins"
         plugins.mkdir(parents=True)
-        values = {"port": self.port, "seed": SEED, "view": VIEW_DISTANCE, "tty": str(self.tty).lower()}
+        values = {"port": self.port, "seed": SEED, "view": VIEW_DISTANCE, "tty": str(self.tty).lower(),
+                  "nether": str(self.nether).lower()}
         if self.is_paper:
             if not options.eula:
                 raise SystemExit("Paper needs --eula: an eula.txt whose owner has agreed to Minecraft's EULA")
