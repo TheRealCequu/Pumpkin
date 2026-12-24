@@ -4,6 +4,7 @@ use pumpkin_data::{
     entity::EntityType,
     item::Item,
     packet::{clientbound, serverbound},
+    potion::Potion,
 };
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -50,6 +51,51 @@ fn stack(item: &Item, long: bool) -> Vec<u8> {
     walk.out
         .extend_from_slice(if long { &[1, 7] } else { &[7] });
     walk.out
+}
+
+#[test]
+fn a_replaced_potion_comes_back_as_itself() {
+    let potion = |long: bool| {
+        let contents = [1, Potion::FREEZING.id, 0, 0, 0];
+        let mut walk = Walk::new(&[], true);
+        walk.put_var(1);
+        walk.put_var(Item::TIPPED_ARROW.id.into());
+        walk.out.extend_from_slice(&[1, 0]);
+        walk.put_var(DataComponent::PotionContents.to_id().into());
+        if long {
+            walk.put_var(contents.len() as i32);
+        }
+        walk.out.extend_from_slice(&contents);
+        walk.out
+    };
+    let shown = changed(
+        &mut client(),
+        clientbound::play::SET_CURSOR_ITEM.0,
+        &potion(false),
+    );
+    let mut walk = Walk::new(&shown, false);
+    walk.var().unwrap();
+    walk.copy_var().unwrap();
+    walk.copy_var().unwrap();
+    assert_eq!(walk.input[..2], [2, 0]);
+    walk.copy(2).unwrap();
+    let (contents, data) = walk.input[1..].split_at(5);
+    let slowness = ids::POTION.old(Potion::SLOWNESS.id.into()).unwrap() as u8;
+    assert_eq!(contents, [1, slowness, 0, 0, 0]);
+
+    // A creative player sends each component with its length.
+    walk.out.extend_from_slice(&[walk.input[0], 5]);
+    walk.out.extend_from_slice(contents);
+    walk.out.push(data[0]);
+    walk.put_var(data.len() as i32 - 1);
+    walk.out.extend_from_slice(&data[1..]);
+    let back = from_client(
+        JavaMinecraftVersion::V_26_3,
+        serverbound::play::SET_CREATIVE_MODE_SLOT.0,
+        &[&[0, 36], &walk.out[..]].concat(),
+    );
+    let expected = [vec![0, 36], potion(true)].concat();
+    assert_eq!(back, Ok(Change::To(expected.into())));
 }
 
 #[test]
@@ -228,6 +274,18 @@ fn a_cut_or_nested_packet_is_malformed() {
     };
     assert!(from(&nested(20)).is_ok());
     assert_eq!(from(&nested(3000)), Err(Malformed));
+
+    // More components than an item can have.
+    let unbreakable = DataComponent::Unbreakable.to_id().into();
+    let mut packet = Walk::new(&[], true);
+    packet.out.extend_from_slice(&[0, 36, 1, 1]);
+    packet.put_var(100_000);
+    packet.out.push(0);
+    for _ in 0..100_000 {
+        packet.put_var(unbreakable);
+        packet.out.push(0);
+    }
+    assert_eq!(from(&packet.out), Err(Malformed));
 
     // The same with effects behind effects.
     let potion = DataComponent::PotionContents.to_id().into();

@@ -357,6 +357,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_made_in_a_void_world() -> TestResult {
+        let worlds = tempfile::tempdir()?;
+        let folder = tempfile::tempdir_in(&worlds)?;
+        let main = folder.path().file_name().ok_or("no name")?;
+        let void = vec![main.to_string_lossy().into_owned(), "spawn".into()];
+        for name in ["Spawn", "Arena"] {
+            std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
+        }
+        // The seed of this one is lost, but nothing is made with it.
+        let chunks = folder.path().with_file_name("Spawn/region/r.9.9.mca");
+        std::fs::write(chunks, "chunks")?;
+        let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
+        assert!(server.is_there("Spawn") && !server.is_there("Spwan"));
+        let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
+        for (world, is_empty) in [
+            (server.worlds.load()[0].clone(), true),
+            (server.load_saved_world("Spawn")?, true),
+            (server.load_saved_world("Arena")?, false),
+        ] {
+            let chunk = pos.chunk_position();
+            let fetched = world.level.try_get_or_fetch_chunk(chunk, |_| ());
+            fetched.await.ok_or("no chunk")?;
+            assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn chunks_without_their_seed_are_not_loaded() -> TestResult {
         let folder = tempfile::tempdir()?;
         let server = server_with(&folder, |_| {}).await?;
@@ -393,34 +421,6 @@ mod tests {
         std::fs::copy(made.join("level.dat"), copied.join("level.dat"))?;
         let loaded = server.load_saved_world("copied")?;
         assert_eq!(loaded.folder_info.load().world_gen_settings.seed, seed);
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn nothing_is_made_in_a_void_world() -> TestResult {
-        let worlds = tempfile::tempdir()?;
-        let folder = tempfile::tempdir_in(&worlds)?;
-        let main = folder.path().file_name().ok_or("no name")?;
-        let void = vec![main.to_string_lossy().into_owned(), "spawn".into()];
-        for name in ["Spawn", "Arena"] {
-            std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
-        }
-        // The seed of this one is lost, but nothing is made with it.
-        let chunks = folder.path().with_file_name("Spawn/region/r.9.9.mca");
-        std::fs::write(chunks, "chunks")?;
-        let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
-        assert!(server.is_there("Spawn") && !server.is_there("Spwan"));
-        let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
-        for (world, is_empty) in [
-            (server.worlds.load()[0].clone(), true),
-            (server.load_saved_world("Spawn")?, true),
-            (server.load_saved_world("Arena")?, false),
-        ] {
-            let chunk = pos.chunk_position();
-            let fetched = world.level.try_get_or_fetch_chunk(chunk, |_| ());
-            fetched.await.ok_or("no chunk")?;
-            assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
-        }
         Ok(())
     }
 

@@ -355,8 +355,18 @@ impl JavaClient {
     }
 
     /// The packet as a client of `CURRENT_MC_VERSION` sends it, `None` if that has nothing like it.
-    fn current_packet(&self, mut packet: RawPacket) -> Result<Option<RawPacket>, Malformed> {
+    fn current_packet(
+        &self,
+        mut packet: RawPacket,
+        player: &Player,
+    ) -> Result<Option<RawPacket>, Malformed> {
         if self.is_translated {
+            // Its item is much work, and only counts in creative mode.
+            if packet.id == SSetCreativeSlot::to_id(CURRENT_MC_VERSION)
+                && player.gamemode.load() != pumpkin_util::GameMode::Creative
+            {
+                return Ok(None);
+            }
             match from_client(self.version.load(), packet.id, &packet.payload)? {
                 Change::Same => {}
                 Change::To(payload) => packet.payload = payload,
@@ -532,7 +542,7 @@ impl JavaClient {
                 break;
             }
 
-            let packet = match self.current_packet(packet) {
+            let packet = match self.current_packet(packet, player) {
                 Ok(Some(packet)) => packet,
                 Ok(None) => continue,
                 Err(error) => {
