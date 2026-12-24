@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use pumpkin_config::{LoadConfiguration, PumpkinConfig};
+use pumpkin_config::{LoadConfiguration, PumpkinConfig, chunk::ChunkConfig};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes};
 use pumpkin_util::{Difficulty, world_seed::Seed};
 use pumpkin_world::world_info::{LevelData, WorldRules};
@@ -272,6 +272,7 @@ fn copies_the_world_and_leaves_the_old_one() {
     let config = PumpkinConfig::load(folder.path()).unwrap();
     assert_eq!(config.basic.default_level_name, "phynix/lobby");
     assert_eq!(config.basic.seed.0, 42);
+    assert!(matches!(config.advanced.world.chunk, ChunkConfig::Anvil(_)));
     for (file, content) in [
         ("lobby/stats/a.json", "stats"),
         ("phynix/lobby/players/stats/a.json", "stats"),

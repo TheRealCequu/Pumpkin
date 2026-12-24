@@ -32,7 +32,9 @@ use describe::Node;
 pub use describe::{Choice, Describe, Effect, Field, Shape, choice};
 use file::Edit;
 pub use file::up_to_secret;
-pub(crate) use file::{check_guards, fill_in, find_unknown, holds_secret, lacks, place, write};
+pub(crate) use file::{
+    check_guards, fill_in, find_unknown, has, holds_secret, lacks, place, write,
+};
 pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
