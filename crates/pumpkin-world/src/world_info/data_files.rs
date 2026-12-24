@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -26,7 +26,6 @@ const MAP_INDEX_FILE: &str = "maps/last_id.dat";
 pub const NO_MAP_ID: i32 = -1;
 pub const MAP_COLORS_LEN: usize = 128 * 128;
 pub const MAX_MAP_SCALE: i8 = 4;
-const MAX_SAVED_DATA_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DataFileRoot<T> {
@@ -1177,7 +1176,7 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
     } else {
         let mut buf = Vec::new();
-        file.take(MAX_SAVED_DATA_BYTES).read_to_end(&mut buf)?;
+        BufReader::new(file).read_to_end(&mut buf)?;
         let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
         let nbt = Nbt::read(&mut reader)
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
