@@ -28,6 +28,7 @@ public final class Probe extends JavaPlugin {
     private final Map<String, Run> runs = new ConcurrentHashMap<>();
     private Journal journal;
     private Recorder recorder;
+    private final java.util.List<Runnable> atTheEnd = new java.util.ArrayList<>();
     /** How long onDisable sleeps, for the test of a plugin that hangs at the stop. */
     volatile long disableMillis;
     /** How many lines onDisable logs. */
@@ -78,6 +79,7 @@ public final class Probe extends JavaPlugin {
         new EntityProbe(this).register(actions);
         new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
+        new LoginProbe(this).register(actions);
         new MenuProbe(this).register(actions);
         new StationProbe(this).register(actions);
         new CommandProbe(this).register(actions);
@@ -111,9 +113,15 @@ public final class Probe extends JavaPlugin {
         }
     }
 
+    /** Runs in onDisable. */
+    void atTheEnd(Runnable work) {
+        atTheEnd.add(work);
+    }
+
     @Override
     public void onDisable() {
         writeState("state", "disabling");
+        atTheEnd.forEach(Runnable::run);
         for (int line = 1; line <= disableLines; line++) {
             getLogger().info("last words " + line);
         }

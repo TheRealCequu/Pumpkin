@@ -226,18 +226,10 @@ impl BedrockClient {
                 }
             }
             PlayerAction::Respawn => {
-                let Some(respawning) = player.begin_respawn() else {
-                    return;
-                };
-                if !player.living_entity.dead.load(Ordering::Relaxed)
-                    && player.living_entity.health.load() > 0.0
-                {
+                if player.is_death_pending() {
                     return;
                 }
-                let player_c = player.clone();
-                player.spawn_task(async move {
-                    player_c.respawn_in_world(respawning).await;
-                });
+                player.respawn_after_death(true);
             }
             // TODO
             _ => {}

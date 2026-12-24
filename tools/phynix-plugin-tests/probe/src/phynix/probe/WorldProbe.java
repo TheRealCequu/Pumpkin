@@ -27,6 +27,8 @@ import org.bukkit.block.Container;
 import org.bukkit.block.Sign;
 import org.bukkit.block.TileState;
 import org.bukkit.block.sign.Side;
+import org.bukkit.entity.Item;
+import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.event.block.BlockEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
 import org.bukkit.event.block.BlockFormEvent;
@@ -181,9 +183,13 @@ record WorldProbe(Probe probe, List<String> arrived) {
     void register(Map<String, Action> actions) {
         actions.put("worlds", call -> Bukkit.getWorlds());
         actions.put("create-world", call -> {
-            World world = new WorldCreator(call.word(0)).createWorld();
+            WorldCreator creator = new WorldCreator(call.word(0));
+            if (call.has(1)) creator.environment(World.Environment.valueOf(call.word(1)));
+            World world = creator.createWorld();
             return world == null ? null : Map.of("name", world.getName(), "listed", Bukkit.getWorld(world.getName()) == world);
         });
+        actions.put("world-folder", call -> call.world(0).getWorldFolder().getPath());
+        actions.put("level-folders", call -> List.of(Bukkit.getServer().getLevelDirectory().toString(), Bukkit.getWorldContainer().getPath()));
         actions.put("unload-world", call -> Bukkit.unloadWorld(call.word(0), !call.has(1) || Boolean.parseBoolean(call.word(1))));
         actions.put("save-world", call -> {
             call.world(0).save();
@@ -232,6 +238,12 @@ record WorldProbe(Probe probe, List<String> arrived) {
             call.world(0).getChunkAt(call.number(1), call.number(2)).getPersistentDataContainer()
                 .set(new NamespacedKey(call.word(3), call.word(4)), PersistentDataType.STRING, call.word(5));
             return true;
+        });
+        // Keeps the container of a chunk until the plugin is disabled, and writes only then.
+        actions.put("chunk-data-at-the-end", call -> {
+            var data = call.world(0).getChunkAt(call.number(1), call.number(2)).getPersistentDataContainer();
+            probe.atTheEnd(() -> data.set(new NamespacedKey(call.word(3), call.word(4)), PersistentDataType.STRING, call.word(5)));
+            return "waits";
         });
         actions.put("chunk-data", call -> data(call.world(0).getChunkAt(call.number(1), call.number(2))));
         actions.put("inhabited", call -> {
@@ -341,6 +353,15 @@ record WorldProbe(Probe probe, List<String> arrived) {
         actions.put("event-set", call -> {
             set(call.event(), call.word(0), List.of(call.word(1)));
             return "set";
+        });
+        // Names the items of a broken block, takes one kind away and doubles the others.
+        actions.put("event-drops", call -> {
+            List<Item> items = ((BlockDropItemEvent) call.event()).getItems();
+            String names = items.stream().map(item -> item.getItemStack().getAmount() + " " + item.getItemStack().getType())
+                .sorted().toList().toString();
+            items.removeIf(item -> item.getItemStack().getType() == Material.matchMaterial(call.word(0)));
+            for (Item item : items) item.setItemStack(item.getItemStack().asQuantity(2 * item.getItemStack().getAmount()));
+            return names;
         });
         actions.put("event-line", call -> {
             ((SignChangeEvent) call.event()).line(call.number(0), Component.text(call.rest(1), NamedTextColor.RED));

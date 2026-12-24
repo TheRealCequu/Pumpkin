@@ -1,5 +1,6 @@
 """What a plugin reads from the world is there, and what it writes arrives, at the clients too."""
 
+import shutil
 import time
 
 from testing import test
@@ -333,7 +334,7 @@ def rules_per_world(t):
     ask = t.server.probe
 
     def rules():
-        values = [ask(f"settings {world}") for world in ("world", "world_nether")]
+        values = [ask(f"world-settings {world}") for world in ("world", "world_nether")]
         return [[each["difficulty"], each["rule keep_inventory"], each["rule random_tick_speed"]] for each in values]
 
     ask("world-set world setDifficulty HARD")
@@ -360,7 +361,7 @@ def rules_per_world(t):
 def limits_of_a_world(t):
     """View distance, simulation distance, the most monsters and saving, from a plugin for one world."""
     ask = t.server.probe
-    limits = lambda: [*ask("settings world")["distances"], ask("settings world")["auto save"]]
+    limits = lambda: [*ask("world-settings world")["distances"], ask("world-settings world")["auto save"]]
     bot = t.bot("Viewer", game_mode="creative")
     x, y, z = (int(value) for value in bot.position())
     far = [x + 4 * 16, -61, z]
@@ -384,7 +385,7 @@ def limits_of_a_world(t):
     ask("world-set world setSimulationDistance 6")
     monsters = lambda: any(each["type"] in ("zombie", "skeleton", "creeper", "spider", "slime") for each in bot.entities())
     ask("world-set world setSpawnLimit MONSTER 0")
-    t.console("difficulty hard", "time set midnight")
+    t.console("difficulty hard", "time set midnight", "gamerule minecraft:spawn_mobs true")
     for _ in range(4):  # Slimes split when they die.
         t.console("kill @e[type=!player]")
         time.sleep(2)
@@ -399,7 +400,7 @@ def limits_of_a_world(t):
 @test(alone=True)
 def spawn_and_queries(t):
     """The spawn point of a new flat world, and what `time query` and `forceload query` answer."""
-    t.equal("the spawn of a new flat world", "0.0,-60.0,0.0 0.0", t.server.probe("settings world")["spawn"])
+    t.equal("the spawn of a new flat world", "0.0,-60.0,0.0 0.0", t.server.probe("world-settings world")["spawn"])
 
     t.console("gamerule advance_time false", "time set 30000")
     asked = {
@@ -421,3 +422,43 @@ def spawn_and_queries(t):
     t.like("all forced chunks", r"2 force loaded chunks were found in minecraft:overworld at: \[0, 0\], \[-1, 2\]",
            t.query("forceload query", ".*force loaded chunk.*"))
     t.like("one of them", "is marked for force loading", t.query("forceload query 0 0", "Chunk at.*"))
+
+
+@test(alone=True, nether=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})
+def folders_of_worlds(t):
+    """Where plugins find the files of worlds, and that what they store on worlds lies there."""
+    ask, home = t.server.probe, t.server.directory
+    is_paper = t.server.is_paper
+    folders = {name: ask(f"world-folder {name}") for name in ("world", "world_nether")}
+    for name, dimension in {"world": "overworld", "world_nether": "the_nether"}.items():
+        t.equal(f"the folder of {name}", (home / "world/dimensions/minecraft" / dimension).resolve(), (home / folders[name]).resolve())
+    t.equal("the folder of the server's world and where it is", [(home / "world").resolve(), home.resolve()],
+            [(home / folder).resolve() for folder in ask("level-folders")])
+
+    count = len(ask("worlds"))
+    t.equal("a world of its own is called as it is created", {"name": "Hell", "listed": True}, ask("create-world Hell NETHER", seconds=60))
+    t.equal("and is there only once", [{"name": "Hell", "listed": True}, count + 1], [ask("create-world Hell NETHER"), len(ask("worlds"))])
+    folder = home / ask("world-folder Hell")
+    t.equal("its folder is there", True, folder.is_dir())
+
+    ask("world-data-set world_nether shop owner Alex")
+    ask("world-data-set Hell shop owner Sam")
+    if not t.broken_by("nobody writes"):
+        ask("chunk-data-at-the-end world 1000 1000 shop owner Alex")
+    t.server.stop()
+    data = "data/paper/persistent_data_container.dat"
+    t.equal("what plugins store on a world is with the world", True, (home / folders["world_nether"] / data).exists())
+    if not is_paper:
+        t.equal("a further world has all its files in its folder", [True, True], [(folder / part).exists() for part in ("level.dat", "dimensions")])
+        old = home / "cache/java/worlds"
+        t.equal("and not in the cache", [], [str(path.relative_to(old)) for path in old.rglob("persistent_data_container.dat")])
+    t.need(t.equal("the server starts again", True, t.server.start()))
+    t.equal("the world has it again", {"shop:owner": "Alex"}, ask("world-data world_nether"))
+    t.equal("the other one has none", {}, ask("world-data world"))
+    t.equal("what a plugin writes on a chunk while it is disabled", {"shop:owner": "Alex"}, ask("chunk-data world 1000 1000"))
+    t.equal("the further world comes back with its data", [{"name": "Hell", "listed": True}, {"shop:owner": "Sam"}],
+            [ask("create-world Hell NETHER", seconds=60), ask("world-data Hell")])
+    t.equal("it unloads", True, ask("unload-world Hell"))
+    shutil.rmtree(folder)
+    t.equal("a new one with its name has nothing of it", [{"name": "Hell", "listed": True}, {}],
+            [ask("create-world Hell NETHER", seconds=60), ask("world-data Hell")])

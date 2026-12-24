@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
+use arc_swap::ArcSwapOption;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{Block, entity::EntityType, world::WorldEvent};
 use pumpkin_nbt::compound::NbtCompound;
@@ -17,6 +18,8 @@ use crate::{
 };
 
 const DELAY_TAG: &str = "Delay";
+const SPAWN_DATA_TAG: &str = "SpawnData";
+const SPAWN_POTENTIALS_TAG: &str = "SpawnPotentials";
 
 pub(crate) struct SpawnerParams {
     pub delay: i32,
@@ -28,6 +31,9 @@ pub(crate) struct SpawnerParams {
     pub required_player_range: i32,
     pub entity_type: Option<&'static EntityType>,
     pub entity_nbt: Option<Arc<NbtCompound>>,
+    /// `SpawnData` and `SpawnPotentials` as they were read. Only the entity of the first is used
+    /// here, the rest is saved again.
+    pub source: Option<Arc<NbtCompound>>,
 }
 
 pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
@@ -39,12 +45,20 @@ pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtComp
     nbt.put_short("MaxNearbyEntities", params.max_nearby_entities as i16);
     nbt.put_short("RequiredPlayerRange", params.required_player_range as i16);
 
+    if let Some(source) = &params.source {
+        nbt.merge(source);
+    }
     if let Some(entity_type) = params.entity_type {
-        let mut spawn_entry = NbtCompound::new();
+        let source = params.source.as_deref();
+        let mut spawn_entry = source
+            .and_then(|source| source.get_compound(SPAWN_DATA_TAG).cloned())
+            // Not the old form, where the entity itself is here.
+            .filter(|data| data.get_compound("entity").is_some())
+            .unwrap_or_default();
         let mut entity_nbt = params.entity_nbt.as_deref().cloned().unwrap_or_default();
         entity_nbt.put_string("id", format!("minecraft:{}", entity_type.resource_name));
         spawn_entry.put_compound("entity", entity_nbt);
-        nbt.put_compound("SpawnData", spawn_entry);
+        nbt.put_compound(SPAWN_DATA_TAG, spawn_entry);
     }
 }
 
@@ -74,11 +88,11 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
         .unwrap_or(MobSpawnerBlockEntity::DEFAULT_REQUIRED_PLAYER_RANGE);
 
     let entity = nbt
-        .get_compound("SpawnData")
+        .get_compound(SPAWN_DATA_TAG)
         .and_then(entity_tag)
         .or_else(|| {
             let entry = nbt
-                .get_list("SpawnPotentials")?
+                .get_list(SPAWN_POTENTIALS_TAG)?
                 .first()?
                 .extract_compound()?;
             entry
@@ -90,6 +104,13 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
         .and_then(|tag| tag.get_string("id"))
         .or_else(|| nbt.get_string("EntityId"))
         .and_then(EntityType::from_name);
+
+    let mut source = NbtCompound::new();
+    for name in [SPAWN_DATA_TAG, SPAWN_POTENTIALS_TAG] {
+        if let Some(value) = nbt.get(name) {
+            source.put(name, value.clone());
+        }
+    }
 
     SpawnerParams {
         delay,
@@ -104,6 +125,7 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
             .filter(|tag| tag.child_tags.len() > 1)
             .cloned()
             .map(Arc::new),
+        source: (!source.is_empty()).then(|| Arc::new(source)),
     }
 }
 
@@ -314,6 +336,7 @@ pub struct MobSpawnerBlockEntity {
     pub required_player_range: i32,
     pub entity_type: AtomicCell<Option<&'static EntityType>>,
     entity_nbt: Option<Arc<NbtCompound>>,
+    source: ArcSwapOption<NbtCompound>,
 }
 
 impl MobSpawnerBlockEntity {
@@ -346,6 +369,7 @@ impl MobSpawnerBlockEntity {
             required_player_range: Self::DEFAULT_REQUIRED_PLAYER_RANGE,
             entity_type: AtomicCell::new(entity_type),
             entity_nbt: None,
+            source: ArcSwapOption::const_empty(),
         }
     }
 
@@ -360,6 +384,7 @@ impl MobSpawnerBlockEntity {
             required_player_range: self.required_player_range,
             entity_type: self.entity_type.load(),
             entity_nbt: self.entity_nbt.clone(),
+            source: self.source.load_full(),
         }
     }
 
@@ -369,6 +394,7 @@ impl MobSpawnerBlockEntity {
 
     pub fn set_entity_type(&self, entity_type: &'static EntityType) {
         self.entity_type.store(Some(entity_type));
+        self.source.store(None);
     }
 }
 
@@ -407,6 +433,7 @@ impl BlockEntity for MobSpawnerBlockEntity {
             required_player_range: params.required_player_range,
             entity_type: AtomicCell::new(params.entity_type),
             entity_nbt: params.entity_nbt,
+            source: ArcSwapOption::new(params.source),
         }
     }
 
@@ -458,7 +485,9 @@ impl BlockEntity for MobSpawnerBlockEntity {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
+    use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::tag::NbtTag;
     use pumpkin_util::GameMode;
     use pumpkin_world::chunk::ChunkData;
 
@@ -505,6 +534,32 @@ mod tests {
         assert_eq!(slime.get_entity().pos.load(), Vector3::new(10.5, 64.0, 8.5));
         server.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn mobs_and_rules_that_are_not_used_are_saved() {
+        let nbt = SnbtParser::parse_for_commands(&mut StringReader::new(
+            "{SpawnData:{entity:{id:'minecraft:zombie'},custom_spawn_rules:{},\
+             equipment:{loot_table:'a:b'}},SpawnPotentials:[\
+             {weight:1,data:{entity:{id:'minecraft:zombie'}}},\
+             {weight:3,data:{entity:{id:'minecraft:husk'}}}]}",
+        ));
+        let Ok(NbtTag::Compound(nbt)) = nbt else {
+            panic!("no compound");
+        };
+        let spawner = MobSpawnerBlockEntity::from_nbt(&nbt, BlockPos::new(0, 64, 0));
+        let mut saved = NbtCompound::new();
+        spawner.write_nbt(&mut saved);
+        for name in [SPAWN_DATA_TAG, SPAWN_POTENTIALS_TAG] {
+            assert_eq!(saved.get(name), nbt.get(name));
+        }
+
+        spawner.set_entity_type(&EntityType::SPIDER);
+        let mut saved = NbtCompound::new();
+        spawner.write_nbt(&mut saved);
+        assert!(!saved.has(SPAWN_POTENTIALS_TAG));
+        let data = saved.get_compound(SPAWN_DATA_TAG).unwrap();
+        assert!(!data.has("custom_spawn_rules"));
     }
 
     #[test]

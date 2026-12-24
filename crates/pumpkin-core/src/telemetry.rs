@@ -873,7 +873,7 @@ pub fn start_telemetry_with_config(server: Arc<Server>, config: &TelemetryConfig
     let config = config.clone();
     let server_task = server.clone();
 
-    server.spawn_task(async move {
+    server.spawn_expendable("the telemetry", async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         loop {
             tokio::select! {

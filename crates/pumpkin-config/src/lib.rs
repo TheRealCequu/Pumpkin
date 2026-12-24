@@ -85,6 +85,7 @@ pub mod whitelist;
 pub mod world;
 
 use advancement::AdvancementConfig;
+use chunk::ChunkConfig;
 use networking::NetworkingConfig;
 use player_data::PlayerDataConfig;
 use resource_pack::ResourcePackConfig;
@@ -122,7 +123,7 @@ impl<'de> FromToml<'de> for PumpkinConfig {
     }
 }
 
-/// zlib panics above it.
+/// The highest level of zlib and gzip, which panic above it.
 const MAX_COMPRESSION_LEVEL: u32 = 9;
 
 const MIN_DISTANCE: u8 = 2;
@@ -157,6 +158,10 @@ impl LoadConfiguration for PumpkinConfig {
             );
         }
         Ok(())
+    }
+
+    fn find_unknown(source: &str) -> Vec<String> {
+        settings::find_unknown(source)
     }
 
     fn correct(&mut self) -> Vec<String> {
@@ -199,6 +204,15 @@ impl LoadConfiguration for PumpkinConfig {
                     "networking.{name}.motd can have at most {MAX_MOTD_LENGTH} characters. Using only the first {MAX_MOTD_LENGTH}."
                 ));
                 motd.truncate(end);
+            }
+        }
+        if let ChunkConfig::Anvil(anvil) = &mut self.advanced.world.chunk {
+            let level = &mut anvil.compression.level;
+            if *level > MAX_COMPRESSION_LEVEL {
+                corrected.push(format!(
+                    "world.chunk.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}, not {level}. Using {MAX_COMPRESSION_LEVEL}."
+                ));
+                *level = MAX_COMPRESSION_LEVEL;
             }
         }
         corrected
@@ -415,9 +429,8 @@ pub struct BasicConfiguration {
     #[setting(live)]
     pub spawn_protection: u32,
     /// Minutes after which a player who does nothing is kicked. Set to 0 to never do that.
-    /// `/setidletimeout` changes it until the next restart.
     #[toml(default = Self::default().player_idle_timeout)]
-    #[setting(restart)]
+    #[setting(live)]
     pub player_idle_timeout: i32,
     /// Contact details shown in the server list (vanilla `status-contact-details`).
     /// Left out of the status response when empty.
@@ -518,6 +531,9 @@ pub trait LoadConfiguration {
                 .map_err(|problem| format!("{} can't be used: {problem}", path.display()))?;
             for diagnostic in &diagnostics {
                 eprintln!("{diagnostic}");
+            }
+            for unknown in Self::find_unknown(&file_content) {
+                eprintln!("{}, {unknown}", path.display());
             }
             for correction in &corrections {
                 eprintln!("{}: {correction}", path.display());
@@ -624,6 +640,12 @@ pub trait LoadConfiguration {
         Ok(())
     }
 
+    /// A sentence about each name in the file that nothing reads.
+    #[must_use]
+    fn find_unknown(_source: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Puts the nearest allowed value where one is too high or too low, so that the server still
     /// starts. Returns a sentence about each. The file stays as it is.
     fn correct(&mut self) -> Vec<String> {
@@ -640,8 +662,9 @@ pub trait LoadConfiguration {
     fn fill_in(&self, source: &str) -> Result<Option<String>, String>;
 }
 
-/// Settings whose default can let in somebody the owner has kept out, or start another world.
-const GUARDS: [&str; 10] = [
+/// Settings whose default can let in somebody the owner has kept out, start another world or
+/// convert all of them.
+const GUARDS: [&str; 11] = [
     "white_list",
     "enforce_whitelist",
     "op_permission_level",
@@ -652,6 +675,7 @@ const GUARDS: [&str; 10] = [
     "networking.bedrock.address",
     "plugins",
     "default_level_name",
+    "world.chunk.type",
 ];
 
 /// The parser gives up after this many mistakes.
@@ -796,7 +820,9 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
 mod tests {
     use toml::from_str;
 
-    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig, fs, parse_configuration};
+    use super::{
+        BasicConfiguration, ChunkConfig, LoadConfiguration, PumpkinConfig, fs, parse_configuration,
+    };
     use pumpkin_util::GameMode;
 
     #[test]
@@ -844,6 +870,12 @@ mod tests {
                 "level = \"six\"",
                 GameMode::Creative,
                 "world.chunk.compression.level",
+            ),
+            (
+                "[world.chunk]\ntype = \"anvil\"\n[world.chunk.compression]\nalgorithm = \"Custom\"\n",
+                "algorithm = \"Custom\"",
+                GameMode::Survival,
+                "world.chunk.compression.algorithm",
             ),
             (
                 "[networking.java.book_size]\npage_max = \"many\"\n",
@@ -905,19 +937,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let motd = "ü".repeat(2001);
         let distances = "view_distance = 100\nsimulation_distance = 1";
+        let chunk = "[world.chunk]\ntype = \"anvil\"\n[world.chunk.compression]\nlevel = 12";
         let source = format!(
-            "[networking.java]\nmotd = \"{motd}\"\n{distances}\n[networking.bedrock]\nsimulation_distance = 64\n"
+            "[networking.java]\nmotd = \"{motd}\"\n{distances}\n[networking.bedrock]\nsimulation_distance = 64\n{chunk}\n"
         );
         fs::write(dir.path().join("phynix.toml"), source).unwrap();
 
-        let networking = PumpkinConfig::load(dir.path()).unwrap().advanced.networking;
+        let config = PumpkinConfig::load(dir.path()).unwrap().advanced;
+        assert!(
+            matches!(&config.world.chunk, ChunkConfig::Anvil(anvil) if anvil.compression.level == 9)
+        );
+        let networking = config.networking;
         assert_eq!(networking.java.motd, "ü".repeat(2000));
         assert_eq!(networking.java.view_distance.get(), 64);
         assert_eq!(networking.java.simulation_distance.get(), 2);
         assert_eq!(networking.bedrock.simulation_distance.get(), 48);
         // What the owner wrote stays there.
         let file = fs::read_to_string(dir.path().join("phynix.toml")).unwrap();
-        assert!(file.contains(&motd) && file.contains(distances));
+        for line in distances
+            .lines()
+            .chain(chunk.lines())
+            .chain([motd.as_str()])
+        {
+            assert!(file.contains(line), "{line}");
+        }
     }
 
     #[test]
@@ -1179,6 +1222,7 @@ default_level_name = "my-precious-world"
             ),
             ("default_level_name = 5\n", "line 1"),
             ("[networking.java]\naddress = 25565\n", "line 2"),
+            ("[world.chunk]\ntype = \"zip\"\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
@@ -1188,6 +1232,13 @@ default_level_name = "my-precious-world"
         let command = "white_list = true\n[commands.overrides.whitelist]\npermission_level = 4\n";
         fs::write(&path, command).unwrap();
         assert!(PumpkinConfig::load(dir.path()).unwrap().basic.white_list);
+        fs::write(&path, "[world.chunk]\ntype = \"Anvil\"\n").unwrap();
+        let chunk = PumpkinConfig::load(dir.path())
+            .unwrap()
+            .advanced
+            .world
+            .chunk;
+        assert!(matches!(chunk, ChunkConfig::Anvil(_)));
         fs::create_dir(dir.path().join("data")).unwrap();
         let list = dir.path().join("data/whitelist.json");
         fs::write(&path, "tps = 20.0\n").unwrap();
@@ -1201,6 +1252,35 @@ default_level_name = "my-precious-world"
         fs::write(&path, secret).unwrap();
         let error = PumpkinConfig::load(dir.path()).err().unwrap();
         assert!(!error.contains("xyzzy"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_nothing_reads_is_reported() {
+        let first_start = toml::to_string(&PumpkinConfig::default()).unwrap();
+        assert_eq!(PumpkinConfig::find_unknown(&first_start), [""; 0]);
+        let source = "allow-flight = true\ndefault_gamemod = \"Creative\"\nxyz = 1\n\
+                      [networking.java]\nhardcore = true\n[plugins.overrides.mine]\n\
+                      [java]\n[networking.proxy.velocity]\nhunter2 = \"\"\n";
+        let found = PumpkinConfig::find_unknown(source).join("\n");
+        let hints: Vec<_> = found
+            .lines()
+            .map(|line| line.split_once(": ").unwrap())
+            .collect();
+        assert_eq!(hints.len(), 5, "{found}");
+        assert!(hints[0].0 == "line 2" && hints[0].1.ends_with("mean default_gamemode?"));
+        assert!(
+            hints[1].0 == "line 3" && hints[1].1.ends_with("no effect"),
+            "{found}"
+        );
+        assert!(
+            hints[2].0 == "line 5" && hints[2].1.ends_with("mean hardcore?"),
+            "{found}"
+        );
+        assert!(hints[3].1.contains("networking.java or "), "{found}");
+        assert!(
+            hints[4].0 == "line 9" && !found.contains("hunter2"),
+            "{found}"
+        );
     }
 
     #[test]

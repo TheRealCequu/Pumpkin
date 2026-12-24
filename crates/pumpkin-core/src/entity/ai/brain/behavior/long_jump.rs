@@ -578,7 +578,7 @@ mod tests {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .mark_sent_out_of_band(chunk);
+            .mark_sent(chunk);
         world.add_entity_silent(mob.clone());
         assert!(world.is_tracked_by_any_player(entity));
         let mut brain = Brain::default();

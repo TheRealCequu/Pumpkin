@@ -70,7 +70,7 @@ impl<'de> toml_spanner::FromToml<'de> for ChunkConfig {
         let tag = table
             .get("type")
             .ok_or_else(|| ctx.report_missing_field("type", item))?;
-        match tag.require_string(ctx)? {
+        match tag.require_string(ctx)?.to_ascii_lowercase().as_str() {
             "anvil" => AnvilChunkConfig::from_toml(ctx, item).map(Self::Anvil),
             "linear" => Ok(Self::Linear),
             "pump" => Ok(Self::Pump),
@@ -95,11 +95,14 @@ pub struct AnvilChunkConfig {
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(restart)]
 pub struct ChunkCompression {
-    /// Compression algorithm to use.
+    /// How the chunks are compressed. Choose `ZLib` for a map or backup program that can't read
+    /// the files. Chunks that are there already change when they are saved again.
     #[toml(default = Self::default().algorithm)]
     pub algorithm: Compression,
-    /// Compression level (algorithm-specific).
+    /// How hard to compress, from 0 to 9. A higher value makes smaller files, and saving with
+    /// `GZip` or `ZLib` takes longer.
     #[toml(default = Self::default().level)]
+    #[setting(range = 0..=9)]
     pub level: u32,
 }
 
@@ -112,15 +115,13 @@ impl Default for ChunkCompression {
     }
 }
 
-/// Compression algorithm used for chunk data storage.
+/// Compression algorithms for chunk data that the server can write.
 #[derive(Deserialize, Serialize, Clone, Copy, toml_spanner::Toml, Settings)]
 pub enum Compression {
-    /// `GZip` Compression.
+    /// Vanilla can read it, but never writes it.
     GZip,
-    /// `ZLib` Compression.
+    /// What vanilla writes, unless it is told otherwise.
     ZLib,
-    /// LZ4 Compression (since 24w04a).
+    /// The fastest. Programs from before Minecraft 1.20.5 can't read it.
     LZ4,
-    /// Custom compression algorithm (since 24w05a).
-    Custom,
 }

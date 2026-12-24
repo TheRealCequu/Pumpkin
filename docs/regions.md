@@ -50,6 +50,42 @@ lower case. The dimensions of the main world share a folder, so only its overwor
 name (`world`) and the others are `the_nether` and `the_end`. `"*"` stands for every world. The
 world may also come later, from a plugin. If no world has the name at start, the log says so once.
 
+**A map of your own, step by step**
+
+1. Stop the server and put the folder of the map next to the one of the main world, for example
+   `Spawn` next to `world`. If Phynix has taken over an old server, `world` is in the folder
+   `phynix`, and `Spawn` goes there too. Upper and lower case count here. Keep a copy: the server
+   writes to it.
+2. Start the server and run `/phynix worlds load Spawn`. From now on it is loaded at every start.
+3. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
+4. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
+   there. `/setworldspawn` sets the place in it.
+
+The three commands write these settings, which you can also set by hand before a start:
+
+```toml
+[world]
+extra_worlds = ["Spawn"]
+spawn_world = "Spawn"
+
+[region_threading]
+whole_worlds = ["Spawn"]
+```
+
+A map from an older Minecraft has to be upgraded first. Open it once in Minecraft of the server's
+version with "Optimize World", or start Minecraft's own server on it with `--forceUpgrade`.
+
+With Java plugins, restart the server after loading a map: they only know the worlds of the start.
+
+If the folder is missing or damaged at a start, the server starts without the map and names it in
+the log. No new world takes its place. Players who left there join at the spawn, and are back in
+their old place when the map is there again. `/phynix worlds unload Spawn` takes the map off until
+the next start, `/phynix worlds forget Spawn` for good. Neither deletes files.
+
+Players get from one world to the other with `/phynix worlds teleport`, with a plugin, or by dying.
+Who leaves the server in `Spawn` joins there again. Nether and End portals in it lead to the Nether
+and the End of the main world.
+
 **When to use it**
 
 - Its plugins or its redstone need the whole world on one thread. Nothing there depends on
@@ -61,7 +97,8 @@ world may also come later, from a plugin. If no world has the name at start, the
 
 - One thread does everything in that world: players, mobs, blocks, light, time and weather, and the
   chunk packets for its players. Nobody helps it, so a world with many players far from each other
-  is better split.
+  is better split. In our test 100 players who walked, fought, built and opened chests in one such world were the
+  limit, on a machine with 4 cores that also ran the players.
 - The thread comes on top of `threads`. The server needs a core to spare for every whole world, or
   they all compete.
 - When it is overloaded, everything in it slows down together, its time of day too.
@@ -131,9 +168,9 @@ it.
 
 | Command | Shows |
 | --- | --- |
-| `/tps [regions]` | the state of the server and its busiest regions. Click one to teleport there. A whole world goes by its name |
+| `/tps [regions]` | the state of the server and its busiest regions. A whole world goes by its name. Click a region of the main world, its Nether or its End to teleport there. For other worlds use `/phynix regions` |
 | `/regionprofile` | what the region around you spends its time on, and its most common entities |
-| `/regionprofile all` | every region |
+| `/regionprofile all` | how many regions there are, and the 20 busiest |
 | `/tpsbar`, `/rambar`, `/regionbar` | `[players] [boss_bar\|action_bar]`: a bar that updates every second |
 
 A watchdog logs region ticks that take longer than five seconds, with the place and what the

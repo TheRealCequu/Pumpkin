@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -26,7 +26,6 @@ const MAP_INDEX_FILE: &str = "maps/last_id.dat";
 pub const NO_MAP_ID: i32 = -1;
 pub const MAP_COLORS_LEN: usize = 128 * 128;
 pub const MAX_MAP_SCALE: i8 = 4;
-const MAX_SAVED_DATA_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DataFileRoot<T> {
@@ -134,9 +133,11 @@ impl Default for WanderingTraderData {
     }
 }
 
+const MINECRAFT_NAMESPACE: &str = "minecraft";
+
 #[must_use]
 pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
-    level_folder.join("data").join("minecraft")
+    level_folder.join("data").join(MINECRAFT_NAMESPACE)
 }
 
 /// Finds overworld data, keeping an existing root copy authoritative over the one in the overworld folder.
@@ -203,7 +204,6 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -213,8 +213,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -442,6 +441,59 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
 }
 
 #[must_use]
+/// Whether the world has a file for its seed, even a damaged one.
+pub fn has_world_gen_settings(level_folder: &Path) -> bool {
+    find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
+}
+
+/// Whether something of a world is there, so that a new one would damage it. A folder that can't be
+/// read right now counts, as its chunks can be back at the next start.
+#[must_use]
+pub fn holds_a_world(folder: &Path) -> bool {
+    has_world_gen_settings(folder)
+        || folder.join("level.dat").is_symlink()
+        || may_have_files(&folder.join("region"))
+        || ["DIM-1", "DIM1", "dimensions"]
+            .iter()
+            .any(|dimensions| may_have_chunks(&folder.join(dimensions), 0))
+}
+
+fn may_have_chunks(folder: &Path, depth: usize) -> bool {
+    /// The name of a dimension can have several parts, but a link can also lead in circles.
+    const MAX_DEPTH: usize = 16;
+    let Ok(entries) = entries_of(folder) else {
+        return true;
+    };
+    depth > MAX_DEPTH
+        || entries.iter().any(|entry| {
+            if entry.ends_with("region") {
+                may_have_files(entry)
+            } else {
+                (entry.is_dir() || !entry.exists()) && may_have_chunks(entry, depth + 1)
+            }
+        })
+}
+
+fn may_have_files(folder: &Path) -> bool {
+    entries_of(folder).map_or(true, |entries| !entries.is_empty())
+}
+
+/// What the root of an own file system has, often without the right to look into it.
+pub const LOST_AND_FOUND: &str = "lost+found";
+
+/// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
+fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries
+            .map(|entry| Ok(entry?.path()))
+            .filter(|entry| !matches!(entry, Ok(path) if path.ends_with(LOST_AND_FOUND)))
+            .collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+#[must_use]
 pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
     // Support world generation settings locations used by 26.x worlds.
     let paths = [
@@ -660,12 +712,16 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
 }
 
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
-    let mut registry = GameRuleRegistry::default();
-
-    let Some(inner) = root.get_compound("data") else {
+    let Some(rules) = root.get_compound("data") else {
         warn!("game_rules.dat missing 'data' compound, using defaults");
-        return registry;
+        return GameRuleRegistry::default();
     };
+    read_rules(rules)
+}
+
+/// The rules themselves, which `level.dat` had before they got a file of their own.
+pub(super) fn read_rules(inner: &NbtCompound) -> GameRuleRegistry {
+    let mut registry = GameRuleRegistry::default();
 
     for rule in GameRule::all() {
         let key = format!("minecraft:{rule}");
@@ -868,10 +924,7 @@ pub fn write_world_clocks(
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads trader spawn settings, preferring root data over the copy in the overworld directory.
@@ -921,15 +974,13 @@ pub fn write_wandering_trader(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("wandering_trader.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("spawn_delay", data.spawn_delay);
     data_comp.put_int("spawn_chance", data.spawn_chance);
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 pub fn write_custom_boss_events_stub(
@@ -1137,7 +1188,7 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
     } else {
         let mut buf = Vec::new();
-        file.take(MAX_SAVED_DATA_BYTES).read_to_end(&mut buf)?;
+        BufReader::new(file).read_to_end(&mut buf)?;
         let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
         let nbt = Nbt::read(&mut reader)
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
@@ -1145,11 +1196,27 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
+/// The namespaces that have a folder with saved data.
+#[must_use]
+pub fn saved_data_namespaces(dimension_folder: &Path) -> Vec<String> {
+    let Ok(folders) = fs::read_dir(dimension_folder.join("data")) else {
+        return Vec::new();
+    };
+    folders
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .collect()
+}
+
 pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_file(&minecraft_data_dir(dimension_folder).join(name))
+}
+
+fn read_saved_data_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1170,7 +1237,19 @@ pub fn take_saved_data<T>(
     name: &str,
     parse: impl FnOnce(&NbtCompound) -> Option<T>,
 ) -> Option<T> {
-    let error = match read_saved_data(dimension_folder, name) {
+    take_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, parse)
+}
+
+/// [`take_saved_data`] for a file of any namespace.
+#[must_use]
+pub fn take_saved_data_of<T>(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
+    let error = match read_saved_data_file(&path) {
         Ok(None) => return None,
         Ok(Some(data)) => match parse(&data) {
             Some(value) => return Some(value),
@@ -1178,7 +1257,6 @@ pub fn take_saved_data<T>(
         },
         Err(error) => error,
     };
-    let path = minecraft_data_dir(dimension_folder).join(name);
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1479,8 +1557,17 @@ pub fn write_saved_data(
     name: &str,
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
-    let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_of(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    inner: NbtCompound,
+) -> Result<(), WorldInfoError> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

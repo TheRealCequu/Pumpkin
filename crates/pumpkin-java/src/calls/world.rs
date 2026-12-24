@@ -24,8 +24,10 @@ use pumpkin_core::{
         map::find_nearest_structure_for_destination,
     },
 };
+use pumpkin_data::item_stack::keep_unread_aside;
 use pumpkin_data::{
     biome::Biome,
+    dimension::Dimension,
     entity::MobCategory,
     game_rules::{GameRule, GameRuleValue},
 };
@@ -39,8 +41,9 @@ use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::{
-    chunk::io::Dirtiable, generation::generator::biome_finder::find_closest_biome_3d,
-    level::UnloadHoldArea,
+    chunk::io::Dirtiable,
+    generation::generator::biome_finder::find_closest_biome_3d,
+    level::{Level, UnloadHoldArea},
 };
 use tracing::error;
 
@@ -76,9 +79,11 @@ pub fn get_worlds(_: common::EmptyRequest) -> CallResult<world::GetWorldsRespons
     })
 }
 
-/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one.
-fn bukkit_name(level: &str, dimension: &str) -> String {
+/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one. Only
+/// a world that is alone in its folder is called like it, whatever its dimension is.
+fn bukkit_name(level: &str, dimension: &str, is_alone: bool) -> String {
     match dimension {
+        _ if is_alone => level.to_owned(),
         "minecraft:overworld" => level.to_owned(),
         "minecraft:the_nether" => format!("{level}_nether"),
         "minecraft:the_end" => format!("{level}_the_end"),
@@ -94,12 +99,17 @@ pub fn get_world_info(
     let info = world.folder_info.load();
     let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
+    let folder = &world.level.level_folder;
+    let is_alone = !world.is_in_main_folder()
+        && !Level::dimension_folder(&folder.root_folder, &Dimension::OVERWORLD).exists();
     Ok(world::GetWorldInfoResponse {
         min_height: world.min_y,
         max_height: world.min_y + dimension.height,
         height: dimension.height,
         seed: world.level.seed.0.cast_signed(),
-        name: bukkit_name(world.get_world_name(), dimension.minecraft_name),
+        name: bukkit_name(world.get_world_name(), dimension.minecraft_name, is_alone),
+        folder: folder.dim_folder.display().to_string(),
+        level_folder: folder.root_folder.display().to_string(),
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,
@@ -618,6 +628,14 @@ pub fn get_chunk_block_entities(
     })
 }
 
+/// With what plugins have stored on the block entity, as `PumpkinCustomData`.
+pub fn block_entity_to_java(mut nbt: NbtCompound) -> Vec<u8> {
+    if let Some(NbtTag::Compound(data)) = nbt.child_tags.remove("PumpkinCustomData") {
+        nbt.put_compound(BUKKIT_DATA, to_bukkit_data(&data));
+    }
+    Nbt::from(nbt).write().to_vec()
+}
+
 pub fn get_block_entity_nbt(
     request: world::GetBlockEntityNbtRequest,
 ) -> CallResult<world::GetBlockEntityNbtResponse> {
@@ -627,7 +645,7 @@ pub fn get_block_entity_nbt(
     let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
     let world = claim_block(id, &position, Access::Write)?;
     let state = world.get_block_state_id(&position);
-    let nbt = world.get_block_entity_nbt(&position).or_else(|| {
+    let nbt = keep_unread_aside(|| world.get_block_entity_nbt(&position)).or_else(|| {
         // A block entity that the server does not know keeps its data.
         world
             .level
@@ -640,9 +658,9 @@ pub fn get_block_entity_nbt(
     });
     let nbt = nbt.map(|mut nbt| {
         if let Some(data) = world.custom_block_entity_data.get(&position) {
-            nbt.put_compound(BUKKIT_DATA, to_bukkit_data(&data));
+            nbt.put_compound("PumpkinCustomData", data.clone());
         }
-        Nbt::from(nbt).write().to_vec()
+        block_entity_to_java(nbt)
     });
     Ok(world::GetBlockEntityNbtResponse {
         exists: nbt.is_some(),

@@ -2,9 +2,9 @@ use super::BlockEntity;
 use crate::world::World;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    BannerPatternsImpl, CustomNameImpl, DataComponentImpl, read_data,
+    BannerPatternsImpl, CustomNameImpl, DataComponentImpl, get,
 };
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, read_components, write_components};
 use pumpkin_data::{Block, BlockStateId, dye_color::DyeColor, tag};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -17,6 +17,24 @@ struct BannerData {
     custom_name: Option<CustomNameImpl>,
     patterns: BannerPatternsImpl,
     components: Vec<Box<dyn DataComponentImpl>>,
+}
+
+impl BannerData {
+    fn patch(&self) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
+        self.components
+            .iter()
+            .map(|component| (component.get_self_enum(), Some(component.clone_dyn())))
+            .collect()
+    }
+
+    /// Patterns that nobody knows, as a component for the item.
+    fn unread_patterns(&self) -> Option<Box<dyn DataComponentImpl>> {
+        let name = DataComponent::BannerPatterns.to_name();
+        let patterns = write_components(&self.patch()).child_tags.remove(name)?;
+        let mut components = NbtCompound::new();
+        components.put(name, patterns);
+        read_components(&components).pop()?.1
+    }
 }
 
 pub struct BannerBlockEntity {
@@ -60,6 +78,12 @@ impl BannerBlockEntity {
             stack.patch.push((id, Some(component.clone_dyn())));
         }
         stack.set_data_component(data.patterns.clone());
+        if loot && let Some(patterns) = data.unread_patterns() {
+            stack
+                .patch
+                .retain(|(id, _)| *id != DataComponent::BannerPatterns);
+            stack.patch.push((patterns.get_self_enum(), Some(patterns)));
+        }
         if let Some(name) = &data.custom_name {
             stack.set_data_component(name.clone());
         }
@@ -76,33 +100,26 @@ impl BlockEntity for BannerBlockEntity {
     }
 
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self {
-        let data = BannerData {
+        let mut components = nbt.get_compound("components").cloned().unwrap_or_default();
+        if let Some(patterns) = nbt.get("patterns") {
+            components.put(DataComponent::BannerPatterns.to_name(), patterns.clone());
+        }
+        let mut data = BannerData {
             custom_name: nbt
                 .get("CustomName")
                 .and_then(TextComponent::try_from_nbt)
                 .map(|name| CustomNameImpl { name }),
-            patterns: nbt
-                .get("patterns")
-                .and_then(BannerPatternsImpl::read_data)
-                .unwrap_or_default(),
-            components: nbt
-                .get_compound("components")
-                .into_iter()
-                .flat_map(|tag| &tag.child_tags)
-                .filter_map(|(key, value)| {
-                    let id = DataComponent::try_from_name(key)?;
-                    if !id.is_persistent()
-                        || matches!(
-                            id,
-                            DataComponent::CustomName | DataComponent::BannerPatterns
-                        )
-                    {
-                        return None;
-                    }
-                    read_data(id, value)
-                })
-                .collect(),
+            ..Default::default()
         };
+        for (id, value) in read_components(&components) {
+            match (id, value) {
+                (DataComponent::CustomName, _) | (_, None) => {}
+                (DataComponent::BannerPatterns, Some(value)) => {
+                    data.patterns = get::<BannerPatternsImpl>(value.as_ref()).clone();
+                }
+                (_, Some(value)) => data.components.push(value),
+            }
+        }
         Self {
             position,
             data: Mutex::new(data),
@@ -117,12 +134,14 @@ impl BlockEntity for BannerBlockEntity {
         if let Some(name) = &data.custom_name {
             nbt.put("CustomName", name.write_data());
         }
+        let mut components = write_components(&data.patch());
+        let unread = components
+            .child_tags
+            .remove(DataComponent::BannerPatterns.to_name());
         if !data.patterns.layers.is_empty() {
             nbt.put("patterns", data.patterns.write_data());
-        }
-        let mut components = NbtCompound::new();
-        for component in &data.components {
-            components.put(component.get_self_enum().to_name(), component.write_data());
+        } else if let Some(patterns) = unread {
+            nbt.put("patterns", patterns);
         }
         nbt.put_compound("components", components);
     }
@@ -367,6 +386,28 @@ mod tests {
         loaded.collect_loot_components(&mut drop, None);
         assert!(expected.are_equal(&drop));
         Ok(())
+    }
+
+    #[test]
+    fn a_banner_keeps_patterns_that_nobody_knows() {
+        let pos = BlockPos::new(2, 64, 2);
+        let mut layer = NbtCompound::new();
+        layer.put_string("pattern", "mypack:dragon".into());
+        layer.put_string("color", "red".into());
+        let patterns = NbtTag::List(vec![NbtTag::Compound(layer)]);
+        let mut placed = NbtCompound::new();
+        placed.put("patterns", patterns.clone());
+
+        let banner = BannerBlockEntity::from_nbt(&placed, pos);
+        let mut drop = ItemStack::new(1, &Item::WHITE_BANNER);
+        banner.collect_loot_components(&mut drop, None);
+        let again = BannerBlockEntity::new(pos);
+        again.apply_item_components(&drop);
+        for banner in [banner, again] {
+            let mut saved = NbtCompound::new();
+            banner.write_nbt(&mut saved);
+            assert_eq!(saved.get("patterns"), Some(&patterns));
+        }
     }
 
     #[test]

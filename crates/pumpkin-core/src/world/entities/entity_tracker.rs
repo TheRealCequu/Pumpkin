@@ -2495,7 +2495,7 @@ mod tests {
             .chunk_sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .mark_sent_out_of_band(chunk);
+            .mark_sent(chunk);
     }
 
     fn view_of(player: &Arc<Player>) -> PlayerViewSnapshot<'_> {

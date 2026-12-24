@@ -16,7 +16,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use pumpkin_world::level::SyncChunk;
 use std::{
     net::{IpAddr, SocketAddr},
     num::NonZero,
@@ -85,6 +84,13 @@ where
 {
     let v = Vec::<Property>::deserialize(deserializer)?;
     Ok(ArcSwap::new(Arc::new(v)))
+}
+
+/// The address of a client as people write it: a socket for IPv6 also takes IPv4 clients and calls
+/// them `::ffff:a.b.c.d`.
+#[must_use]
+pub const fn canonical_address(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
 /// Mirrors vanilla `UUIDUtil.createOfflinePlayerUUID`: `UUID.nameUUIDFromBytes` (MD5, version 3) of `"OfflinePlayer:" + name`.
@@ -452,15 +458,6 @@ impl ClientPlatform {
         }
     }
 
-    /// Reports the positions queued and why the others were not.
-    pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
-        match self {
-            Self::Java(java) => java.send_chunks(chunks).await,
-            Self::Bedrock(bedrock) => bedrock.send_chunks(chunks, None).await,
-            Self::SimulatedPlayer(_) => ChunkSendOutcome::default(),
-        }
-    }
-
     pub async fn send_packet_now(&self, packet_data: Bytes) {
         match self {
             Self::Java(java) => java.send_packet_now(packet_data).await,
@@ -664,7 +661,7 @@ pub enum EncryptionError {
     SignatureMismatch,
 }
 
-fn is_valid_player_name(name: &str) -> bool {
+pub(crate) fn is_valid_player_name(name: &str) -> bool {
     if name.len() > 16 {
         return false;
     }

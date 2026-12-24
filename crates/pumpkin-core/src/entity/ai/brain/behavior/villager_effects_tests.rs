@@ -148,7 +148,7 @@ fn watch_chunk(
         chunk,
         std::num::NonZeroU8::new(8).ok_or("Missing view distance")?,
     ));
-    lock(&player.chunk_sender).mark_sent_out_of_band(chunk);
+    lock(&player.chunk_sender).mark_sent(chunk);
     Ok((player, peer))
 }
 

@@ -11,6 +11,7 @@ option java_package = "patchbukkit.player";
 service PlayerCalls {
   rpc GetPlayerProfile(patchbukkit.common.UUID) returns (PlayerProfile);
   rpc GetPlayerState(patchbukkit.common.UUID) returns (PlayerState);
+  rpc GetOnlinePlayers(patchbukkit.common.EmptyRequest) returns (OnlinePlayers);
   rpc ChangePlayer(ChangePlayerRequest) returns (ChangePlayerResponse);
   rpc KickPlayer(KickPlayerRequest) returns (google.protobuf.Empty);
   rpc TeleportPlayer(TeleportPlayerRequest) returns (TeleportPlayerResponse);
@@ -77,6 +78,21 @@ message PlayerState {
   ClientOptions options = 19;
   RespawnPoint respawn_point = 20;
   bool sleeping_ignored = 21;
+  // Nobody but this job changes the player before it ends.
+  bool held = 22;
+}
+
+message OnlinePlayers {
+  repeated OnlinePlayer players = 1;
+}
+
+// What Java follows in every tick. All else it asks for when a plugin reads it.
+message OnlinePlayer {
+  patchbukkit.common.UUID uuid = 1;
+  patchbukkit.common.UUID world = 2;
+  patchbukkit.common.Vec3 position = 3;
+  bool op = 4;
+  int32 game_mode = 5;
 }
 
 message Food {

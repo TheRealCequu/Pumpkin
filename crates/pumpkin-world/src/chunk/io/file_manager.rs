@@ -28,7 +28,8 @@ use crate::{
 };
 
 use super::{
-    FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io, write_failed,
+    FileIO, LoadedData, RegionFile, copy_damaged, open_region, region_chunk_index, region_of,
+    run_cpu, run_io, write_failed,
 };
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
@@ -56,7 +57,17 @@ struct RegionEntry<R, D> {
     hashes: Box<[AtomicU64]>,
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
+    damage_copy: Mutex<DamageCopy>,
 }
+
+/// The copy of a region file that has damaged chunks.
+enum DamageCopy {
+    None,
+    Made,
+    Failed(Instant),
+}
+
+const COPY_RETRY_DELAY: Duration = Duration::from_mins(1);
 
 impl<R: RegionFile, D> RegionEntry<R, D> {
     fn new(now: u64, path: PathBuf, region: Vector2<i32>) -> Self {
@@ -68,6 +79,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             state: OnceCell::new(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
+            damage_copy: Mutex::new(DamageCopy::None),
         }
     }
 
@@ -76,9 +88,11 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 let region = self.region;
-                let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
-                    ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
-                })??;
+                let file = run_io(move || open_region::<R>(&path, region))
+                    .await
+                    .map_err(|_| {
+                        ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
+                    })??;
                 Ok(RwLock::new(RegionState {
                     file,
                     staged_since: None,
@@ -109,6 +123,46 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             })
     }
 
+    /// Copies the region file once while it is open. After a failure it takes a while until the
+    /// next try, because a full disk stays full.
+    fn keep_file(&self) -> std::io::Result<()> {
+        let mut copy = self
+            .damage_copy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *copy {
+            DamageCopy::Made => return Ok(()),
+            DamageCopy::Failed(at) if at.elapsed() < COPY_RETRY_DELAY => {
+                return Err(std::io::Error::other("the last try failed a moment ago"));
+            }
+            DamageCopy::None | DamageCopy::Failed(_) => {}
+        }
+        match copy_damaged(&self.path) {
+            Ok(kept) => {
+                *copy = DamageCopy::Made;
+                error!(
+                    "{} is damaged and was copied to {}",
+                    self.path.display(),
+                    kept.display()
+                );
+                Ok(())
+            }
+            Err(err) => {
+                *copy = DamageCopy::Failed(Instant::now());
+                Err(err)
+            }
+        }
+    }
+
+    /// Before the first write to a file whose table points at chunks that can't be found: the
+    /// write clears those entries.
+    fn keep_lost(&self, state: &RegionState<R>) -> std::io::Result<()> {
+        if state.file.lost_chunks() == 0 {
+            return Ok(());
+        }
+        self.keep_file()
+    }
+
     fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<()> {
         let Some(state) = self.state() else {
             return Ok(());
@@ -133,6 +187,65 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
 }
 
 impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
+    /// Copies the files that hold the damaged chunk at `pos` before a new one replaces it. If that
+    /// fails, the chunk must not be replaced, and the error says so.
+    fn keep_damaged(&self, pos: Vector2<i32>, damage: ChunkReadingError) -> ChunkReadingError {
+        let kept = self.state().map_or(Ok(()), |state| {
+            // Nobody writes to the file under this lock.
+            let state = state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.keep_file()?;
+            state
+                .file
+                .external_file(region_chunk_index(pos))
+                .map_or(Ok(()), |path| copy_damaged(&path).map(|_| ()))
+        });
+        match kept {
+            Ok(()) => {
+                error!(
+                    "Chunk {} {} in {} is damaged and is made anew: {damage}",
+                    pos.x,
+                    pos.y,
+                    self.path.display()
+                );
+                damage
+            }
+            Err(err) => ChunkReadingError::IoError(std::io::Error::other(format!(
+                "{damage}, and {} can't be copied: {err}",
+                self.path.display()
+            ))),
+        }
+    }
+
+    fn decode(
+        &self,
+        pos: Vector2<i32>,
+        raw: Result<Option<R::Raw>, ChunkReadingError>,
+    ) -> LoadedData<Arc<D>, ChunkReadingError> {
+        let Some(raw) = raw.transpose() else {
+            return LoadedData::Missing(pos);
+        };
+        let chunk = raw.and_then(|raw| {
+            let nbt = R::decode_chunk(raw)?;
+            // Keep a hash a concurrent save already recorded.
+            let _ = self.hashes[region_chunk_index(pos)].compare_exchange(
+                0,
+                xxh64(&nbt, 0),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            D::from_bytes(&nbt, pos)
+        });
+        match chunk {
+            Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
+            Err(err) if err.is_damage() && !err.is_missing_biome() => {
+                LoadedData::Error((pos, self.keep_damaged(pos, err)))
+            }
+            Err(err) => LoadedData::Error((pos, err)),
+        }
+    }
+
     async fn read_pending(
         &self,
         chunks: &mut Vec<Vector2<i32>>,
@@ -235,6 +348,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     let mut state = state
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    entry
+                        .keep_lost(&state)
+                        .map_err(ChunkWritingError::IoError)?;
                     let mut error = None;
                     let mut staged = false;
                     for chunk in encoded {
@@ -380,22 +496,34 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
 
     async fn sync_regions(&self, positions: &[Vector2<i32>]) -> Result<(), ChunkWritingError> {
         let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
-        let entries: Vec<_> = self
-            .entries()
-            .into_iter()
-            .filter(|entry| regions.contains(&entry.region))
-            .collect();
+        let mut entries = self.entries();
+        entries.retain(|entry| regions.contains(&entry.region));
+        self.sync_entries(entries).await
+    }
+
+    async fn sync_changed(&self) -> Result<(), ChunkWritingError> {
+        // All of them: a save that still runs shows neither pending nor written chunks.
+        self.sync_entries(self.entries()).await
+    }
+
+    /// Writes and syncs all of them, and returns the first error.
+    async fn sync_entries(
+        &self,
+        entries: Vec<Arc<RegionEntry<R, D>>>,
+    ) -> Result<(), ChunkWritingError> {
+        let mut result = Ok(());
         for entry in &entries {
-            entry.save_pending(self.config.clone()).await?;
+            result = result.and(entry.save_pending(self.config.clone()).await);
         }
-        run_io(move || {
+        let synced = run_io(move || {
             entries
                 .iter()
-                .try_for_each(|entry| entry.flush(true, false))
+                .map(|entry| entry.flush(true, false))
+                .fold(Ok(()), Result::and)
         })
         .await
-        .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?
-        .map_err(ChunkWritingError::IoError)
+        .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?;
+        result.and(synced.map_err(ChunkWritingError::IoError))
     }
 
     async fn flush_entries(
@@ -466,9 +594,15 @@ where
                 if let Err(err) = entry.open().await {
                     error!("Failed to open region file {}: {err}", path.display());
                     for pos in disk_chunks {
-                        let err = ChunkReadingError::IoError(std::io::Error::other(
-                            "region file could not be opened",
-                        ));
+                        let err = match err {
+                            ChunkReadingError::UnsupportedRegionVersion(version) => {
+                                ChunkReadingError::UnsupportedRegionVersion(version)
+                            }
+                            // Not as damage, whatever it is: the file may be fine the next time.
+                            _ => ChunkReadingError::IoError(std::io::Error::other(
+                                "region file could not be opened",
+                            )),
+                        };
                         if stream.send(LoadedData::Error((pos, err))).await.is_err() {
                             return;
                         }
@@ -477,6 +611,7 @@ where
                 }
 
                 let read_entry = entry.clone();
+                let positions = disk_chunks.clone();
                 let Ok(raw_chunks) = run_io(move || {
                     let Some(state) = read_entry.state() else {
                         return Vec::new();
@@ -492,6 +627,14 @@ where
                 .await
                 else {
                     error!("Region read task failed for {}", path.display());
+                    for pos in positions {
+                        let err = ChunkReadingError::IoError(std::io::Error::other(
+                            "region read task failed",
+                        ));
+                        if stream.send(LoadedData::Error((pos, err))).await.is_err() {
+                            return;
+                        }
+                    }
                     return;
                 };
                 drop(save);
@@ -499,26 +642,7 @@ where
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
                 rayon::spawn(move || {
                     raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
-                        let loaded = match nbt {
-                            Ok(None) => LoadedData::Missing(pos),
-                            Ok(Some(raw)) => match R::decode_chunk(raw) {
-                                Err(err) => LoadedData::Error((pos, err)),
-                                Ok(nbt) => {
-                                    // Keep a hash a concurrent save already recorded.
-                                    let _ = entry.hashes[region_chunk_index(pos)].compare_exchange(
-                                        0,
-                                        xxh64(&nbt, 0),
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    );
-                                    match D::from_bytes(&nbt, pos) {
-                                        Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
-                                        Err(err) => LoadedData::Error((pos, err)),
-                                    }
-                                }
-                            },
-                            Err(err) => LoadedData::Error((pos, err)),
-                        };
+                        let loaded = entry.decode(pos, nbt);
                         let _ = tx.blocking_send(loaded);
                     });
                 });
@@ -673,7 +797,9 @@ where
             let mut state = state
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let result = state.file.delete_chunk(index);
+            let result = delete_entry
+                .keep_lost(&state)
+                .and_then(|()| state.file.delete_chunk(index));
             state.needs_sync |= !matches!(result, Ok(false));
             match result {
                 Ok(deleted) => {
@@ -710,6 +836,15 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
             Self::Linear(io) => io.sync_regions(positions).await,
             Self::Anvil(io) => io.sync_regions(positions).await,
             Self::Pump(io) => io.sync_regions(positions).await,
+        }
+    }
+
+    /// Everything saved so far is on the disk after this.
+    pub(crate) async fn sync_changed(&self) -> Result<(), ChunkWritingError> {
+        match self {
+            Self::Linear(io) => io.sync_changed().await,
+            Self::Anvil(io) => io.sync_changed().await,
+            Self::Pump(io) => io.sync_changed().await,
         }
     }
 }
@@ -784,7 +919,7 @@ mod tests {
     use crate::chunk::{ChunkEntityData, ChunkSerializingError, io::Dirtiable};
     use bytes::Bytes;
     use pumpkin_config::chunk::AnvilChunkConfig;
-    use std::{path::Path, sync::atomic::AtomicBool};
+    use std::{ops::Range, path::Path, sync::atomic::AtomicBool};
 
     fn folder(root: &Path) -> LevelFolder {
         LevelFolder {
@@ -1019,5 +1154,142 @@ mod tests {
         )
         .unwrap();
         assert!(!reopened.has_chunk(region_chunk_index(pos)));
+    }
+
+    /// The disk may still have the header from before the last write.
+    fn check_power_loss<R: RegionFile>(header_len: usize, config: &R::Config) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(R::file_name(region));
+        let mut file = R::open(&path, region).unwrap();
+        let write = |file: &mut R, value: u8| {
+            for index in 0..4 {
+                let chunk = R::encode_chunk(vec![value; 500].into(), config);
+                file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
+            }
+            file.flush(false).unwrap();
+        };
+        write(&mut file, 1);
+        for value in 1..5 {
+            let header = std::fs::read(&path).unwrap()[..header_len].to_vec();
+            if value < 4 {
+                write(&mut file, value + 1);
+            } else {
+                file.delete_chunk(2).unwrap();
+                file.delete_chunk(3).unwrap();
+            }
+            let mut on_disk = std::fs::read(&path).unwrap();
+            on_disk[..header_len].copy_from_slice(&header);
+            let after = dir.path().join("after");
+            std::fs::write(&after, on_disk).unwrap();
+            let after = R::open(&after, region).unwrap();
+            for index in 0..4 {
+                let raw = after.read_chunk(index).unwrap().unwrap();
+                let chunk = R::decode_chunk(raw).unwrap();
+                assert!(chunk == vec![value; 500], "chunk {index} of write {value}");
+            }
+        }
+    }
+
+    /// The table of the file is damaged: chunk 0 points at the data of chunk 1.
+    fn check_shared_data<R: RegionFile>(entry: fn(usize) -> Range<usize>, config: &R::Config) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(R::file_name(region));
+        let write = |file: &mut R, index: usize, value: u8| {
+            let chunk = R::encode_chunk(vec![value; 500].into(), config);
+            file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
+            file.flush(true).unwrap();
+        };
+        let mut file = R::open(&path, region).unwrap();
+        write(&mut file, 0, 0);
+        write(&mut file, 1, 1);
+        drop(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.copy_within(entry(1), entry(0).start);
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut file = R::open(&path, region).unwrap();
+        let mut expected = [1; 8];
+        for (value, index) in [0, 2, 3, 1, 4, 5, 6, 7].into_iter().enumerate() {
+            let value = value as u8 + 10;
+            write(&mut file, index, value);
+            expected[index] = value;
+            for (index, value) in expected.iter().enumerate() {
+                if let Some(raw) = file.read_chunk(index).unwrap() {
+                    let chunk = R::decode_chunk(raw).unwrap();
+                    assert!(chunk == vec![*value; 500], "chunk {index}, not {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_that_another_chunk_points_at_is_not_overwritten() {
+        check_shared_data::<PumpFile>(|index| 256 + 8 * index..264 + 8 * index, &());
+        check_shared_data::<AnvilRegion>(
+            |index| 4 * index..4 + 4 * index,
+            &AnvilChunkConfig::default(),
+        );
+    }
+
+    #[test]
+    fn a_power_loss_keeps_the_chunks_of_the_old_header() {
+        check_power_loss::<PumpFile>(33 * 256, &());
+        check_power_loss::<AnvilRegion>(2 * 4096, &AnvilChunkConfig::default());
+    }
+
+    #[tokio::test]
+    async fn a_file_with_lost_chunks_is_copied_before_a_write() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        std::fs::create_dir_all(&folder.entities_folder).unwrap();
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join("r.0.0.pump");
+        let mut file = PumpFile::open(&path, pos).unwrap();
+        file.stage_chunk(0, PumpFile::encode_chunk(vec![1; 500].into(), &()).unwrap());
+        file.flush(true).unwrap();
+        drop(file);
+        // The entry of the chunk points behind the end of the file.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[256] = 1;
+        std::fs::write(&path, &damaged).unwrap();
+
+        let manager = ChunkFileManager::<PumpFile, ChunkEntityData>::new(());
+        for x in 1..3 {
+            let chunk = Arc::new(entity_chunk(x));
+            let saved = manager.save_chunks(&folder, vec![(Vector2::new(x, 0), chunk)]);
+            saved.await.unwrap();
+        }
+        let copies: Vec<_> = std::fs::read_dir(&folder.entities_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|copy| *copy != path)
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), damaged);
+    }
+
+    #[test]
+    fn a_region_of_another_version_is_left_alone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join("r.0.0.pump");
+        let mut bytes = vec![0; 9000];
+        bytes[..8].copy_from_slice(b"PUMP\0\0\0\x02");
+        std::fs::write(&path, &bytes).unwrap();
+        let error = open_region::<PumpFile>(&path, region).err().unwrap();
+        assert!(error.is_unsupported_version());
+
+        let path = dir.path().join("r.0.0.linear");
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        file.stage_chunk(0, vec![1; 500].into());
+        file.flush(true).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[8] = 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let error = open_region::<LinearV2File>(&path, region).err().unwrap();
+        assert!(error.is_unsupported_version());
+        assert!(path.exists());
     }
 }

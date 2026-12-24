@@ -2749,7 +2749,9 @@ impl DataComponentCodec<Self> for WritableBookContentImpl {
         for _ in 0..len {
             pages.push(read_filterable(seq, |seq| read_string(seq))?);
         }
-        Ok(Self { pages })
+        Ok(Self {
+            pages: pages.into(),
+        })
     }
 }
 
@@ -2784,7 +2786,7 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
             title,
             author,
             generation,
-            pages,
+            pages: pages.into(),
             resolved,
         })
     }
@@ -4469,7 +4471,7 @@ mod tests {
             title: "Chronicle".to_string().into(),
             author: "Alex".to_string(),
             generation: 2,
-            pages: vec![TextComponent::text("Page 1").into()],
+            pages: vec![TextComponent::text("Page 1").into()].into(),
             resolved: true,
         });
 

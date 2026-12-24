@@ -3162,7 +3162,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         run_blocking(accessor, move || {
             player.set_respawn_point(
-                world.dimension.clone(),
+                &world,
                 pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
                 yaw,
                 pitch,
@@ -3715,7 +3715,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         let player = accessor.get_res(&player)?;
         let runtime = tokio::runtime::Handle::current();
 
-        run_blocking(accessor, move || runtime.block_on(player.respawn())).await
+        run_blocking(accessor, move || {
+            runtime.block_on(player.respawn_by_plugin());
+        })
+        .await
     }
 
     async fn open_gui(

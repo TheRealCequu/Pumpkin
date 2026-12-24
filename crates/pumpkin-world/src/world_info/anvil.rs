@@ -20,7 +20,7 @@ use crate::world_info::{
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
         adopt_dimension_rules, check_world_files, find_overworld_data_file, minecraft_data_dir,
-        read_foreign_difficulty, read_game_rules, read_wandering_trader, read_weather,
+        read_foreign_difficulty, read_game_rules, read_rules, read_wandering_trader, read_weather,
         read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
         write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
@@ -457,6 +457,8 @@ impl WorldInfoReader for AnvilLevelInfo {
         // game_rules.dat – prefer the new file; fall back to level.dat values
         if find_overworld_data_file(level_folder, "game_rules.dat").is_some() {
             level_data.game_rules = read_game_rules(level_folder);
+        } else if let Some(rules) = data.get_compound("game_rules") {
+            level_data.game_rules = read_rules(rules);
         }
         // This server always writes the file, others keep the rules in the dimensions.
         if !minecraft_data_dir(level_folder)
@@ -573,8 +575,13 @@ impl AnvilLevelInfo {
         })
     }
 
-    /// Persist mutable secondary world data without replacing imported generator settings or clocks.
-    pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+    /// Persist mutable secondary world data without replacing imported generator settings.
+    /// Without `day_time`, the clock in the files stays as it is.
+    pub fn write_spawn(
+        info: &LevelData,
+        day_time: Option<i64>,
+        level_folder: &Path,
+    ) -> Result<(), WorldInfoError> {
         update_level_dat(level_folder, |data| {
             if data.is_empty() {
                 level_data_to_nbt(info, data);
@@ -583,8 +590,29 @@ impl AnvilLevelInfo {
                 put_difficulty(info, data);
             }
         })?;
-        write_game_rules(level_folder, info, info.data_version)
+        write_game_rules(level_folder, info, info.data_version)?;
+        day_time.map_or(Ok(()), |day_time| {
+            write_day_time(level_folder, day_time, info.data_version)
+        })
     }
+}
+
+/// Sets the clock of the Overworld and keeps the others.
+fn write_day_time(
+    level_folder: &Path,
+    day_time: i64,
+    data_version: i32,
+) -> Result<(), WorldInfoError> {
+    let mut clocks = read_world_clocks(level_folder);
+    clocks.data_version = data_version;
+    clocks
+        .clocks
+        .entry("minecraft:overworld".to_string())
+        .or_insert(crate::world_info::data_files::DimensionClock {
+            total_ticks: day_time,
+        })
+        .total_ticks = day_time;
+    write_world_clocks(level_folder, &clocks)
 }
 
 impl WorldInfoWriter for AnvilLevelInfo {
@@ -621,17 +649,7 @@ impl WorldInfoWriter for AnvilLevelInfo {
         }
 
         // world_clocks.dat – persist the overworld day_time; preserve other
-        let mut clocks = read_world_clocks(level_folder);
-        clocks.data_version = data_version;
-        clocks
-            .clocks
-            .entry("minecraft:overworld".to_string())
-            .and_modify(|c| c.total_ticks = info.day_time)
-            .or_insert(crate::world_info::data_files::DimensionClock {
-                total_ticks: info.day_time,
-            });
-
-        if let Err(e) = write_world_clocks(level_folder, &clocks) {
+        if let Err(e) = write_day_time(level_folder, info.day_time, data_version) {
             write_failed(format_args!("Failed to write world_clocks.dat: {e}"));
         }
 
@@ -745,6 +763,9 @@ mod test {
         data.put_bool("hardcore", true);
         data.put_compound("Version", world_version);
         data.put_compound("DataPacks", data_packs);
+        let mut rules = NbtCompound::new();
+        rules.put_bool("minecraft:keep_inventory", true);
+        data.put_compound("game_rules", rules);
         if let Some(seed) = seed {
             let mut world_gen_settings = NbtCompound::new();
             world_gen_settings.put_long("seed", seed);
@@ -983,6 +1004,7 @@ mod test {
         assert_eq!(data.border_size, 1024.0);
         assert_eq!(data.border_safe_zone, 5.0);
         assert_eq!(data.day_time, 5000);
+        assert!(data.game_rules.keep_inventory);
         assert_eq!(data.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.level_version, MINIMUM_SUPPORTED_LEVEL_VERSION);
         assert_eq!(data.world_version.name, "1.21.9");

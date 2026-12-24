@@ -10,7 +10,7 @@ use pumpkin_util::math::vector2::Vector2;
 use tracing::{error, warn};
 use xxhash_rust::xxh64::xxh64;
 
-use super::{anvil::CHUNK_COUNT, zstd};
+use super::{anvil::CHUNK_COUNT, pump::check_chunk_size, zstd};
 
 /// The signature used as both header and footer.
 /// <https://gist.github.com/Aaron2550/5701519671253d4c6190bde6706f9f98>
@@ -22,10 +22,6 @@ const VALID_GRID_SIZES: &[u8] = &[1, 2, 4, 8, 16, 32];
 /// Default grid size.  2×2 = 4 buckets gives a reasonable write amplification
 /// tradeoff for most worlds.
 const DEFAULT_GRID_SIZE: u8 = 2;
-
-/// Upper bound on all decompressed buckets of one region (512 MiB) to guard
-/// against corrupt or crafted files. An open region keeps all of it in memory.
-const MAX_DECOMPRESSED_REGION_BYTES: usize = 512 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Superblock  (26 bytes)
@@ -67,8 +63,7 @@ impl LinearV2Superblock {
 
         let version = b.get_u8();
         if version != 0x02 {
-            error!("Linear v2: unexpected version byte {version:#x} in superblock");
-            return Err(ChunkReadingError::InvalidHeader);
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
         }
 
         let newest_timestamp = b.get_u64();
@@ -388,6 +383,17 @@ impl LinearV2File {
         (cz / stride) * grid_size as usize + (cx / stride)
     }
 
+    /// Reads a bucket whose hash was right. The writer has no size limit, so this has none.
+    fn read_bucket(data: &[u8], chunks: usize) -> Result<Vec<BucketChunkEntry>, ChunkReadingError> {
+        let bytes = zrip::decompress_with_limit(data, usize::MAX)
+            .map_err(std::io::Error::other)
+            .map_err(ChunkReadingError::IoError)?;
+        let mut bytes = Bytes::from(bytes);
+        (0..chunks)
+            .map(|_| BucketChunkEntry::read_from(&mut bytes))
+            .collect()
+    }
+
     fn parse(raw_file: Bytes, path: &Path) -> Result<Self, ChunkReadingError> {
         let mut buf = raw_file;
 
@@ -447,7 +453,6 @@ impl LinearV2File {
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
         let mut lost_chunks = 0;
-        let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
             let compressed_size = entry.size as usize;
@@ -476,17 +481,19 @@ impl LinearV2File {
                 continue;
             }
 
-            let decompressed = zrip::decompress_with_limit(compressed_slice, decompressed_budget)
-                .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
-            decompressed_budget -= decompressed.len();
+            let records = Self::read_bucket(compressed_slice, Self::chunks_per_bucket(grid_size));
             buf.advance(compressed_size);
+            let records = match records {
+                Ok(records) => records,
+                Err(err) => {
+                    error!("Linear v2: can't read bucket {bucket_idx}: {err}");
+                    lost_chunks += Self::chunks_per_bucket(grid_size);
+                    continue;
+                }
+            };
 
-            let mut bucket_buf: Bytes = decompressed.into();
-            let cpb = Self::chunks_per_bucket(grid_size);
-
-            for local in 0..cpb {
+            for (local, record) in records.into_iter().enumerate() {
                 let chunk_index = Self::global_chunk_index(bucket_idx, local, grid_size);
-                let record = BucketChunkEntry::read_from(&mut bucket_buf)?;
                 timestamps[chunk_index] = record.timestamp;
                 chunks_data[chunk_index] = record.data;
             }
@@ -557,6 +564,7 @@ impl RegionFile for LinearV2File {
     }
 
     fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
+        check_chunk_size(&nbt)?;
         Ok(nbt)
     }
 
@@ -626,7 +634,8 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
-        write_file_atomically(&self.path, &out, sync)?;
+        // Without the sync, a power loss could leave an empty file.
+        write_file_atomically(&self.path, &out, true)?;
         self.staged = false;
         self.unsynced = !sync;
         Ok(())
@@ -727,6 +736,35 @@ mod tests {
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
             fake_nbt(3)
         );
+    }
+
+    #[test]
+    fn a_bucket_that_cannot_be_read_costs_only_its_own_chunks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.linear");
+        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        file.stage_chunk(0, fake_nbt(1));
+        file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(2));
+        file.flush(true).unwrap();
+        for data in [b"no zstd".to_vec(), {
+            let mut cut = Vec::new();
+            zstd::compress_append(&[0, 0, 1, 0], &mut cut).unwrap();
+            cut
+        }] {
+            file.buckets[0] = Some(CompressedBucket {
+                xxhash: xxh64(&data, 0),
+                data: data.into(),
+                compression_level: 1,
+            });
+            file.staged = true;
+            file.flush(true).unwrap();
+            let file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+            assert_eq!(file.lost_chunks(), 256);
+            assert_eq!(
+                file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
+                fake_nbt(2)
+            );
+        }
     }
 
     #[test]

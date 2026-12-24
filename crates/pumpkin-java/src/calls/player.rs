@@ -8,7 +8,7 @@
     reason = "every call gets its message by value"
 )]
 
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
 use pumpkin_config::op::Op;
 use pumpkin_core::{
@@ -32,7 +32,7 @@ use super::{message, plugin_data};
 use crate::{
     calls,
     host::{
-        access::{Access, claim_entity, claim_player, claim_world},
+        access::{self, Access, claim_entity, claim_player, claim_world},
         ffi::CallResult,
         lock,
     },
@@ -40,9 +40,9 @@ use crate::{
         common,
         player::{
             ChangePlayerRequest, ChangePlayerResponse, ClientOptions, Experience, Food,
-            KickPlayerRequest, PlayerAbilities, PlayerProfile, PlayerState, ProfileProperty,
-            RespawnPoint, SendChatRequest, Statistic, TeleportPlayerRequest,
-            TeleportPlayerResponse, change_player_request::Change,
+            KickPlayerRequest, OnlinePlayer, OnlinePlayers, PlayerAbilities, PlayerProfile,
+            PlayerState, ProfileProperty, RespawnPoint, SendChatRequest, Statistic,
+            TeleportPlayerRequest, TeleportPlayerResponse, change_player_request::Change,
         },
     },
 };
@@ -87,6 +87,8 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     let Ok(player) = claim_player(calls::id(Some(&id))?, Access::Read) else {
         return Ok(PlayerState::default());
     };
+    // Before anything is read, or it could change in between.
+    let held = access::is_held(&player);
     let entity = player.get_entity();
     let level = player.experience_level.load(Relaxed);
     let abilities = {
@@ -104,6 +106,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     let options = player.config.load();
     Ok(PlayerState {
         online: true,
+        held,
         location: Some(common::Location {
             world: Some(common::World {
                 uuid: Some(entity.world.load().uuid.into()),
@@ -137,7 +140,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
             .load()
             .filter(|_| player.is_sleeping())
             .map(|bed| vector(bed.0.to_f64())),
-        op: player.permission_lvl.load() > PermissionLvl::Zero,
+        op: is_operator(&player),
         ping: player.ping.load(Relaxed).cast_signed(),
         brand: match player.client.as_ref() {
             ClientPlatform::Java(client) => client.brand.load().as_ref().clone(),
@@ -162,15 +165,40 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     })
 }
 
+pub fn get_online_players(_: common::EmptyRequest) -> CallResult<OnlinePlayers> {
+    let players = crate::server()?.get_all_players();
+    Ok(OnlinePlayers {
+        players: players
+            .iter()
+            .map(|player| {
+                let entity = player.get_entity();
+                OnlinePlayer {
+                    uuid: Some(player.gameprofile.id.into()),
+                    world: Some(entity.world.load().uuid.into()),
+                    position: Some(vector(entity.pos.load())),
+                    op: is_operator(player),
+                    game_mode: player.gamemode.load() as i32,
+                }
+            })
+            .collect(),
+    })
+}
+
+/// Everyone can have a level through `commands.default_op_level`. That makes nobody an operator.
+fn is_operator(player: &Player) -> bool {
+    crate::server().is_ok_and(|server| {
+        let operators = server.data.operator_config.read();
+        operators
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_entry(&player.gameprofile.id)
+            .is_some_and(|entry| entry.level > PermissionLvl::Zero)
+    })
+}
+
 fn respawn_point(player: &Player) -> Option<RespawnPoint> {
     let point = lock(&player.respawn_point).clone()?;
     let server = crate::server().ok()?;
-    let world = server
-        .worlds
-        .load()
-        .iter()
-        .find(|world| world.dimension == point.dimension)?
-        .uuid;
+    let world = server.world_of_respawn_point(&point)?.uuid;
     Some(RespawnPoint {
         location: Some(common::Location {
             world: Some(common::World {
@@ -336,7 +364,7 @@ fn set_respawn_point(player: &Player, point: &RespawnPoint) -> CallResult<bool> 
         .as_ref();
     let world = claim_world(calls::id(world)?, Access::Read)?;
     Ok(player.set_respawn_point(
-        world.dimension.clone(),
+        &world,
         BlockPos::floored(position.x, position.y, position.z),
         place.yaw,
         place.pitch,
@@ -387,9 +415,15 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
     let cause = teleport_cause(&request.cause);
     let (yaw, pitch) = (Some(location.yaw), Some(location.pitch));
     if player.living_entity.health.load() <= 0.0 {
-        return Ok(TeleportPlayerResponse { teleported: false });
+        let teleported =
+            player.teleport_after_respawn(position, yaw, pitch, Arc::clone(&world), cause);
+        return Ok(TeleportPlayerResponse { teleported });
     }
 
+    if player.is_leaving() {
+        let teleported = player.teleport_leaving(&world, position, yaw, pitch, cause);
+        return Ok(TeleportPlayerResponse { teleported });
+    }
     let current = player.world();
     // Not joined yet or gone.
     if current

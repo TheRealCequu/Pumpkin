@@ -9,6 +9,7 @@ use crate::plugin::api::events::entity::entity_regain_health::{
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::scoreboard::{Criterion, ScoreChange};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3367,7 +3368,6 @@ impl LivingEntity {
         self.on_death_with_sound(damage_type, source, cause, true);
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn on_death_with_sound(
         &self,
         damage_type: DamageType,
@@ -3379,116 +3379,194 @@ impl LivingEntity {
         let Some(dyn_self) = world.get_entity_by_id(self.entity.entity_id) else {
             return;
         };
+        // Who left is saved already, or soon.
+        let hit = dyn_self
+            .get_player()
+            .map(crate::entity::player::Player::begin_death);
+        if hit.as_ref().is_some_and(Option::is_none) {
+            return;
+        }
         if self
             .dead
             .compare_exchange(false, true, Relaxed, Relaxed)
-            .is_ok()
+            .is_err()
         {
-            // Like vanilla, stats go to the kill credit, loot and XP to the killing blow.
-            let killer = cause.or(source);
+            return;
+        }
+        let Some(player) = dyn_self
+            .get_player()
+            .and_then(|player| world.get_player_by_uuid(player.gameprofile.id))
+        else {
+            self.die(
+                &*dyn_self,
+                None,
+                damage_type,
+                source,
+                cause,
+                play_death_sound,
+            );
+            return;
+        };
 
-            let mut death = None;
-            if let Some(player) = dyn_self
-                .get_player()
-                .and_then(|player| world.get_player_by_uuid(player.gameprofile.id))
-            {
-                let message = Self::get_death_message(&*dyn_self, damage_type, source, cause);
-                match player.death_event(message, damage_type, source, cause) {
-                    Ok(event) => death = Some(event),
-                    Err(revive_health) => {
-                        self.dead.store(false, Relaxed);
-                        if self.health.load() <= 0.0 {
-                            player.set_health(revive_health);
-                        }
-                        return;
+        // The death empties the inventory. In the middle of a click on another thread, the same
+        // items would fall and stay.
+        let entity = player.get_entity();
+        let claim = entity.claim_tick();
+        if claim.is_some() {
+            player.run_tick_work();
+        }
+        if claim.is_some() || entity.is_claimed_here() {
+            self.die(
+                &*dyn_self,
+                Some(&player),
+                damage_type,
+                source,
+                cause,
+                play_death_sound,
+            );
+            return;
+        }
+        let find = |entity: Option<&dyn EntityBase>| {
+            entity.and_then(|entity| world.get_entity_or_part(entity.get_entity().entity_id))
+        };
+        let (source, cause) = (find(source), find(cause));
+        let dead = player.clone();
+        player.run_in_tick(move |player| {
+            if player.is_gone() {
+                return;
+            }
+            // `None` for who leaves, and still dies here.
+            let _hit = player.begin_death();
+            player.living_entity.die(
+                player,
+                Some(&dead),
+                damage_type,
+                source.as_deref(),
+                cause.as_deref(),
+                play_death_sound,
+            );
+        });
+    }
+
+    /// The rest of [`Self::on_death`]. For a `player` only in their turn.
+    #[allow(clippy::too_many_lines)]
+    fn die(
+        &self,
+        dyn_self: &dyn EntityBase,
+        player: Option<&Arc<crate::entity::player::Player>>,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        play_death_sound: bool,
+    ) {
+        let world = self.entity.world.load();
+        // Like vanilla, stats go to the kill credit, loot and XP to the killing blow.
+        let killer = cause.or(source);
+
+        let mut death = None;
+        if let Some(player) = player {
+            let message = Self::get_death_message(dyn_self, damage_type, source, cause);
+            match player.death_event(message, damage_type, source, cause) {
+                Ok(event) => death = Some(event),
+                Err(revive_health) => {
+                    self.dead.store(false, Relaxed);
+                    if self.health.load() <= 0.0 {
+                        player.set_health(revive_health);
                     }
+                    player.decide_death();
+                    return;
                 }
             }
-            // `/data` on another thread or a plugin may have restored it since the hit.
-            self.health.store(0.0);
-            // With plugins the loot is made first, so that they can change it.
-            let planned = match self.plan_death(&*dyn_self, damage_type, source, cause) {
-                DeathPlan::NoPlugins => None,
-                DeathPlan::Loot(drops, experience) => Some((drops, experience)),
-                DeathPlan::Revived => return,
-            };
+        }
+        // `/data` on another thread or a plugin may have restored it since the hit.
+        self.health.store(0.0);
+        // With plugins the loot is made first, so that they can change it.
+        let planned = match self.plan_death(dyn_self, damage_type, source, cause) {
+            DeathPlan::NoPlugins => None,
+            DeathPlan::Loot(drops, experience) => Some((drops, experience)),
+            DeathPlan::Revived => return,
+        };
 
-            if let Some(mob) = dyn_self.get_mob() {
-                mob.on_die(killer);
-            }
-            self.movement_input.store(Vector3::default());
-            self.jumping.store(false, Relaxed);
+        if let Some(mob) = dyn_self.get_mob() {
+            mob.on_die(killer);
+        }
+        self.movement_input.store(Vector3::default());
+        self.jumping.store(false, Relaxed);
 
-            let kill_credit = self.get_kill_credit();
-            self.update_death_stats(&*dyn_self, kill_credit.as_deref(), damage_type, source);
+        let kill_credit = self.get_kill_credit();
+        self.update_death_stats(dyn_self, kill_credit.as_deref(), damage_type, source);
 
-            if play_death_sound && death.as_ref().is_none_or(|death| death.play_sound) {
-                self.make_voice_sound(&*dyn_self, self.death_sound(&*dyn_self));
-            }
-            let perished = killer
-                .and_then(EntityBase::get_mob)
-                .is_none_or(|mob| mob.killed_entity(&*dyn_self));
-            let emit_death_game_event = dyn_self
-                .get_mob()
-                .is_some_and(Mob::emits_entity_die_game_event);
-            if emit_death_game_event {
-                if perished {
-                    self.entity
-                        .emit_own_game_event(&*dyn_self, GameEvent::EntityDie);
-                }
-            } else {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-            }
-
+        if play_death_sound && death.as_ref().is_none_or(|death| death.play_sound) {
+            self.make_voice_sound(dyn_self, self.death_sound(dyn_self));
+        }
+        let perished = killer
+            .and_then(EntityBase::get_mob)
+            .is_none_or(|mob| mob.killed_entity(dyn_self));
+        let emit_death_game_event = dyn_self
+            .get_mob()
+            .is_some_and(Mob::emits_entity_die_game_event);
+        if emit_death_game_event {
             if perished {
-                let experience = if let Some((drops, experience)) = planned {
-                    let _exempt = ExemptionScope::enter(Exemption::Items);
-                    for drop in drops {
-                        self.entity.spawn_death_drop(drop);
-                    }
-                    experience
-                } else {
-                    self.drop_death_loot(&*dyn_self, damage_type, source, cause)
-                };
-                // Plugins decide what a player is worth.
-                let experience = death.as_ref().map_or(experience, |death| {
-                    u32::try_from(death.dropped_exp).unwrap_or(0)
-                });
-                if experience > 0 {
-                    ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), experience);
-                }
+                self.entity
+                    .emit_own_game_event(dyn_self, GameEvent::EntityDie);
             }
-            if emit_death_game_event {
-                world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-            }
-            self.entity.pose.store(EntityPose::Dying);
+        } else {
+            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+        }
 
-            // Broadcast death message if it's a player and the gamerule is enabled
-            if let (Some(player), Some(death)) = (dyn_self.get_player(), death) {
-                let message = death.death_message.clone();
-                let announced = death
-                    .show_message
-                    .then(|| Self::get_death_message(&*dyn_self, damage_type, source, cause));
-                player.handle_killed(death);
-                if let Some(original) = announced
-                    && !message.clone().get_text().is_empty()
-                    && let Some(server) = world.server.upgrade()
-                {
-                    World::announce(&message, &original, server.player_list().iter());
+        if perished {
+            let experience = if let Some((drops, experience)) = planned {
+                let _exempt = ExemptionScope::enter(Exemption::Items);
+                for drop in drops {
+                    self.entity.spawn_death_drop(drop);
                 }
+                experience
             } else {
-                self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
+                self.drop_death_loot(dyn_self, damage_type, source, cause)
+            };
+            // Plugins decide what a player is worth.
+            let experience = death.as_ref().map_or(experience, |death| {
+                u32::try_from(death.dropped_exp).unwrap_or(0)
+            });
+            if experience > 0 {
+                ExperienceOrbEntity::spawn(&world, self.entity.pos.load(), experience);
             }
+        }
+        if emit_death_game_event {
+            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
+        }
+        self.entity.pose.store(EntityPose::Dying);
 
-            self.trigger_on_death_mob_effects(damage_type);
-
-            // Vanilla keeps the effects until the removal, where split cubes copy them.
-            if dyn_self
-                .get_mob()
-                .is_none_or(|mob| mob.as_cube_mob().is_none())
+        // Broadcast death message if it's a player and the gamerule is enabled
+        if let (Some(player), Some(death)) = (dyn_self.get_player(), death) {
+            let message = death.death_message.clone();
+            let announced = death
+                .show_message
+                .then(|| Self::get_death_message(dyn_self, damage_type, source, cause));
+            player.handle_killed(death);
+            player.decide_death();
+            if let Some(original) = announced
+                && !message.clone().get_text().is_empty()
+                && let Some(server) = world.server.upgrade()
             {
-                self.remove_all_effects(EffectCause::Death);
+                let players = server.player_list();
+                let players = players
+                    .iter()
+                    .filter(|other| player.may_see_death_message(other));
+                World::announce(&message, &original, players);
             }
+        } else {
+            self.broadcast_death_message(dyn_self, damage_type, source, cause);
+        }
+
+        self.trigger_on_death_mob_effects(damage_type);
+
+        // Vanilla keeps the effects until the removal, where split cubes copy them.
+        if dyn_self
+            .get_mob()
+            .is_none_or(|mob| mob.as_cube_mob().is_none())
+        {
+            self.remove_all_effects(EffectCause::Death);
         }
     }
 
@@ -3724,7 +3802,28 @@ impl LivingEntity {
         }
     }
 
-    fn broadcast_death_message(
+    /// The part of vanilla `LivingEntity.baseTick` for players outside of the world border.
+    pub(crate) fn hurt_outside_border(&self, caller: &dyn EntityBase) {
+        let position = self.entity.pos.load();
+        let damage = {
+            let world = self.entity.world.load();
+            let border = world
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if border.is_within_bounds_aabb(&self.entity.bounding_box.load()) {
+                return;
+            }
+            let distance = border.get_distance_to_border(position.x, position.z) + border.buffer;
+            if distance >= 0.0 || border.damage_per_block <= 0.0 {
+                return;
+            }
+            (-distance * border.damage_per_block).floor().max(1.0)
+        };
+        caller.damage(caller, damage as f32, DamageType::OUTSIDE_BORDER);
+    }
+
+    pub(crate) fn broadcast_death_message(
         &self,
         dyn_self: &dyn EntityBase,
         damage_type: DamageType,
@@ -3758,7 +3857,7 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(
+    pub(crate) fn update_death_stats(
         &self,
         dyn_self: &dyn EntityBase,
         cause: Option<&dyn EntityBase>,
@@ -3768,6 +3867,7 @@ impl LivingEntity {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
 
         if let Some(victim_player) = dyn_self.get_player() {
+            victim_player.score(Criterion::DeathCount, ScoreChange::Add(1));
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
                 StatisticCategory::Custom,
@@ -3788,6 +3888,10 @@ impl LivingEntity {
             }
         }
 
+        if let Some(killer) = cause.and_then(|cause| cause.get_player()) {
+            self.score_kill(killer, dyn_self);
+        }
+
         // Admit the entire kill before statistic listeners can remove the player.
         if let Some(killer_player) = cause.and_then(|c| c.get_player())
             && let Some(pending) = killer_player.begin_kill_credit()
@@ -3797,7 +3901,10 @@ impl LivingEntity {
                 self.entity.entity_type.id as i32,
                 1,
             );
-            if dyn_self.get_player().is_some() {
+            if let Some(victim) = dyn_self.get_player() {
+                if victim.gameprofile.id == killer_player.gameprofile.id {
+                    return;
+                }
                 killer_player.increment_stat(
                     StatisticCategory::Custom,
                     CustomStatistic::PlayerKills as i32,
@@ -3830,6 +3937,41 @@ impl LivingEntity {
                 });
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
+        }
+    }
+
+    /// The scores in vanilla `ServerPlayer.awardKillScore`.
+    fn score_kill(&self, killer: &super::player::Player, victim: &dyn EntityBase) {
+        const ONE: ScoreChange = ScoreChange::Add(1);
+        let victim_player = victim.get_player();
+        let killer_name = &killer.gameprofile.name;
+        if victim_player.is_some_and(|victim| victim.gameprofile.id == killer.gameprofile.id) {
+            return;
+        }
+        killer.score(Criterion::AllKills, ONE);
+        if victim_player.is_some() {
+            killer.score(Criterion::PlayerKills, ONE);
+        }
+
+        let world = self.entity.world.load();
+        let uuid = self.entity.entity_uuid;
+        let (victim_name, victim_team) = victim_player.map_or_else(
+            || (uuid.to_string(), world.scoreboard.entity_team(uuid)),
+            |victim| {
+                let name = victim.gameprofile.name.clone();
+                let team = world.scoreboard.player_team(&name);
+                (name, team)
+            },
+        );
+        if let Some(color) = victim_team.and_then(|team| team.color) {
+            killer.score(Criterion::TeamKill(color), ONE);
+        }
+        let killer_team = world.scoreboard.player_team(killer_name);
+        if let Some(color) = killer_team.and_then(|team| team.color) {
+            let criterion = Criterion::KilledByTeam(color);
+            world
+                .scoreboard
+                .score(&**world, criterion, &victim_name, ONE);
         }
     }
 
@@ -3967,7 +4109,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.checkTotemDeathProtection`: checks both hands in `MAIN_HAND`,
     /// `OFF_HAND` order for `minecraft:death_protection`, consumes 1 item, sets health to `1.0`,
     /// executes `DeathProtection.death_effects`, and broadcasts entity status `35`.
-    fn check_totem_death_protection(
+    pub(crate) fn check_totem_death_protection(
         &self,
         caller: &dyn EntityBase,
         damage_type: &DamageType,
@@ -3978,6 +4120,10 @@ impl LivingEntity {
 
         for hand in Hand::all() {
             let stack = self.get_stack_in_hand(caller, hand);
+            // A used up totem stays behind as a stack of zero, which still has its components.
+            if stack.is_empty() {
+                continue;
+            }
             let Some(death_protection) = stack.get_data_component::<DeathProtectionImpl>().cloned()
             else {
                 continue;
@@ -4001,9 +4147,19 @@ impl LivingEntity {
             updated_stack.decrement(1);
 
             if let Some(player) = caller.get_player() {
-                player
-                    .inventory
-                    .set_stack_in_hand(hand, updated_stack.clone());
+                if !player.inventory.replace_stack_in_hand(
+                    hand,
+                    &protection_item,
+                    updated_stack.clone(),
+                ) {
+                    if self.health.load() > 0.0 {
+                        // Another hit in this moment used it up.
+                        return true;
+                    }
+                    // The player moved it away in this moment.
+                    continue;
+                }
+                player.set_health(1.0);
                 let slot_index = match hand {
                     Hand::Right => player.inventory.get_selected_slot() as usize,
                     Hand::Left => PlayerInventory::OFF_HAND_SLOT,
@@ -4023,7 +4179,6 @@ impl LivingEntity {
                     &protection_item,
                     pumpkin_data::game_event::GameEvent::ItemInteractFinish,
                 );
-                player.set_health(1.0);
             } else {
                 let slot = match hand {
                     Hand::Right => EquipmentSlot::MAIN_HAND,
@@ -5266,14 +5421,9 @@ impl LivingEntity {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
-            if let Some(player) = caller.get_player()
-                && self.health.load() <= 0.0
-            {
-                player.set_health(0.0);
-            }
         }
         if let Some(player) = caller.get_player() {
-            player.death_undecided.store(false, Relaxed);
+            player.decide_death();
         }
 
         if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
@@ -5583,6 +5733,8 @@ impl EntityBase for LivingEntity {
                     .is_some_and(super::player::Player::is_sleeping)
             {
                 caller.damage(caller, 1.0, DamageType::IN_WALL);
+            } else if caller.get_player().is_some() {
+                self.hurt_outside_border(caller);
             }
 
             // Players push from `World::tick` once all players ticked
@@ -5837,7 +5989,8 @@ impl LivingEntity {
                 stack,
                 player.gamemode.load() == GameMode::Creative,
                 |mut extra| {
-                    if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.inventory.insert_stack_anywhere(&mut extra);
+                    if !extra.is_empty() {
                         dropped = Some(extra);
                     }
                 },

@@ -72,6 +72,11 @@ impl DetectorRailBlock {
 
         let mut props = DetectorRailProperties::from_state_id(state_id);
         let was_pressed = props.powered;
+        if has_minecart != was_pressed
+            && !super::super::may_switch(world, pos, state_id, has_minecart)
+        {
+            return;
+        }
 
         if has_minecart && !was_pressed {
             props.powered = true;

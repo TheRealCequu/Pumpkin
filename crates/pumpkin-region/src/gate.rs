@@ -11,8 +11,14 @@
 //! A tick that waits in `parked` may only go on when nobody has stopped it. A pause does not hold
 //! it back, because the pause waits for its end.
 //!
-//! Whoever opens the gate lets the ticks through that waited at that moment. The next one to close
-//! it waits for them, so ticks go on even when the gate is closed over and over.
+//! Whoever wants to close the gate pays for it, not the regions:
+//!
+//! - While they wait for a long tick, others may still begin and end.
+//! - After the gate was open for a moment, every tick that was due then has its turn before the
+//!   gate closes again, for [`CATCH_UP_LIMIT`] at most. A pause that waits already allows that once.
+//!
+//! So ticks go on even when the gate is closed over and over, and one slow world doesn't slow the
+//! others down.
 //!
 //! The gate only knows ticks. Other threads that change a world are not held back.
 
@@ -37,6 +43,18 @@ pub const STOP_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long commands of the console and functions wait for the ticks in progress.
 pub const PAUSE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long whoever closes the gate keeps back new ticks for the end of those in progress. Longer
+/// ones no longer hold up the others.
+const SHORT_WAIT: Duration = Duration::from_millis(5);
+
+/// How long the ticks that were due when the gate opened can keep it from closing again. The rest
+/// of them comes first the next time.
+const CATCH_UP_LIMIT: Duration = Duration::from_millis(100);
+
+/// And how many times as long as it was closed. With more regions than the threads can tick, some
+/// are always due, and those who close the gate for a moment must not wait for them each time.
+const CATCH_UP_FACTOR: u32 = 4;
 
 /// Not a number of any tick.
 const NO_TICK: u64 = 0;
@@ -101,21 +119,56 @@ struct Entry {
     /// [`SERVER_TICK`] or the id of a tick handle.
     owner: u64,
     phase: Phase,
+    began: Instant,
+    /// It occupies one of the threads that the ticks in the queue wait for.
+    on_worker: bool,
     /// A pause gave up waiting for it, so the next one doesn't wait again.
     hangs: bool,
+    /// It waits for a pause of its own, so no pause waits for it.
+    pauses: bool,
 }
 
-#[derive(Default)]
 struct State {
     ticks: Vec<Entry>,
     /// Pauses, also those that still wait for the end of a tick.
     pauses: usize,
-    /// Who has stopped the others, and how many times.
+    /// Who has stopped the others or waits for that, and how many times.
     holder: Option<(ThreadId, usize)>,
+    /// How many of the pauses and the holder are done with waiting.
+    held: usize,
+    /// Since when one of them waits.
+    asked: Instant,
+    opened: Instant,
+    /// How long the ticks may catch up from then on.
+    catch_up: Duration,
+    /// Since when the first tick in the queue of the scheduler is due, or when it will be.
+    first_due: Option<Instant>,
+    /// The threads for the ticks in that queue.
+    workers: usize,
     /// Threads that sleep until something changes.
     sleepers: usize,
     closed_since: Option<Instant>,
     closed_before: Duration,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            ticks: Vec::new(),
+            pauses: 0,
+            holder: None,
+            held: 0,
+            asked: now,
+            opened: now,
+            catch_up: Duration::ZERO,
+            first_due: None,
+            workers: 0,
+            sleepers: 0,
+            closed_since: None,
+            closed_before: Duration::ZERO,
+        }
+    }
 }
 
 impl State {
@@ -124,32 +177,104 @@ impl State {
         entry.map(|tick| &mut tick.phase)
     }
 
-    /// Whether another thread than this one has stopped the ticks.
-    fn is_stopped(&self) -> bool {
-        self.holder
-            .is_some_and(|(thread, _)| thread != std::thread::current().id())
+    fn set_pauses(&mut self, number: u64, pauses: bool) {
+        if let Some(tick) = self.ticks.iter_mut().find(|tick| tick.number == number) {
+            tick.pauses = pauses;
+        }
     }
 
-    /// Measures how long the gate is closed. Call it after each change of `pauses` and `holder`.
-    fn note_closed(&mut self) {
-        let closed = self.pauses > 0 || self.holder.is_some();
-        if closed {
-            self.closed_since.get_or_insert_with(Instant::now);
+    /// The pauses and the stop, also those that still wait.
+    fn closers(&self) -> usize {
+        self.pauses + usize::from(self.holder.is_some())
+    }
+
+    /// Whether ticks may not begin now.
+    fn is_closed(&self, now: Instant) -> bool {
+        self.closers() > 0
+            && (self.held > 0 || !(self.waits_for_long(now) || self.is_catching_up(now)))
+    }
+
+    /// Whether a tick from before somebody asked to close the gate is still not over.
+    fn waits_for_long(&self, now: Instant) -> bool {
+        now.duration_since(self.asked) >= SHORT_WAIT
+            && self.ticks.iter().any(|tick| {
+                let is_busy = match tick.phase {
+                    Phase::Waiting => false,
+                    Phase::Running => true,
+                    // Only a pause waits for its end.
+                    Phase::Parked | Phase::Resuming => self.holder.is_none() && !tick.pauses,
+                };
+                is_busy && tick.began <= self.asked
+            })
+    }
+
+    /// Whether there are still ticks that were due when the gate opened, and a thread for them.
+    fn is_catching_up(&self, now: Instant) -> bool {
+        self.first_due.is_some_and(|due| due <= self.opened)
+            && now.duration_since(self.opened) < self.catch_up
+            && self.workers_in(|phase| matches!(phase, Phase::Parked | Phase::Resuming))
+                < self.workers
+    }
+
+    fn workers_in(&self, phase: impl Fn(Phase) -> bool) -> usize {
+        let ticks = self.ticks.iter();
+        ticks.filter(|it| it.on_worker && phase(it.phase)).count()
+    }
+
+    /// Call it when somebody begins to wait until they have the gate for themselves.
+    fn ask(&mut self, now: Instant) {
+        if self.closers() == self.held + 1 {
+            self.asked = now;
+        }
+    }
+
+    /// Call it when a pause or a stop is over.
+    fn open(&mut self, now: Instant) {
+        // Only once for somebody who already waits, or they would wait without end.
+        if self.held == 0 && (self.closers() == 0 || self.opened < self.asked) {
+            self.opened = now;
+            let closed = self.closed_since.map(|since| now.duration_since(since));
+            self.catch_up = CATCH_UP_LIMIT.min(closed.unwrap_or_default() * CATCH_UP_FACTOR);
+        }
+    }
+
+    /// Call it when ticks begin. Whoever waits until they caught up gets in line behind them, so
+    /// that a long one among them doesn't hold up the others either.
+    fn begin(&mut self, now: Instant) {
+        if self.pauses == 0 && self.held == 0 && self.is_catching_up(now) {
+            self.asked = now;
+        }
+    }
+
+    /// When the gate closes or opens without any change of a tick.
+    fn next_change(&self, now: Instant) -> Option<Instant> {
+        [self.asked + SHORT_WAIT, self.opened + self.catch_up]
+            .into_iter()
+            .filter(|at| *at > now)
+            .min()
+    }
+
+    /// Lets those through that may go on now. Returns whether there were any.
+    fn let_through(&mut self, now: Instant) -> bool {
+        self.begin(now);
+        let is_closed = self.is_closed(now);
+        if is_closed {
+            self.closed_since.get_or_insert(now);
         } else if let Some(since) = self.closed_since.take() {
-            self.closed_before += since.elapsed();
+            self.closed_before += now.duration_since(since);
         }
-    }
-
-    /// Lets those through that may go on now.
-    fn let_through(&mut self) {
-        if self.holder.is_some() {
-            return;
-        }
+        let may_resume = !is_closed || self.holder.is_none();
+        let mut any = false;
         for tick in &mut self.ticks {
-            if tick.phase == Phase::Resuming || (tick.phase == Phase::Waiting && self.pauses == 0) {
-                tick.phase = Phase::Running;
+            match tick.phase {
+                Phase::Waiting if !is_closed => tick.began = now,
+                Phase::Resuming if may_resume => {}
+                _ => continue,
             }
+            tick.phase = Phase::Running;
+            any = true;
         }
+        any
     }
 }
 
@@ -174,24 +299,41 @@ impl Gate {
         state
     }
 
-    /// `false` when the time is over.
+    /// Sleeps until something changes after the caller `checked` it. `false` when the time was over
+    /// before.
     fn sleep_until<'a>(
         &self,
         mut state: MutexGuard<'a, State>,
-        end: Instant,
+        end: Option<Instant>,
+        checked: Instant,
     ) -> (MutexGuard<'a, State>, bool) {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let now = Instant::now();
+        if end.is_some_and(|end| end <= now) {
             return (state, false);
         }
+        let Some(until) = end.into_iter().chain(state.next_change(checked)).min() else {
+            return (self.sleep(state), true);
+        };
         state.sleepers += 1;
         state = self
             .changed
-            .wait_timeout(state, left)
+            .wait_timeout(state, until.saturating_duration_since(now))
             .unwrap_or_else(PoisonError::into_inner)
             .0;
         state.sleepers -= 1;
         (state, true)
+    }
+
+    /// Whether nothing is left that is `busy`, for somebody who waits for that.
+    fn is_free(&self, state: &mut State, now: Instant, busy: impl Fn(&Entry) -> bool) -> bool {
+        self.let_through(state, now);
+        state.is_closed(now) && !state.ticks.iter().any(busy)
+    }
+
+    fn let_through(&self, state: &mut State, now: Instant) {
+        if state.let_through(now) {
+            self.notify(state);
+        }
     }
 
     fn notify(&self, state: &State) {
@@ -208,7 +350,10 @@ impl Gate {
             number,
             owner,
             phase,
+            began: Instant::now(),
+            on_worker: false,
             hangs: false,
+            pauses: false,
         });
         Tick {
             gate: self,
@@ -222,8 +367,12 @@ impl Gate {
     #[must_use]
     pub fn try_begin_tick(&self, owner: u64) -> Option<Tick<'_>> {
         let mut state = self.lock();
-        let open = state.pauses == 0 && state.holder.is_none();
-        open.then(|| self.register(&mut state, owner, Phase::Running))
+        let is_open = state.closers() == 0 || !state.is_closed(Instant::now());
+        is_open.then(|| {
+            let tick = self.register(&mut state, owner, Phase::Running);
+            state.begin(Instant::now());
+            tick
+        })
     }
 
     /// Begins a tick on this thread as soon as the gate is open. `None` when `give_up` became
@@ -232,7 +381,7 @@ impl Gate {
     pub fn begin_tick(&self, owner: u64, give_up: impl Fn() -> bool) -> Option<Tick<'_>> {
         let mut state = self.lock();
         let tick = self.register(&mut state, owner, Phase::Waiting);
-        state.let_through();
+        self.let_through(&mut state, Instant::now());
         while state.phase(tick.number) == Some(&mut Phase::Waiting) {
             if give_up() {
                 // The end of `tick` needs the lock.
@@ -258,6 +407,16 @@ impl Gate {
         let state = self.lock();
         let now = state.closed_since.map(|since| since.elapsed());
         state.closed_before + now.unwrap_or_default()
+    }
+
+    pub(crate) fn set_workers(&self, workers: usize) {
+        self.lock().workers = workers;
+    }
+
+    /// Tells since when the first tick in the queue is due. The gate stays open for those that
+    /// were due when it opened.
+    pub(crate) fn set_first_due(&self, due: Option<Instant>) {
+        self.lock().first_due = due;
     }
 
     /// Lets the waiting ticks ask again whether to give up.
@@ -290,8 +449,8 @@ impl Gate {
         true
     }
 
-    /// Waits until every other tick has ended or stands still, and holds them back until the
-    /// guard is dropped. Fails when that takes longer than [`STOP_LIMIT`]. A thread with a tick of
+    /// Waits until every other tick has ended or stands still, and holds them back from then on
+    /// until the guard is dropped. Fails when that takes longer than [`STOP_LIMIT`]. A thread with a tick of
     /// its own then still waits until it may go on.
     ///
     /// The caller must not hold a lock that a tick can wait for.
@@ -301,7 +460,7 @@ impl Gate {
 
     fn stop_others_within(self: &Arc<Self>, limit: Duration) -> Result<Stopped, StopError> {
         let me = std::thread::current().id();
-        let end = Instant::now() + limit;
+        let end = Some(Instant::now() + limit);
         let mut state = self.lock();
         if let Some((_, depth)) = state.holder.as_mut().filter(|(thread, _)| *thread == me) {
             *depth += 1;
@@ -313,39 +472,49 @@ impl Gate {
         let parked = parks.then(|| Parked { gate: self, number });
         while state.holder.is_some() {
             let in_time;
-            (state, in_time) = self.sleep_until(state, end);
+            (state, in_time) = self.sleep_until(state, end, Instant::now());
             if !in_time {
                 drop(state);
                 return Err(StopError::Taken);
             }
         }
         state.holder = Some((me, 1));
-        state.note_closed();
+        state.ask(Instant::now());
+        let busy = |tick: &Entry| tick.phase == Phase::Running && tick.number != number;
+        loop {
+            let now = Instant::now();
+            if self.is_free(&mut state, now, busy) {
+                break;
+            }
+            let in_time;
+            (state, in_time) = self.sleep_until(state, end, now);
+            if !in_time {
+                let running = state.ticks.iter().filter(|tick| busy(tick));
+                let running = running.map(|tick| tick.owner).collect();
+                state.holder = None;
+                self.reopen(state, false);
+                return Err(StopError::StillRunning(running));
+            }
+        }
+        state.held += 1;
         drop(state);
         let stopped = Stopped::new(self);
         // It goes on, because this thread holds the gate now.
         drop(parked);
-        let mut state = self.lock();
-        loop {
-            let running: Vec<_> = state
-                .ticks
-                .iter()
-                .filter(|tick| tick.phase == Phase::Running && tick.number != number)
-                .map(|tick| tick.owner)
-                .collect();
-            if running.is_empty() {
-                return Ok(stopped);
-            }
-            let in_time;
-            (state, in_time) = self.sleep_until(state, end);
-            if !in_time {
-                drop(state);
-                return Err(StopError::StillRunning(running));
-            }
-        }
+        Ok(stopped)
     }
 
-    /// Waits until every other tick has ended and holds back new ones until the guard is dropped.
+    /// After a pause or a stop is over, or was given up.
+    fn reopen(&self, mut state: MutexGuard<'_, State>, opens: bool) {
+        let now = Instant::now();
+        if opens {
+            state.open(now);
+        }
+        state.let_through(now);
+        self.notify(&state);
+    }
+
+    /// Waits until every other tick has ended and holds back new ones from then on until the guard is dropped.
     /// `None` in the tick of a region, which could wait for another one that does the same.
     ///
     /// Where ticks wait for this thread ([`serve_ticks`]), it stops them instead, and `None`
@@ -383,24 +552,27 @@ impl Gate {
         }
         let end = limit.map(|limit| Instant::now() + limit);
         state.pauses += 1;
-        state.note_closed();
+        let since = Instant::now();
+        state.ask(since);
         // The ticks that this waits for can wait for somebody who stops the others.
         let parks = self.park(&mut state, number);
+        state.set_pauses(number, true);
         loop {
             let busy = |tick: &Entry| tick.number != number && tick.phase != Phase::Waiting;
-            if state.holder.is_none() && !state.ticks.iter().any(busy) {
+            let now = Instant::now();
+            if self.is_free(&mut state, now, busy) && state.holder.is_none() {
                 break;
             }
-            let Some(end) = end else {
-                state = self.sleep(state);
-                continue;
-            };
             let mut in_time = !state.ticks.iter().any(|tick| tick.hangs && busy(tick));
             if in_time {
-                (state, in_time) = self.sleep_until(state, end);
+                (state, in_time) = self.sleep_until(state, end, now);
                 // Whoever stopped the others keeps their ticks from ending.
                 if !in_time && state.holder.is_none() {
-                    for tick in state.ticks.iter_mut().filter(|tick| busy(tick)) {
+                    for tick in state
+                        .ticks
+                        .iter_mut()
+                        .filter(|tick| busy(tick) && tick.began <= since)
+                    {
                         tick.hangs = true;
                     }
                 }
@@ -413,11 +585,9 @@ impl Gate {
                     .filter(|tick| tick.hangs && busy(tick))
                     .map(|tick| tick.owner)
                     .collect();
+                state.set_pauses(number, false);
                 state.pauses -= 1;
-                state.note_closed();
-                state.let_through();
-                self.notify(&state);
-                drop(state);
+                self.reopen(state, false);
                 // Waits until this tick may go on.
                 drop(parks.then(|| Parked { gate: self, number }));
                 return Err(if late.is_empty() {
@@ -427,6 +597,8 @@ impl Gate {
                 });
             }
         }
+        state.held += 1;
+        state.set_pauses(number, false);
         if let Some(phase) = state.phase(number) {
             *phase = Phase::Running;
         }
@@ -446,11 +618,14 @@ pub struct Tick<'a> {
 }
 
 impl Tick<'_> {
-    /// Corrects whose tick it is.
-    pub fn set_owner(&self, owner: u64) {
+    /// Tells that a worker took this tick of `owner` out of the queue, and since when the next one
+    /// there is due.
+    pub(crate) fn came_from_queue(&self, owner: u64, next_due: Option<Instant>) {
         let mut state = self.gate.lock();
+        state.first_due = next_due;
         if let Some(tick) = state.ticks.iter_mut().find(|it| it.number == self.number) {
             tick.owner = owner;
+            tick.on_worker = true;
         }
     }
 }
@@ -474,13 +649,16 @@ struct Parked<'a> {
 impl Drop for Parked<'_> {
     fn drop(&mut self) {
         let mut state = self.gate.lock();
-        let stopped = state.is_stopped();
+        let me = std::thread::current().id();
         if let Some(phase) = state.phase(self.number) {
-            *phase = if stopped {
-                Phase::Resuming
-            } else {
-                Phase::Running
-            };
+            *phase = Phase::Resuming;
+        }
+        if state.holder.is_some_and(|(thread, _)| thread == me) {
+            if let Some(phase) = state.phase(self.number) {
+                *phase = Phase::Running;
+            }
+        } else {
+            self.gate.let_through(&mut state, Instant::now());
         }
         while state.phase(self.number) == Some(&mut Phase::Resuming) {
             state = self.gate.sleep(state);
@@ -515,9 +693,8 @@ impl Drop for Stopped {
             }
         }
         state.holder = None;
-        state.note_closed();
-        state.let_through();
-        self.gate.notify(&state);
+        state.held -= 1;
+        self.gate.reopen(state, true);
     }
 }
 
@@ -535,9 +712,8 @@ impl Drop for Pause {
         if let Held::Paused(gate) = &self.0 {
             let mut state = gate.lock();
             state.pauses -= 1;
-            state.note_closed();
-            state.let_through();
-            gate.notify(&state);
+            state.held -= 1;
+            gate.reopen(state, true);
         }
     }
 }
@@ -622,6 +798,20 @@ mod tests {
             self.0.send((Box::new(job), done)).unwrap();
             gate.parked(|| wait.recv().unwrap());
         }
+    }
+
+    #[test]
+    fn a_tick_can_pause_the_others_while_a_long_one_runs() {
+        let gate = Arc::new(Gate::default());
+        scope(|scope| {
+            let long = begin(&gate, 1);
+            scope.spawn(|| {
+                let _tick = begin(&gate, SERVER_TICK);
+                drop(gate.pause_within(Duration::from_secs(5)).unwrap());
+            });
+            sleep(SHORT);
+            drop(long);
+        });
     }
 
     #[test]
@@ -907,5 +1097,44 @@ mod tests {
             ended.send(()).unwrap();
         });
         assert_eq!(end.recv_timeout(Duration::from_secs(5)), Ok(()));
+    }
+
+    /// The ticks on the only worker wait for the thread that wants to stop them, so the due ones
+    /// behind them can't have their turn before.
+    #[test]
+    fn a_stop_does_not_wait_for_ticks_without_a_thread() {
+        struct Waits(Arc<Gate>, Sender<Sender<()>>);
+        impl Tickable for Waits {
+            fn tick(&self) -> TickOutcome {
+                let (done, wait) = channel();
+                self.1.send(done).unwrap();
+                let _ = self.0.parked(|| wait.recv());
+                TickOutcome::Ticked
+            }
+            fn period(&self) -> Duration {
+                Duration::ZERO
+            }
+            fn panicked(&self, message: &str) {
+                panic!("{message}");
+            }
+        }
+        let gate = Arc::new(Gate::default());
+        let (sender, jobs) = channel();
+        let stop = gate.stop_others().unwrap();
+        let scheduler = RegionScheduler::new(1, 256 * 1024, gate.clone()).unwrap();
+        for _ in 0..3 {
+            scheduler.schedule(Arc::new(Waits(gate.clone(), sender.clone())));
+        }
+        wait_until("a waiting tick", || phases(&gate) == [Phase::Waiting]);
+        drop(stop);
+        let start = Instant::now();
+        let job = jobs.recv().unwrap();
+        drop(gate.stop_others().unwrap());
+        assert!(
+            start.elapsed() < CATCH_UP_LIMIT / 2,
+            "{:?}",
+            start.elapsed()
+        );
+        drop((job, jobs));
     }
 }

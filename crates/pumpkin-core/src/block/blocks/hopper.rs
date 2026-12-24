@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::blocks::chests::open_container;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::hopper::HopperBlockEntity;
 use crate::block::{
@@ -90,7 +91,7 @@ impl BlockBehaviour for HopperBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
+        let block_entity = open_container(&args)?;
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(HopperBlockScreenFactory(inventory)))
     }
@@ -142,15 +143,11 @@ fn check_powered_state(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateI
     let mut state = HopperLikeProperties::from_state_id(state_id);
     let was_powered = !state.enabled;
     if powered != was_powered {
-        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
-            world,
-            *pos,
-            state_id,
-            was_powered,
-            powered,
-        ) else {
+        if powered != was_powered
+            && !crate::block::blocks::redstone::may_switch(world, pos, state_id, powered)
+        {
             return;
-        };
+        }
         let signal = !powered;
         if signal != state.enabled {
             state.enabled = signal;

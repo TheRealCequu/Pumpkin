@@ -35,6 +35,8 @@ pub enum ChunkReadingError {
     IoError(std::io::Error),
     #[error("Invalid header")]
     InvalidHeader,
+    #[error("Unsupported version of the region format: {0}")]
+    UnsupportedRegionVersion(u32),
     #[error("Region is invalid")]
     RegionIsInvalid,
     #[error("Compression error {0}")]
@@ -51,11 +53,32 @@ impl ChunkReadingError {
     pub const fn is_unsupported_version(&self) -> bool {
         matches!(
             self,
-            Self::ParsingError(
-                ChunkParsingError::UnsupportedDataVersion(_)
-                    | ChunkParsingError::UnsupportedPumpVersion(_)
-            )
+            Self::UnsupportedRegionVersion(_)
+                | Self::ParsingError(
+                    ChunkParsingError::UnsupportedDataVersion(_)
+                        | ChunkParsingError::UnsupportedPumpVersion(_)
+                )
         )
+    }
+
+    /// The chunk itself is fine and can be read once the biome is registered.
+    #[must_use]
+    pub const fn is_missing_biome(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::MissingCustomBiome(_))
+        )
+    }
+
+    /// The stored bytes can't be read by any attempt. After another error, such as a failing disk,
+    /// the chunk may still be fine.
+    #[must_use]
+    pub fn is_damage(&self) -> bool {
+        use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
+        match self {
+            Self::IoError(error) => matches!(error.kind(), InvalidData | NotFound | UnexpectedEof),
+            error => !error.is_unsupported_version(),
+        }
     }
 }
 

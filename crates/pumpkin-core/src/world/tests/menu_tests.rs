@@ -25,6 +25,7 @@ use pumpkin_protocol::{
 use pumpkin_util::{
     GameMode,
     math::{position::BlockPos, vector3::Vector3},
+    random::{RandomImpl, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
@@ -32,15 +33,15 @@ use uuid::Uuid;
 use super::client_input_tests::{Fixture, TestResult, fixture};
 use crate::{
     block::entities::lectern::LecternBlockEntity,
-    entity::{EntityBase, passive::villager::VillagerEntity, r#type::from_type},
+    entity::{EntityBase, ai::test_support, passive::villager::VillagerEntity, r#type::from_type},
     net::ClientPlatform,
 };
 
-const POS: BlockPos = BlockPos::new(8, 100, 9);
+pub(super) const POS: BlockPos = BlockPos::new(8, 100, 9);
 
-type Open = Box<dyn Fn(&Fixture) + Send + Sync>;
+pub(super) type Open = Box<dyn Fn(&Fixture) + Send + Sync>;
 
-fn block(block: &'static Block) -> (&'static str, Open) {
+pub(super) fn block(block: &'static Block) -> (&'static str, Open) {
     (
         block.name,
         Box::new(move |fixture| {
@@ -62,13 +63,13 @@ fn block(block: &'static Block) -> (&'static str, Open) {
     )
 }
 
-fn place(fixture: &Fixture, pos: &BlockPos, state: pumpkin_data::BlockStateId) {
+pub(super) fn place(fixture: &Fixture, pos: &BlockPos, state: pumpkin_data::BlockStateId) {
     fixture
         .world
         .set_block_state(pos, state, BlockFlags::empty());
 }
 
-fn use_block(fixture: &Fixture, block: &Block) {
+pub(super) fn use_block(fixture: &Fixture, block: &Block) {
     fixture.server.block_registry.on_use(
         block,
         &fixture.player,
@@ -82,7 +83,7 @@ fn use_block(fixture: &Fixture, block: &Block) {
     );
 }
 
-fn double_chest(fixture: &Fixture) {
+pub(super) fn double_chest(fixture: &Fixture) {
     let mut chest = ChestLikeProperties::default(&Block::CHEST);
     chest.r#type = ChestType::Left;
     let other = POS.east();
@@ -92,7 +93,30 @@ fn double_chest(fixture: &Fixture) {
     use_block(fixture, &Block::CHEST);
 }
 
-fn entity(entity_type: &'static EntityType) -> (&'static str, Open) {
+/// Two wheat for an emerald, and an emerald for two dirt.
+fn offers() -> NbtCompound {
+    let item = |item, count| {
+        ItemStack::new(count, item)
+            .to_nbt()
+            .expect("these items can be saved")
+    };
+    let recipes = [
+        (item(&Item::WHEAT, 2), item(&Item::EMERALD, 1)),
+        (item(&Item::EMERALD, 1), item(&Item::DIRT, 2)),
+    ]
+    .map(|(buy, sell)| {
+        let mut recipe = NbtCompound::new();
+        recipe.put_compound("buy", buy);
+        recipe.put_compound("sell", sell);
+        recipe.put_int("maxUses", 1000);
+        NbtTag::Compound(recipe)
+    });
+    let mut offers = NbtCompound::new();
+    offers.put("Recipes", NbtTag::List(recipes.into()));
+    offers
+}
+
+pub(super) fn entity(entity_type: &'static EntityType) -> (&'static str, Open) {
     (
         entity_type.resource_name,
         Box::new(move |fixture| {
@@ -111,6 +135,7 @@ fn entity(entity_type: &'static EntityType) -> (&'static str, Open) {
             data.put_string("profession", "minecraft:farmer".to_string());
             data.put_int("level", 1);
             nbt.put("VillagerData", NbtTag::Compound(data));
+            nbt.put_compound("Offers", offers());
             entity.read_nbt_non_mut(&nbt);
             assert!(fixture.world.add_entity_silent(entity.clone()));
             if let Some(villager) = entity.cast_any().downcast_ref::<VillagerEntity>() {
@@ -126,7 +151,7 @@ fn entity(entity_type: &'static EntityType) -> (&'static str, Open) {
     )
 }
 
-fn screen(fixture: &Fixture) -> Arc<Mutex<dyn ScreenHandler>> {
+pub(super) fn screen(fixture: &Fixture) -> Arc<Mutex<dyn ScreenHandler>> {
     fixture
         .player
         .current_screen_handler
@@ -136,7 +161,12 @@ fn screen(fixture: &Fixture) -> Arc<Mutex<dyn ScreenHandler>> {
 }
 
 fn click(fixture: &Fixture, slot: usize, button: i8, mode: SlotActionType) {
-    let sync_id = screen(fixture).lock().unwrap().sync_id();
+    let sync_id = {
+        let screen = screen(fixture);
+        let screen = screen.lock().unwrap();
+        assert!(screen.can_use(fixture.player.as_ref()), "out of reach");
+        screen.sync_id()
+    };
     fixture.player.on_slot_click(
         SClickSlot {
             sync_id: VarInt(i32::from(sync_id)),
@@ -350,6 +380,71 @@ async fn no_click_in_a_menu_waits_forever() -> TestResult {
             .recv_timeout(Duration::from_secs(60))
             .map_err(|error| format!("{name}, {}: {error}", at.lock().unwrap()))?;
         assert_eq!(opened, name != "inventory", "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_players_in_one_container_neither_lose_nor_double_items() -> TestResult {
+    for container in [
+        &Block::CHEST,
+        &Block::BARREL,
+        &Block::SHULKER_BOX,
+        &Block::ENDER_CHEST,
+    ] {
+        let first = fixture().await?;
+        let (player, peer) = test_support::java_sound_recipient(&first.server, &first.world, "B")?;
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(first.player.position());
+        let second = Fixture {
+            _folder: tempfile::tempdir()?,
+            server: first.server.clone(),
+            world: first.world.clone(),
+            player,
+            _peer: peer,
+        };
+        let both = [&first, &second];
+        place(&first, &POS, container.default_state.id);
+        for fixture in both {
+            for slot in 0..36 {
+                let stack = ItemStack::new(16, [&Item::DIRT, &Item::STONE][slot % 2]);
+                fixture.player.inventory().set_stack(slot, stack);
+            }
+            use_block(fixture, container);
+        }
+
+        let mut random = Xoroshiro::from_seed(26);
+        for _ in 0..5000 {
+            let fixture = both[random.next_bounded_i32(2) as usize];
+            let slot = random.next_bounded_i32(27 + 36) as usize;
+            let (button, mode) = match random.next_bounded_i32(5) {
+                0 => (0, SlotActionType::Pickup),
+                1 => (1, SlotActionType::Pickup),
+                2 => (random.next_bounded_i32(9) as i8, SlotActionType::Swap),
+                3 => (0, SlotActionType::PickupAll),
+                _ => (0, SlotActionType::QuickMove),
+            };
+            click(fixture, slot, button, mode);
+        }
+
+        let mut count = 0;
+        let mut add = |stack: &ItemStack| count += i32::from(stack.item_count);
+        for (index, fixture) in both.into_iter().enumerate() {
+            let screen = screen(fixture);
+            let screen = screen.lock().unwrap();
+            let menu = screen.get_behaviour();
+            add(&menu.cursor_stack.lock().unwrap());
+            // Only an ender chest is not the same one for both.
+            let shared = if index == 1 && container != &Block::ENDER_CHEST {
+                27
+            } else {
+                0
+            };
+            for slot in &menu.slots[shared..] {
+                add(&slot.get_cloned_stack());
+            }
+        }
+        assert_eq!(count, 2 * 36 * 16, "{}", container.name);
     }
     Ok(())
 }

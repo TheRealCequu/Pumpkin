@@ -11,6 +11,7 @@
     clippy::redundant_closure_for_method_calls
 )]
 
+use super::spreadplayers::java_float_string;
 use std::sync::Arc;
 
 use pumpkin_data::translation;
@@ -22,6 +23,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 
+use crate::block::entities::pending_loot::replace_items_with_loot;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::argument_types::core::double::DoubleArgumentType;
@@ -104,10 +106,10 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
         NbtTag::Long(value) => TextComponent::text(format!("{value}"))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("L").color_named(NamedColor::Red)),
-        NbtTag::Float(value) => TextComponent::text(format!("{value}"))
+        NbtTag::Float(value) => TextComponent::text(java_float_string(*value))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("f").color_named(NamedColor::Red)),
-        NbtTag::Double(value) => TextComponent::text(format!("{value}"))
+        NbtTag::Double(value) => TextComponent::text(java_float_string(*value))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("d").color_named(NamedColor::Red)),
         NbtTag::ByteArray(value) => {
@@ -306,7 +308,11 @@ impl BlockDataAccessor {
 
 impl DataAccessor for BlockDataAccessor {
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        if self.world.load_block_entity_nbt(self.pos, tag).is_some() {
+        let mut tag = tag.clone();
+        if let Some(block_entity) = self.world.get_block_entity(&self.pos) {
+            replace_items_with_loot(block_entity.as_ref(), &mut tag);
+        }
+        if self.world.load_block_entity_nbt(self.pos, &tag).is_some() {
             self.world.flush_block_updates();
             Ok(())
         } else {
@@ -379,22 +385,13 @@ impl StorageDataAccessor {
 
 impl DataAccessor for StorageDataAccessor {
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        let mut storage = self
-            .server
-            .command_storage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        storage.insert(self.id.clone(), tag.clone());
+        self.server.command_storage.set(&self.id, tag.clone());
         Ok(())
     }
 
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
-        let storage = self
-            .server
-            .command_storage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(storage.get(&self.id).cloned().unwrap_or_default())
+        let stored = self.server.command_storage.get(&self.id);
+        Ok(stored.unwrap_or_default())
     }
 
     fn get_modified_success(&self) -> TextComponent {
@@ -452,8 +449,8 @@ fn get_as_text(tag: &NbtTag) -> Result<String, CommandSyntaxError> {
         NbtTag::Short(s) => Ok(s.to_string()),
         NbtTag::Int(i) => Ok(i.to_string()),
         NbtTag::Long(l) => Ok(l.to_string()),
-        NbtTag::Float(f) => Ok(f.to_string()),
-        NbtTag::Double(d) => Ok(d.to_string()),
+        NbtTag::Float(f) => Ok(java_float_string(*f)),
+        NbtTag::Double(d) => Ok(java_float_string(*d)),
         _ => {
             Err(ERROR_EXPECTED_VALUE
                 .create_without_context(TextComponent::text(format!("{tag:?}"))))

@@ -10,6 +10,7 @@ use crate::command::argument_types::client_parsed::IdStringArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::function::FunctionArgumentType;
 use crate::command::argument_types::time::TimeArgumentType;
+use crate::command::commands::function::ERROR_UNKNOWN_FUNCTION;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
@@ -72,13 +73,18 @@ impl SuggestionProvider for ScheduleSuggestionProvider {
 
 fn execute_schedule(context: &CommandContext, replace: bool) -> Result<i32, CommandSyntaxError> {
     let function_name = StringArgumentType::get(context, "function")?.to_string();
+    let server = context.server();
+    if !server.datapack_manager.has_function(&function_name) {
+        return Err(
+            ERROR_UNKNOWN_FUNCTION.create_without_context(TextComponent::text(function_name))
+        );
+    }
     let time = TimeArgumentType::get(context, "time")?;
 
     if time == 0 {
         return Err(ERROR_SAME_TICK.create_without_context());
     }
 
-    let server = context.server();
     let current_tick = server.tick_count.load(Ordering::Relaxed) as u64;
     let tick_time = current_tick + (time as u64);
     let is_tag = function_name.starts_with('#');

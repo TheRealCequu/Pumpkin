@@ -129,6 +129,7 @@ mod view_tests {
     use tokio::sync::Notify;
     use uuid::Uuid;
 
+    use crate::plugin::player::TeleportCause;
     use crate::{
         data::VanillaData,
         entity::{EntityBase, player::Player},
@@ -142,6 +143,7 @@ mod view_tests {
         },
         plugin::{
             BoxFuture, EventRwHandler, Payload,
+            api::events::world::chunk_send::ChunkSend,
             api::events::{
                 EventPriority,
                 entity::entity_portal::EntityPortalEvent,
@@ -420,7 +422,7 @@ mod view_tests {
             BlockFlags::empty(),
         );
         world.set_block_state(&bed, Block::RED_BED.default_state.id, BlockFlags::empty());
-        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        player.set_respawn_point(&world, bed, 0.0, 0.0, false);
         let exit = crate::world::portal::PortalType::end_destination(&end, world, player.as_ref())
             .await
             .ok_or("missing return destination")?;
@@ -449,11 +451,12 @@ mod view_tests {
             Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
             BlockFlags::empty(),
         );
-        player.set_respawn_point(world.dimension.clone(), anchor, 45.0, 0.0, false);
+        player.set_respawn_point(&world, anchor, 45.0, 0.0, false);
         for consume in [false, true] {
             let exit = player
                 .calculate_respawn_point(consume)
                 .await
+                .map_err(|_| "no chunk")?
                 .ok_or("missing anchor exit")?;
             assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
             assert_eq!(exit.yaw, 0.0);
@@ -491,7 +494,9 @@ mod view_tests {
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
         };
+        let server = player.world().server.upgrade().ok_or("no server")?;
         java.handle_client_status(
+            &server,
             player,
             &SClientCommand {
                 action_id: VarInt(SClientCommand::PERFORM_RESPAWN),
@@ -605,6 +610,59 @@ mod view_tests {
         Ok(())
     }
 
+    /// Plugins do that right after the respawn event. The place of the respawn must not win.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_teleport_during_a_respawn_counts() -> TestResult<()> {
+        for waits in [false, true] {
+            let (_directory, server, _world, player, _peer) =
+                java_player_in(&Dimension::OVERWORLD).await?;
+            let world = load_spawn_chunk(&server);
+            let target = Vector3::new(300.5, 70.0, 0.5);
+            let teleport = {
+                let (player, world) = (player.clone(), world.clone());
+                move || {
+                    let (world, cause) = (world.clone(), TeleportCause::Plugin);
+                    player.teleport_after_respawn(target, None, None, world, cause)
+                }
+            };
+            let refused = Arc::new(AtomicBool::new(false));
+            listen(&server, {
+                let (refused, teleport) = (refused.clone(), teleport.clone());
+                move |_: &mut PlayerRespawnEvent| refused.store(!teleport(), Ordering::Relaxed)
+            });
+            // The centre chunk goes out near the end of the respawn.
+            let accepted = Arc::new(AtomicBool::new(false));
+            listen(&server, {
+                let (accepted, player) = (accepted.clone(), player.clone());
+                move |_: &mut crate::plugin::api::events::world::chunk_send::ChunkSend| {
+                    if accepted.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let done = if waits {
+                        teleport()
+                    } else {
+                        let (world, cause) = (world.clone(), TeleportCause::Plugin);
+                        player
+                            .teleport_with_cause(target, None, None, world, cause)
+                            .is_some()
+                    };
+                    accepted.store(done, Ordering::Relaxed);
+                }
+            });
+            player.living_entity.health.store(0.0);
+            player.respawn().await;
+            assert!(refused.load(Ordering::Relaxed));
+            assert!(accepted.load(Ordering::Relaxed));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while player.position() != target {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Sends a respawning player to the world, and notes whether they stayed out of it so far.
     struct ChangeWorld(Arc<World>, Arc<AtomicBool>);
 
@@ -658,6 +716,19 @@ mod view_tests {
         Ok(())
     }
 
+    /// A plugin that never lets the chunk go that a player arrives in.
+    struct HoldChunk;
+
+    impl EventRwHandler<ChunkSend> for HoldChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut ChunkSend,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_world_change_moves_the_player_before_the_client_answers() -> TestResult<()> {
         let (_directory, server, nether, ..) = java_player_in(&Dimension::THE_NETHER).await?;
@@ -669,6 +740,11 @@ mod view_tests {
         // Nobody reads the packets, so the respawn packet is never written.
         let (player, _peer) = join_with_buffer(&server, &overworld, "Slow", 1)?;
         player.get_entity().set_pos(Vector3::new(100.5, 70.0, 0.5));
+        server.plugin_manager.register_blocking::<ChunkSend, _>(
+            Arc::new(HoldChunk),
+            EventPriority::Normal,
+            None,
+        );
         let target = Vector3::new(0.5, 64.0, 0.5);
         player.spawn_task(player.teleport_world(nether.clone(), target, None, None));
         tokio::time::timeout(Duration::from_secs(60), async {

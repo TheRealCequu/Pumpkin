@@ -22,14 +22,17 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use toml::{Table, Value};
-use tracing::info;
+use tracing::{info, warn};
 
-use crate::{AdvancedConfiguration, BasicConfiguration, Live, PumpkinConfig, TelemetryConfig};
+use crate::{
+    AdvancedConfiguration, BasicConfiguration, Live, LoadConfiguration, PumpkinConfig,
+    TelemetryConfig,
+};
 use describe::Node;
 pub use describe::{Choice, Describe, Effect, Field, Shape, choice};
 use file::Edit;
 pub use file::up_to_secret;
-pub(crate) use file::{check_guards, fill_in, holds_secret, lacks, place, write};
+pub(crate) use file::{check_guards, fill_in, find_unknown, holds_secret, lacks, place, write};
 pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
@@ -549,7 +552,16 @@ impl Settings<'_> {
                 .into());
         };
         let changing = file.begin_change();
-        let (source, config, new) = file.read()?;
+        let (source, mut config, mut new) = file.read()?;
+        let as_written = tree_of(&config).map_err(|error| error.to_string())?;
+        for correction in config.correct() {
+            warn!("{}: {correction}", file.name());
+        }
+        let used = tree_of(&config).map_err(|error| error.to_string())?;
+        for path in tree::differences(&as_written, &used) {
+            let value = tree::get(&used, &path).cloned();
+            tree::set(&mut new, &path, value);
+        }
         config
             .check()
             .map_err(|problem| format!("{} can't be used: {problem}", file.name()))?;
@@ -856,6 +868,30 @@ fn new_value(values: &Table, change: &Change, node: &Node) -> Result<Edit, Setti
     Ok(Edit { path, value })
 }
 
+/// Checks the configuration like the next start will, which corrects some values. One that is part
+/// of the change has to be right by itself.
+fn check_with(config: &PumpkinConfig, edits: &[Edit]) -> Result<(), String> {
+    let Err(problem) = config.check() else {
+        return Ok(());
+    };
+    let as_written = tree_of(config).map_err(|error| error.to_string())?;
+    let mut corrected: PumpkinConfig = Value::Table(as_written.clone())
+        .try_into()
+        .map_err(|_| problem.clone())?;
+    corrected.correct();
+    let used = tree_of(&corrected).map_err(|error| error.to_string())?;
+    let is_part = |path: Vec<String>| {
+        edits
+            .iter()
+            .any(|edit| path.starts_with(&edit.path) || edit.path.starts_with(&path))
+    };
+    let is_fine = corrected.check().is_ok()
+        && !tree::differences(&as_written, &used)
+            .into_iter()
+            .any(is_part);
+    if is_fine { Ok(()) } else { Err(problem) }
+}
+
 /// Reads the changed text like the next start will, and makes sure that it says what was asked for
 /// and nothing else has changed.
 fn check_result(
@@ -871,7 +907,7 @@ fn check_result(
         tree::set(&mut wanted, &edit.path, edit.value.clone());
     }
     if let Ok(config) = Value::Table(wanted).try_into::<PumpkinConfig>() {
-        config.check()?;
+        check_with(&config, edits)?;
         let used = tree_of(&config).map_err(|error| error.to_string())?;
         let unused = |edit: &&Edit| edit.value.is_some() && tree::get(&used, &edit.path).is_none();
         if let Some(edit) = edits.iter().find(unused) {
@@ -895,7 +931,7 @@ fn check_result(
             _ => format!("That can't be used: {mistake}."),
         }
     })?;
-    config.check()?;
+    check_with(&config, edits)?;
     let strange = tree::differences(before, &after).into_iter().find(|path| {
         !edits.iter().any(|edit| {
             // Another choice can bring settings along that stand beside it.

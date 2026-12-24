@@ -96,15 +96,18 @@ pub fn change_settings(request: server::ServerSettings) -> CallResult<()> {
     }
     if let Some(minutes) = request.idle_timeout {
         server.player_idle_timeout.store(minutes, Ordering::Relaxed);
+        server.keep_setting("player_idle_timeout", minutes.to_string());
     }
     if let Some(enabled) = request.whitelist {
         server.white_list.store(enabled, Ordering::Relaxed);
+        server.keep_setting("white_list", enabled.to_string());
     }
     if let Some(enforced) = request.whitelist_enforced {
         let settings = &server.management_hub.settings;
         settings
             .enforce_allowlist
             .store(enforced, Ordering::Relaxed);
+        server.keep_setting("enforce_whitelist", enforced.to_string());
     }
     Ok(())
 }
@@ -260,10 +263,11 @@ pub fn change_user_list(request: server::ChangeUserListRequest) -> CallResult<()
             list.save();
         }
         UserListKind::IpBans => {
-            let ip: IpAddr = entry
+            let ip = entry
                 .name
-                .parse()
-                .map_err(|_| format!("{} is no address", entry.name))?;
+                .parse::<IpAddr>()
+                .map_err(|_| format!("{} is no address", entry.name))?
+                .to_canonical();
             let ban = BannedIpEntry {
                 ip,
                 created: date(entry.created)?,
@@ -372,7 +376,7 @@ pub fn get_saved_player(id: common::Uuid) -> CallResult<server::SavedPlayer> {
             .extend(plugin_data::to_bukkit(&custom).child_tags);
         data.put_compound("BukkitValues", values);
     }
-    if let Some(world) = server.world_of_saved_player(&data) {
+    if let Some(world) = server.world_in(&data) {
         let (most, least) = world.uuid.as_u64_pair();
         data.put_long("WorldUUIDMost", most.cast_signed());
         data.put_long("WorldUUIDLeast", least.cast_signed());

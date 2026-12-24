@@ -39,6 +39,7 @@ impl BannedPlayerEntry {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BannedIpEntry {
+    #[serde(deserialize_with = "canonical_ip")]
     pub ip: IpAddr,
     #[serde(with = "format::date")]
     pub created: time::OffsetDateTime,
@@ -46,6 +47,11 @@ pub struct BannedIpEntry {
     #[serde(with = "format::option_date")]
     pub expires: Option<time::OffsetDateTime>,
     pub reason: String,
+}
+
+/// Entries can be older than the server that calls every address by its canonical name.
+fn canonical_ip<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<IpAddr, D::Error> {
+    IpAddr::deserialize(deserializer).map(|ip| ip.to_canonical())
 }
 
 impl BannedIpEntry {
@@ -57,7 +63,7 @@ impl BannedIpEntry {
         reason: String,
     ) -> Self {
         Self {
-            ip,
+            ip: ip.to_canonical(),
             created: OffsetDateTime::now_utc(),
             source,
             expires,

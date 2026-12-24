@@ -2,6 +2,7 @@ use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::blocks::chests::{open_container, unpack_loot_table};
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
@@ -136,7 +137,7 @@ impl BlockBehaviour for DropperBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
+        let block_entity = open_container(&args)?;
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(DropperScreenFactory(inventory)))
     }
@@ -157,15 +158,16 @@ impl BlockBehaviour for DropperBlock {
         if powered == props.triggered {
             return;
         }
-        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
-            args.world,
-            *args.position,
-            state_id,
-            props.triggered,
-            powered,
-        ) else {
+        if powered != props.triggered
+            && !crate::block::blocks::redstone::may_switch(
+                args.world,
+                args.position,
+                state_id,
+                powered,
+            )
+        {
             return;
-        };
+        }
 
         if powered && !props.triggered {
             props.triggered = true;
@@ -196,6 +198,7 @@ impl BlockBehaviour for DropperBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let (_block, state) = args.world.get_block_and_state(args.position);
         if let Some(block_entity) = args.world.get_block_entity(args.position) {
+            unpack_loot_table(args.world, block_entity.as_ref(), None);
             let Some(dropper) = block_entity.as_any().downcast_ref::<DropperBlockEntity>() else {
                 return;
             };

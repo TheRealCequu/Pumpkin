@@ -1,6 +1,6 @@
 use crate::chunk::io::write_file_atomically;
 use pumpkin_datafix::{DataFixType, FixContext, update_to_current};
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag};
+use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use std::fs::{self, create_dir_all};
 use std::io;
 use std::path::PathBuf;
@@ -8,6 +8,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, warn};
 use uuid::Uuid;
+
+use super::player_stats::{self, PLAYER_STATISTICS};
 
 /// Manages the storage and retrieval of player data from disk and memory cache.
 ///
@@ -42,6 +44,13 @@ fn decode(bytes: Vec<u8>) -> Result<NbtCompound, pumpkin_nbt::Error> {
         );
     }
     Ok(nbt)
+}
+
+pub(super) fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl PlayerDataStorage {
@@ -84,6 +93,21 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
+    /// The statistics alone, which a player keeps when the rest of the data is gone.
+    pub fn load_statistics(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
+        if !self.is_save_enabled() {
+            return Ok(None);
+        }
+        Ok(player_stats::load(&self.stats_path(uuid))?)
+    }
+
+    /// Next to the folder with the players, like vanilla has it.
+    fn stats_path(&self, uuid: &Uuid) -> PathBuf {
+        self.data_path
+            .with_file_name("stats")
+            .join(format!("{uuid}.json"))
+    }
+
     /// Loads the data of a player. Damaged data is kept under another name, and the save before it
     /// is used. Returns `false` with empty data for a player who has none.
     ///
@@ -106,18 +130,30 @@ impl PlayerDataStorage {
                 Err(e) => return Err(PlayerDataError::Io(e)),
             };
             match decode(bytes) {
-                Ok(nbt) => {
+                Ok(mut nbt) => {
                     if was_damaged {
                         warn!("Using the previous save of player {uuid}");
+                    }
+                    let mut statistics = nbt
+                        .get_compound(PLAYER_STATISTICS)
+                        .cloned()
+                        .unwrap_or_default();
+                    // Names are only in the data when the file couldn't be written.
+                    let is_newer = statistics
+                        .child_tags
+                        .values()
+                        .any(|tag| matches!(tag, NbtTag::Compound(_)));
+                    if !is_newer && let Some(file) = self.load_statistics(uuid)? {
+                        statistics.merge(&file);
+                    }
+                    if !statistics.is_empty() {
+                        nbt.put_compound(PLAYER_STATISTICS, statistics);
                     }
                     return Ok((true, nbt));
                 }
                 Err(e) => {
                     was_damaged = true;
-                    let seconds = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
+                    let seconds = seconds_now();
                     let kept = self
                         .data_path
                         .join(format!("{uuid}_corrupted_{seconds}.{end}"));
@@ -176,7 +212,7 @@ impl PlayerDataStorage {
     pub fn save_player_data_if(
         &self,
         uuid: &Uuid,
-        data: NbtCompound,
+        mut data: NbtCompound,
         is_current: impl FnOnce() -> bool,
     ) -> Result<(), PlayerDataError> {
         // Skip saving if disabled in config
@@ -194,14 +230,23 @@ impl PlayerDataStorage {
             return Err(PlayerDataError::Io(e));
         }
 
+        let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        if !is_current() {
+            return Ok(());
+        }
+        // First, so that there is no moment in which they are in neither file.
+        if let Some(statistics) = data.get_compound(PLAYER_STATISTICS) {
+            match player_stats::save(&self.stats_path(uuid), statistics) {
+                Ok(()) => {
+                    data.child_tags.remove(PLAYER_STATISTICS);
+                }
+                Err(e) => error!("Failed to write the statistics of player {uuid}: {e}"),
+            }
+        }
         let mut bytes = Vec::new();
         if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, &mut bytes) {
             error!("Failed to compress player data for {uuid}: {e}");
             return Err(PlayerDataError::Nbt(e.to_string()));
-        }
-        let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
-        if !is_current() {
-            return Ok(());
         }
         // It is only for the case that the new one gets damaged, so a player can be saved without.
         let old = path.with_extension("dat_old");
@@ -259,6 +304,59 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(storage.load_player_data(&id).is_err());
+    }
+
+    #[test]
+    fn statistics_are_in_the_file_of_vanilla() {
+        let world = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(world.path().join("data"), true);
+        let id = Uuid::nil();
+        let file = world.path().join("stats").join(format!("{id}.json"));
+        storage.save_player_data(&id, NbtCompound::new()).unwrap();
+        assert!(!file.exists());
+
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        let vanilla = r#"{"stats":{"minecraft:mined":{"minecraft:stone":7}},"DataVersion":5141}"#;
+        fs::write(&file, vanilla).unwrap();
+        let (_, player) = storage.load_player_data(&id).unwrap();
+        fs::remove_file(&file).unwrap();
+        storage.save_player_data(&id, player).unwrap();
+        let read = |text: &[u8]| serde_json::from_slice::<serde_json::Value>(text).unwrap();
+        assert_eq!(read(&fs::read(&file).unwrap()), read(vanilla.as_bytes()));
+
+        fs::write(&file, &vanilla[..20]).unwrap();
+        let (is_there, player) = storage.load_player_data(&id).unwrap();
+        assert!(is_there && !player.has("Statistics"));
+        let kept = fs::read_dir(file.parent().unwrap()).unwrap().next();
+        let kept = fs::read(kept.unwrap().unwrap().path()).unwrap();
+        assert_eq!(kept, &vanilla.as_bytes()[..20]);
+    }
+
+    #[test]
+    fn statistics_stay_with_the_player_when_their_file_fails() {
+        let world = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(world.path().join("data"), true);
+        let id = Uuid::nil();
+        let stats = |stone| {
+            let mut mined = NbtCompound::new();
+            mined.put_int("minecraft:stone", stone);
+            let mut statistics = NbtCompound::new();
+            statistics.put_compound("minecraft:mined", mined);
+            let mut player = NbtCompound::new();
+            player.put_compound("Statistics", statistics);
+            player
+        };
+        let file = world.path().join("stats").join(format!("{id}.json"));
+        storage.save_player_data(&id, stats(1)).unwrap();
+        let old = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        storage.save_player_data(&id, stats(2)).unwrap();
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, old).unwrap();
+
+        let (_, player) = storage.load_player_data(&id).unwrap();
+        assert_eq!(player.get("Statistics"), stats(2).get("Statistics"));
     }
 
     #[test]

@@ -62,7 +62,15 @@ impl BlockBehaviour for TargetBlock {
         {
             let power = get_redstone_strength(args.hit_pos);
             let mut props = TargetProperties::from_state_id(args.state.id);
-            props.r#power = power;
+            if props.r#power != power {
+                props.r#power = super::redstone_change(
+                    args.world,
+                    args.position,
+                    args.state.id,
+                    props.r#power,
+                    power,
+                );
+            }
             args.world.set_block_state(
                 args.position,
                 props.to_state_id(args.block),
@@ -82,7 +90,9 @@ impl BlockBehaviour for TargetBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         let state_id = args.world.get_block_state_id(args.position);
         let mut props = TargetProperties::from_state_id(state_id);
-        if props.r#power != 0 {
+        if props.r#power != 0
+            && super::redstone_change(args.world, args.position, state_id, props.r#power, 0) == 0
+        {
             props.r#power = 0;
             args.world.set_block_state(
                 args.position,

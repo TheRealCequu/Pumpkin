@@ -1317,9 +1317,7 @@ impl ToTokens for ItemComponents {
         }
 
         if self.writable_book_content.is_some() {
-            tokens.extend(
-                quote! { (WritableBookContent, &WritableBookContentImpl { pages: Vec::new() }), },
-            );
+            tokens.extend(quote! { (WritableBookContent, &WritableBookContentImpl::EMPTY), });
         }
     }
 }

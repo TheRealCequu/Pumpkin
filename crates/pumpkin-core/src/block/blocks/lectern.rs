@@ -152,9 +152,11 @@ impl LecternBlock {
             return;
         }
         let mut props = LecternLikeProperties::from_state_id(state_id);
-        props.powered = true;
-        world.set_block_state(position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-        Self::update_neighbors_below(world, position);
+        if props.powered || super::redstone::may_switch(world, position, state_id, true) {
+            props.powered = true;
+            world.set_block_state(position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+            Self::update_neighbors_below(world, position);
+        }
         world.schedule_block_tick(
             block,
             *position,
@@ -270,8 +272,12 @@ impl BlockBehaviour for LecternBlock {
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let mut props =
-            LecternLikeProperties::from_state_id(args.world.get_block_state(args.position).id);
+        let state_id = args.world.get_block_state(args.position).id;
+        let mut props = LecternLikeProperties::from_state_id(state_id);
+        if props.powered && !super::redstone::may_switch(args.world, args.position, state_id, false)
+        {
+            return;
+        }
         props.powered = false;
         args.world.set_block_state(
             args.position,

@@ -40,6 +40,30 @@ def journal_of(t, bot, name):
     ]
 
 
+@test(broken={"nothing changes": "a selector knows the new game mode"})
+def player_selectors(t):
+    """Selectors read the players themselves. Nobody has asked for the values before."""
+    bot = t.bot("Chosen")
+    find = lambda what: bot.name in t.server.probe(f"select @a[{what}]")
+    t.equal("a selector knows the game mode", False, find("gamemode=adventure"))
+    if not t.broken_by("nothing changes"):
+        t.console(f"gamemode adventure {bot.name}", f"tag {bot.name} add chosen", f"xp set {bot.name} 7 levels")
+        time.sleep(0.5)
+    t.equal("a selector knows the new game mode", True, find("gamemode=adventure"))
+    t.equal("the new level", True, find("level=7"))
+    t.equal("and the new tag", True, find("tag=chosen"))
+
+
+@test(broken={"nothing exhausts": "a plugin sees what happens while it runs"})
+def player_changes_meanwhile(t):
+    """A slow task gets the values of now, or it writes back what is out of date."""
+    bot = t.bot("Hungry")
+    if not t.broken_by("nothing exhausts"):
+        t.console(f"effect give {bot.name} minecraft:hunger 30 50")
+    before, after = t.server.probe(f"exhaustionWhileBusy {bot.name} 500", "later 5")
+    t.equal("a plugin sees what happens while it runs", True, after != before)
+
+
 @test(alone=True, broken={"nobody changes the texts": "the changed join message"})
 def join_and_leave(t):
     """The events of a visit come in order, find the right player and decide what the others read."""
@@ -311,7 +335,10 @@ def players_who_left(t):
 @test(broken={"nobody changes anything": "the food of the client"})
 def changed_by_plugins(t):
     """Food, experience, flight and the place to respawn, changed by a plugin."""
+    t.console("difficulty easy")  # In peace the food fills up by itself.
     bot = t.bot("Changed")
+    # A peaceful world of another test would feed the bot.
+    t.console("difficulty easy")
     if not t.broken_by("nobody changes anything"):
         t.server.probe(f"game-mode {bot.name} ADVENTURE")
         for change in ("food 7", "level 5", "exp 0.5", "flight true", "flying true"):
@@ -613,3 +640,10 @@ def respawned_by_plugins(t):
     t.console(f"kill {bot.name}")
     time.sleep(1)
     t.equal("a cancelled death is not shown", None, bot.wait("death", since=mark, seconds=1))
+
+
+@test(alone=True)
+def asked_by_packet_plugins(t):
+    """A plugin asks the player something for every packet, while threads send and the main thread changes the player."""
+    bot = t.bot("Asked")
+    t.equal("nobody waits for ever", "through", t.server.probe(f"packet-plugin {bot.name}", seconds=40))
