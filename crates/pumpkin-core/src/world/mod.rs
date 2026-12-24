@@ -91,6 +91,7 @@ use crate::{
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     plugin::{
+        Unheard,
         block::block_break::BlockBreakEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent,
@@ -12578,10 +12579,12 @@ impl WorldPortalExt for WorldPortal {
         chunk_x: i32,
         chunk_z: i32,
     ) {
+        let _unheard = Unheard::enter();
         natural_spawner::spawn_mobs_for_chunk_generation(&self.0, cache, biome, chunk_x, chunk_z);
     }
 
     fn spawn_structure_entities(&self, entities: Vec<(NbtCompound, &'static Biome, bool)>) {
+        let _unheard = Unheard::enter();
         for (nbt, biome, finalize) in entities {
             self.0.spawn_structure_entity(nbt, Some(biome), finalize);
         }

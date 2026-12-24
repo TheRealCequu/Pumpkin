@@ -5,6 +5,7 @@ use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
     borrow::Cow,
+    cell::Cell,
     collections::{HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
@@ -554,6 +555,26 @@ pub struct PluginId {
     token: u64,
     /// Tokens count per manager
     manager: u64,
+}
+
+std::thread_local! {
+    static UNHEARD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While it lives, [`PluginManager::fire_blocking`] asks no plugin on this thread. For threads
+/// that make chunks: a plugin that answers could wait for the very chunk.
+pub(crate) struct Unheard(bool);
+
+impl Unheard {
+    pub(crate) fn enter() -> Self {
+        Self(UNHEARD.replace(true))
+    }
+}
+
+impl Drop for Unheard {
+    fn drop(&mut self) {
+        UNHEARD.set(self.0);
+    }
 }
 
 /// Core plugin management system
@@ -2473,6 +2494,9 @@ impl PluginManager {
         reason = "The pinned future stores the event before returning."
     )]
     pub fn fire_blocking<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
+        if UNHEARD.get() {
+            return event;
+        }
         let snapshot = self.handlers.load();
         let Some(handlers) = snapshot
             .get(E::get_name_static())
