@@ -53,6 +53,15 @@ pub(super) fn check_chunk_size(chunk: &[u8]) -> Result<(), ChunkWritingError> {
     Ok(())
 }
 
+/// The sectors of all chunks as `(offset, count)`.
+fn entries(offsets: &[u32], lengths: &[u32]) -> impl Iterator<Item = (u32, u32)> {
+    offsets
+        .iter()
+        .zip(lengths)
+        .filter(|(offset, _)| **offset != 0)
+        .map(|(offset, len)| (*offset, sector_count(*len)))
+}
+
 const fn sector_count(byte_len: u32) -> u32 {
     byte_len.div_ceil(SECTOR_BYTES as u32)
 }
@@ -164,7 +173,8 @@ impl PumpFile {
             return Err(err);
         }
         // The sync above also covered the header before this one.
-        self.held.release(&mut used_sectors);
+        let kept = entries(&self.offsets, &self.lengths).chain(freed.iter().copied());
+        self.held.release(&mut used_sectors, kept);
         self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
@@ -182,7 +192,10 @@ impl PumpFile {
 
     /// Frees what the header on the disk no longer points at. Only called after a sync.
     fn release_held(&mut self) {
-        self.held.release(&mut self.used_sectors);
+        self.held.release(
+            &mut self.used_sectors,
+            entries(&self.offsets, &self.lengths),
+        );
         self.truncate_unused_tail();
     }
 
