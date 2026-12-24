@@ -25,7 +25,7 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    amount: AtomicU32,
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
@@ -33,8 +33,8 @@ pub struct ExperienceOrbEntity {
 
 impl ExperienceOrbEntity {
     #[cfg(test)]
-    pub(crate) const fn experience_amount(&self) -> u32 {
-        self.amount
+    pub(crate) fn experience_amount(&self) -> u32 {
+        self.amount.load(Ordering::Relaxed)
     }
 
     const AIR_DRAG: f32 = 0.98;
@@ -46,7 +46,7 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount,
+            amount: AtomicU32::new(amount),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
@@ -290,6 +290,8 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Value", self.amount.load(Ordering::Relaxed) as i16);
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
@@ -298,6 +300,13 @@ impl EntityBase for ExperienceOrbEntity {
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
             Ordering::Relaxed,
         );
+        let positive = |key| {
+            nbt.get_numeric_short(key)
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0)
+        };
+        self.orb_age.store(positive("Age"), Ordering::Relaxed);
+        self.amount.store(positive("Value"), Ordering::Relaxed);
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -419,7 +428,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
+            let amount = i32::try_from(self.amount.load(Ordering::Relaxed)).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);
@@ -466,5 +475,26 @@ mod tests {
             closest_free_center(allowed, center, [allowed].into_iter()),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn a_loaded_orb_is_worth_what_it_was() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let orb = |amount| {
+            let position = Vector3::new(0.0, 100.0, 0.0);
+            let entity = Entity::new(world.clone(), position, &EntityType::EXPERIENCE_ORB);
+            ExperienceOrbEntity::new(entity, amount)
+        };
+        let saved = orb(37);
+        saved.orb_age.store(1200, Ordering::Relaxed);
+        let mut nbt = NbtCompound::new();
+        saved.write_custom_nbt(&mut nbt);
+        let loaded = orb(1);
+        loaded.read_custom_nbt(&nbt);
+        assert_eq!(loaded.experience_amount(), 37);
+        assert_eq!(loaded.orb_age.load(Ordering::Relaxed), 1200);
+        Ok(())
     }
 }
