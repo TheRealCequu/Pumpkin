@@ -8,7 +8,7 @@
     reason = "every call gets its message by value"
 )]
 
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
 use pumpkin_config::op::Op;
 use pumpkin_core::{
@@ -188,8 +188,15 @@ pub fn get_online_players(_: common::EmptyRequest) -> CallResult<OnlinePlayers> 
     })
 }
 
+/// Everyone can have a level through `commands.default_op_level`. That makes nobody an operator.
 fn is_operator(player: &Player) -> bool {
-    player.permission_lvl.load() > PermissionLvl::Zero
+    crate::server().is_ok_and(|server| {
+        let operators = server.data.operator_config.read();
+        operators
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_entry(&player.gameprofile.id)
+            .is_some_and(|entry| entry.level > PermissionLvl::Zero)
+    })
 }
 
 fn respawn_point(player: &Player) -> Option<RespawnPoint> {
@@ -417,6 +424,10 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
         return Ok(TeleportPlayerResponse { teleported });
     }
 
+    if player.is_leaving() {
+        let teleported = player.teleport_leaving(&world, position, yaw, pitch, cause);
+        return Ok(TeleportPlayerResponse { teleported });
+    }
     let current = player.world();
     // Not joined yet or gone.
     if current

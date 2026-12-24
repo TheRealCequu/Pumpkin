@@ -25,6 +25,7 @@ pub mod level;
 pub mod lighting;
 pub mod poi;
 pub mod test_instance;
+pub mod thread_priority;
 pub mod tick;
 pub mod world;
 pub mod world_info;

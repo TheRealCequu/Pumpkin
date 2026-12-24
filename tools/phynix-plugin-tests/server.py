@@ -43,7 +43,7 @@ PACK = {"pack": {"description": "Flat world of the plugin tests", "min_format": 
 PHYNIX_CONFIG = """
 seed = "{seed}"
 default_gamemode = "Survival"
-allow_nether = true
+allow_nether = {nether}
 allow_end = false
 spawn_protection = 0
 
@@ -61,6 +61,9 @@ online_mode = false
 
 [commands]
 use_tty = {tty}
+
+[region_threading]
+whole_worlds = {whole_worlds}
 
 [logging]
 color = false
@@ -118,12 +121,13 @@ def link_tree(source, target):
 class Server:
     """A folder with a world. It can be started again and again."""
 
-    def __init__(self, options, directory, jars, files=None, functions=None, tty=False):
+    def __init__(self, options, directory, jars, files=None, functions=None, tty=False, nether=True):
         self.options = options
         self.kind = options.server
         self.directory = Path(directory)
         self.port = free_port()
         self.tty = tty
+        self.nether = nether
         self.process = None
         self.number = 0
         self.numbers = threading.Lock()
@@ -140,7 +144,8 @@ class Server:
         folder, options = self.directory, self.options
         plugins = folder / "plugins"
         plugins.mkdir(parents=True)
-        values = {"port": self.port, "seed": SEED, "view": VIEW_DISTANCE, "tty": str(self.tty).lower()}
+        values = {"port": self.port, "seed": SEED, "view": VIEW_DISTANCE, "tty": str(self.tty).lower(),
+                  "nether": str(self.nether).lower(), "whole_worlds": json.dumps(options.whole_world)}
         if self.is_paper:
             if not options.eula:
                 raise SystemExit("Paper needs --eula: an eula.txt whose owner has agreed to Minecraft's EULA")

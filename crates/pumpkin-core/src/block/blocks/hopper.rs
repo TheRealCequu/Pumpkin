@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::blocks::chests::open_container;
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::entities::hopper::HopperBlockEntity;
 use crate::block::{
@@ -90,7 +91,7 @@ impl BlockBehaviour for HopperBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
+        let block_entity = open_container(&args)?;
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(HopperBlockScreenFactory(inventory)))
     }

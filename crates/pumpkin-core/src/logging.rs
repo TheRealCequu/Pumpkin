@@ -164,6 +164,9 @@ impl GzipRollingLogger {
         std::fs::create_dir_all(LOG_DIR)?;
 
         let latest_path = PathBuf::from(LOG_DIR).join(&filename);
+        if let Some(folder) = latest_path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
 
         // If latest.log exists, we will gzip it
         if latest_path.exists() {

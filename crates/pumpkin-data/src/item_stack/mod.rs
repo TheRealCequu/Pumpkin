@@ -21,6 +21,9 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod categories;
+mod components;
+
+pub use components::{keep_unread_aside, read_components, write_components};
 
 /// The outcome of a [`ItemStack::damage_item`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -996,22 +999,18 @@ impl ItemStack {
         compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
         compound.put_int("count", i32::from(self.item_count));
 
-        let mut tag = NbtCompound::new();
-        for (id, data) in &self.patch {
-            if !id.is_persistent() {
-                continue;
-            }
-            if let Some(data) = data {
-                tag.put(id.to_name(), data.write_data());
-            } else {
-                let name = '!'.to_string() + id.to_name();
-                tag.put(name.as_str(), NbtCompound::new());
-            }
-        }
-        compound.put_compound("components", tag);
+        compound.put_compound("components", write_components(&self.patch));
         Some(compound)
     }
 
+    /// Like [`Self::to_nbt`] for a reader that refuses items with components it doesn't know. Those
+    /// stay in the custom data, where [`Self::read_item_stack`] finds them again.
+    #[must_use]
+    pub fn to_nbt_without_unread(&self) -> Option<NbtCompound> {
+        components::keep_unread_aside(|| self.to_nbt())
+    }
+
+    /// A component that can't be read never costs the item, see [`read_components`].
     #[must_use]
     pub fn read_item_stack(compound: &NbtCompound) -> Option<Self> {
         // Get ID, which is a string like "minecraft:diamond_sword"
@@ -1031,21 +1030,8 @@ impl ItemStack {
         // Create the item stack
         let mut item_stack = Self::new(count, item);
 
-        // Process any additional data in the components compound
-        if let Some(tag) = compound.get_compound("components") {
-            for (name, data) in &tag.child_tags {
-                if let Some(name) = name.strip_prefix("!") {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, None));
-                    }
-                } else {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, Some(read_data(id, data)?)));
-                    }
-                }
-            }
+        if let Some(components) = compound.get_compound("components") {
+            item_stack.patch = read_components(components);
         }
 
         Some(item_stack)
@@ -1060,18 +1046,7 @@ impl ItemStack {
             compound.put_int("count", i32::from(self.item_count));
         }
 
-        let mut tag = NbtCompound::new();
-        for (id, data) in &self.patch {
-            if !id.is_persistent() {
-                continue;
-            }
-            if let Some(data) = data {
-                tag.put(id.to_name(), data.write_data());
-            } else {
-                let name = '!'.to_string() + id.to_name();
-                tag.put(name.as_str(), NbtCompound::new());
-            }
-        }
+        let tag = write_components(&self.patch);
         if !tag.child_tags.is_empty() {
             compound.put_compound("components", tag);
         }

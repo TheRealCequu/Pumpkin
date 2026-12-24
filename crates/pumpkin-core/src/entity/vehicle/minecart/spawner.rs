@@ -25,6 +25,7 @@ pub(super) struct SpawnerMinecart {
     required_player_range: AtomicI32,
     entity_type: AtomicCell<Option<&'static EntityType>>,
     entity_nbt: ArcSwapOption<NbtCompound>,
+    source: ArcSwapOption<NbtCompound>,
 }
 
 impl SpawnerMinecart {
@@ -41,6 +42,7 @@ impl SpawnerMinecart {
             ),
             entity_type: AtomicCell::new(None),
             entity_nbt: ArcSwapOption::const_empty(),
+            source: ArcSwapOption::const_empty(),
         }
     }
 
@@ -55,6 +57,7 @@ impl SpawnerMinecart {
             required_player_range: self.required_player_range.load(Ordering::Relaxed),
             entity_type: self.entity_type.load(),
             entity_nbt: self.entity_nbt.load_full(),
+            source: self.source.load_full(),
         }
     }
 
@@ -86,5 +89,6 @@ impl SpawnerMinecart {
             .store(params.required_player_range, Ordering::Relaxed);
         self.entity_type.store(params.entity_type);
         self.entity_nbt.store(params.entity_nbt);
+        self.source.store(params.source);
     }
 }

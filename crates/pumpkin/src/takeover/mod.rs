@@ -164,6 +164,15 @@ fn is_new(folder: &Path) -> bool {
 
 /// Writes everything to the staging folder and ends with the record.
 fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
+    let home = folder.join(FOLDER);
+    if is_there(&home) && !home.is_dir() {
+        return Err(format!(
+            "{FOLDER} is no folder, but Phynix needs a folder with that name. If it is the program, \
+             rename it to phynix-server, or delete it if there is a phynix-server already. Then \
+             change the start command too"
+        ));
+    }
+
     let mut report = Report {
         is_new: is_new(folder),
         ..Default::default()
@@ -175,11 +184,6 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
     let world = world::find(folder, &settings.level_name, name, &mut report)?;
     if let Some(world) = &world {
         world.apply(&mut settings.config);
-        if world.has_other_rules() {
-            report.notes.push(
-                "The Nether and the End have the game rules of the main world now".to_owned(),
-            );
-        }
         if !settings.game_rules.is_empty() {
             report.notes.push(format!(
                 "{} in server.properties had no effect: the game rules of the world count",
@@ -188,7 +192,6 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
         }
     }
 
-    let home = folder.join(FOLDER);
     let staging = home.join(STAGING);
     let had_home = home.exists();
     let mut locks = vec![lock(&home)?];

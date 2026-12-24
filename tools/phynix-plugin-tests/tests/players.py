@@ -355,7 +355,10 @@ def players_who_left(t):
 @test(broken={"nobody changes anything": "the food of the client"})
 def changed_by_plugins(t):
     """Food, experience, flight and the place to respawn, changed by a plugin."""
+    t.console("difficulty easy")  # In peace the food fills up by itself.
     bot = t.bot("Changed")
+    # A peaceful world of another test would feed the bot.
+    t.console("difficulty easy")
     if not t.broken_by("nobody changes anything"):
         t.server.probe(f"game-mode {bot.name} ADVENTURE")
         for change in ("food 7", "level 5", "exp 0.5", "flight true", "flying true"):
@@ -657,3 +660,10 @@ def respawned_by_plugins(t):
     t.console(f"kill {bot.name}")
     time.sleep(1)
     t.equal("a cancelled death is not shown", None, bot.wait("death", since=mark, seconds=1))
+
+
+@test(alone=True)
+def asked_by_packet_plugins(t):
+    """A plugin asks the player something for every packet, while threads send and the main thread changes the player."""
+    bot = t.bot("Asked")
+    t.equal("nobody waits for ever", "through", t.server.probe(f"packet-plugin {bot.name}", seconds=40))

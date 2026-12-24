@@ -101,7 +101,7 @@ fn bridge(cache: &Path) -> anyhow::Result<PathBuf> {
     let file = folder.join("patchbukkit.jar");
     let jar = BRIDGE.context("This build has no Java plugin support.")?;
     if !fs::read(&file).is_ok_and(|old| old == jar) {
-        let part = file.with_extension("part");
+        let part = file.with_extension(format!("{}.part", std::process::id()));
         fs::write(&part, jar)
             .and_then(|()| fs::rename(&part, &file))
             .with_context(|| format!("Could not write {}", file.display()))?;

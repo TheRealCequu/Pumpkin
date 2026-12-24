@@ -26,9 +26,8 @@ impl CommandExecutor for SaveOnExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let mut any_enabled = false;
         for world in context.server().worlds.load().iter() {
-            if !world.level.save_enabled.swap(true, Relaxed) {
-                any_enabled = true;
-            }
+            any_enabled |= !world.level.save_enabled.swap(true, Relaxed);
+            any_enabled |= world.level.writes_held.swap(false, Relaxed);
         }
 
         if !any_enabled {

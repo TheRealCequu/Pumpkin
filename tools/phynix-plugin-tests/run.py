@@ -45,6 +45,7 @@ def arguments():
     parser.add_argument("--prove", action="store_true", help="also run the broken cases, each has to be noticed")
     parser.add_argument("--together", action="store_true", help="give every server the plugins of all chosen tests")
     parser.add_argument("--plugin", action="append", default=[], help="one more plugin for every server, may be repeated")
+    parser.add_argument("--whole-world", action="append", default=[], help="a world that is not split, may be repeated")
     parser.add_argument("--parallel", type=int, default=1, help="servers at the same time")
     parser.add_argument("--minutes", type=float, default=2, help="length of the load tests, 30 before a release")
     parser.add_argument("--players", type=int, default=6, help="bots of the load tests, 20 before a release")
@@ -103,7 +104,8 @@ class Runner:
             path: text(jars) if callable(text) else text for path, text in settings["files"].items()
         }
         directory = Path(tempfile.mkdtemp(prefix=f"{runs[0].name}-", dir=self.work)) / "server"
-        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"])
+        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"],
+                        settings["nether"])
         if not server.start():
             server.kill()
             return None, "the server did not start: " + " | ".join(server.said(-5))

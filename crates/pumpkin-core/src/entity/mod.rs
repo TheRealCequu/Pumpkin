@@ -2974,6 +2974,9 @@ impl Entity {
     /// Vanilla `LivingEntity.getDimensions`: the pose size from data, else the scaled default.
     #[must_use]
     pub fn get_dimensions(&self, pose: EntityPose) -> EntityDimensions {
+        /// Not in vanilla: a tick looks at every block inside of a living entity, and the largest
+        /// slime with the largest scale has more than a billion.
+        const MAX_SIZE: f32 = 64.0;
         let baby = self.age.load(Relaxed) < 0;
         if let Some(pose_dimensions) = self.entity_type.pose_dimensions(pose, baby) {
             // Vanilla `SLEEPING_DIMENSIONS` is fixed, so it ignores the scale
@@ -2992,7 +2995,11 @@ impl Entity {
         {
             return EntityDimensions::new(default.width, 1.0, 0.85);
         }
-        let mut dimensions = default.scale(self.scale.load());
+        let mut scale = self.scale.load();
+        if !self.entity_type.attributes.is_empty() {
+            scale = scale.min(MAX_SIZE / default.width.max(default.height));
+        }
+        let mut dimensions = default.scale(scale);
         if let Some(behavior) = &self.behavior {
             let height_scale = behavior.height_scale();
             dimensions.height *= height_scale;
@@ -7546,9 +7553,11 @@ impl Entity {
             }
         }
 
+        let mounted_from = passenger_entity.pos.load();
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
         if let Some(player) = passenger.get_player() {
+            player.keep_move_start(mounted_from);
             let seat_pos = passenger_entity.pos.load();
             let id = player.start_teleport(seat_pos);
             player.send_teleport_packet(&CPlayerPosition::new(
@@ -7832,10 +7841,12 @@ impl Entity {
             // Clean up any remaining reference to the dismounted passenger.
             let (dismount_pos, _) =
                 passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
+            let seat_pos = passenger_entity.pos.load();
             passenger_entity.set_pos(dismount_pos);
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
+                player.keep_move_start(seat_pos);
                 if let Some(id) = teleport_id {
                     player.get_entity().set_pos(dismount_pos);
                     // Update awaiting_teleport with the real dismount position, unless a
@@ -7970,6 +7981,27 @@ impl Entity {
         }
         self.fall_distance.store(0.0);
         self.movement_multiplier.store(multiplier);
+    }
+
+    /// Moves what plugins stored on another server, `{"plugin:key": value}`, to the data that all
+    /// plugins share. What is there already is newer.
+    pub(crate) fn adopt_bukkit_values(&self) {
+        let values = self
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags
+            .remove("BukkitValues");
+        let Some(NbtTag::Compound(values)) = values else {
+            return;
+        };
+        for (name, value) in values.child_tags {
+            if let Some((namespace, key)) = name.split_once(':')
+                && !self.has_custom_data(namespace, key)
+            {
+                self.set_custom_data(namespace, key, value);
+            }
+        }
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: NbtTag) {
@@ -8480,6 +8512,39 @@ fn interact_with_shears(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn plugin_data_of_another_server_is_adopted_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let entity = Entity::new(world, Vector3::new(0.5, 64.0, 0.5), &EntityType::COW);
+        let mut values = NbtCompound::new();
+        values.put_int("shop:coins", 5);
+        values.put_int("shop:kills", 3);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("BukkitValues", values);
+        *entity
+            .bukkit_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt;
+        entity.set_custom_data("shop", "coins", NbtTag::Int(6));
+
+        entity.adopt_bukkit_values();
+
+        assert_eq!(
+            entity.get_custom_data("shop", "coins"),
+            Some(NbtTag::Int(6))
+        );
+        assert_eq!(
+            entity.get_custom_data("shop", "kills"),
+            Some(NbtTag::Int(3))
+        );
+        entity.remove_custom_data("shop", "kills");
+        entity.adopt_bukkit_values();
+        assert!(!entity.has_custom_data("shop", "kills"));
+        Ok(())
+    }
 
     #[test]
     fn rotation_segment_rounds_before_wrapping_negative_yaw() {
