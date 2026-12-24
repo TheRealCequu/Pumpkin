@@ -220,6 +220,8 @@ fn write_score(score: &ScoreboardScore, mut data: NbtCompound) -> NbtCompound {
     data.put_bool("Locked", score.locked);
     if let Some(name) = &score.display_name {
         put_text(&mut data, "display", name);
+    } else if text(&data, "display").is_some() {
+        data.child_tags.remove("display");
     }
     put_format(&mut data, score.number_format.as_ref());
     data

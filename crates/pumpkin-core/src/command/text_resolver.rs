@@ -465,7 +465,7 @@ mod tests {
             let done = dispatcher.execute_input(command, &source);
             done.map_err(|error| format!("{command}: {error:?}"))
         };
-        run("scoreboard objectives add kills dummy")?;
+        run("scoreboard objectives add kills dummy {text:Kills,color:red}")?;
         run("scoreboard players set Ann kills 3")?;
         run("scoreboard players set Ben kills 5")?;
         run(
@@ -535,6 +535,34 @@ mod tests {
         let read = book.get_data_component::<WrittenBookContentImpl>();
         let page = read.map(|content| content.pages[0].raw.clone().get_text());
         assert_eq!(page.as_deref(), Some("3"));
+
+        run("scoreboard players display numberformat Ann kills fixed {text:many}")?;
+        run("scoreboard players display name Ann kills {selector:'@a[name=Ben]'}")?;
+        run("scoreboard objectives modify kills numberformat styled {color:gold}")?;
+        run("scoreboard objectives modify kills displayname 'Best'")?;
+        run("scoreboard objectives modify kills rendertype hearts")?;
+        assert_eq!(run("scoreboard objectives list")?, 1);
+        assert_eq!(run("scoreboard players list")?, 2);
+        assert_eq!(run("scoreboard players list Ann")?, 1);
+        {
+            let board = world.scoreboard.lock().unwrap();
+            let score = board.get_score("Ann", "kills").unwrap();
+            assert_eq!(score.display_name.clone().unwrap().get_text(), "Ben");
+            let fixed = NumberFormat::Fixed(TextComponent::text("many"));
+            assert_eq!(score.number_format, Some(fixed));
+            let objective = board.get_objective("kills").unwrap();
+            assert_eq!(objective.display_name.clone().get_text(), "Best");
+            assert!(matches!(
+                objective.number_format,
+                Some(NumberFormat::Styled(_))
+            ));
+        }
+        run("scoreboard players display name Ann kills")?;
+        run("scoreboard players display numberformat Ann kills")?;
+        let board = world.scoreboard.lock().unwrap();
+        let score = board.get_score("Ann", "kills").unwrap();
+        assert!(score.display_name.is_none() && score.number_format.is_none());
+        assert_eq!(score.value.0, 3);
         Ok(())
     }
 }
