@@ -1108,7 +1108,7 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
-        let (entity_type, spawn_range, equipment, entity_nbt) = {
+        let (entity_type, spawn_range, equipment, rules, entity_nbt) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1117,10 +1117,11 @@ impl TrialSpawner {
             let spawn_data = self.data.get_or_create_next_spawn_data(active_cfg);
             let ent_type = spawn_data.and_then(|sd| sd.entity_type)?;
             let equip = spawn_data.and_then(|sd| sd.equipment.clone());
+            let rules = spawn_data.and_then(|sd| sd.custom_spawn_rules.clone());
             let entity_nbt = spawn_data
                 .and_then(|sd| sd.raw_entity_nbt.clone())
                 .unwrap_or_default();
-            (ent_type, active_cfg.spawn_range, equip, entity_nbt)
+            (ent_type, active_cfg.spawn_range, equip, rules, entity_nbt)
         };
 
         let mut rng = rand::rng();
@@ -1141,6 +1142,9 @@ impl TrialSpawner {
                 world.is_thundering(),
                 crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
             )
+            || rules.is_some_and(|rules| {
+                !super::mob_spawner::is_valid_position(world, &spawn_block_pos, &rules)
+            })
         {
             return None;
         }

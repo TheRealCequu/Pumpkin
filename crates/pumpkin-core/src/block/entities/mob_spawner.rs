@@ -144,6 +144,11 @@ fn allows_spawn(
     {
         return false;
     }
+    is_valid_position(world, pos, rules)
+}
+
+/// Vanilla `SpawnData.CustomSpawnRules.isValidPosition`
+pub(super) fn is_valid_position(world: &World, pos: &BlockPos, rules: &NbtCompound) -> bool {
     let block_light = world.get_block_light_level(pos).unwrap_or(0);
     is_in_light_limit(rules.get("block_light_limit"), i32::from(block_light))
         && is_in_light_limit(
