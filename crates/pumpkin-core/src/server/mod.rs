@@ -932,6 +932,7 @@ impl Server {
                     dimension.clone(),
                     Some(&void),
                 )
+                .map_err(std::io::Error::other)
             } else {
                 Level::from_root_folder(config, path, seed, dimension.clone())
             }
