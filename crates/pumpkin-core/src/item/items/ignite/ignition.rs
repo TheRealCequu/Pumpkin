@@ -58,10 +58,6 @@ impl Ignition {
         ))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "what a click on a block consists of"
-    )]
     pub(super) fn ignite_by_player(
         world: &Arc<World>,
         player: &Player,
