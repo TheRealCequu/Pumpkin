@@ -1,0 +1,17 @@
+[package]
+name = "mixbot"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+pumpkin-bot-client = { path = "../../pumpkin-bot-client" }
+pumpkin-data = { path = "../../../crates/pumpkin-data" }
+pumpkin-protocol = { path = "../../../crates/pumpkin-protocol" }
+pumpkin-util = { path = "../../../crates/pumpkin-util" }
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+opt-level = 1
