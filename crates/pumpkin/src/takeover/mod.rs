@@ -175,11 +175,6 @@ fn prepare(folder: &Path) -> Result<(Report, Vec<DirectoryLock>), String> {
     let world = world::find(folder, &settings.level_name, name, &mut report)?;
     if let Some(world) = &world {
         world.apply(&mut settings.config);
-        if world.has_other_rules() {
-            report.notes.push(
-                "The Nether and the End have the game rules of the main world now".to_owned(),
-            );
-        }
         if !settings.game_rules.is_empty() {
             report.notes.push(format!(
                 "{} in server.properties had no effect: the game rules of the world count",
