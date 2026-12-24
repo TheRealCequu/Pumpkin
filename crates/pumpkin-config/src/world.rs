@@ -39,6 +39,19 @@ pub struct LevelConfig {
     #[toml(default = Self::default().allow_tnt_duplication)]
     #[setting(live)]
     pub allow_tnt_duplication: bool,
+    /// More worlds to load when the server starts, like `"Spawn"`, each by the name of its folder.
+    /// The folder is next to the one of the main world or in it. For another dimension add it to
+    /// the name: `"Spawn the_nether"`. `/phynix worlds load` puts a world here by itself.
+    #[serde(default)]
+    #[toml(default = Self::default().extra_worlds)]
+    #[setting(restart)]
+    pub extra_worlds: Vec<String>,
+    /// The world where new players start and dead ones come back who have no bed, like `"Spawn"`.
+    /// Empty stands for the main world.
+    #[serde(default)]
+    #[toml(default = Self::default().spawn_world)]
+    #[setting(live)]
+    pub spawn_world: String,
     // TODO: More options
 }
 
@@ -110,6 +123,8 @@ impl Default for LevelConfig {
             entity_islands: EntityIslandsConfig::default(),
             chunk_io_threads: 0,
             allow_tnt_duplication: false,
+            extra_worlds: Vec::new(),
+            spawn_world: String::new(),
         }
     }
 }

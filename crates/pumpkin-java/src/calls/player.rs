@@ -166,12 +166,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
 fn respawn_point(player: &Player) -> Option<RespawnPoint> {
     let point = lock(&player.respawn_point).clone()?;
     let server = crate::server().ok()?;
-    let world = server
-        .worlds
-        .load()
-        .iter()
-        .find(|world| world.dimension == point.dimension)?
-        .uuid;
+    let world = server.world_of_respawn_point(&point)?.uuid;
     Some(RespawnPoint {
         location: Some(common::Location {
             world: Some(common::World {
@@ -325,7 +320,7 @@ fn set_respawn_point(player: &Player, point: &RespawnPoint) -> CallResult<bool> 
         .as_ref();
     let world = claim_world(calls::id(world)?, Access::Read)?;
     Ok(player.set_respawn_point(
-        world.dimension.clone(),
+        &world,
         BlockPos::floored(position.x, position.y, position.z),
         place.yaw,
         place.pitch,

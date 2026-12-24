@@ -50,6 +50,30 @@ lower case. The dimensions of the main world share a folder, so only its overwor
 name (`world`) and the others are `the_nether` and `the_end`. `"*"` stands for every world. The
 world may also come later, from a plugin. If no world has the name at start, the log says so once.
 
+**A map of your own, step by step**
+
+1. Stop the server and put the folder of the map next to the one of the main world, for example
+   `Spawn` next to `world`. Upper and lower case count here. Keep a copy: the server writes to it.
+2. Start the server and run `/phynix worlds load Spawn`. From now on it is loaded at every start.
+3. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
+4. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
+   there. `/setworldspawn` sets the place in it.
+
+The three commands write these settings, which you can also set by hand before a start:
+
+```toml
+[world]
+extra_worlds = ["Spawn"]
+spawn_world = "Spawn"
+
+[region_threading]
+whole_worlds = ["Spawn"]
+```
+
+Players get from one world to the other with `/phynix worlds teleport`, with a plugin, or by dying.
+Who leaves the server in `Spawn` joins there again. Nether and End portals in it lead to the Nether
+and the End of the main world.
+
 **When to use it**
 
 - Its plugins or its redstone need the whole world on one thread. Nothing there depends on

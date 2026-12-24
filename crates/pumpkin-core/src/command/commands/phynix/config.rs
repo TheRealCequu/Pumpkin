@@ -149,7 +149,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     Some((&text[..end], text[end..].trim()))
 }
 
-fn actor(source: &CommandSource) -> Actor {
+pub(super) fn actor(source: &CommandSource) -> Actor {
     Actor {
         name: match &source.output {
             CommandSender::Player(player) => player.gameprofile.name.clone(),

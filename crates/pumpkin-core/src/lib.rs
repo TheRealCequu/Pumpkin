@@ -366,6 +366,16 @@ impl PumpkinServer {
         )
         .await?;
 
+        // Before the plugins, so that they find these worlds. Not on this thread, as a world can
+        // wait for the runtime.
+        let loading = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || server.load_extra_worlds()
+        });
+        if let Err(error) = loading.await {
+            error!("Loading world.extra_worlds failed: {error}");
+        }
+
         let result = Self::setup(server.clone(), standalone).await;
         if result.is_err() {
             // End what `Server::new` and `setup` already spawned, so the host keeps a clean process
