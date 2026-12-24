@@ -29,25 +29,37 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     // Challenge tokens are bound to the IP address and port
     let valid_challenge_tokens = Arc::new(RwLock::new(HashMap::new()));
     let valid_challenge_tokens_clone = valid_challenge_tokens.clone();
-    // An answer must not wait for the plugins, so this is their list as of the last clean-up.
-    let plugins = Arc::new(ArcSwap::from_pointee(Vec::new()));
-    let shown_plugins = plugins.clone();
     // All challenge tokens ever created are expired every 30 seconds
-    let expiry_server = server.clone();
+    let expiry_stop = server.stop_token.clone();
     server.spawn_expendable("the end of the query challenges", async move {
         let mut interval = time::interval(Duration::from_secs(30));
 
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
-                () = expiry_server.stop_token.cancelled() => break,
+                () = expiry_stop.cancelled() => break,
             }
             valid_challenge_tokens_clone.write().await.clear();
-            let server = expiry_server.clone();
+        }
+    });
+
+    // An answer must not wait for the plugins, so it takes their list from here.
+    let plugins = Arc::new(ArcSwap::from_pointee(Vec::new()));
+    let shown_plugins = plugins.clone();
+    let plugin_server = server.clone();
+    server.spawn_expendable("the plugins for the query", async move {
+        let mut interval = time::interval(Duration::from_secs(5));
+        interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {}
+                () = plugin_server.stop_token.cancelled() => break,
+            }
+            let server = plugin_server.clone();
             // A plugin that hangs must not keep the server from stopping.
             let active = tokio::select! {
                 active = tokio::task::spawn_blocking(move || server.active_plugins()) => active,
-                () = expiry_server.stop_token.cancelled() => break,
+                () = plugin_server.stop_token.cancelled() => break,
             };
             if let Ok(active) = active {
                 let names = active.into_iter().map(|plugin| plugin.name).collect();

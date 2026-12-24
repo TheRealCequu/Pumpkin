@@ -450,6 +450,7 @@ pub fn has_world_gen_settings(level_folder: &Path) -> bool {
 #[must_use]
 pub fn holds_a_world(folder: &Path) -> bool {
     has_world_gen_settings(folder)
+        || folder.join("level.dat").is_symlink()
         || may_have_files(&folder.join("region"))
         || ["DIM-1", "DIM1", "dimensions"]
             .iter()

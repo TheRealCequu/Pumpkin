@@ -168,19 +168,16 @@ impl Server {
     fn write_settings_to_keep(&self) {
         // Taken under the lock of the writer, so that an old value can't come after a new one.
         let _writer = lock(&self.settings_writer);
-        let changes: Vec<_> = std::mem::take(&mut *lock(&self.settings_to_keep))
-            .into_iter()
-            .map(|(path, value)| Change::new(path, To::Value(value)))
-            .collect();
-        if changes.is_empty() {
-            return;
-        }
+        let changes = std::mem::take(&mut *lock(&self.settings_to_keep));
         let who = Actor {
             name: "Server".to_owned(),
             console: true,
         };
-        if let Err(error) = self.change_settings(&who, &changes) {
-            warn!("A changed setting only counts until the server restarts: {error}");
+        for (path, value) in changes {
+            // One by one, so that a value that isn't allowed doesn't stop the others.
+            if let Err(error) = self.change_settings(&who, &[Change::new(path, To::Value(value))]) {
+                warn!("A changed setting only counts until the server restarts: {error}");
+            }
         }
     }
 

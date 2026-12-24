@@ -20,7 +20,7 @@ use super::{
 
 /// Runs work of a plugin that may block its thread for good. The few threads of the runtime have to
 /// stay free then, or not even a time limit would end the wait for the plugin.
-pub(crate) fn on_own_thread<T: Send + 'static>(
+pub fn on_own_thread<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> oneshot::Receiver<T> {
     let (sender, receiver) = oneshot::channel();

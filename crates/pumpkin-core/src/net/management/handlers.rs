@@ -301,13 +301,14 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_entries = Vec::new();
+                let mut final_entries: Vec<WhitelistEntry> = Vec::new();
                 for p in &new_list {
                     let Some(uuid) = p.id else { continue };
                     let name = p.name.clone().unwrap_or_default();
                     if !whitelist_guard.whitelist.iter().any(|e| e.uuid == uuid) {
                         server.management_hub.broadcast_player_added_to_allowlist(p);
                     }
+                    final_entries.retain(|e| e.uuid != uuid);
                     final_entries.push(WhitelistEntry::new(uuid, name));
                 }
 
@@ -437,7 +438,7 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_bans = Vec::new();
+                let mut final_bans: Vec<BannedPlayerEntry> = Vec::new();
                 for ban in &new_bans {
                     let Some(uuid) = ban.player.id else { continue };
                     let name = ban.player.name.clone().unwrap_or_default();
@@ -451,6 +452,7 @@ async fn execute_method(
                         OffsetDateTime::parse(exp, &time::format_description::well_known::Rfc3339)
                             .ok()
                     });
+                    final_bans.retain(|b| b.uuid != uuid);
                     final_bans.push(BannedPlayerEntry::new(
                         &profile,
                         ban.source
@@ -620,7 +622,7 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_bans = Vec::new();
+                let mut final_bans: Vec<BannedIpEntry> = Vec::new();
                 for ban in &new_bans {
                     if let Some(ref ip_str) = ban.ip
                         && let Ok(ip) = ip_str.parse::<IpAddr>()
@@ -632,6 +634,7 @@ async fn execute_method(
                             )
                             .ok()
                         });
+                        final_bans.retain(|b| b.ip != ip);
                         final_bans.push(BannedIpEntry::new(
                             ip,
                             ban.source
@@ -822,7 +825,7 @@ async fn execute_method(
                     }
                 }
 
-                let mut final_ops = Vec::new();
+                let mut final_ops: Vec<Op> = Vec::new();
                 for op in &new_ops {
                     let Some(uuid) = op.player.id else { continue };
                     let name = op.player.name.clone().unwrap_or_default();
@@ -830,6 +833,7 @@ async fn execute_method(
                         .permission_level
                         .map_or(PermissionLvl::Four, u8_to_permission_lvl);
                     let bypass = op.bypasses_player_limit.unwrap_or(false);
+                    final_ops.retain(|o| o.uuid != uuid);
                     final_ops.push(Op::new(uuid, name, level, bypass));
 
                     if !op_guard.ops.iter().any(|o| o.uuid == uuid) {
@@ -1401,8 +1405,10 @@ mod tests {
         let notch = crate::net::offline_uuid("Notch");
         let player = json!([{"name": "Notch"}]);
 
-        call(&server, "allowlist/add", player.clone()).await?;
-        let listed = call(&server, "allowlist/set", player.clone()).await?;
+        call(&server, "allowlist/add", player).await?;
+        // A second entry would stay when somebody is taken off the list.
+        let twice = json!([{"name": "Notch"}, {"id": notch, "name": "Notch"}]);
+        let listed = call(&server, "allowlist/set", twice).await?;
         assert_eq!(listed, json!([{"id": notch, "name": "Notch"}]));
         let ban = json!([{"player": {"name": "Notch"}}]);
         let banned = call(&server, "bans/add", ban).await?;
