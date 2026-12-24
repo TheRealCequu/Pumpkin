@@ -546,3 +546,10 @@ fn changes_at_the_same_time_are_all_kept() {
         limits.exempt_items
     );
 }
+
+#[test]
+fn every_guard_is_a_setting() {
+    for guard in crate::GUARDS {
+        assert!(Node::find(guard).is_some(), "{guard}");
+    }
+}

@@ -663,7 +663,7 @@ pub trait LoadConfiguration {
 }
 
 /// Settings whose default can let in somebody the owner has kept out, or start another world.
-const GUARDS: [&str; 10] = [
+const GUARDS: [&str; 11] = [
     "white_list",
     "enforce_whitelist",
     "op_permission_level",
@@ -671,7 +671,8 @@ const GUARDS: [&str; 10] = [
     "networking.proxy",
     "networking.management",
     "networking.java.address",
-    "networking.bedrock.address",
+    "networking.bedrock.nethernet.address",
+    "networking.query.address",
     "plugins",
     "default_level_name",
 ];
@@ -1214,6 +1215,11 @@ default_level_name = "my-precious-world"
             ),
             ("default_level_name = 5\n", "line 1"),
             ("[networking.java]\naddress = 25565\n", "line 2"),
+            (
+                "[networking.bedrock.nethernet]\naddress = localhost:19132\n",
+                "line 2",
+            ),
+            ("[networking.query]\naddress = 25565\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
