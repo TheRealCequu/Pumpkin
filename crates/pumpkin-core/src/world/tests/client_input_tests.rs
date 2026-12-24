@@ -63,6 +63,13 @@ pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// Runs `work` on its own thread, so that an endless loop fails the test instead of hanging it.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> TestResult<T> {
+    finishes_in(Duration::from_secs(10), work)
+}
+
+pub(super) fn finishes_in<T: Send + 'static>(
+    time: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> TestResult<T> {
     let (sender, receiver) = mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
     std::thread::Builder::new()
@@ -72,7 +79,7 @@ fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Tes
             let _ = sender.send(work());
         })?;
     receiver
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(time)
         .map_err(|error| format!("endless loop or panic: {error}").into())
 }
 
@@ -103,6 +110,22 @@ pub(super) async fn fixture() -> TestResult<Fixture> {
         _folder: folder,
         server,
         world,
+        player,
+        _peer: peer,
+    })
+}
+
+/// Somebody else in the same world.
+pub(super) fn second_player(first: &Fixture) -> TestResult<Fixture> {
+    let (player, peer) = test_support::java_sound_recipient(&first.server, &first.world, "Other")?;
+    player.set_client_loaded(true);
+    player
+        .get_entity()
+        .set_pos(first.player.get_entity().pos.load());
+    Ok(Fixture {
+        _folder: tempfile::tempdir()?,
+        server: first.server.clone(),
+        world: first.world.clone(),
         player,
         _peer: peer,
     })

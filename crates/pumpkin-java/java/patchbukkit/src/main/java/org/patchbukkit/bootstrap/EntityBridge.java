@@ -243,10 +243,13 @@ public final class EntityBridge {
             .visit(Advice.to(SwingOffHandAdvice.class).on(ElementMatchers.named("swingOffHand")))
             .visit(Advice.to(GetAttributeAdvice.class).on(ElementMatchers.named("getAttribute")))
         );
-        BridgePatcher.register(LivingEntity.class, "EntityBridge", builder -> builder
-            .visit(Advice.to(DieAdvice.class).on(
-                ElementMatchers.named("die").and(ElementMatchers.takesArguments(DamageSource.class))))
-        );
+        // A player dies without asking the class of all living things.
+        for (Class<?> type : List.of(LivingEntity.class, ServerPlayer.class)) {
+            BridgePatcher.register(type, "EntityBridge", builder -> builder
+                .visit(Advice.to(DieAdvice.class).on(
+                    ElementMatchers.named("die").and(ElementMatchers.takesArguments(DamageSource.class))))
+            );
+        }
     }
 
     private static void patchLookup() {

@@ -317,6 +317,10 @@ impl ScreenHandler for LoomScreenHandler {
         }
     }
 
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        self.slots_changed();
+    }
+
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();

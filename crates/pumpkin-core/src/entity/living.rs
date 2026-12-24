@@ -5993,7 +5993,8 @@ impl LivingEntity {
                 stack,
                 player.gamemode.load() == GameMode::Creative,
                 |mut extra| {
-                    if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
+                    player.inventory.insert_stack_anywhere(&mut extra);
+                    if !extra.is_empty() {
                         dropped = Some(extra);
                     }
                 },

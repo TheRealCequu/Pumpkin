@@ -3,6 +3,7 @@ mod entity_store_bench;
 mod inventory_race_tests;
 mod late_peaceful_tests;
 mod listener_lock_tests;
+mod menu_count_tests;
 mod menu_tests;
 mod protection_entity_tests;
 mod protection_tests;
