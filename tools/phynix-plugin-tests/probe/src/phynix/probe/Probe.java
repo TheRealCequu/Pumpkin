@@ -79,6 +79,7 @@ public final class Probe extends JavaPlugin {
         new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
         new MenuProbe(this).register(actions);
+        new StationProbe(this).register(actions);
         new CommandProbe(this).register(actions);
         new ServerProbe().register(actions);
         new ThreadProbe(this).register(actions);

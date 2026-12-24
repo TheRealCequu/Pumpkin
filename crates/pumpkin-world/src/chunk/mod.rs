@@ -21,7 +21,7 @@ pub mod io;
 pub mod palette;
 mod tracked;
 
-pub use tracked::{TrackedMutex, TrackedRwLock, Version};
+pub use tracked::{TrackedMutex, TrackedMutexGuard, TrackedRwLock, Version};
 
 // TODO
 pub const CHUNK_WIDTH: usize = BlockPalette::SIZE;
