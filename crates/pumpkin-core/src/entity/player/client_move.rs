@@ -288,6 +288,10 @@ impl Player {
                 return ClientMoveOutcome::Ignored;
             }
             if event.cancelled {
+                // A listener that did not hear of the last small steps wants all of them undone.
+                entity.set_pos(event.from);
+                entity.set_rotation(event.from_look.0, event.from_look.1);
+                chunker::update_position(&player);
                 self.reject_client_move();
                 return ClientMoveOutcome::Rejected;
             }
