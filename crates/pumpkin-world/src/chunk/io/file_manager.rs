@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -12,7 +12,7 @@ use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::{OnceCell, mpsc};
-use tracing::error;
+use tracing::{debug, error};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
@@ -58,6 +58,8 @@ struct RegionEntry<R, D> {
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
     damage_copy: Mutex<DamageCopy>,
+    /// How many chunks were found damaged.
+    damaged: AtomicUsize,
 }
 
 /// The copy of a region file that has damaged chunks.
@@ -80,6 +82,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
             damage_copy: Mutex::new(DamageCopy::None),
+            damaged: AtomicUsize::new(0),
         }
     }
 
@@ -156,11 +159,15 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
 
     /// Before the first write to a file whose table points at chunks that can't be found: the
     /// write clears those entries.
-    fn keep_lost(&self, state: &RegionState<R>) -> std::io::Result<()> {
-        if state.file.lost_chunks() == 0 {
-            return Ok(());
+    fn keep_lost(
+        &self,
+        state: &RegionState<R>,
+        mut written: impl Iterator<Item = usize>,
+    ) -> std::io::Result<()> {
+        if written.any(|index| state.file.removes_lost_chunks(index)) {
+            self.keep_file()?;
         }
-        self.keep_file()
+        Ok(())
     }
 
     fn flush(&self, sync: bool, only_due: bool) -> std::io::Result<()> {
@@ -203,12 +210,18 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         });
         match kept {
             Ok(()) => {
-                error!(
-                    "Chunk {} {} in {} is damaged and is made anew: {damage}",
-                    pos.x,
-                    pos.y,
-                    self.path.display()
-                );
+                let path = self.path.display();
+                // A whole region can be damaged, so after the first one only some lines count them.
+                match self.damaged.fetch_add(1, Ordering::Relaxed) + 1 {
+                    1 => error!(
+                        "Chunk {} {} in {path} is damaged and is made anew: {damage}",
+                        pos.x, pos.y
+                    ),
+                    count @ (10 | 100 | 1000) => {
+                        error!("{count} chunks in {path} are damaged and are made anew");
+                    }
+                    _ => debug!("Chunk {} {} in {path} is damaged: {damage}", pos.x, pos.y),
+                }
                 damage
             }
             Err(err) => ChunkReadingError::IoError(std::io::Error::other(format!(
@@ -299,26 +312,22 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         })
     }
 
-    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        let _save = self.save_lock.lock().await;
-        if self
-            .pending
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, FxHashMap<usize, Arc<D>>> {
+        self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+    }
+
+    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
+        let _save = self.save_lock.lock().await;
+        if self.lock_pending().is_empty() {
             return Ok(());
         }
         self.open().await.map_err(|err| match err {
             ChunkReadingError::IoError(err) => ChunkWritingError::IoError(err),
             err => ChunkWritingError::IoError(std::io::Error::other(err.to_string())),
         })?;
-        let chunks = std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let chunks = std::mem::take(&mut *self.lock_pending());
         let retry = chunks.clone();
         let entry = self.clone();
         let encoded = run_cpu(move || {
@@ -348,8 +357,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     let mut state = state
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let written = encoded.iter().flatten().flatten();
                     entry
-                        .keep_lost(&state)
+                        .keep_lost(&state, written.map(|(index, ..)| *index))
                         .map_err(ChunkWritingError::IoError)?;
                     let mut error = None;
                     let mut staged = false;
@@ -389,10 +399,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             )))
         });
         if result.is_err() {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pending = self.lock_pending();
             for (index, chunk) in retry {
                 chunk.mark_dirty(true);
                 // A later save may already have queued a newer chunk at this position.
@@ -798,7 +805,10 @@ where
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let result = delete_entry
-                .keep_lost(&state)
+                .keep_lost(
+                    &state,
+                    state.file.has_chunk(index).then_some(index).into_iter(),
+                )
                 .and_then(|()| state.file.delete_chunk(index));
             state.needs_sync |= !matches!(result, Ok(false));
             match result {
@@ -1268,6 +1278,32 @@ mod tests {
             .collect();
         assert_eq!(copies.len(), 1);
         assert_eq!(std::fs::read(&copies[0]).unwrap(), damaged);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_linear_file_is_only_copied_when_the_damage_is_replaced() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        std::fs::create_dir_all(&folder.entities_folder).unwrap();
+        let path = folder.entities_folder.join("r.0.0.linear");
+        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
+        file.stage_chunk(0, vec![1; 500].into());
+        file.flush(true).unwrap();
+        drop(file);
+        // The stored hash of the first bucket, which holds the chunks from 0 to 15.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[26 + 128 + 1 + 5] ^= 1;
+        std::fs::write(&path, &damaged).unwrap();
+
+        for (x, copies) in [(20, 0), (21, 0), (1, 1), (2, 1)] {
+            let manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
+            let chunk = Arc::new(entity_chunk(x));
+            let saved = manager.save_chunks(&folder, vec![(Vector2::new(x, 0), chunk)]);
+            saved.await.unwrap();
+            manager.sync_changed().await.unwrap();
+            let files = std::fs::read_dir(&folder.entities_folder).unwrap();
+            assert_eq!(files.count(), 1 + copies, "after chunk {x}");
+        }
     }
 
     #[test]

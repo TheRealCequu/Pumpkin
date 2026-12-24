@@ -23,6 +23,7 @@ use pumpkin_protocol::bedrock::client::{
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
+use pumpkin_world::chunk_system::REFUSED_RETRY_DELAY;
 use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
@@ -31,6 +32,7 @@ use pumpkin_world::world_info::data_files::{read_forced_chunks, read_raids, take
 use pumpkin_world::world_info::uid;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
+use std::time::Instant;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -469,6 +471,31 @@ impl BlockTicksThisTick {
     }
 }
 
+/// Entity chunks that are being read, or that were refused at a time.
+#[derive(Default)]
+struct EntityChunkRequests(FxHashMap<Vector2<i32>, Option<Instant>>);
+
+impl EntityChunkRequests {
+    /// Whether to read the chunk now. A refused one is tried again after a while, like its terrain.
+    fn start(&mut self, pos: Vector2<i32>) -> bool {
+        let is_waiting = self.0.get(&pos).is_some_and(|refused| {
+            refused.is_none_or(|refused| refused.elapsed() < REFUSED_RETRY_DELAY)
+        });
+        if !is_waiting {
+            self.0.insert(pos, None);
+        }
+        !is_waiting
+    }
+
+    fn finish(&mut self, pos: Vector2<i32>, was_read: bool) {
+        if was_read {
+            self.0.remove(&pos);
+        } else {
+            self.0.insert(pos, Some(Instant::now()));
+        }
+    }
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -546,8 +573,8 @@ pub struct World {
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
-    pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
-    pending_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    pending_forced_entity_chunks: std::sync::Mutex<EntityChunkRequests>,
+    pending_entity_chunks: std::sync::Mutex<EntityChunkRequests>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Held while the forced chunks are saved, so that an older save never ends last.
     forced_chunks_save: tokio::sync::Mutex<()>,
@@ -975,8 +1002,8 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
-            pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
-            pending_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            pending_forced_entity_chunks: std::sync::Mutex::default(),
+            pending_entity_chunks: std::sync::Mutex::default(),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             forced_chunks_save: tokio::sync::Mutex::new(()),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
@@ -1468,6 +1495,11 @@ impl World {
             }
         }
 
+        self.pending_forced_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .retain(|pos, refused| refused.is_none() || forced_chunks.contains(pos));
         for pos in forced_chunks {
             if !self.level.is_chunk_loaded(&pos)
                 || self
@@ -1481,7 +1513,7 @@ impl World {
                 .pending_forced_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !pending.insert(pos) {
+            if !pending.start(pos) {
                 continue;
             }
             drop(pending);
@@ -1489,9 +1521,7 @@ impl World {
             if self
                 .level
                 .spawn_task(async move {
-                    // TODO: a refused chunk is read and logged again every tick, see
-                    // `request_entity_chunk`.
-                    let chunk = world.level.get_entity_chunk(pos).await;
+                    let chunk = world.level.load_entity_chunk(pos).await;
                     let still_forced = [&world.forced_chunks, &world.plugin_chunks]
                         .into_iter()
                         .any(|chunks| {
@@ -1512,21 +1542,21 @@ impl World {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             fight.has_players() && fight.arena_chunks().any(|chunk| chunk == pos)
                         });
-                    if still_forced {
-                        world.activate_entity_chunk(&chunk);
+                    if still_forced && let Some(chunk) = &chunk {
+                        world.activate_entity_chunk(chunk);
                     }
                     world
                         .pending_forced_entity_chunks
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&pos);
+                        .finish(pos, chunk.is_some());
                 })
                 .is_none()
             {
                 self.pending_forced_entity_chunks
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&pos);
+                    .finish(pos, true);
             }
         }
     }
@@ -3868,7 +3898,7 @@ impl World {
         region: Option<&region::WorldRegion>,
         turn: RegionTurn,
     ) {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let state = region.map_or(&self.regions.root, |region| &region.data.0);
         if let Some(region) = region {
             state.start_world_age(turn, self.shared_world_age());
@@ -3976,7 +4006,7 @@ impl World {
 
     #[expect(clippy::too_many_lines)]
     fn tick_region(self: &Arc<Self>, server: &Arc<Server>, region: &Arc<RegionState>) {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let mut phase = PhaseTimer::start(region, Phase::Packets);
         let jobs = RegionJobs::new(self, server, region);
 
@@ -3987,7 +4017,7 @@ impl World {
         }
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
-        let t_packets = std::time::Instant::now();
+        let t_packets = Instant::now();
         self.process_packets(&jobs);
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
@@ -4010,7 +4040,7 @@ impl World {
             self.level.light_engine.drain_queued(&self.level);
         }
         phase.next(Phase::Chunks);
-        let t_chunks = std::time::Instant::now();
+        let t_chunks = Instant::now();
         self.tick_chunks_of(&jobs);
         let chunk_elapsed = t_chunks.elapsed();
         // After player packets and scheduled ticks, before entities, like vanilla: a block
@@ -4024,7 +4054,7 @@ impl World {
         let player_count = players.len();
 
         phase.next(Phase::Players);
-        let t_players = std::time::Instant::now();
+        let t_players = Instant::now();
         jobs.batches(&players, 1, 4, |players| {
             for player in players {
                 if let Some(_claim) = player.get_entity().claim_tick() {
@@ -4059,7 +4089,7 @@ impl World {
         let active_chunks = self.active_chunks_of(region);
 
         phase.next(Phase::Entities);
-        let t_entities = std::time::Instant::now();
+        let t_entities = Instant::now();
         let tickable = self.tickable_entities(&jobs, &entities_to_tick, &active_chunks);
 
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
@@ -4213,7 +4243,7 @@ impl World {
         let block_entity_count = ticking_block_entities.len();
 
         phase.next(Phase::BlockEntities);
-        let t_be = std::time::Instant::now();
+        let t_be = Instant::now();
         if self.moving_blocks.is_empty() {
             jobs.batches(&ticking_block_entities, 16, 64, |batch| {
                 for be in batch {
@@ -7504,7 +7534,7 @@ impl World {
     /// IMPORTANT: Chunks have to be non-empty
     fn spawn_world_entity_chunks(self: &Arc<Self>, player: Arc<Player>, chunks: Vec<Vector2<i32>>) {
         #[cfg(debug_assertions)]
-        let inst = std::time::Instant::now();
+        let inst = Instant::now();
 
         // Note: `chunks` originates from `Cylindrical::changed_chunks`, which is
         // already ordered from closest to farthest from center by the precompiled
@@ -7619,7 +7649,7 @@ impl World {
                 .pending_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !pending.insert(pos) {
+            if !pending.start(pos) {
                 return;
             }
         }
@@ -7627,26 +7657,24 @@ impl World {
         if self
             .level
             .spawn_task(async move {
-                // A refused chunk stays pending: like a failed read in vanilla, it isn't tried
-                // again and its scheduled ticks wait.
-                let Some(chunk) = world.level.load_entity_chunk(pos).await else {
-                    return;
-                };
-                if world.level.is_chunk_loaded(&pos) {
-                    world.activate_entity_chunk(&chunk);
+                let chunk = world.level.load_entity_chunk(pos).await;
+                if world.level.is_chunk_loaded(&pos)
+                    && let Some(chunk) = &chunk
+                {
+                    world.activate_entity_chunk(chunk);
                 }
                 world
                     .pending_entity_chunks
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&pos);
+                    .finish(pos, chunk.is_some());
             })
             .is_none()
         {
             self.pending_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&pos);
+                .finish(pos, true);
         }
     }
 
@@ -8193,9 +8221,18 @@ impl World {
             .try_get_or_fetch_chunk(center_chunk, Arc::clone)
             .await
         else {
+            error!(
+                "{} can't enter {} at chunk ({}, {}), because it can't be read. The error above says why",
+                player.gameprofile.name,
+                self.get_world_name(),
+                center_chunk.x,
+                center_chunk.y
+            );
             player.kick(
                 crate::net::DisconnectReason::Kicked,
-                &TextComponent::text("Could not load the destination chunk."),
+                &TextComponent::text(
+                    "The part of the world you are in can't be read at the moment. Try again in a minute, or tell the owner of the server.",
+                ),
             );
             return false;
         };

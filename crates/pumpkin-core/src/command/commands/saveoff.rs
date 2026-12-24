@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering::Relaxed;
-
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -26,8 +24,7 @@ impl CommandExecutor for SaveOffExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let mut any_disabled = false;
         for world in context.server().worlds.load().iter() {
-            any_disabled |= world.level.save_enabled.swap(false, Relaxed);
-            any_disabled |= !world.level.writes_held.swap(true, Relaxed);
+            any_disabled |= world.level.set_autosave(false);
         }
 
         if !any_disabled {

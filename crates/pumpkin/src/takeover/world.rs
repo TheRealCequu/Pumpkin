@@ -5,7 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_config::PumpkinConfig;
+use pumpkin_config::{
+    PumpkinConfig,
+    chunk::{AnvilChunkConfig, ChunkConfig},
+};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_datafix::file_fixes::{WORLD_LAYOUT_MIGRATION_VERSION, upgrade_world_layout};
 use pumpkin_nbt::{
@@ -201,6 +204,16 @@ fn container(folder: &Path) -> Result<PathBuf, String> {
 impl OldWorld {
     /// What the server reads from its settings, but the old one had in its world.
     pub fn apply(&self, config: &mut PumpkinConfig) {
+        // Map and backup programs go on reading the files until the owner wants another format.
+        let has = |format: &str| {
+            let mut files = self.files.iter();
+            files.any(|file| file.to.extension().is_some_and(|end| end == format))
+        };
+        config.advanced.world.chunk = if has("linear") && !has("mca") {
+            ChunkConfig::Linear
+        } else {
+            ChunkConfig::Anvil(AnvilChunkConfig::of_vanilla())
+        };
         let basic = &mut config.basic;
         if let Some(seed) = self
             .level

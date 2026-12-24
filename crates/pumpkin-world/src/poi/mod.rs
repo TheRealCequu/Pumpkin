@@ -16,7 +16,7 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
 use crate::chunk::format::anvil;
-use crate::chunk::io::write_file_atomically;
+use crate::chunk::io::{copy_damaged, write_file_atomically};
 
 mod record;
 mod section_pos;
@@ -98,6 +98,8 @@ pub struct PoiRegion {
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
+    /// The file has more than what could be read from it.
+    is_incomplete: bool,
 }
 
 impl PoiRegion {
@@ -339,11 +341,11 @@ impl PoiRegion {
         }
 
         let file_data = std::fs::read(path)?;
-        if file_data.len() < HEADER_SIZE {
-            return Ok(Self::new());
-        }
-
         let mut region = Self::new();
+        if file_data.len() < HEADER_SIZE {
+            region.is_incomplete = !file_data.is_empty();
+            return Ok(region);
+        }
 
         // Parse location table
         for index in 0..CHUNK_COUNT {
@@ -366,12 +368,14 @@ impl PoiRegion {
             let byte_end = byte_offset + sector_count * SECTOR_SIZE;
 
             if byte_end > file_data.len() {
+                region.is_incomplete = true;
                 continue;
             }
 
             // Read chunk data
             let chunk_bytes = &file_data[byte_offset..byte_end];
             if chunk_bytes.len() < 5 {
+                region.is_incomplete = true;
                 continue;
             }
 
@@ -384,6 +388,7 @@ impl PoiRegion {
             let compression = chunk_bytes[4];
 
             if length < 1 || length > chunk_bytes.len() - 4 {
+                region.is_incomplete = true;
                 continue;
             }
 
@@ -411,6 +416,7 @@ impl PoiRegion {
                 }
                 Err(e) => {
                     warn!("Failed to parse POI chunk at index {index}: {e}");
+                    region.is_incomplete = true;
                 }
             }
         }
@@ -441,6 +447,19 @@ fn read_record(record: &NbtCompound) -> Option<PoiEntry> {
         poi_type: record.get_string("type")?.to_owned(),
         free_tickets: record.get_int("free_tickets").unwrap_or(0),
     })
+}
+
+/// Copies a file that could only be read in part, before a save replaces it.
+fn keep_damaged(path: &Path) -> std::io::Result<()> {
+    if path.exists() {
+        let kept = copy_damaged(path)?;
+        warn!(
+            "{} could not be read completely and was kept as {}",
+            path.display(),
+            kept.display()
+        );
+    }
+    Ok(())
 }
 
 fn poi_type_string(poi_type: PoiType) -> String {
@@ -511,7 +530,10 @@ impl PoiStorage {
                 if path.exists() {
                     warn!("Failed to load POI region {}: {}", path.display(), e);
                 }
-                PoiRegion::new()
+                PoiRegion {
+                    is_incomplete: true,
+                    ..PoiRegion::new()
+                }
             })
         })
     }
@@ -932,16 +954,25 @@ impl PoiStorage {
         let mut saved = 0;
         let mut result = Ok(());
         for coords in changed {
-            let changes = lock().regions.get_mut(&coords).map(PoiRegion::take_changes);
-            let Some(chunks) = changes else {
+            let changes = lock().regions.get_mut(&coords).map(|region| {
+                let was_incomplete = std::mem::take(&mut region.is_incomplete);
+                (region.take_changes(), was_incomplete)
+            });
+            let Some((chunks, was_incomplete)) = changes else {
                 continue;
             };
             let path = Self::region_path(&folder, coords.0, coords.1);
-            match PoiRegion::write(&path, &chunks) {
+            let kept = if was_incomplete {
+                keep_damaged(&path)
+            } else {
+                Ok(())
+            };
+            match kept.and_then(|()| PoiRegion::write(&path, &chunks)) {
                 Ok(()) => saved += 1,
                 Err(error) => {
                     if let Some(region) = lock().regions.get_mut(&coords) {
                         region.dirty = true;
+                        region.is_incomplete |= was_incomplete;
                     }
                     result = Err(error);
                 }
@@ -970,6 +1001,34 @@ impl PoiStorage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_partly_damaged_file_is_copied_once_before_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let storage = Mutex::new(PoiStorage::new(dir.path().into()));
+        let add = |storage: &Mutex<PoiStorage>, x| {
+            let pos = BlockPos::new(x, 64, 0);
+            storage.lock().unwrap().add_portal(pos);
+            PoiStorage::save_all(storage).unwrap();
+        };
+        add(&storage, 0);
+        // The entry of the chunk points behind the end of the file.
+        let mut damaged = std::fs::read(&path).unwrap();
+        damaged[1] = 1;
+        std::fs::write(&path, &damaged).unwrap();
+
+        let storage = Mutex::new(PoiStorage::new(dir.path().into()));
+        add(&storage, 100);
+        add(&storage, 200);
+        let copies: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|copy| *copy != path)
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), damaged);
+    }
 
     #[test]
     fn poi_entry() {

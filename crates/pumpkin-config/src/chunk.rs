@@ -1,4 +1,8 @@
-use std::str;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    str,
+};
 
 use crate::settings::{Describe, Effect, Field, Shape, choice};
 use pumpkin_macros::Settings;
@@ -22,6 +26,51 @@ pub enum ChunkConfig {
     Pump,
 }
 
+impl ChunkConfig {
+    /// The format that most files of the world in `folder` have, with its name.
+    #[must_use]
+    pub fn of_world(folder: &Path) -> Option<(Self, &'static str)> {
+        let folders = |folder: &Path| -> Vec<PathBuf> {
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            entries.map(|entry| entry.path()).collect()
+        };
+        let mut dimensions = vec![folder.into(), folder.join("DIM-1"), folder.join("DIM1")];
+        for namespace in folders(&folder.join("dimensions")) {
+            dimensions.extend(folders(&namespace));
+        }
+        let mut counts = [0; 3];
+        for file in dimensions
+            .iter()
+            .flat_map(|dimension| folders(&dimension.join("region")))
+        {
+            match file.extension().and_then(|extension| extension.to_str()) {
+                Some("mca") => counts[0] += 1,
+                Some("linear") => counts[1] += 1,
+                Some("pump") => counts[2] += 1,
+                _ => {}
+            }
+        }
+        let most = counts.into_iter().max().filter(|count| *count > 0)?;
+        Some(if counts[0] == most {
+            (Self::Anvil(AnvilChunkConfig::of_vanilla()), "anvil")
+        } else if counts[1] == most {
+            (Self::Linear, "linear")
+        } else {
+            (Self::Pump, "pump")
+        })
+    }
+}
+
+impl AnvilChunkConfig {
+    /// What vanilla writes, which every map and backup program can read.
+    #[must_use]
+    pub fn of_vanilla() -> Self {
+        let mut config = Self::default();
+        config.compression.algorithm = Compression::ZLib;
+        config
+    }
+}
+
 // The derive can't describe an enum that has settings of its own.
 impl Describe for ChunkConfig {
     const IS_SECTION: bool = true;
@@ -38,7 +87,8 @@ impl Describe for ChunkConfig {
             name: "type",
             aliases: &[],
             description: "The format the chunks of all worlds are saved in. The next start converts \
-                          the worlds, which can take a while. Make a backup before.",
+                          the worlds, which can take a while. Make a backup before. If it is not \
+                          set, the world keeps the format it has.",
             flatten: false,
             effect: Some(Effect::Restart),
             console: false,

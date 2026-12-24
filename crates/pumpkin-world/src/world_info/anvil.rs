@@ -524,8 +524,7 @@ fn replace_compound(
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let file = File::create_new(&temp)?;
     let result = (|| {
-        write_gzip_compound_tag(root, file)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        write_gzip_compound_tag(root, file).map_err(WorldInfoError::from_write)?;
         if let Some(backup) = backup
             && path.try_exists()?
         {
@@ -631,23 +630,32 @@ impl WorldInfoWriter for AnvilLevelInfo {
 
         let data_version = level_data.data_version;
 
+        // The others are still written when one fails.
+        let mut result = Ok(());
+        let mut failed = |name: &str, error: WorldInfoError| {
+            write_failed(format_args!("Failed to write {name}: {error}"));
+            if result.is_ok() {
+                result = Err(error);
+            }
+        };
+
         // ── Write data/minecraft/*.dat files ─────────────────────────────────
 
         // game_rules.dat
         if let Err(e) = write_game_rules(level_folder, info, data_version) {
-            write_failed(format_args!("Failed to write game_rules.dat: {e}"));
+            failed("game_rules.dat", e);
         }
 
         // world_gen_settings.dat
         if let Err(e) =
             write_world_gen_settings(level_folder, &info.world_gen_settings, data_version)
         {
-            write_failed(format_args!("Failed to write world_gen_settings.dat: {e}"));
+            failed("world_gen_settings.dat", e);
         }
 
         // world_clocks.dat – persist the overworld day_time; preserve other
         if let Err(e) = write_day_time(level_folder, info.day_time, data_version) {
-            write_failed(format_args!("Failed to write world_clocks.dat: {e}"));
+            failed("world_clocks.dat", e);
         }
 
         // wandering_trader.dat
@@ -656,35 +664,35 @@ impl WorldInfoWriter for AnvilLevelInfo {
         wandering_trader.spawn_chance = info.wandering_trader_spawn_chance;
         wandering_trader.data_version = data_version;
         if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
-            write_failed(format_args!("Failed to write wandering_trader.dat: {e}"));
+            failed("wandering_trader.dat", e);
         }
 
         // custom_boss_events.dat
         if let Err(e) = write_custom_boss_events_stub(level_folder, data_version) {
-            write_failed(format_args!("Failed to write custom_boss_events.dat: {e}"));
+            failed("custom_boss_events.dat", e);
         }
 
         // scheduled_events.dat
         if let Err(e) = write_scheduled_events_stub(level_folder, data_version) {
-            write_failed(format_args!("Failed to write scheduled_events.dat: {e}"));
+            failed("scheduled_events.dat", e);
         }
 
         // random_sequences.dat
         if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
-            write_failed(format_args!("Failed to write random_sequences.dat: {e}"));
+            failed("random_sequences.dat", e);
         }
 
         // scoreboard.dat
         if let Err(e) = write_scoreboard_stub(level_folder, data_version) {
-            write_failed(format_args!("Failed to write scoreboard.dat: {e}"));
+            failed("scoreboard.dat", e);
         }
 
         // stopwatches.dat
         if let Err(e) = write_stopwatches_stub(level_folder, data_version) {
-            write_failed(format_args!("Failed to write stopwatches.dat: {e}"));
+            failed("stopwatches.dat", e);
         }
 
-        Ok(())
+        result
     }
 }
 
@@ -847,6 +855,22 @@ mod test {
         for (path, original) in originals {
             assert_eq!(fs::read(path)?, original);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_save_without_the_game_rules_fails() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let level = LevelData::default(Seed(1));
+        AnvilLevelInfo.write_world_info(&level, directory.path())?;
+        let rules = minecraft_data_dir(directory.path()).join("game_rules.dat");
+        fs::remove_file(&rules)?;
+        fs::create_dir(&rules)?;
+        assert!(
+            AnvilLevelInfo
+                .write_world_info(&level, directory.path())
+                .is_err()
+        );
         Ok(())
     }
 

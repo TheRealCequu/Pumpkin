@@ -39,7 +39,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::EntityBase;
+use crate::entity::{Entity, EntityBase};
 use crate::server::Server;
 use crate::world::World;
 
@@ -239,7 +239,9 @@ impl DataAccessor for EntityDataAccessor {
         if self.entity.get_player().is_some() {
             return Err(ERROR_ENTITY_INVALID.create_without_context());
         }
-        self.entity.read_nbt_non_mut(tag);
+        let mut tag = tag.clone();
+        tag.put_bool(Entity::DATA_IS_SORTED, true);
+        self.entity.read_nbt_non_mut(&tag);
         Ok(())
     }
 

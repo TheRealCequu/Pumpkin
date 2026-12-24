@@ -16,7 +16,9 @@ use tracing::warn;
 use crate::chunk::{
     ChunkParsingError, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     CompressionError,
-    io::{Dirtiable, RegionFile, read_exact_at, write_all_at, write_file_atomically},
+    io::{
+        Dirtiable, RegionFile, read_exact_at, sync_folder_of, write_all_at, write_file_atomically,
+    },
 };
 
 /// The side size of a region in chunks (one region is 32x32 chunks)
@@ -60,6 +62,23 @@ impl<R: Read> Read for CompressionRead<R> {
     }
 }
 
+/// Whether every LZ4 block is as long as its header says. The decoder takes the memory first.
+fn lz4_blocks_fit(mut data: &[u8]) -> bool {
+    // "LZ4Block", a token, the length, the length of the content, a checksum.
+    const HEADER_BYTES: usize = 21;
+    while let Some((header, rest)) = data.split_at_checked(HEADER_BYTES) {
+        let length = u32::from_le_bytes([header[9], header[10], header[11], header[12]]) as usize;
+        if length == 0 {
+            return true;
+        }
+        let Some(rest) = rest.get(length..) else {
+            return false;
+        };
+        data = rest;
+    }
+    true
+}
+
 #[derive(Clone)]
 pub struct AnvilChunkData {
     compression: Option<Compression>,
@@ -91,6 +110,9 @@ impl Compression {
                 .map_err(CompressionError::GZipError),
             Self::ZLib => decode(ZlibDecoder::new(compressed_data), initial_capacity)
                 .map_err(CompressionError::ZlibError),
+            Self::LZ4 if !lz4_blocks_fit(compressed_data) => {
+                Err(CompressionError::LZ4Error(ErrorKind::UnexpectedEof.into()))
+            }
             Self::LZ4 => decode(
                 lz4_java_wrc::Lz4BlockInput::new(compressed_data),
                 initial_capacity,
@@ -255,6 +277,18 @@ impl AnvilChunkData {
             // If this has padding, we need to trim it
             compressed_data: bytes.slice(..length),
         })
+    }
+
+    /// The record of a chunk that has a file of its own.
+    fn external_stub(&self) -> Vec<u8> {
+        let compression = self
+            .compression
+            .map_or(Compression::NO_COMPRESSION_ID, |c| c as u8);
+        let mut stub = Vec::with_capacity(SECTOR_BYTES);
+        stub.put_u32(1);
+        stub.put_u8(compression | EXTERNAL_STREAM_FLAG);
+        stub.resize(SECTOR_BYTES, 0);
+        stub
     }
 
     /// The record as vanilla stores it in the region: length, compression byte, data and
@@ -499,6 +533,7 @@ impl AnvilRegion {
         let mut freed = Vec::new();
         let mut stale_external = self.pending_external_deletes.clone();
         let mut writes = Vec::with_capacity(self.staged.len());
+        let mut has_external = false;
         let now = epoch_seconds();
 
         let mut staged: Vec<_> = self.staged.iter().collect();
@@ -508,17 +543,9 @@ impl AnvilRegion {
                 let path = self.external_path(index);
                 // A later region sync only has the .mca handle, not this external payload.
                 write_file_atomically(&path, &chunk.compressed_data, true)?;
+                has_external = true;
                 stale_external.retain(|pending| pending != &path);
-                let mut stub = Vec::with_capacity(SECTOR_BYTES);
-                stub.put_u32(1);
-                stub.put_u8(
-                    chunk
-                        .compression
-                        .map_or(Compression::NO_COMPRESSION_ID, |c| c as u8)
-                        | EXTERNAL_STREAM_FLAG,
-                );
-                stub.resize(SECTOR_BYTES, 0);
-                (stub, 1)
+                (chunk.external_stub(), 1)
             } else {
                 if self.is_external_stub(locations[index])? {
                     stale_external.push(self.external_path(index));
@@ -539,6 +566,9 @@ impl AnvilRegion {
             writes.push((offset, record));
         }
 
+        if has_external {
+            sync_folder_of(&self.path);
+        }
         writes.sort_unstable_by_key(|(offset, _)| *offset);
         let file = self.file()?;
         let mut file_end = 0;
@@ -912,7 +942,8 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
 mod tests {
     use super::{
         AnvilChunkData, AnvilRegion, CHUNK_COUNT, Compression, CompressionError, File,
-        HEADER_BYTES, SECTOR_BYTES, SectorBitmap, read_exact_at, sector_count, sector_offset,
+        HEADER_BYTES, SECTOR_BYTES, SectorBitmap, lz4_blocks_fit, read_exact_at, sector_count,
+        sector_offset,
     };
     use crate::chunk::io::RegionFile;
     use bytes::{BufMut, Bytes, BytesMut};
@@ -966,6 +997,18 @@ mod tests {
                 taken[sector as usize] = true;
             }
         }
+    }
+
+    #[test]
+    fn a_wrong_lz4_length_takes_no_memory() {
+        let content = vec![7; 200_000];
+        let data = Compression::LZ4.compress_data(&content, 6).unwrap();
+        assert!(lz4_blocks_fit(&data));
+        assert_eq!(*Compression::LZ4.decompress_data(&data).unwrap(), content);
+        let mut wrong = data;
+        wrong[12] = 0x7f;
+        assert!(!lz4_blocks_fit(&wrong));
+        assert!(Compression::LZ4.decompress_data(&wrong).is_err());
     }
 
     #[test]

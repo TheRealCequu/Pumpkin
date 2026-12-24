@@ -118,6 +118,9 @@ use crate::data::advancement_data::AdvancementManager;
 /// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
 
+/// How long [`Server::unload_world`] waits to learn whether the chunks can be written.
+const UNLOAD_SAVE_WAIT: Duration = Duration::from_secs(3);
+
 /// How long a server that stops waits for a tick that may never end.
 const HANG_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -1391,6 +1394,14 @@ impl Server {
             .save_for_shutdown()
             .await
             .map_err(|err| format!("Cannot unload world '{name}': {err}"))?;
+        let chunks = world_to_unload.level.request_save();
+        let chunks = world_to_unload.level.finish_save(chunks);
+        // The caller can be what the save waits for, so this doesn't wait for ever.
+        if let Ok(Err(err)) = tokio::time::timeout(UNLOAD_SAVE_WAIT, chunks).await
+            && !world_to_unload.is_unloading()
+        {
+            return Err(format!("Cannot unload world '{name}': {err}"));
+        }
         if world_to_unload.unloading.swap(true, Ordering::SeqCst) {
             // Another call for the same world ends it.
             return Ok(());
@@ -1461,7 +1472,10 @@ impl Server {
         // The last ticks came after the first save. What they moved between an entity and a block
         // would be in the files twice or not at all.
         if let Err(err) = world.save_for_shutdown().await {
-            error!("Failed to save {} again: {err}", world.get_world_name());
+            write_failed(format_args!(
+                "Failed to save {} again: {err}",
+                world.get_world_name()
+            ));
         }
         world.close_storage().await;
         self.note_times(&world.folder_info);
@@ -1474,10 +1488,10 @@ impl Server {
                 self.save_world_spawn(world)
             },
         ) {
-            error!(
+            write_failed(format_args!(
                 "Failed to save level.dat for {}: {err}",
                 world.get_world_name()
-            );
+            ));
         }
         // Break the Level-to-World reference after the last unload callback.
         world.level.world_portal.store(Arc::new(None));
@@ -2917,10 +2931,7 @@ impl Server {
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let mut worlds = self.worlds.load().to_vec();
-        worlds.retain(|world| {
-            world.level.save_enabled.load(Ordering::Relaxed)
-                && !world.level.writes_held.load(Ordering::Relaxed)
-        });
+        worlds.retain(|world| world.level.has_autosave());
         if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -3645,6 +3656,32 @@ mod tests {
                 path.starts_with(world) && path.extension().is_some_and(|ext| ext == "mca")
             })
             .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_world_whose_chunks_cannot_be_written_stays_loaded() {
+        let folder = tempfile::tempdir().unwrap();
+        let server = crate::entity::ai::test_support::server(&folder)
+            .await
+            .unwrap();
+        let world = server
+            .create_world("arena".to_owned(), Dimension::OVERWORLD)
+            .unwrap();
+        let pos = Vector2::new(64, 64);
+        let chunk = world.level.get_or_fetch_chunk(pos, Arc::clone).await;
+        let region = world.level.level_folder.region_folder.join("r.2.2.pump");
+        let _ = fs::remove_file(&region);
+        fs::create_dir_all(&region).unwrap();
+        chunk.mark_dirty(true);
+        assert!(server.unload_world("arena").await.is_err());
+        assert!(server.get_world_by_name("arena").is_some());
+
+        fs::remove_dir(&region).unwrap();
+        chunk.mark_dirty(true);
+        drop((chunk, world));
+        server.unload_world("arena").await.unwrap();
+        assert!(server.get_world_by_name("arena").is_none());
+        server.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
