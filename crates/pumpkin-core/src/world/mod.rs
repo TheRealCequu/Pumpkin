@@ -6999,18 +6999,20 @@ impl World {
 
         let mut place = RespawnPlace::WorldSpawn;
         // Several worlds can have the same dimension.
-        let (position, yaw, pitch, respawn_world) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
-        {
+        let respawn = player.calculate_respawn_point(true).await;
+        // Otherwise the bed may be back in a minute.
+        let is_known = respawn.is_ok();
+        let (position, yaw, pitch, respawn_world) = if let Ok(Some(respawn)) = respawn {
             place = respawn.place;
             (respawn.position, respawn.yaw, respawn.pitch, respawn.world)
         } else {
             // No valid respawn point - send notification if player had one set
-            if player
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some()
+            if is_known
+                && player
+                    .respawn_point
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
             {
                 place = RespawnPlace::MissingBlock;
                 player

@@ -3002,36 +3002,47 @@ impl Player {
         true
     }
 
-    /// Resolves the personal spawn, consuming an anchor charge only on death.
-    pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
+    /// Resolves the personal spawn, consuming an anchor charge only on death. An error if its chunks
+    /// can't load right now, so nobody knows whether the block is still there.
+    pub async fn calculate_respawn_point(
+        &self,
+        consume: bool,
+    ) -> Result<Option<CalculatedRespawnPoint>, RespawnChunkUnavailable> {
+        let point = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let server = self.world().server.upgrade();
+        let Some((point, server)) = point.zip(server) else {
+            return Ok(None);
+        };
+        let Some(world) = server.world_of_respawn_point(&point) else {
+            return Ok(None);
+        };
+        let pos = &point.position;
+        // The places to stand up next to a bed can be in the next chunks.
+        for x in (pos.0.x - 2) >> 4..=(pos.0.x + 2) >> 4 {
+            for z in (pos.0.z - 2) >> 4..=(pos.0.z + 2) >> 4 {
+                world
+                    .level
+                    .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
+                    .await
+                    .ok_or(RespawnChunkUnavailable)?;
+            }
+        }
+        Ok(Self::find_respawn_place(world, &point, consume))
+    }
+
+    fn find_respawn_place(
+        world: Arc<World>,
+        respawn_point: &RespawnPoint,
+        consume: bool,
+    ) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
-        let respawn_point = {
-            let respawn_guard = self
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            respawn_guard.clone()?
-        };
-        let server = self.world().server.upgrade()?;
-        let world = server.world_of_respawn_point(&respawn_point)?;
         let pos = &respawn_point.position;
-
-        // Ensure chunks around the spawn position are fetched
-        let min_chunk_x = (pos.0.x - 2) >> 4;
-        let max_chunk_x = (pos.0.x + 2) >> 4;
-        let min_chunk_z = (pos.0.z - 2) >> 4;
-        let max_chunk_z = (pos.0.z + 2) >> 4;
-        for cx in min_chunk_x..=max_chunk_x {
-            for cz in min_chunk_z..=max_chunk_z {
-                world
-                    .level
-                    .get_or_fetch_chunk(Vector2::new(cx, cz), |_| ())
-                    .await;
-            }
-        }
-
         let (block, state_id) = world.get_block_and_state_id(pos);
 
         let (position, yaw, pitch, place) = if block == &Block::RESPAWN_ANCHOR
@@ -11789,6 +11800,10 @@ pub struct RespawnPoint {
 
 /// The world, the position, yaw and pitch.
 type TeleportTarget = (Arc<World>, Vector3<f64>, Option<f32>, Option<f32>);
+
+/// The chunk of a bed or a respawn anchor can't load right now.
+#[derive(Debug)]
+pub struct RespawnChunkUnavailable;
 
 pub struct CalculatedRespawnPoint {
     /// The exact position to spawn at (centered in block).

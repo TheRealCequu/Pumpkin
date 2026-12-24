@@ -455,6 +455,7 @@ mod view_tests {
             let exit = player
                 .calculate_respawn_point(consume)
                 .await
+                .map_err(|_| "no chunk")?
                 .ok_or("missing anchor exit")?;
             assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
             assert_eq!(exit.yaw, 0.0);
