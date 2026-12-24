@@ -20,13 +20,13 @@ async fn a_closed_crafting_grid_gives_no_result() -> TestResult {
     let fixture = fixture().await?;
     let player = &fixture.player;
     let menu = player.current_screen_handler.lock().unwrap().clone();
-    {
+    let result = {
         let mut menu = menu.lock().unwrap();
         menu.get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::GOLD_BLOCK));
         menu.send_content_updates();
-        let result = menu.get_behaviour().slots[0].get_cloned_stack();
-        assert_eq!((result.item, result.item_count), (&Item::GOLD_INGOT, 9));
-    }
+        menu.get_behaviour().slots[0].get_cloned_stack()
+    };
+    assert_eq!((result.item, result.item_count), (&Item::GOLD_INGOT, 9));
     player.on_handled_screen_closed();
     let mut menu = menu.lock().unwrap();
     for mode in [SlotActionType::Pickup, SlotActionType::QuickMove] {
