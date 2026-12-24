@@ -226,7 +226,7 @@ impl Player {
         }
 
         // Vanilla `handleMovePlayer` ignores moves while `wonGame`.
-        if self.is_out_of_level() {
+        if self.is_out_of_level() || self.living_entity.is_dead_or_dying() {
             return ClientMoveOutcome::Ignored;
         }
 
@@ -294,8 +294,11 @@ impl Player {
                 server,
                 PlayerMoveEvent::new(player.clone(), last_pos, to, from_look, to_look),
             );
-            // A listener may have teleported the player.
-            if entity.pos.load() != last_pos || !Arc::ptr_eq(&self.world(), &world) {
+            // A listener may have teleported the player, also to where they are.
+            if self.is_awaiting_teleport()
+                || entity.pos.load() != last_pos
+                || !Arc::ptr_eq(&self.world(), &world)
+            {
                 return ClientMoveOutcome::Ignored;
             }
             if event.cancelled {

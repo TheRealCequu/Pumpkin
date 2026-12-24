@@ -6533,7 +6533,8 @@ impl World {
         };
         // A world change that begins now has to find the player in their place. Nothing in here
         // waits for the client: the time limit for its answers only begins afterwards.
-        let placing = player.moving.lock().await;
+        let moving = player.moving.lock().await;
+        let placed = player.while_placed();
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6651,7 +6652,6 @@ impl World {
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
-        drop(placing);
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -6842,6 +6842,9 @@ impl World {
                 java_client.enqueue_packet(data).await;
             }
         }
+        // Listeners of the join may teleport the player.
+        drop(placed);
+        drop(moving);
         self.announce_player_join(player, server).await;
     }
 
@@ -8311,6 +8314,9 @@ impl World {
         } else {
             None
         };
+        if fire_event {
+            player.leave_vehicle_on_disconnect();
+        }
 
         let mut removed_player = Self::take_from_list(&self.players, player);
         // Out of the level already, so only the tab list entry goes.

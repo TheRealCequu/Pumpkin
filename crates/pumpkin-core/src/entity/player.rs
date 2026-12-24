@@ -830,11 +830,12 @@ thread_local! {
     static PLUGIN_HITS: Cell<bool> = const { Cell::new(false) };
 }
 
-struct RespawnMoves<'a>(&'a Player);
+/// See [`Player::while_placed`].
+pub(crate) struct PlacesPlayer<'a>(&'a Player);
 
-impl Drop for RespawnMoves<'_> {
+impl Drop for PlacesPlayer<'_> {
     fn drop(&mut self) {
-        self.0.respawn_moves.store(false, Ordering::Release);
+        self.0.being_placed.store(false, Ordering::Release);
         self.0.respawn_decided.store(false, Ordering::Release);
     }
 }
@@ -1060,8 +1061,8 @@ pub struct Player {
     hits: AtomicU32,
     /// Held during a join, a respawn or a world change: all move the player and tell the client.
     pub(crate) moving: tokio::sync::Mutex<()>,
-    /// Whether it is a respawn that holds `moving`.
-    respawn_moves: AtomicBool,
+    /// See [`Self::while_placed`].
+    being_placed: AtomicBool,
     /// Whether plugins had their say about the place of the respawn that holds `moving`.
     pub(crate) respawn_decided: AtomicBool,
     /// Whether a teleport has moved the player away from the place they respawned at, although
@@ -1449,7 +1450,7 @@ impl Player {
             respawning: AtomicBool::new(false),
             hits: AtomicU32::new(0),
             moving: tokio::sync::Mutex::new(()),
-            respawn_moves: AtomicBool::new(false),
+            being_placed: AtomicBool::new(false),
             respawn_decided: AtomicBool::new(false),
             left_respawn_place: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
@@ -2016,7 +2017,13 @@ impl Player {
     pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
         let hits = self.hits.fetch_add(1, Ordering::AcqRel);
         let hit = Hit(&self.hits);
-        (hits & LEAVING == 0 || (hits & LEAVE_EVENT != 0 && PLUGIN_HITS.get())).then_some(hit)
+        (hits & LEAVING == 0 || self.is_plugin_in_leave_event()).then_some(hit)
+    }
+
+    /// Whether a plugin that hears that the player leaves does what runs here. No tick has the
+    /// player any more.
+    fn is_plugin_in_leave_event(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & LEAVE_EVENT != 0 && PLUGIN_HITS.get()
     }
 
     /// The hits that `hit` deals also reach a player whose leave event runs. Others do not: the
@@ -2096,6 +2103,21 @@ impl Player {
         data.and(advancements)
     }
 
+    /// The player comes back on the same vehicle.
+    pub(crate) fn leave_vehicle_on_disconnect(&self) {
+        let vehicle = self.living_entity.entity.get_vehicle();
+        if let Some(vehicle) = vehicle {
+            self.root_vehicle_uuid
+                .store(Some(vehicle.get_entity().entity_uuid));
+            let name = &self.gameprofile.name;
+            let _ = containment::contain(format_args!("{name} leaving a vehicle"), || {
+                vehicle
+                    .get_entity()
+                    .remove_passenger_on_disconnect(self.entity_id());
+            });
+        }
+    }
+
     /// Removes the [`Player`] out of the current [`World`].
     pub async fn remove(self: &Arc<Self>) {
         if !self
@@ -2113,20 +2135,15 @@ impl Player {
                 self.on_screen_closed(InventoryCloseReason::Disconnect);
             });
         }
-        // What plugins gave the player for closing the menu. No other tick comes for it.
-        self.run_tick_work();
-
-        let vehicle = self.living_entity.entity.get_vehicle();
-        if let Some(vehicle) = vehicle {
-            self.root_vehicle_uuid
-                .store(Some(vehicle.get_entity().entity_uuid));
+        // Vanilla `ServerPlayer.disconnect`.
+        if self.is_sleeping() {
             let name = &self.gameprofile.name;
-            let _ = containment::contain(format_args!("{name} leaving a vehicle"), || {
-                vehicle
-                    .get_entity()
-                    .remove_passenger_on_disconnect(self.entity_id());
+            let _ = containment::contain(format_args!("{name} leaving a bed"), || {
+                self.stop_sleep_in_bed(true, false);
             });
         }
+        // What plugins gave the player for closing the menu. No other tick comes for it.
+        self.run_tick_work();
 
         self.increment_custom_stat(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
@@ -4041,7 +4058,7 @@ impl Player {
     /// reads the inventory and writes it back. That is at once, or in the next tick of the player
     /// if another thread has them.
     pub(crate) fn run_in_tick(&self, work: impl FnOnce(&Self) + Send + 'static) {
-        if self.get_entity().is_claimed_here() {
+        if self.get_entity().is_claimed_here() || self.is_plugin_in_leave_event() {
             work(self);
             return;
         }
@@ -6585,8 +6602,8 @@ impl Player {
         let request = self.count_teleport_request();
         let player = self.clone();
         async move {
-            // The respawn can wait for whoever asks, a listener of its events.
-            if player.respawn_moves.load(Ordering::Acquire) {
+            // What places the player can wait for whoever asks, a listener of its events.
+            if player.being_placed.load(Ordering::Acquire) {
                 let after = player.clone();
                 player.spawn_task(async move {
                     drop(after.moving.lock().await);
@@ -6695,6 +6712,11 @@ impl Player {
                 {
                     return false;
                 }
+                // The login packet did not tell the client of any world yet.
+                if self.client.java().is_some() && self.known_distances.load().is_none() {
+                    return false;
+                }
+                let placed = self.while_placed();
                 // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
                 if self.is_sleeping() {
                     self.stop_sleep_in_bed(true, true);
@@ -6708,6 +6730,8 @@ impl Player {
                 self.set_client_loaded(false);
                 self.reset_sent_info();
                 self.leave_vehicle_and_passengers_for_world_change();
+                // No listener runs from here on until `moving` is free.
+                drop(placed);
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };
@@ -7066,6 +7090,13 @@ impl Player {
             return false;
         };
         let entity = self.get_entity();
+        // The vehicle stays where it is.
+        if let Some(vehicle) = entity.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(self.entity_id());
+        }
+        self.root_vehicle_uuid.store(None);
         entity.set_pos(position);
         if !Arc::ptr_eq(&world, &self.world()) {
             entity.set_world(world);
@@ -7074,8 +7105,6 @@ impl Player {
             yaw.unwrap_or_else(|| entity.yaw.load()),
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
-        // The vehicle stays where it is.
-        self.root_vehicle_uuid.store(None);
         true
     }
 
@@ -7484,6 +7513,14 @@ impl Player {
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
+        let is_kicked = self
+            .leave_message_after_kick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        if is_kicked || self.is_leaving() {
+            return;
+        }
         let mut message = message.clone();
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -8087,6 +8124,13 @@ impl Player {
         }
     }
 
+    /// World changes that are asked for come after this one, and nobody waits for them. For whoever
+    /// holds `moving` while listeners run, which could wait for it in vain. Drop it before `moving`.
+    pub(crate) fn while_placed(&self) -> PlacesPlayer<'_> {
+        self.being_placed.store(true, Ordering::Release);
+        PlacesPlayer(self)
+    }
+
     /// Respawns the player from the world of a world change that still runs.
     pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
         // Whoever waits for this respawn can hold it. A late respawn is better than none.
@@ -8096,8 +8140,7 @@ impl Player {
         }
         // A world change that already waits is older. One requested from now on comes after this.
         self.count_teleport_request();
-        self.respawn_moves.store(true, Ordering::Release);
-        let _moves = RespawnMoves(self);
+        let _placed = self.while_placed();
         self.world().respawn_player(self, false, respawning).await;
 
         {

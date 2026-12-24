@@ -224,6 +224,9 @@ impl JavaEvent for AsyncPlayerPreLoginEvent {
                     player_uuid: Some(self.player_uuid.into()),
                     ip_address: self.ip_address.ip().to_string(),
                     kick_message: json(&self.kick_message),
+                    port: self.ip_address.port().into(),
+                    host: self.server_address.0.clone(),
+                    host_port: self.server_address.1.into(),
                 },
             )),
         })

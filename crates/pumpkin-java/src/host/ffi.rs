@@ -11,6 +11,7 @@ use std::{
 };
 
 use prost::Message;
+use pumpkin_core::entity::player::Player;
 use tracing::warn;
 
 use super::lock;
@@ -142,7 +143,7 @@ fn guarded<T>(name: &'static str, handler: impl FnOnce() -> CallResult<T>) -> Ca
 
     // The server starts tasks for some changes.
     let _runtime = crate::server().ok().map(|server| server.runtime.enter());
-    let result = catch_unwind(AssertUnwindSafe(handler))
+    let result = catch_unwind(AssertUnwindSafe(|| Player::hit_by_plugin(handler)))
         .unwrap_or_else(|_| Err("the server panicked, see the log".into()));
     if let Err(error) = &result
         && lock(&LOGGED).insert(name)

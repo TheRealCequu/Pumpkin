@@ -3,7 +3,7 @@ use pumpkin_datafix::{DataFixType, FixContext, update_to_current};
 use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use std::fs::{self, create_dir_all};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, warn};
@@ -30,6 +30,15 @@ pub enum PlayerDataError {
     Io(#[from] io::Error),
     #[error("NBT error: {0}")]
     Nbt(String),
+    #[error(
+        "{} is damaged ({error}), and there is no other save. The player can't join until the file \
+         is repaired or taken away",
+        .path.display()
+    )]
+    Damaged {
+        path: PathBuf,
+        error: pumpkin_nbt::Error,
+    },
 }
 
 /// The data of a file, brought to the current version.
@@ -112,8 +121,8 @@ impl PlayerDataStorage {
     /// is used. Returns `false` with empty data for a player who has none.
     ///
     /// # Errors
-    /// If the disk doesn't give the data. The player must not join then, or their next save would
-    /// replace it.
+    /// If the disk doesn't give the data, or if no save is whole. The player must not join then, or
+    /// their next save would replace it.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
@@ -121,7 +130,7 @@ impl PlayerDataStorage {
         }
 
         let _write = self.write.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut was_damaged = false;
+        let mut damaged: Option<(PathBuf, &str, pumpkin_nbt::Error)> = None;
         for end in ["dat", "dat_old"] {
             let path = self.get_player_data_path(uuid).with_extension(end);
             let bytes = match fs::read(&path) {
@@ -131,7 +140,8 @@ impl PlayerDataStorage {
             };
             match decode(bytes) {
                 Ok(mut nbt) => {
-                    if was_damaged {
+                    if let Some((path, end, error)) = damaged.take() {
+                        self.set_aside(uuid, &path, end, &error)?;
                         warn!("Using the previous save of player {uuid}");
                     }
                     let mut statistics = nbt
@@ -158,23 +168,34 @@ impl PlayerDataStorage {
                     return Ok((true, nbt));
                 }
                 Err(e) => {
-                    was_damaged = true;
-                    let seconds = seconds_now();
-                    let kept = self
-                        .data_path
-                        .join(format!("{uuid}_corrupted_{seconds}.{end}"));
-                    fs::rename(&path, &kept)?;
-                    error!(
-                        "The data of player {uuid} is damaged ({e}) and was kept as {}",
-                        kept.display()
-                    );
+                    // The newest save is the one that matters.
+                    damaged.get_or_insert((path, end, e));
                 }
             }
         }
-        if was_damaged {
-            error!("There is no other save of player {uuid}, so they start anew");
+        if let Some((path, _, error)) = damaged {
+            return Err(PlayerDataError::Damaged { path, error });
         }
         Ok((false, NbtCompound::new()))
+    }
+
+    fn set_aside(
+        &self,
+        uuid: &Uuid,
+        path: &Path,
+        end: &str,
+        error: &pumpkin_nbt::Error,
+    ) -> io::Result<()> {
+        let seconds = seconds_now();
+        let kept = self
+            .data_path
+            .join(format!("{uuid}_corrupted_{seconds}.{end}"));
+        fs::rename(path, &kept)?;
+        error!(
+            "The data of player {uuid} is damaged ({error}) and was kept as {}",
+            kept.display()
+        );
+        Ok(())
     }
 
     /// Like [`Self::load_player_data`], but only looks: it changes no file, also not a damaged one.
@@ -305,6 +326,14 @@ mod tests {
         storage.save_player_data(&id, player).unwrap();
         assert_eq!(kept(), 1);
         assert!(path.with_extension("dat_old").exists());
+
+        // Without a whole save nobody starts anew, and the file stays where it is.
+        fs::remove_file(path.with_extension("dat_old")).unwrap();
+        fs::write(&path, "damaged").unwrap();
+        for _ in 0..2 {
+            assert!(storage.load_player_data(&id).is_err());
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"damaged");
 
         // A disk that doesn't answer is no new player.
         fs::remove_file(&path).unwrap();

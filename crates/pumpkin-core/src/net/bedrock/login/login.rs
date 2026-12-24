@@ -289,6 +289,7 @@ impl BedrockClient {
                 player_name: profile.name.clone(),
                 player_uuid: profile.id,
                 ip_address: self.address,
+                server_address: (String::new(), 0),
                 kick_message: TextComponent::text("Disconnected"),
                 cancelled: false,
             };

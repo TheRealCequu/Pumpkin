@@ -54,7 +54,7 @@ EXPECTED = {
             "getSlotType": "CONTAINER",
         },
     ),
-    "InventoryCloseEvent": (1, {"getPlayer": "Player", "getInventory": CHEST}),
+    "InventoryCloseEvent": (2, {"getPlayer": "Player", "getInventory": CHEST}),
     "PlayerDropItemEvent": (1, {"getPlayer": "Player", "getItemDrop": "minecraft:item"}),
     "EntityPickupItemEvent": (None, {"getEntity": "Player", "getItem": "minecraft:item", "getRemaining": "0"}),
     "EntityDamageByEntityEvent": (1, {"getEntity": "minecraft:pig", "getDamager": "Player", "getCause": "ENTITY_ATTACK"}),

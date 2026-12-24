@@ -117,6 +117,9 @@ pub(crate) mod test_support {
             .java()
             .ok_or("Expected Java client")?
             .set_player(player.clone());
+        // The login packet did that.
+        let distances = (world.view_distances().0, world.simulation_distance());
+        player.known_distances.store(Some(distances));
         world.add_player(&player)?;
 
         Ok((player, peer))

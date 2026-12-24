@@ -51,7 +51,7 @@ final class LoginProbe {
 
     void register(Map<String, Action> actions) {
         actions.put("login-guard", call -> start("login", new LoginGuard(call.location(0))));
-        actions.put("combat-log", call -> start("combat", new CombatLog(call.word(0).equals("hit"))));
+        actions.put("combat-log", call -> start("combat", new CombatLog(call.word(0))));
         actions.put("vanish", call -> start("vanish", new Vanish(call.word(0))));
         actions.put("border", call -> start("border", new Border(call.number(0), call.word(1))));
         // Whoever leaves goes to another world and then to a place, slowly.
@@ -67,6 +67,12 @@ final class LoginProbe {
             }
         }));
         actions.put("moved-out", call -> movedOut);
+        actions.put("remove-seat", call -> start("seat", new Listener() {
+            @EventHandler
+            public void quit(PlayerQuitEvent event) {
+                event.getPlayer().getVehicle().remove();
+            }
+        }));
         actions.put("guard-off", call -> {
             HandlerList.unregisterAll(running.remove(call.word(0)));
             return "off";
@@ -257,6 +263,8 @@ final class LoginProbe {
             switch (how) {
                 case "cancel" -> event.setCancelled(true);
                 case "back" -> event.setTo(event.getFrom());
+                case "from" -> event.getPlayer().teleport(event.getFrom());
+                case "kill" -> event.getPlayer().setHealth(0);
                 default -> event.getPlayer().teleport(event.getFrom().clone().add(-3, 0, 0));
             }
         }
@@ -265,10 +273,10 @@ final class LoginProbe {
     /** Whoever was hit and leaves dies, and may not use commands before. */
     private static final class CombatLog implements Listener {
         private final Set<UUID> fighting = ConcurrentHashMap.newKeySet();
-        private final boolean hits;
+        private final String how;
 
-        CombatLog(boolean hits) {
-            this.hits = hits;
+        CombatLog(String how) {
+            this.how = how;
         }
 
         @EventHandler(ignoreCancelled = true)
@@ -290,10 +298,11 @@ final class LoginProbe {
         @EventHandler
         public void quit(PlayerQuitEvent event) {
             if (fighting.remove(event.getPlayer().getUniqueId())) {
-                if (hits) {
-                    event.getPlayer().damage(1000);
-                } else {
-                    event.getPlayer().setHealth(0);
+                switch (how) {
+                    case "hit" -> event.getPlayer().damage(1000);
+                    case "command" -> Bukkit.dispatchCommand(
+                        Bukkit.getConsoleSender(), "minecraft:kill " + event.getPlayer().getName());
+                    default -> event.getPlayer().setHealth(0);
                 }
                 event.quitMessage(Component.text(event.getPlayer().getName() + " ran away"));
             }

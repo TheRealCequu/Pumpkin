@@ -16,6 +16,9 @@ pub struct AsyncPlayerPreLoginEvent {
     /// The remote IP address.
     pub ip_address: SocketAddr,
 
+    /// The host and the port that the client says it connected to. Empty and 0 for Bedrock clients.
+    pub server_address: (String, u16),
+
     /// The kick message if the connection is rejected.
     pub kick_message: TextComponent,
 }

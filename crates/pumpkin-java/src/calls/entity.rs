@@ -14,7 +14,6 @@ use pumpkin_core::{
         living::LivingEntity,
         mob::Mob,
         passive::tamable::TamableAnimal,
-        player::Player,
         tnt::TNTEntity,
         r#type::{from_type, init_loaded_data_tracker},
     },
@@ -858,16 +857,14 @@ pub fn damage_entity(request: entity::DamageEntityRequest) -> CallResult<Success
         .map(|position| finite(Some(position)))
         .transpose()?;
     Ok(Success {
-        success: Player::hit_by_plugin(|| {
-            entity.damage_with_context(
-                entity.as_ref(),
-                request.amount,
-                damage_type,
-                position,
-                direct,
-                causing,
-            )
-        }),
+        success: entity.damage_with_context(
+            entity.as_ref(),
+            request.amount,
+            damage_type,
+            position,
+            direct,
+            causing,
+        ),
     })
 }
 

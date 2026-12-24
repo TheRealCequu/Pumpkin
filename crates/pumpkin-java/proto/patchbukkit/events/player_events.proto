@@ -21,6 +21,10 @@ message AsyncPlayerPreLoginEvent {
   patchbukkit.common.UUID player_uuid = 2;
   string ip_address = 3;
   string kick_message = 4;
+  uint32 port = 5;
+  // What the client says it connected to.
+  string host = 6;
+  uint32 host_port = 7;
 }
 
 message BedrockFormResponseEvent {

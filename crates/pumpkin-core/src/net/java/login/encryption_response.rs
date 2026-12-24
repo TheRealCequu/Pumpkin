@@ -199,6 +199,7 @@ impl PendingConnection {
                 player_name: profile.name.clone(),
                 player_uuid: profile.id,
                 ip_address: self.address,
+                server_address: (self.server_address.clone(), self.server_port),
                 kick_message: TextComponent::text("Disconnected"),
                 cancelled: false,
             };

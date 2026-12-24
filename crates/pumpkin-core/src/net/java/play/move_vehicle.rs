@@ -42,6 +42,10 @@ impl JavaClient {
             return;
         }
 
+        if player.living_entity.is_dead_or_dying() {
+            return;
+        }
+
         let entity = player.get_entity();
         let Some(vehicle) = entity.get_root_vehicle() else {
             player.entered_lava_pos.store(None);
