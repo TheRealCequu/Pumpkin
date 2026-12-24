@@ -2593,7 +2593,10 @@ async fn a_copied_world_gets_an_id_of_its_own() -> Result<(), Box<dyn std::error
 #[tokio::test]
 async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn std::error::Error>>
 {
-    use super::{border::Worldborder, spawner::natural_spawner::SpawnState};
+    use super::{
+        border::Worldborder,
+        spawner::natural_spawner::{SpawnState, SpawnableCategories},
+    };
     use pumpkin_data::entity::MobCategory;
     use pumpkin_world::chunk::ChunkData;
 
@@ -2613,6 +2616,7 @@ async fn chunks_tick_while_weather_and_border_are_locked() -> Result<(), Box<dyn
                 chunk_pos,
                 &chunk,
                 &vec![&MobCategory::MONSTER],
+                &SpawnableCategories::default(),
                 &Arc::new(SpawnState::empty()),
                 &Worldborder::new(1000.0, 1000.0, 16.0, 0, 5, 15),
                 true,

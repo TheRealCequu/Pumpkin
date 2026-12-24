@@ -242,7 +242,7 @@ use crate::plugin::api::events::world::{
 };
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
-use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
+use crate::world::natural_spawner::{SpawnState, SpawnableCategories, spawn_for_chunk};
 use crate::world::players::player_touch::{pickup_body, touch_entities};
 use crate::world::region::{Phase, PhaseTimer, RegionJobs, RegionState, RemoteEffect, TickState};
 use pumpkin_config::lighting::LightingEngineConfig;
@@ -4756,11 +4756,20 @@ impl World {
             }
         }
         if !spawn_list.is_empty() {
+            tick.spawnable_categories.update(self, spawning_chunks);
             spawning_chunks.shuffle(&mut rng());
         }
         for (pos, chunk) in spawning_chunks.iter() {
             chunk.inhabited_time.fetch_add(1, Relaxed);
-            self.tick_spawning_chunk(*pos, chunk, &spawn_list, &spawn_state, &border, thundering);
+            self.tick_spawning_chunk(
+                *pos,
+                chunk,
+                &spawn_list,
+                &tick.spawnable_categories,
+                &spawn_state,
+                &border,
+                thundering,
+            );
         }
         spawning_chunks.clear();
         region.put_tick_state(tick);
@@ -5294,11 +5303,13 @@ impl World {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
         chunk: &Arc<ChunkData>,
         spawn_list: &Vec<&'static MobCategory>,
+        spawnable: &SpawnableCategories,
         spawn_state: &Arc<SpawnState>,
         border: &Worldborder,
         thundering: bool,
@@ -5306,7 +5317,15 @@ impl World {
         if spawn_list.is_empty() || !border.contains_chunk(chunk_pos.x, chunk_pos.y) {
             return;
         }
-        spawn_for_chunk(self, chunk_pos, chunk, spawn_state, spawn_list, thundering);
+        spawn_for_chunk(
+            self,
+            chunk_pos,
+            chunk,
+            spawn_state,
+            spawn_list,
+            spawnable.in_reach(chunk_pos),
+            thundering,
+        );
     }
 
     fn tick_chunk_weather(
@@ -8100,7 +8119,12 @@ impl World {
             if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
                 return true;
             }
-            sender.commit_out_of_band(&encoded, java_client)
+            let commit = sender.commit_out_of_band(&encoded, java_client);
+            if !commit.sent.is_empty() || !commit.awaiting.is_empty() {
+                // Block changes made while the chunk was on its way are missing in it.
+                sender.enqueue_chunk(center_chunk);
+            }
+            commit
         };
         player.settle_when_written(&world, commit);
         true

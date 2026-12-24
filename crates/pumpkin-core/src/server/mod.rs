@@ -243,10 +243,10 @@ pub struct Server {
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: Arc<ChunkCache>,
     /// Runs the plugins that have commands and permissions of their own, if there are any.
     pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
-    /// Chunk packets shared by all players.
-    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -545,8 +545,8 @@ impl Server {
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
+            chunk_cache: Arc::default(),
             plugin_runtime: std::sync::OnceLock::new(),
-            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
