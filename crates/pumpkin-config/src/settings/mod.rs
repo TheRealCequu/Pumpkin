@@ -36,6 +36,16 @@ pub(crate) use file::{check_guards, fill_in, find_unknown, holds_secret, lacks, 
 pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
+/// A sentence about each value that its setting doesn't take.
+pub fn out_of_range(config: &PumpkinConfig) -> Vec<String> {
+    let values = tree_of(config).unwrap_or_default();
+    Node::root()
+        .settings(&[&values])
+        .iter()
+        .filter_map(|node| value::check(node, tree::get(&values, &node.path)?).err())
+        .collect()
+}
+
 /// The setting that lets operators change from inside the game what only the console may change
 /// otherwise. It has no power over itself.
 const MACHINE_SETTINGS_SWITCH: &str = "commands.machine_settings_in_game";
