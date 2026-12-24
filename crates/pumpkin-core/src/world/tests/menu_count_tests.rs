@@ -12,7 +12,6 @@ use pumpkin_data::{
     screen::WindowType,
 };
 use pumpkin_inventory::Inventory;
-use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::server::play::{
@@ -30,9 +29,9 @@ use super::{
     client_input_tests::{Fixture, TestResult, finishes_in, fixture, second_player},
     menu_tests::{Open, POS, block, double_chest, entity, place, screen, use_block},
 };
-use crate::{entity::EntityBase, net::ClientPlatform};
+use crate::net::ClientPlatform;
 
-const RUNS: u64 = 12;
+const RUNS: u64 = 20;
 const PACKETS: usize = 60;
 const OUTSIDE: i16 = -999;
 
@@ -71,6 +70,7 @@ const WORTH: &[(&Item, u64)] = &[
     (&Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE, 1),
     (&Item::NETHERITE_INGOT, 1),
     (&Item::NETHERITE_CHESTPLATE, 3),
+    (&Item::NETHERITE_SWORD, 3),
     (&Item::WHITE_BANNER, 1),
     (&Item::RED_DYE, 1),
     (&Item::FILLED_MAP, 1),
@@ -84,10 +84,7 @@ const GENERAL: &[&Item] = &[
     &Item::REDSTONE,
     &Item::REDSTONE_BLOCK,
     &Item::COAL,
-    &Item::SHIELD,
-    &Item::DIAMOND_CHESTPLATE,
     &Item::CARVED_PUMPKIN,
-    &Item::ELYTRA,
     &Item::BUNDLE,
     &Item::SHULKER_BOX,
 ];
@@ -110,7 +107,6 @@ fn items(block: &str) -> &'static [&'static Item] {
             &Item::NETHER_WART,
             &Item::BUNDLE,
         ],
-        // Two that can be damaged would become one.
         "anvil" => &[&Item::DIRT, &Item::COAL, &Item::BUNDLE],
         "grindstone" => &[&Item::DIRT, &Item::BUNDLE],
         "smithing_table" => &[
@@ -121,7 +117,7 @@ fn items(block: &str) -> &'static [&'static Item] {
         "stonecutter" => &[&Item::STONE],
         "loom" => &[&Item::WHITE_BANNER, &Item::RED_DYE],
         "cartography_table" => &[&Item::FILLED_MAP, &Item::MAP],
-        "enchanting_table" => &[&Item::BOOK, &Item::LAPIS_LAZULI, &Item::DIAMOND_SWORD],
+        "enchanting_table" => &[&Item::BOOK, &Item::LAPIS_LAZULI, &Item::DIRT],
         "beacon" => &[&Item::NETHERITE_INGOT, &Item::EMERALD, &Item::DIRT],
         "villager" => &[&Item::EMERALD, &Item::WHEAT, &Item::DIRT],
         "horse" | "donkey" | "nautilus" => &[
@@ -194,7 +190,9 @@ fn recipes() -> Vec<i32> {
         .collect()
 }
 
-fn random_packets(random: &mut LegacyRand, slots: i32, recipes: &[i32]) -> Vec<Packet> {
+fn random_packets(random: &mut LegacyRand, menu: &str, slots: i32) -> Vec<Packet> {
+    let recipes = recipes();
+    let kinds = if keeps_items(menu) { 41 } else { 50 };
     let mut packets = Vec::new();
     while packets.len() < PACKETS {
         let window = if random.next_bounded_i32(25) == 0 {
@@ -210,7 +208,7 @@ fn random_packets(random: &mut LegacyRand, slots: i32, recipes: &[i32]) -> Vec<P
             _ => random.next_bounded_i32(slots) as i16,
         };
         let button = random.next_bounded_i32(2) as i8;
-        let packet = match random.next_bounded_i32(40) {
+        let packet = match random.next_bounded_i32(kinds) {
             0..=9 => Packet::Click(window, slot, button, SlotActionType::Pickup),
             10..=16 => Packet::Click(window, slot, button, SlotActionType::QuickMove),
             17..=19 => {
@@ -253,7 +251,29 @@ fn random_packets(random: &mut LegacyRand, slots: i32, recipes: &[i32]) -> Vec<P
             37 => Packet::SlotState(random.next_bounded_i32(9), random.next_bool()),
             38 => Packet::Bundle(i32::from(slot), random.next_inbetween_i32(-1, 3)),
             // Drop one, drop all, swap the hands.
-            _ => Packet::Action([3, 4, 6][random.next_bounded_i32(3) as usize]),
+            39 => Packet::Action([3, 4, 6][random.next_bounded_i32(3) as usize]),
+            _ => {
+                // As the menu is meant: items in, a choice, and the result out.
+                for _ in 0..random.next_inbetween_i32(1, 5) {
+                    let slot = (slots - 1 - random.next_bounded_i32(36)) as i16;
+                    packets.push(Packet::Click(0, slot, 0, SlotActionType::QuickMove));
+                }
+                packets.push(match random.next_bounded_i32(4) {
+                    0 => Packet::Rename(true),
+                    1 => Packet::Trade(random.next_bounded_i32(2)),
+                    _ => Packet::Button(random.next_bounded_i32(16)),
+                });
+                // The last slot of most menus, and the first one of a grid.
+                let result = if random.next_bool() { slots - 37 } else { 0 }.max(0) as i16;
+                let mode = [
+                    SlotActionType::Pickup,
+                    SlotActionType::QuickMove,
+                    SlotActionType::Throw,
+                    SlotActionType::Swap,
+                ][random.next_bounded_i32(4) as usize]
+                    .clone();
+                Packet::Click(0, result, button, mode)
+            }
         };
         packets.push(packet);
     }
@@ -374,10 +394,7 @@ fn worth(stack: &ItemStack) -> u64 {
         .map_or_else(
             // What a stonecutter makes of a stone.
             || match name.rsplit('_').next() {
-                _ if !name.contains("stone") => {
-                    eprintln!("nobody knows what {name} costs");
-                    1 << 40
-                }
+                _ if !name.contains("stone") => panic!("nobody knows what {name} costs"),
                 Some("slab") => 1,
                 Some("plate") => 4,
                 _ => 2,
@@ -449,6 +466,36 @@ fn everything() -> BoundingBox {
     )
 }
 
+fn fill_pockets(fixtures: &[Fixture], menu: &str, random: &mut LegacyRand) {
+    let items = items(menu);
+    for fixture in fixtures {
+        let player = &fixture.player;
+        for slot in 0..player.inventory().size() {
+            let stack = if slot < 36 {
+                random_stack(random, items)
+            } else {
+                ItemStack::EMPTY.clone()
+            };
+            player.inventory().set_stack(slot, stack);
+        }
+        // Renaming costs some, and enchanting would use up lapis.
+        player.set_experience_level(if menu == "anvil" { 10_000 } else { 0 }, false);
+    }
+    // Only one of each, because two would become one.
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.set_data_component(EnchantmentsImpl {
+        enchantment: vec![(&Enchantment::SHARPNESS, 2)].into(),
+    });
+    let single = [
+        sword,
+        ItemStack::new(1, &Item::SHIELD),
+        ItemStack::new(1, &Item::ELYTRA),
+    ];
+    for (slot, stack) in single.into_iter().enumerate() {
+        fixtures[0].player.inventory().set_stack(slot, stack);
+    }
+}
+
 /// The worth of all items before and after.
 fn run(
     fixtures: &[Fixture],
@@ -464,27 +511,7 @@ fn run(
         world.remove_block_entity(&pos);
         place(fixture, &pos, Block::AIR.default_state.id);
     }
-    let items = items(menu);
-    for fixture in fixtures {
-        let player = &fixture.player;
-        for slot in 0..player.inventory().size() {
-            let stack = if slot < 36 {
-                random_stack(&mut random, items)
-            } else {
-                ItemStack::EMPTY.clone()
-            };
-            player.inventory().set_stack(slot, stack);
-        }
-        // Renaming costs some, and enchanting would use up lapis.
-        player.set_experience_level(if menu == "anvil" { 10_000 } else { 0 }, false);
-    }
-    if matches!(menu, "anvil" | "grindstone") {
-        let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
-        sword.set_data_component(EnchantmentsImpl {
-            enchantment: vec![(&Enchantment::SHARPNESS, 2)].into(),
-        });
-        fixture.player.inventory().set_stack(0, sword);
-    }
+    fill_pockets(fixtures, menu, &mut random);
     open(fixture);
     for fixture in &fixtures[1..] {
         send(fixture, menu, &Packet::Open);
@@ -505,7 +532,7 @@ fn run(
         .clone();
     if keeps_items(menu) && menu != "lectern" {
         for slot in &filled[..filled.len() - 36] {
-            let stack = random_stack(&mut random, items);
+            let stack = random_stack(&mut random, items(menu));
             if slot.can_insert(&stack)
                 && slot.get_max_item_count_for_stack(&stack) >= stack.item_count
             {
@@ -533,7 +560,7 @@ fn run(
     let before = count(fixtures);
     let packets = packets.map_or_else(
         || {
-            random_packets(&mut random, filled.len() as i32, &recipes())
+            random_packets(&mut random, menu, filled.len() as i32)
                 .into_iter()
                 .map(|packet| {
                     (
