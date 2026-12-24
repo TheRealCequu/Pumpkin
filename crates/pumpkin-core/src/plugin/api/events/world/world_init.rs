@@ -7,11 +7,16 @@ use std::sync::Arc;
 pub struct WorldInitEvent {
     /// The world being initialized.
     pub world: Arc<World>,
+    /// Why nobody may enter the world. It is taken off the server again then.
+    pub problem: Option<String>,
 }
 
 impl WorldInitEvent {
     #[must_use]
     pub const fn new(world: Arc<World>) -> Self {
-        Self { world }
+        Self {
+            world,
+            problem: None,
+        }
     }
 }

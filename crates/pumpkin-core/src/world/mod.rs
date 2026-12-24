@@ -1864,13 +1864,19 @@ impl World {
         self.unloading.load(Ordering::SeqCst)
     }
 
+    /// Whether players and entities may come. Not before every listener of `WorldInitEvent` knows
+    /// the world, or a plugin that protects it would miss what they do.
+    pub fn is_open(&self) -> bool {
+        !self.is_unloading() && !self.regions.initializing.load(Ordering::SeqCst)
+    }
+
     /// Keeps the world from being unloaded until the result is dropped, so that whoever is on the
-    /// way into it arrives. `None` if it is being unloaded already.
+    /// way into it arrives. `None` if it isn't open.
     pub(crate) fn let_in(self: &Arc<Self>) -> Option<Entering> {
         // `Server::unload` sets the flag before it reads the number, so one of both notices.
         self.entering.fetch_add(1, Ordering::SeqCst);
         let entering = Entering(self.clone());
-        (!self.is_unloading()).then_some(entering)
+        self.is_open().then_some(entering)
     }
 
     /// The players in the world, with those in the credits and those about to enter.
@@ -8025,9 +8031,9 @@ impl World {
             new_list
         });
         // `Server::unload_world` sets the flag before it looks for players, so one of both notices.
-        if self.is_unloading() {
+        if !self.is_open() {
             Self::take_from_list(&self.players, player);
-            return Err("The world is being unloaded".to_owned());
+            return Err("The world is being loaded or unloaded".to_owned());
         }
         self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.

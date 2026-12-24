@@ -421,7 +421,8 @@ pub fn can_unload_world(id: common::Uuid) -> CallResult<server::CanUnloadWorldRe
     let is_ticking = matches!(context.origin(), ThreadOrigin::Region { world: ticking, .. } if ticking == world.uuid);
     context.restore();
     Ok(server::CanUnloadWorldResponse {
-        can_unload: !is_primary && world.visitors() == 0 && !is_ticking,
+        // While a world is loaded, a plugin can't take it off again in the event that tells so.
+        can_unload: !is_primary && world.is_open() && world.visitors() == 0 && !is_ticking,
     })
 }
 

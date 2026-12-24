@@ -75,8 +75,6 @@ whole_worlds = ["Spawn"]
 A map from an older Minecraft has to be upgraded first. Open it once in Minecraft of the server's
 version with "Optimize World", or start Minecraft's own server on it with `--forceUpgrade`.
 
-With Java plugins, restart the server after loading a map: they only know the worlds of the start.
-
 If the folder is missing or damaged at a start, the server starts without the map and names it in
 the log. No new world takes its place. Players who left there join at the spawn, and are back in
 their old place when the map is there again. `/phynix worlds unload Spawn` takes the map off until

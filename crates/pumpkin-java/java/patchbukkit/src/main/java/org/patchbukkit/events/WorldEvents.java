@@ -52,7 +52,8 @@ final class WorldEvents {
             case WORLD_INIT -> {
                 // It calls the events of Bukkit.
                 PumpkinDedicatedServer.addWorld(HeadlessPaperServer.get(), event.getWorldInit().getWorldUuid());
-                yield Fired.NOT_FOR_PLUGINS;
+                // The server waits for this answer before it opens the world.
+                yield new Fired(null);
             }
             case WORLD_UNLOAD -> unload(Bukkit.getWorld(BridgeUtils.convertUuid(event.getWorldUnload().getWorldUuid())));
             case WORLD_SAVE -> new Fired(new WorldSaveEvent(Convert.world(event.getWorldSave().getWorldUuid())));

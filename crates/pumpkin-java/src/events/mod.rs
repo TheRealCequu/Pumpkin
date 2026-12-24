@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     mem,
     sync::{Arc, LazyLock, Mutex, atomic::Ordering},
+    time::Duration,
 };
 
 use jni::{
@@ -82,6 +83,14 @@ pub trait JavaEvent: Payload + 'static {
         Lane::Main
     }
 
+    /// How long the server waits before it goes on without an answer. `None`: as long as it takes.
+    fn patience(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Called instead of `apply` if Java has no answer.
+    fn unanswered(&mut self) {}
+
     /// Called when the plugins are done, also if they never saw it.
     fn finish(&self) {}
 }
@@ -101,13 +110,19 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
             let Some(message) = event.to_java() else {
                 return;
             };
-            let answer = fire(bridge, E::get_name_static(), &message, event.lane()).await;
+            let answer = fire(bridge, E::get_name_static(), &message, event.lane());
+            let answer = match event.patience() {
+                Some(patience) => tokio::time::timeout(patience, answer).await.ok().flatten(),
+                None => answer.await,
+            };
             if let Some(Event {
                 cancelled,
                 data: Some(data),
             }) = answer
             {
                 event.apply(cancelled, data);
+            } else {
+                event.unanswered();
             }
             event.finish();
         })
