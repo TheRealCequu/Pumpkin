@@ -448,9 +448,11 @@ pub fn has_world_gen_settings(level_folder: &Path) -> bool {
 #[must_use]
 /// Whether something of a world is there, so that a new one would damage it.
 pub fn holds_a_world(folder: &Path) -> bool {
-    let files_in = |folder: PathBuf| match fs::read_dir(folder) {
-        Ok(files) => files.flatten().map(|file| file.path()).collect(),
-        Err(_) => Vec::new(),
+    let files_in = |folder: PathBuf| {
+        fs::read_dir(folder).map_or_else(
+            |_| Vec::new(),
+            |files| files.flatten().map(|file| file.path()).collect(),
+        )
     };
     let dimensions = files_in(folder.join("dimensions"))
         .into_iter()
