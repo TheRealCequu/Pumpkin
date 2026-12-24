@@ -12,7 +12,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::player::Player;
 use crate::server::status::{Placement, StatusBar};
 
-pub(crate) const PERMISSION: &str = "pumpkin:command.statusbar";
+pub const PERMISSION: &str = "pumpkin:command.statusbar";
 const ARG_PLAYERS: &str = "players";
 
 struct ToggleExecutor {
