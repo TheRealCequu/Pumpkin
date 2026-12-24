@@ -23,6 +23,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 
+use crate::block::entities::pending_loot::replace_items_with_loot;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::coordinates::block_pos::BlockPosArgumentType;
 use crate::command::argument_types::core::double::DoubleArgumentType;
@@ -307,7 +308,11 @@ impl BlockDataAccessor {
 
 impl DataAccessor for BlockDataAccessor {
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        if self.world.load_block_entity_nbt(self.pos, tag).is_some() {
+        let mut tag = tag.clone();
+        if let Some(block_entity) = self.world.get_block_entity(&self.pos) {
+            replace_items_with_loot(block_entity.as_ref(), &mut tag);
+        }
+        if self.world.load_block_entity_nbt(self.pos, &tag).is_some() {
             self.world.flush_block_updates();
             Ok(())
         } else {

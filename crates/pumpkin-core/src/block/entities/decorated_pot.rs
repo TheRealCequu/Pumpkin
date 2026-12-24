@@ -42,13 +42,10 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .unwrap_or(PotDecorationsImpl::EMPTY);
         let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
         let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-        let item = if loot_table.is_some() {
-            None
-        } else {
-            nbt.get_compound("item")
-                .and_then(ItemStack::read_item_stack)
-                .filter(|s| !s.is_empty())
-        };
+        let item = nbt
+            .get_compound("item")
+            .and_then(ItemStack::read_item_stack)
+            .filter(|s| !s.is_empty());
         Self {
             position,
             decorations: Mutex::new(decorations),
@@ -77,7 +74,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Ok(item) = self.item.lock().ignore_poison()
+        }
+        if let Ok(item) = self.item.lock().ignore_poison()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -92,13 +90,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         {
             nbt.put("sherds", decorations.write_data());
         }
-        let has_loot = self
-            .loot_table
-            .try_lock()
-            .ignore_poison()
-            .map_or(true, |guard| guard.is_some());
-        if !has_loot
-            && let Ok(item) = self.item.try_lock().ignore_poison()
+        if let Ok(item) = self.item.try_lock().ignore_poison()
             && let Some(ref it) = *item
             && let Some(it_nbt) = it.to_nbt()
         {

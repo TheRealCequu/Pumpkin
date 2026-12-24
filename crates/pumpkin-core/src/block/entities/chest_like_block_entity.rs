@@ -30,17 +30,13 @@ macro_rules! impl_block_entity_for_chest {
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
-                // Only read saved items when there is no pending loot table.
-                let has_loot_table = chest.loot.key().is_some();
-                if !has_loot_table {
-                    pumpkin_inventory::sync_read_items_from_nbt(
-                        nbt,
-                        chest
-                            .items
-                            .get_mut()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                }
+                pumpkin_inventory::sync_read_items_from_nbt(
+                    nbt,
+                    chest
+                        .items
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
 
                 chest
             }
@@ -48,11 +44,8 @@ macro_rules! impl_block_entity_for_chest {
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
                 use pumpkin_inventory::Inventory;
 
-                // While the loot is pending, the items are skipped.
                 self.loot.write_nbt(nbt);
-                if self.loot.key().is_none() {
-                    self.write_inventory_nbt(nbt, true);
-                }
+                self.write_inventory_nbt(nbt, true);
                 self.metadata.write_nbt(nbt);
             }
 
@@ -94,13 +87,10 @@ macro_rules! impl_block_entity_for_chest {
 
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                let has_loot_table = self.loot.key().is_some();
-                if !has_loot_table {
-                    if let Ok(items) =
-                        $crate::containment::IgnorePoison::ignore_poison(self.items.try_read())
-                    {
-                        pumpkin_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
-                    }
+                if let Ok(items) =
+                    $crate::containment::IgnorePoison::ignore_poison(self.items.try_read())
+                {
+                    pumpkin_inventory::sync_write_items_to_nbt(&*items, &mut nbt);
                 }
                 Some(nbt)
             }

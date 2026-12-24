@@ -229,7 +229,16 @@ impl BlockEntity for CrafterBlockEntity {
         super::collect_container_items_from_slice(&*items, stack);
     }
 
-    crate::impl_pending_loot!();
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if self.loot.unpack(&self.items, generate) {
+            self.enable_filled_slots();
+            self.mark_dirty();
+        }
+    }
+
+    fn loot_table_key(&self) -> Option<String> {
+        self.loot.key()
+    }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
         self.metadata.get_lock()
@@ -282,6 +291,17 @@ impl CrafterBlockEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             disabled[slot] = !enabled;
             self.mark_dirty();
+        }
+    }
+
+    /// What [`Inventory::set_stack`] does for its slot.
+    fn enable_filled_slots(&self) {
+        for slot in 0..Self::INVENTORY_SIZE {
+            if !self.slot_can_be_disabled(slot) {
+                self.disabled_slots
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = false;
+            }
         }
     }
 

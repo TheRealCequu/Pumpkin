@@ -3,6 +3,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 
+use crate::block::entities::BlockEntity;
 use crate::world::loot::place_items_in_slots;
 
 /// The loot table that fills a container when somebody first looks into it, and its seed.
@@ -62,6 +63,17 @@ impl PendingLoot {
     }
 }
 
+/// Takes the items out of `nbt` if it gives a container without pending loot a new loot table.
+///
+/// Vanilla `RandomizableContainer.tryLoadLootTable` never reads items next to a loot table. Here
+/// they are read, because a plugin can put some into a container that nobody opened.
+pub fn replace_items_with_loot(container: &dyn BlockEntity, nbt: &mut NbtCompound) {
+    if nbt.has("LootTable") && !container.has_loot_table() {
+        nbt.child_tags.remove("Items");
+        nbt.child_tags.remove("item");
+    }
+}
+
 /// The loot part of [`super::BlockEntity`] for a container with the fields `loot` and `items`.
 #[macro_export]
 macro_rules! impl_pending_loot {
@@ -80,6 +92,7 @@ macro_rules! impl_pending_loot {
 
 #[cfg(test)]
 mod tests {
+    use super::replace_items_with_loot;
     use crate::block::entities::hopper::HopperBlockEntity;
     use crate::block::entities::{BlockEntity, block_entity_from_nbt};
     use crate::entity::ai::test_support;
@@ -136,9 +149,14 @@ mod tests {
             let entity = world.get_block_entity(&POS).ok_or(id)?;
             // What a chunk saves for a block entity that has just woken up
             world.update_block_entity(&entity);
-            let chunk = world.level.loaded_chunks.get(&POS.chunk_position());
-            let stored = chunk.ok_or(id)?.pending_block_entities.lock().unwrap()[&POS].clone();
-            for nbt in [stored, saved(entity.as_ref())] {
+            // Nothing for a hopper, where only the block entity itself is saved
+            let stored = {
+                let chunk = world.level.loaded_chunks.get(&POS.chunk_position());
+                let chunk = chunk.ok_or(id)?;
+                let stored = chunk.pending_block_entities.lock().unwrap();
+                stored.get(&POS).cloned()
+            };
+            for nbt in stored.into_iter().chain([saved(entity.as_ref())]) {
                 let key = nbt.get_string("LootTable");
                 assert_eq!(key, Some("minecraft:chests/simple_dungeon"), "{id}");
                 assert_eq!(nbt.get_long("LootTableSeed"), Some(7), "{id}");
@@ -166,5 +184,36 @@ mod tests {
         }
         world.level.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn a_new_loot_table_replaces_the_items() {
+        let container = unopened("chest");
+        let inventory = container.clone().get_inventory().unwrap();
+        inventory.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+        let mut nbt = saved(container.as_ref());
+        replace_items_with_loot(container.as_ref(), &mut nbt);
+        assert!(nbt.has("Items"));
+
+        container.unpack_loot_table_with(&mut |_, _| Vec::new());
+        replace_items_with_loot(container.as_ref(), &mut nbt);
+        assert!(!nbt.has("Items"));
+    }
+
+    #[test]
+    fn items_put_into_an_unopened_container_are_saved() {
+        for id in ["chest", "barrel", "decorated_pot"] {
+            let entity = unopened(id);
+            let inventory = entity.clone().get_inventory().unwrap();
+            inventory.set_stack(0, ItemStack::new(3, &Item::DIAMOND));
+            let loaded = block_entity_from_nbt(&saved(entity.as_ref())).unwrap();
+            assert!(loaded.has_loot_table(), "{id}");
+            let stack = loaded.get_inventory().unwrap().get_stack(0);
+            assert_eq!(
+                (stack.item.id, stack.item_count),
+                (Item::DIAMOND.id, 3),
+                "{id}"
+            );
+        }
     }
 }

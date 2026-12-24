@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::block::blocks::weathering_copper;
-use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::jukebox::JukeboxBlockEntity;
+use crate::block::entities::{BlockEntity, can_unlock};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
@@ -266,6 +266,13 @@ pub fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player: Option
     }
 }
 
+/// Without it `Player::open_handled_screen` says that the container is locked.
+fn has_key(player: &Player, container: &dyn BlockEntity) -> bool {
+    container
+        .get_lock()
+        .is_none_or(|lock| can_unlock(&lock, player.inventory.held_item()))
+}
+
 /// The block entity whose items a player wants to see, with its loot unpacked.
 ///
 /// Vanilla `RandomizableContainerBlockEntity.canOpen`: spectators can't open one with pending loot.
@@ -274,7 +281,9 @@ pub(crate) fn open_container(
 ) -> Option<Arc<dyn BlockEntity>> {
     let entity = args.world.get_block_entity(args.position)?;
     if args.player.gamemode.load() != GameMode::Spectator {
-        unpack_loot_table(args.world, entity.as_ref(), Some(args.player));
+        if has_key(args.player, entity.as_ref()) {
+            unpack_loot_table(args.world, entity.as_ref(), Some(args.player));
+        }
     } else if entity.has_loot_table() {
         return None;
     }
@@ -388,7 +397,12 @@ fn get_chest_screen_handler_factory(
 
     let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
     // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    if args.player.gamemode.load() != GameMode::Spectator {
+    if args.player.gamemode.load() != GameMode::Spectator
+        && first_chest
+            .iter()
+            .chain(&second)
+            .all(|entity| has_key(args.player, entity.as_ref()))
+    {
         for entity in first_chest.iter().chain(&second) {
             unpack_loot_table(args.world, entity.as_ref(), Some(args.player));
         }
