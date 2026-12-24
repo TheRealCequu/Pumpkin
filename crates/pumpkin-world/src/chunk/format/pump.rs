@@ -21,8 +21,9 @@ use crate::chunk::{
     io::{RegionFile, read_exact_at, write_all_at},
 };
 
-/// Magic signature and format version (`"PUMP"` + version 1).
-const SIGNATURE: [u8; 8] = *b"PUMP\x00\x00\x00\x01";
+/// Magic signature, followed by the format version.
+const SIGNATURE: [u8; 4] = *b"PUMP";
+const VERSION: u32 = 1;
 
 /// Magic prefix for a native `.pump` binary chunk payload.
 pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
@@ -192,6 +193,7 @@ impl PumpFile {
     fn header_bytes(&self) -> Vec<u8> {
         let mut header = Vec::with_capacity(HEADER_BYTES);
         header.put_slice(&SIGNATURE);
+        header.put_u32(VERSION);
         header.put_i32(self.region.x);
         header.put_i32(self.region.y);
         header.resize(SECTOR_BYTES, 0);
@@ -270,6 +272,10 @@ impl RegionFile for PumpFile {
         if header[..SIGNATURE.len()] != SIGNATURE {
             return Err(ChunkReadingError::InvalidHeader);
         }
+        let version = (&header[SIGNATURE.len()..]).get_u32();
+        if version != VERSION {
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version));
+        }
 
         let mut table = &header[SECTOR_BYTES..];
         for index in 0..CHUNK_COUNT {
@@ -291,6 +297,14 @@ impl RegionFile for PumpFile {
             this.offsets[index] = offset;
             this.lengths[index] = len;
             this.used_sectors.set(offset, count, true);
+        }
+
+        // An empty table in front of data was cleared by something else than a server.
+        if this.lost_chunks == 0
+            && file_len > HEADER_BYTES as u64
+            && this.offsets.iter().all(|&offset| offset == 0)
+        {
+            this.lost_chunks = 1;
         }
 
         this.file = Some(file);
@@ -513,6 +527,7 @@ mod tests {
 
         let mut header = Vec::with_capacity(HEADER_BYTES + SECTOR_BYTES);
         header.put_slice(&SIGNATURE);
+        header.put_u32(VERSION);
         header.resize(SECTOR_BYTES, 0);
         header.put_u32(HEADER_SECTORS - 1);
         header.put_u32(16);

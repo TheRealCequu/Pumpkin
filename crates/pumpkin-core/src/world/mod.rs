@@ -2265,8 +2265,18 @@ impl World {
                     continue;
                 };
                 chunk
+            } else if let Some(chunk) = self.level.load_entity_chunk(pos).await {
+                chunk
             } else {
-                self.level.get_entity_chunk(pos).await
+                if unloading {
+                    error!(
+                        "{} entities in chunk {} {} are lost, because its stored entities can't be read",
+                        records.len(),
+                        pos.x,
+                        pos.y
+                    );
+                }
+                continue;
             };
             let mut data = chunk
                 .data

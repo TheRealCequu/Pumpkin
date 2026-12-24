@@ -67,8 +67,7 @@ impl LinearV2Superblock {
 
         let version = b.get_u8();
         if version != 0x02 {
-            error!("Linear v2: unexpected version byte {version:#x} in superblock");
-            return Err(ChunkReadingError::InvalidHeader);
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
         }
 
         let newest_timestamp = b.get_u64();

@@ -15,7 +15,7 @@ use crate::chunk::{
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
-    io::{RegionFile, damaged_path, open_region},
+    io::{RegionFile, copy_damaged, damaged_path, open_region},
 };
 
 #[derive(Error, Debug)]
@@ -241,6 +241,7 @@ fn convert_into_dst<Dst: RegionFile>(
     };
 
     let mut dst = open_region::<Dst>(dst_path, region)?;
+    keep_lost_chunks(dst_path, &dst)?;
     let mut external_files = Vec::new();
     let result = match src_format {
         RegionFormat::Anvil => {
@@ -367,6 +368,19 @@ fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
 }
 
+/// The next write clears the entries of chunks that can't be found, so this copies the file first.
+fn keep_lost_chunks<R: RegionFile>(path: &Path, file: &R) -> std::io::Result<()> {
+    if file.lost_chunks() > 0 {
+        let kept = copy_damaged(path)?;
+        error!(
+            "{} is damaged and was copied to {}",
+            path.display(),
+            kept.display()
+        );
+    }
+    Ok(())
+}
+
 /// Upgrades the chunks of older versions. What can't be read stays as it is, so that one damaged
 /// file doesn't keep the server from starting.
 fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
@@ -412,6 +426,7 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
         file.stage_chunk(index, chunk);
     }
     if file.has_staged() {
+        keep_lost_chunks(path, &file)?;
         file.flush(true).map_err(|err| {
             error!("Failed to write region file {}: {err}", path.display());
             ChunkWritingError::IoError(err)
@@ -482,51 +497,64 @@ fn force_upgrade_region_file<R: RegionFile>(
     is_entities: bool,
     is_pump: bool,
 ) -> Result<usize, ChunkConversionError> {
-    let mut file = R::open(path, region)?;
+    let mut file = open_region::<R>(path, region)?;
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
-        if let Some(raw) = file.read_chunk(index)? {
+        if let Some(raw) = file.read_chunk(index).transpose() {
             raw_chunks.push((index, raw));
         }
     }
 
-    let upgraded: Result<Vec<(usize, R::Encoded)>, ChunkConversionError> = raw_chunks
+    let upgraded: Vec<Option<(usize, R::Encoded)>> = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let payload = R::decode_chunk(raw)?;
-            let out_payload = if is_entities {
-                let entity_chunk = ChunkEntityData::from_bytes(&payload, chunk_pos)?;
-                entity_chunk.to_bytes().map_err(|err| {
-                    ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
-                })?
-            } else if is_pump && payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?
-            } else {
-                let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?;
-                if is_pump {
-                    chunk.internal_to_pump_bytes().map_err(|err| {
+            let chunk_pos = chunk_position(region, index);
+            let upgrade = || {
+                let payload = R::decode_chunk(raw?)?;
+                let out_payload = if is_entities {
+                    let entity_chunk = ChunkEntityData::from_bytes(&payload, chunk_pos)?;
+                    entity_chunk.to_bytes().map_err(|err| {
                         ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
                     })?
+                } else if is_pump && payload.starts_with(&PUMP_CHUNK_MAGIC) {
+                    ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
+                        .map_err(ChunkReadingError::ParsingError)?
                 } else {
-                    chunk.internal_to_bytes()
-                }
+                    let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
+                        .map_err(ChunkReadingError::ParsingError)?;
+                    if is_pump {
+                        chunk.internal_to_pump_bytes().map_err(|err| {
+                            ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
+                        })?
+                    } else {
+                        chunk.internal_to_bytes()
+                    }
+                };
+                let encoded = R::encode_chunk(out_payload, config)?;
+                Ok(encoded)
             };
-            let encoded = R::encode_chunk(out_payload, config)?;
-            Ok((index, encoded))
+            match upgrade() {
+                Ok(encoded) => Ok(Some((index, encoded))),
+                Err(ChunkConversionError::Read(err)) if err.is_damage() => {
+                    error!(
+                        "Chunk {} {} in {} was left as it is: {err}",
+                        chunk_pos.x,
+                        chunk_pos.y,
+                        path.display()
+                    );
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
         })
-        .collect();
-    let upgraded = upgraded?;
+        .collect::<Result<_, _>>()?;
+    let upgraded: Vec<_> = upgraded.into_iter().flatten().collect();
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
     }
     if file.has_staged() {
+        keep_lost_chunks(path, &file)?;
         file.flush(true).map_err(ChunkWritingError::IoError)?;
     }
     Ok(count)
