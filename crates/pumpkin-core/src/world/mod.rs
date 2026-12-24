@@ -7114,27 +7114,18 @@ impl World {
             .as_ref()
             .map_or_else(|| self.clone(), |s| s.find_respawn_dimension());
 
-        // Copy spawn info from default world level_info to avoid holding lock across await
-        let (spawn_x, spawn_y, spawn_z, spawn_yaw, spawn_pitch) = {
-            let info = default_world.folder_info.load();
-            (
-                info.spawn_x,
-                info.spawn_y,
-                info.spawn_z,
-                info.spawn_yaw,
-                info.spawn_pitch,
-            )
-        };
         // The world of the death decided whether the items dropped.
         let keep_inventory = self.level_info.load().game_rules.keep_inventory;
 
         let mut place = RespawnPlace::WorldSpawn;
         // Several worlds can have the same dimension.
-        let respawn = player.calculate_respawn_point(true).await;
+        let respawn = player.calculate_respawn_point().await;
         // Otherwise the bed may be back in a minute.
         let is_known = respawn.is_ok();
+        let mut anchor = None;
         let (position, yaw, pitch, respawn_world) = if let Ok(Some(respawn)) = respawn {
             place = respawn.place;
+            anchor = respawn.anchor;
             (respawn.position, respawn.yaw, respawn.pitch, respawn.world)
         } else {
             // No valid respawn point - send notification if player had one set
@@ -7163,26 +7154,8 @@ impl World {
                 }
             }
 
-            // FIXME: This spawn position calculation is incorrect. Should use vanilla's
-            // proper spawn position calculation (see #1381). The y-level calculation
-            // needs to account for spawn radius and find a safe spawn position.
-            let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
-            let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
-
-            (
-                Vector3::new(
-                    f64::from(spawn_x) + 0.5,
-                    f64::from(pos_y),
-                    f64::from(spawn_z) + 0.5,
-                ),
-                spawn_yaw,
-                spawn_pitch,
-                default_world.clone(),
-            )
+            let (position, yaw, pitch) = default_world.spawn_place().await;
+            (position, yaw, pitch, default_world.clone())
         };
 
         let mut spawn_loc_event = crate::plugin::api::events::player::player_spawn_location::PlayerSpawnLocationEvent::new(
@@ -7212,9 +7185,17 @@ impl World {
                 event = s.plugin_manager.fire(s, event).await;
 
                 if event.cancelled {
+                    // The bed or the anchor is in the other world.
+                    place = RespawnPlace::WorldSpawn;
+                    anchor = None;
+                    let (position, yaw, pitch) = self.spawn_place().await;
                     (None, position, yaw, pitch)
                 } else {
                     let destination = event.new_world;
+                    if destination.uuid != new_world.uuid {
+                        place = RespawnPlace::WorldSpawn;
+                        anchor = None;
+                    }
                     let position = event.position;
                     let yaw = event.yaw;
                     let pitch = event.pitch;
@@ -7260,6 +7241,10 @@ impl World {
                 .is_none()
         {
             return;
+        }
+
+        if let Some(anchor) = anchor {
+            anchor.use_charge();
         }
 
         // Plugins can choose another place, but not prevent the respawn.
@@ -7403,6 +7388,24 @@ impl World {
         player.finish_respawn(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player);
+    }
+
+    /// Where players without a bed come to life, with yaw and pitch.
+    pub(crate) async fn spawn_place(self: &Arc<Self>) -> (Vector3<f64>, f32, f32) {
+        let info = self.folder_info.load_full();
+        // FIXME: This spawn position calculation is incorrect. Should use vanilla's
+        // proper spawn position calculation (see #1381). The y-level calculation
+        // needs to account for spawn radius and find a safe spawn position.
+        let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
+        self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+        let column = Vector2::new(info.spawn_x, info.spawn_z);
+        let y = self.spawn_y_at(column, info.spawn_y);
+        let position = Vector3::new(
+            f64::from(info.spawn_x) + 0.5,
+            f64::from(y),
+            f64::from(info.spawn_z) + 0.5,
+        );
+        (position, info.spawn_yaw, info.spawn_pitch)
     }
 
     /// Puts a dead player into the list of another world. Returns false if it is gone.

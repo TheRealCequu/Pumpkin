@@ -456,12 +456,16 @@ mod view_tests {
         player.set_respawn_point(&world, anchor, 45.0, 0.0, false);
         for consume in [false, true] {
             let exit = player
-                .calculate_respawn_point(consume)
+                .calculate_respawn_point()
                 .await
                 .map_err(|_| "no chunk")?
                 .ok_or("missing anchor exit")?;
             assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
             assert_eq!(exit.yaw, 0.0);
+            let charged = exit.anchor.ok_or("a free respawn")?;
+            if consume {
+                charged.use_charge();
+            }
             let state = Anchor::from_state_id(world.get_block_state_id(&anchor));
             assert_eq!(state.charges, u8::from(!consume));
         }
