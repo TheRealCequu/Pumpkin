@@ -527,8 +527,7 @@ fn replace_compound(
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let file = File::create_new(&temp)?;
     let result = (|| {
-        write_gzip_compound_tag(root, file)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        write_gzip_compound_tag(root, file).map_err(WorldInfoError::from_write)?;
         if let Some(backup) = backup
             && path.try_exists()?
         {

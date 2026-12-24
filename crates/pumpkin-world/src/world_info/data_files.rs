@@ -372,7 +372,7 @@ pub fn write_forced_chunks(
     let file = File::create(&temporary)?;
     let mut writer = BufWriter::new(file);
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        .map_err(WorldInfoError::from_write)?;
     writer.flush()?;
     writer.get_ref().sync_all()?;
     drop(writer);
@@ -614,7 +614,7 @@ fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound
 fn write_whole(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
     let mut bytes = Vec::new();
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut bytes)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        .map_err(WorldInfoError::from_write)?;
     write_file_atomically(path, &bytes, true)?;
     Ok(())
 }
@@ -995,7 +995,7 @@ pub fn write_custom_boss_events_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 /// Creates an empty root scheduled-events file only when neither supported layout has one.
@@ -1024,7 +1024,7 @@ pub fn write_scheduled_events_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_random_sequences_stub(
@@ -1046,7 +1046,7 @@ pub fn write_random_sequences_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
@@ -1062,7 +1062,7 @@ pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_stopwatches_stub(
@@ -1083,7 +1083,7 @@ pub fn write_stopwatches_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 #[derive(Clone, PartialEq, Debug)]
