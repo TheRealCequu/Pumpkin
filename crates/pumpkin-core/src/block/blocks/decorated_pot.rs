@@ -14,6 +14,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
+use crate::block::blocks::chests::unpack_loot_table;
 use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
@@ -93,11 +94,10 @@ impl BlockBehaviour for DecoratedPotBlock {
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Pass;
         };
+        unpack_loot_table(args.world, block_entity.as_ref(), None);
         let Ok(pot_entity) = Arc::downcast::<DecoratedPotBlockEntity>(block_entity) else {
             return BlockActionResult::Pass;
         };
-
-        DecoratedPotBlockEntity::unpack_loot_table(&pot_entity, args.world);
 
         if args.item_stack.is_empty() {
             return BlockActionResult::PassToDefaultBlockAction;
@@ -221,6 +221,7 @@ impl BlockBehaviour for DecoratedPotBlock {
                 .as_any()
                 .downcast_ref::<DecoratedPotBlockEntity>()
         {
+            unpack_loot_table(args.world, block_entity.as_ref(), None);
             Some(pot_entity.get_comparator_output())
         } else {
             Some(0)

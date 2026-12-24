@@ -74,7 +74,10 @@ impl Compression {
     const LZ4_ID: u8 = 4;
     const CUSTOM_ID: u8 = 127;
 
-    fn decompress_data(self, compressed_data: &[u8]) -> Result<Box<[u8]>, CompressionError> {
+    pub(crate) fn decompress_data(
+        self,
+        compressed_data: &[u8],
+    ) -> Result<Box<[u8]>, CompressionError> {
         fn decode<R: std::io::Read>(mut reader: R, capacity: usize) -> std::io::Result<Box<[u8]>> {
             let mut buf = Vec::with_capacity(capacity);
             reader.read_to_end(&mut buf)?;
@@ -380,9 +383,18 @@ impl HeldSectors {
         self.0.is_empty()
     }
 
-    pub(super) fn release(&mut self, used_sectors: &mut SectorBitmap) {
+    /// Frees all of them, apart from what is in `kept`: in a damaged file two entries can point at
+    /// the same sectors.
+    pub(super) fn release(
+        &mut self,
+        used_sectors: &mut SectorBitmap,
+        kept: impl IntoIterator<Item = (u32, u32)>,
+    ) {
         for (offset, count) in self.0.drain(..) {
             used_sectors.set(offset, count, false);
+        }
+        for (offset, count) in kept {
+            used_sectors.set(offset, count, true);
         }
     }
 }
@@ -415,6 +427,14 @@ impl FreeRuns {
         }
         start
     }
+}
+
+/// The sectors of all chunks as `(offset, count)`.
+fn entries(locations: &[u32]) -> impl Iterator<Item = (u32, u32)> {
+    locations
+        .iter()
+        .filter(|location| **location != 0)
+        .map(|location| (sector_offset(*location), sector_count(*location)))
 }
 
 const fn sector_offset(location: u32) -> u32 {
@@ -553,7 +573,8 @@ impl AnvilRegion {
             return Err(err);
         }
         // The sync above also covered the header before this one.
-        self.held.release(&mut used_sectors);
+        let kept = entries(&self.locations).chain(freed.iter().copied());
+        self.held.release(&mut used_sectors, kept);
         self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
@@ -579,7 +600,8 @@ impl AnvilRegion {
                 warn!("Failed to remove {}: {err}", path.display());
             }
         }
-        self.held.release(&mut self.used_sectors);
+        self.held
+            .release(&mut self.used_sectors, entries(&self.locations));
         self.truncate_unused_tail();
     }
 

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -26,7 +26,6 @@ const MAP_INDEX_FILE: &str = "maps/last_id.dat";
 pub const NO_MAP_ID: i32 = -1;
 pub const MAP_COLORS_LEN: usize = 128 * 128;
 pub const MAX_MAP_SCALE: i8 = 4;
-const MAX_SAVED_DATA_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DataFileRoot<T> {
@@ -134,9 +133,11 @@ impl Default for WanderingTraderData {
     }
 }
 
+const MINECRAFT_NAMESPACE: &str = "minecraft";
+
 #[must_use]
 pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
-    level_folder.join("data").join("minecraft")
+    level_folder.join("data").join(MINECRAFT_NAMESPACE)
 }
 
 /// Finds overworld data, keeping an existing root copy authoritative over the one in the overworld folder.
@@ -477,10 +478,16 @@ fn may_have_files(folder: &Path) -> bool {
     entries_of(folder).map_or(true, |entries| !entries.is_empty())
 }
 
+/// What the root of an own file system has, often without the right to look into it.
+pub const LOST_AND_FOUND: &str = "lost+found";
+
 /// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
 fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
     match fs::read_dir(folder) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Ok(entries) => entries
+            .map(|entry| Ok(entry?.path()))
+            .filter(|entry| !matches!(entry, Ok(path) if path.ends_with(LOST_AND_FOUND)))
+            .collect(),
         Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
         Err(error) => Err(error),
     }
@@ -705,12 +712,16 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
 }
 
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
-    let mut registry = GameRuleRegistry::default();
-
-    let Some(inner) = root.get_compound("data") else {
+    let Some(rules) = root.get_compound("data") else {
         warn!("game_rules.dat missing 'data' compound, using defaults");
-        return registry;
+        return GameRuleRegistry::default();
     };
+    read_rules(rules)
+}
+
+/// The rules themselves, which `level.dat` had before they got a file of their own.
+pub(super) fn read_rules(inner: &NbtCompound) -> GameRuleRegistry {
+    let mut registry = GameRuleRegistry::default();
 
     for rule in GameRule::all() {
         let key = format!("minecraft:{rule}");
@@ -1177,7 +1188,7 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
     } else {
         let mut buf = Vec::new();
-        file.take(MAX_SAVED_DATA_BYTES).read_to_end(&mut buf)?;
+        BufReader::new(file).read_to_end(&mut buf)?;
         let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
         let nbt = Nbt::read(&mut reader)
             .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
@@ -1185,11 +1196,27 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
+/// The namespaces that have a folder with saved data.
+#[must_use]
+pub fn saved_data_namespaces(dimension_folder: &Path) -> Vec<String> {
+    let Ok(folders) = fs::read_dir(dimension_folder.join("data")) else {
+        return Vec::new();
+    };
+    folders
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .collect()
+}
+
 pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_file(&minecraft_data_dir(dimension_folder).join(name))
+}
+
+fn read_saved_data_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1210,7 +1237,19 @@ pub fn take_saved_data<T>(
     name: &str,
     parse: impl FnOnce(&NbtCompound) -> Option<T>,
 ) -> Option<T> {
-    let error = match read_saved_data(dimension_folder, name) {
+    take_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, parse)
+}
+
+/// [`take_saved_data`] for a file of any namespace.
+#[must_use]
+pub fn take_saved_data_of<T>(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
+    let error = match read_saved_data_file(&path) {
         Ok(None) => return None,
         Ok(Some(data)) => match parse(&data) {
             Some(value) => return Some(value),
@@ -1218,7 +1257,6 @@ pub fn take_saved_data<T>(
         },
         Err(error) => error,
     };
-    let path = minecraft_data_dir(dimension_folder).join(name);
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1519,8 +1557,17 @@ pub fn write_saved_data(
     name: &str,
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
-    let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_of(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    inner: NbtCompound,
+) -> Result<(), WorldInfoError> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

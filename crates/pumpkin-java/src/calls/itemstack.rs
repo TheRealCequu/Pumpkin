@@ -11,7 +11,7 @@ pub fn to_java(stack: &ItemStack) -> itemstack::ItemStack {
     // `ItemStack.CODEC` takes up to 99, a plugin makes bigger stacks. Only `amount` counts.
     let mut single = stack.clone();
     single.item_count = single.item_count.min(1);
-    let Some(item) = single.to_nbt() else {
+    let Some(item) = single.to_nbt_without_unread() else {
         return itemstack::ItemStack::default();
     };
     itemstack::ItemStack {

@@ -622,6 +622,7 @@ pub(crate) fn finish_loot(
     if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if block_entity.is_loot_item(block, stack) {
+                blocks::chests::unpack_loot_table(world, block_entity, None);
                 block_entity.move_loot_components(stack, tool);
             }
         }
@@ -804,10 +805,9 @@ pub fn can_support_center(
 /// entity's own inventory as a comparator would.
 #[must_use]
 pub fn container_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8> {
-    let inventory = args
-        .world
-        .get_block_entity(args.position)?
-        .get_inventory()?;
+    let block_entity = args.world.get_block_entity(args.position)?;
+    blocks::chests::unpack_loot_table(args.world, block_entity.as_ref(), None);
+    let inventory = block_entity.get_inventory()?;
     Some(calculate_comparator_output(inventory.as_ref()))
 }
 

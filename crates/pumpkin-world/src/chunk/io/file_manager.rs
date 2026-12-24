@@ -919,7 +919,7 @@ mod tests {
     use crate::chunk::{ChunkEntityData, ChunkSerializingError, io::Dirtiable};
     use bytes::Bytes;
     use pumpkin_config::chunk::AnvilChunkConfig;
-    use std::{path::Path, sync::atomic::AtomicBool};
+    use std::{ops::Range, path::Path, sync::atomic::AtomicBool};
 
     fn folder(root: &Path) -> LevelFolder {
         LevelFolder {
@@ -1189,6 +1189,48 @@ mod tests {
                 assert!(chunk == vec![value; 500], "chunk {index} of write {value}");
             }
         }
+    }
+
+    /// The table of the file is damaged: chunk 0 points at the data of chunk 1.
+    fn check_shared_data<R: RegionFile>(entry: fn(usize) -> Range<usize>, config: &R::Config) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(R::file_name(region));
+        let write = |file: &mut R, index: usize, value: u8| {
+            let chunk = R::encode_chunk(vec![value; 500].into(), config);
+            file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
+            file.flush(true).unwrap();
+        };
+        let mut file = R::open(&path, region).unwrap();
+        write(&mut file, 0, 0);
+        write(&mut file, 1, 1);
+        drop(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.copy_within(entry(1), entry(0).start);
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut file = R::open(&path, region).unwrap();
+        let mut expected = [1; 8];
+        for (value, index) in [0, 2, 3, 1, 4, 5, 6, 7].into_iter().enumerate() {
+            let value = value as u8 + 10;
+            write(&mut file, index, value);
+            expected[index] = value;
+            for (index, value) in expected.iter().enumerate() {
+                if let Some(raw) = file.read_chunk(index).unwrap() {
+                    let chunk = R::decode_chunk(raw).unwrap();
+                    assert!(chunk == vec![*value; 500], "chunk {index}, not {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn data_that_another_chunk_points_at_is_not_overwritten() {
+        check_shared_data::<PumpFile>(|index| 256 + 8 * index..264 + 8 * index, &());
+        check_shared_data::<AnvilRegion>(
+            |index| 4 * index..4 + 4 * index,
+            &AnvilChunkConfig::default(),
+        );
     }
 
     #[test]

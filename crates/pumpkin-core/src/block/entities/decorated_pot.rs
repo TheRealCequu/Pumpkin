@@ -1,7 +1,6 @@
 use super::BlockEntity;
 use crate::containment::IgnorePoison;
-use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
+use crate::world::loot::place_items_in_slots;
 use pumpkin_data::data_component_impl::{
     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
 };
@@ -24,8 +23,6 @@ pub struct DecoratedPotBlockEntity {
     pub comparator_dirty: AtomicBool,
 }
 
-// TODO vanilla `getTheItem`/`setTheItem`/`splitTheItem` unpack the loot table on every slot access.
-// Hopper `get_container` unpacks once; other inventory reads still skip it.
 impl BlockEntity for DecoratedPotBlockEntity {
     fn resource_location(&self) -> &'static str {
         Self::ID
@@ -45,13 +42,10 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .unwrap_or(PotDecorationsImpl::EMPTY);
         let loot_table = nbt.get_string("LootTable").map(ToString::to_string);
         let loot_table_seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-        let item = if loot_table.is_some() {
-            None
-        } else {
-            nbt.get_compound("item")
-                .and_then(ItemStack::read_item_stack)
-                .filter(|s| !s.is_empty())
-        };
+        let item = nbt
+            .get_compound("item")
+            .and_then(ItemStack::read_item_stack)
+            .filter(|s| !s.is_empty());
         Self {
             position,
             decorations: Mutex::new(decorations),
@@ -80,7 +74,8 @@ impl BlockEntity for DecoratedPotBlockEntity {
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Ok(item) = self.item.lock().ignore_poison()
+        }
+        if let Ok(item) = self.item.lock().ignore_poison()
             && let Some(it) = item.as_ref()
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -95,13 +90,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
         {
             nbt.put("sherds", decorations.write_data());
         }
-        let has_loot = self
-            .loot_table
-            .try_lock()
-            .ignore_poison()
-            .map_or(true, |guard| guard.is_some());
-        if !has_loot
-            && let Ok(item) = self.item.try_lock().ignore_poison()
+        if let Ok(item) = self.item.try_lock().ignore_poison()
             && let Some(ref it) = *item
             && let Some(it_nbt) = it.to_nbt()
         {
@@ -173,17 +162,24 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .clone()
     }
 
-    fn has_loot_table(&self) -> bool {
-        self.loot_table
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        let Some((key, seed)) = self.take_loot_table() else {
+            return;
+        };
+        // Generate without the item lock, then check the slot and place under one lock so a
+        // concurrently inserted item is kept. Like vanilla `LootTable.fill` with no empty
+        // slot, the loot is dropped with a warning.
+        let generated = generate(key, seed);
+        let mut item = self
+            .item
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-    }
-
-    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        Self::unpack_loot_table(&self, world);
-        let inventory: Arc<dyn Inventory> = self;
-        world.scatter_inventory(position, &inventory);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slots = [item.take().unwrap_or_else(|| ItemStack::EMPTY.clone())];
+        place_items_in_slots(&mut slots, generated, seed);
+        let [slot] = slots;
+        *item = (!slot.is_empty()).then_some(slot);
+        drop(item);
+        self.mark_dirty();
     }
 
     fn get_inventory(self: Arc<Self>) -> Option<Arc<dyn Inventory>> {
@@ -236,36 +232,6 @@ impl DecoratedPotBlockEntity {
         guard
             .take()
             .map(|key| (key, self.loot_table_seed.swap(0, Ordering::Relaxed)))
-    }
-
-    pub fn unpack_loot_table(this: &Arc<Self>, world: &Arc<World>) {
-        if let Some((loot_key, seed)) = this.take_loot_table()
-            && let Some(handle) = world.get_loot_table(&loot_key)
-        {
-            // Generate without the item lock, then check the slot and place under one lock so a
-            // concurrently inserted item is kept. Like vanilla `LootTable.fill` with no empty
-            // slot, the loot is dropped with a warning.
-            let generated = generate_loot_from_handle(
-                &handle,
-                seed,
-                &LootContextParameters {
-                    world: Some(world),
-                    // TODO vanilla `RandomizableContainer.unpackLootTable` ORIGIN is `Vec3.atCenterOf`.
-                    position: Some(this.position.to_f64()),
-                    ..Default::default()
-                },
-            );
-            let mut item = this
-                .item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut slots = [item.take().unwrap_or_else(|| ItemStack::EMPTY.clone())];
-            place_items_in_slots(&mut slots, generated, seed);
-            let [slot] = slots;
-            *item = (!slot.is_empty()).then_some(slot);
-            drop(item);
-            this.mark_dirty();
-        }
     }
 
     pub fn get_decorations(&self) -> PotDecorationsImpl {
