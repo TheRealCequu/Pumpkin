@@ -150,7 +150,8 @@ impl DataComponentImpl for CustomNameImpl {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct ItemNameImpl {
-    /// The translation key, or the plain text of any other name.
+    /// The translation key or the text of the first part. Not rendered: placeholders can make a
+    /// long text out of the few bytes of a client.
     pub name: Cow<'static, str>,
     /// The whole name when it is more than a translation key.
     pub component: Option<Box<TextComponent>>,
@@ -194,8 +195,13 @@ impl From<TextComponent> for ItemNameImpl {
         {
             return Self::translate(translate.clone());
         }
+        let name = match &*component.0.content {
+            TextContent::Text { text } => text.clone(),
+            TextContent::Translate { translate, .. } => translate.clone(),
+            _ => Cow::Borrowed(""),
+        };
         Self {
-            name: component.clone().get_text().into(),
+            name,
             component: Some(Box::new(component)),
         }
     }

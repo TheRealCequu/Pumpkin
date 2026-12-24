@@ -117,6 +117,9 @@ fn main() -> Result<()> {
         // puts the jar somewhere below this folder.
         println!("cargo::rerun-if-changed=java/patchbukkit");
         println!("cargo::rustc-cfg=no_java_bridge");
+        println!(
+            "cargo::warning=This build can't run Java plugins, see crates/pumpkin-java/README.md"
+        );
     }
     Ok(())
 }

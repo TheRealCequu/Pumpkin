@@ -8,6 +8,7 @@
 use std::{
     collections::BTreeSet,
     io::Cursor,
+    num::NonZero,
     sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
@@ -25,6 +26,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{
     biome::Biome,
+    entity::MobCategory,
     game_rules::{GameRule, GameRuleValue},
 };
 use pumpkin_nbt::{
@@ -48,7 +50,7 @@ use crate::{
     host::{
         access::{Access, claim_block, claim_chunk, claim_world},
         ffi::CallResult,
-        lock,
+        lock, lock_chunk,
     },
     proto::patchbukkit::{common, world},
 };
@@ -89,7 +91,7 @@ pub fn get_world_info(
 ) -> CallResult<world::GetWorldInfoResponse> {
     let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
     let dimension = &world.dimension;
-    let info = world.level_info.load();
+    let info = world.folder_info.load();
     let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
     Ok(world::GetWorldInfoResponse {
@@ -101,7 +103,7 @@ pub fn get_world_info(
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,
-        difficulty: format!("{:?}", info.difficulty),
+        difficulty: format!("{:?}", world.level_info.load().difficulty),
         hardcore: crate::server()?.basic_config.hardcore,
         pvp: matches!(
             world.get_game_rule(&GameRule::Pvp),
@@ -112,6 +114,9 @@ pub fn get_world_info(
         spawn_z: info.spawn_z,
         spawn_angle: info.spawn_yaw,
         spawn_pitch: info.spawn_pitch,
+        auto_save: world.level.save_enabled.load(Ordering::Relaxed),
+        view_distance: world.view_distances().0.get().into(),
+        simulation_distance: world.simulation_distance().get().into(),
         has_spawn: info.spawn_dimension == dimension.minecraft_name,
         clock_ticks: clock.time_of_day,
         clock_partial_tick: clock.partial_tick,
@@ -218,8 +223,8 @@ pub fn set_world_spawn(request: world::SetWorldSpawnRequest) -> CallResult<()> {
     Ok(())
 }
 
-/// The server has one difficulty for all worlds.
 pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
     let difficulty = match request.difficulty.as_str() {
         "PEACEFUL" => Difficulty::Peaceful,
         "EASY" => Difficulty::Easy,
@@ -227,7 +232,42 @@ pub fn set_world_difficulty(request: world::SetWorldDifficultyRequest) -> CallRe
         "HARD" => Difficulty::Hard,
         other => return Err(format!("there is no difficulty {other}").into()),
     };
-    crate::server()?.set_difficulty(difficulty, request.ignore_lock);
+    if request.ignore_lock || !world.level_info.load().difficulty_locked {
+        world.set_difficulty(difficulty);
+    }
+    Ok(())
+}
+
+pub fn set_world_limits(request: world::SetWorldLimitsRequest) -> CallResult<()> {
+    let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Write)?;
+    let distance = |chunks: i32| {
+        u8::try_from(chunks)
+            .ok()
+            .and_then(NonZero::new)
+            .ok_or_else(|| format!("{chunks} is no distance"))
+    };
+    if let Some(enabled) = request.auto_save {
+        world.level.save_enabled.store(enabled, Ordering::Relaxed);
+    }
+    if let Some(chunks) = request.view_distance {
+        world.set_view_distance(distance(chunks)?);
+    }
+    if let Some(chunks) = request.simulation_distance {
+        world.set_simulation_distance(distance(chunks)?);
+    }
+    for (name, limit) in request.spawns {
+        let category = match name.as_str() {
+            "MONSTER" => &MobCategory::MONSTER,
+            "ANIMAL" => &MobCategory::CREATURE,
+            "WATER_ANIMAL" => &MobCategory::WATER_CREATURE,
+            "WATER_AMBIENT" => &MobCategory::WATER_AMBIENT,
+            "WATER_UNDERGROUND_CREATURE" => &MobCategory::UNDERGROUND_WATER_CREATURE,
+            "AMBIENT" => &MobCategory::AMBIENT,
+            "AXOLOTL" => &MobCategory::AXOLOTLS,
+            other => return Err(format!("there is no limit for {other}").into()),
+        };
+        world.set_spawn_limit(category, (limit >= 0).then_some(limit));
+    }
     Ok(())
 }
 
@@ -235,7 +275,7 @@ pub fn get_world_gamerules(
     request: world::GetWorldGamerulesRequest,
 ) -> CallResult<world::GetWorldGamerulesResponse> {
     let world = claim_world(calls::id(request.world_uuid.as_ref())?, Access::Read)?;
-    let info = world.level_info.load();
+    let info = world.folder_info.load();
     Ok(world::GetWorldGamerulesResponse {
         gamerules: GameRule::all()
             .iter()
@@ -556,7 +596,7 @@ pub fn get_chunk_block_entities(
     let mut positions: BTreeSet<_> = world
         .level
         .read_chunk_sync(&chunk, |chunk| {
-            lock(&chunk.pending_block_entities)
+            lock_chunk(&chunk.pending_block_entities)
                 .iter()
                 .filter(|(_, nbt)| nbt.get_string("id") != Some(BED))
                 .map(|(position, _)| (position.0.x, position.0.y, position.0.z))
@@ -592,7 +632,9 @@ pub fn get_block_entity_nbt(
         world
             .level
             .read_chunk_sync(&position.chunk_position(), |chunk| {
-                lock(&chunk.pending_block_entities).get(&position).cloned()
+                lock_chunk(&chunk.pending_block_entities)
+                    .get(&position)
+                    .cloned()
             })
             .flatten()
     });

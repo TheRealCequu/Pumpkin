@@ -11,7 +11,9 @@ use uuid::Uuid;
 use super::{CURRENT, CurrentRegion};
 use crate::{
     block::{blocks::chests, entities::piston},
+    containment::Lent,
     data::datapack::FunctionChain,
+    entity::player::held_calls::{self, Held},
     world::{block_update::Cascade, entities::entity_limits, loot},
 };
 
@@ -67,6 +69,8 @@ pub struct ThreadContext {
     noclip: Option<BlockDirection>,
     entity_order: Option<u64>,
     predicates: HashSet<String>,
+    containment: Lent,
+    held_calls: Option<Held>,
 }
 
 impl ThreadContext {
@@ -114,6 +118,8 @@ impl ThreadContext {
         set_entity_order(self.entity_order);
         self.entity_order = order;
         loot::swap_active_predicates(&mut self.predicates);
+        self.containment.swap();
+        held_calls::swap(&mut self.held_calls);
     }
 }
 
@@ -123,6 +129,27 @@ mod tests {
 
     use super::*;
     use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+
+    #[test]
+    fn a_panic_of_the_helper_ends_only_the_contained_work() -> std::thread::Result<()> {
+        use crate::containment::{contain, is_contained};
+
+        let on_helper = || {
+            let mut context = ThreadContext::capture();
+            let helper = std::thread::spawn(move || {
+                let contained = context.enter(is_contained);
+                assert!(!is_contained(), "the helper's own work is not contained");
+                (contained, context)
+            });
+            helper.join().map(|(contained, context)| {
+                context.restore();
+                contained
+            })
+        };
+        assert!(!on_helper()?);
+        assert!(matches!(contain("a client", on_helper), Ok(Ok(true))));
+        Ok(())
+    }
 
     #[test]
     fn another_thread_continues_the_work() -> std::thread::Result<()> {

@@ -45,6 +45,7 @@ pub use logged::{hide_addresses, logged};
 pub mod authentication;
 pub mod bedrock;
 pub mod chat;
+pub mod chunk_cache;
 pub mod chunk_sender;
 pub use chunk_sender::{ChunkSendOutcome, ChunkSender, DeliveryFailure, JavaCommit, JavaDelivery};
 pub mod java;
@@ -405,7 +406,7 @@ impl ClientPlatform {
             Self::Java(java) => java
                 .serialize_packet(java_packet)
                 .map_or(Enqueued::Dropped, |data| {
-                    java.try_enqueue_packet_data_tracked(data, None)
+                    java.try_enqueue_packet_data_tracked(data)
                 }),
             Self::Bedrock(bedrock) => {
                 if bedrock

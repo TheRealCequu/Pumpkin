@@ -228,6 +228,9 @@ impl BlockEntity for HopperBlockEntity {
 /// The position of a container, and the entity that has it if it is not that of a block.
 pub(crate) type ContainerPlace = (BlockPos, Option<Arc<dyn EntityBase>>);
 
+/// A container, and the entity that has it if it is not that of a block.
+pub(crate) type FoundContainer = (Arc<dyn Inventory>, Option<Arc<dyn EntityBase>>);
+
 impl HopperBlockEntity {
     pub const INVENTORY_SIZE: usize = 5;
     pub const ID: &'static str = "minecraft:hopper";
@@ -301,7 +304,7 @@ impl HopperBlockEntity {
         world: &Arc<World>,
         pos: &BlockPos,
         around: Vector3<f64>,
-    ) -> Option<(Arc<dyn Inventory>, Option<Arc<dyn EntityBase>>)> {
+    ) -> Option<FoundContainer> {
         if let Some(container) = Self::get_block_container(world, pos) {
             return Some((container, None));
         }

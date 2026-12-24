@@ -8,18 +8,32 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.command.BlockCommandSender;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.defaults.BukkitCommand;
+import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerCommandSendEvent;
 import org.bukkit.event.server.ServerCommandEvent;
 
 /** Commands: running them, their answers, and registering new ones. */
 final class CommandProbe {
+    /** The word of each /probe-who, with its sender. */
+    private final Map<String, String> senders = new ConcurrentHashMap<>();
+
     CommandProbe(Probe probe) {
+        probe.getCommand("probe-who").setExecutor((sender, command, label, words) -> {
+            String kind = sender instanceof Player ? "player"
+                : sender instanceof BlockCommandSender ? "block"
+                : sender instanceof ConsoleCommandSender ? "console" : "other";
+            senders.put(words[0], kind + (sender.hasPermission("probe.use") ? " with rights" : ""));
+            return true;
+        });
         probe.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> event.registrar().register(
             Commands.literal("probe-double").then(Commands.argument("number", IntegerArgumentType.integer(0, 100))
                 .executes(context -> {
@@ -37,6 +51,7 @@ final class CommandProbe {
             boolean found = Bukkit.dispatchCommand(sender, call.rest(0));
             return Map.of("found", found, "said", said);
         });
+        actions.put("senders", call -> senders);
         actions.put("console", call -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), call.rest(0)));
         actions.put("command-as", call -> call.player(0).performCommand(call.rest(1)));
         // NAME and further words are aliases.

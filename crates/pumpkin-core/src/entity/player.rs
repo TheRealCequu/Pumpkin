@@ -67,7 +67,7 @@ use pumpkin_util::translation::Locale;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk_system::ChunkLoading;
-use tokio::task::JoinHandle;
+use tokio::{task::JoinHandle, time::timeout};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -352,14 +352,14 @@ use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
-    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
-    CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
-    CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
-    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CEntityAnimation, CEntityVelocity, CGameEvent, CHurtAnimation, CItemCooldown, CMapItemData,
+    COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle, CPlayServerLinks,
+    CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition, CRespawn,
+    CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+    CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
+    CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
+    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
+    PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -421,7 +421,9 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason};
+use super::{
+    Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit, RemovalReason, TickClaim,
+};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -461,6 +463,9 @@ fn now_millis() -> i64 {
 /// How long the save of a leaving player waits for the tick that still has them. Shorter than
 /// `SESSION_END_TIMEOUT`, so that the player can rejoin.
 const LAST_TICK_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a respawn and a world change of one player wait for each other.
+const TRANSFER_WAIT: Duration = Duration::from_secs(10);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
@@ -809,6 +814,29 @@ impl Drop for Respawning {
     }
 }
 
+/// In [`Player::hits`]: the player leaves, and nothing hits them any more.
+const LEAVING: u32 = 1 << 31;
+
+struct RespawnMoves<'a>(&'a AtomicBool);
+
+impl Drop for RespawnMoves<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// See [`Player::run_in_tick`].
+type TickWork = Box<dyn FnOnce(&Player) + Send>;
+
+/// Ends when it is dropped, see [`Player::begin_hit`].
+pub(crate) struct Hit<'a>(&'a AtomicU32);
+
+impl Drop for Hit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 #[repr(C)]
 pub struct Player {
     /// The underlying living entity object that represents the player.
@@ -996,12 +1024,20 @@ pub struct Player {
     pub won_game: AtomicBool,
     /// See [`Self::begin_respawn`].
     respawning: AtomicBool,
+    /// The hits that are dealt to the player right now, and [`LEAVING`].
+    hits: AtomicU32,
+    /// Held during a respawn or a world change: both move the player and tell the client.
+    moving: tokio::sync::Mutex<()>,
+    /// Whether it is a respawn that holds `moving`.
+    respawn_moves: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     inbound_packets: SegQueue<RawPacket>,
+    /// See [`Self::run_in_tick`].
+    pub(crate) tick_work: SegQueue<TickWork>,
     /// What the packets in `inbound_packets` take in memory.
     inbound_bytes: AtomicUsize,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1365,11 +1401,15 @@ impl Player {
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             respawning: AtomicBool::new(false),
+            hits: AtomicU32::new(0),
+            moving: tokio::sync::Mutex::new(()),
+            respawn_moves: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            tick_work: SegQueue::new(),
             inbound_bytes: AtomicUsize::new(0),
         }
     }
@@ -1383,7 +1423,7 @@ impl Player {
         let delta = target.get_eye_pos() - entity.get_eye_pos();
         let yaw = (delta.z.atan2(delta.x) - std::f64::consts::FRAC_PI_2).to_degrees() as f32;
         let pitch = -delta.y.atan2(delta.x.hypot(delta.z)).to_degrees() as f32;
-        self.apply_and_broadcast_look(ClientMove {
+        self.apply_look(ClientMove {
             position: None,
             yaw: Some(yaw),
             pitch: Some(pitch),
@@ -1804,6 +1844,9 @@ impl Player {
         {
             return Ok(());
         }
+        if persist {
+            self.end_ticks().await;
+        }
         // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
         let result = if persist {
@@ -1827,13 +1870,22 @@ impl Player {
         }
     }
 
-    /// Waits for the tick that still has the player, and lets no other one begin. Otherwise the
-    /// player could pick up an item after the save, or a stack in a container that is closed
-    /// already, and it would be gone.
+    /// Waits for the tick that still has the player and for the hits that others deal to them, and
+    /// lets no other one begin. Otherwise the player could pick up an item after the save, or a
+    /// stack in a container that is closed already, and it would be gone. A killing blow drops the
+    /// inventory only while the player is still in the world. A world change that goes on after the
+    /// removal would list the player again for good.
     pub(crate) async fn end_ticks(&self) {
+        self.hits.fetch_or(LEAVING, Ordering::AcqRel);
         let claimed = async {
+            // Leaves time for the tick.
+            let _ = timeout(LAST_TICK_WAIT / 2, self.moving.lock()).await;
+            while self.hits.load(Ordering::Acquire) != LEAVING {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
             loop {
                 if let Some(claim) = self.get_entity().claim_tick() {
+                    self.run_tick_work();
                     std::mem::forget(claim);
                     return;
                 }
@@ -1846,6 +1898,17 @@ impl Player {
                 self.gameprofile.name
             );
         }
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & LEAVING != 0
+    }
+
+    /// `None` if the player leaves and can't be hit any more, see [`Self::end_ticks`].
+    pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
+        let hits = self.hits.fetch_add(1, Ordering::AcqRel);
+        let hit = Hit(&self.hits);
+        (hits & LEAVING == 0).then_some(hit)
     }
 
     async fn save_with_kills(
@@ -2960,7 +3023,6 @@ impl Player {
         );
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
-        self.sync_position_to_trackers();
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3193,24 +3255,6 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
-        self.sync_position_to_trackers();
-    }
-
-    /// Sends observers the absolute position, so their following relative moves start from it.
-    fn sync_position_to_trackers(&self) {
-        let entity = self.get_entity();
-        self.world().send_to_tracking_players(
-            entity,
-            &CEntityPositionSync::new(
-                entity.entity_id.into(),
-                entity.pos.load(),
-                Vector3::default(),
-                entity.yaw.load(),
-                entity.pitch.load(),
-                entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
-            ),
-        );
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -3722,6 +3766,47 @@ impl Player {
         size_of::<RawPacket>() + packet.payload.len()
     }
 
+    /// Runs `work` while nobody else ticks the player, so that it can't get between a tick that
+    /// reads the inventory and writes it back. That is at once, or in the next tick of the player
+    /// if another thread has them.
+    pub(crate) fn run_in_tick(&self, work: impl FnOnce(&Self) + Send + 'static) {
+        if self.get_entity().is_claimed_here() {
+            work(self);
+            return;
+        }
+        self.tick_work.push(Box::new(work));
+        if let Some(_claim) = self.get_entity().claim_tick() {
+            self.run_tick_work();
+        }
+    }
+
+    /// Claims the tick of the player and does the work that waits for it. `None` in a tick of the
+    /// player on this thread, or if another one takes too long.
+    pub(crate) fn wait_for_tick(&self, limit: Duration) -> Option<TickClaim<'_>> {
+        let entity = self.get_entity();
+        let end = Instant::now() + limit;
+        while !entity.is_claimed_here() {
+            if let Some(claim) = entity.claim_tick() {
+                self.run_tick_work();
+                return Some(claim);
+            }
+            if Instant::now() >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    /// Only with a claim on the tick, see [`Self::run_in_tick`].
+    pub(crate) fn run_tick_work(&self) {
+        while let Some(work) = self.tick_work.pop() {
+            let _ = contain(format_args!("work for {}", self.gameprofile.name), || {
+                work(self);
+            });
+        }
+    }
+
     /// Handles the queued packets, as long as the player is in a chunk that is `owned` by the
     /// caller. The rest waits for the player's new region.
     pub(crate) fn process_inbound_packets(&self, owned: impl Fn(Vector2<i32>) -> bool) {
@@ -3857,7 +3942,7 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.moves_this_tick.store(MovesThisTick::default());
-        crate::world::chunker::follow_settings(self, server);
+        crate::world::chunker::follow_settings(self);
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
 
@@ -4102,14 +4187,13 @@ impl Player {
                     };
                     let region = world.current_region();
                     let foreign = world.foreign_flushes(&region, &batch.chunks);
-                    // Another region can change its chunks between two uses of the cache.
                     let encoded: Vec<_> = RegionJobs::new(&world, server, &region)
                         .map(&batch.chunks, 1, |chunk| {
-                            crate::net::ChunkSender::encode_shared(
-                                &batch,
-                                chunk,
-                                &region.encoded_chunks,
-                                foreign.iter().all(|other| other.pos != chunk.position),
+                            server.chunk_cache.get_or_encode(
+                                &chunk.chunk,
+                                &batch.loaded_chunks,
+                                batch.biome_zoom_seed,
+                                batch.has_skylight,
                             )
                         })
                         .into_iter()
@@ -5289,10 +5373,14 @@ impl Player {
     pub fn send_difficulty_update(&self) {
         let world = self.world();
         let level_info = world.level_info.load();
+        self.send_difficulty(level_info.difficulty, level_info.difficulty_locked);
+    }
+
+    pub(crate) fn send_difficulty(&self, difficulty: Difficulty, locked: bool) {
         self.client.try_enqueue_packet_editioned(
-            &CChangeDifficulty::new(level_info.difficulty as u8, level_info.difficulty_locked),
+            &CChangeDifficulty::new(difficulty as u8, locked),
             &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                difficulty: (level_info.difficulty as u32).into(),
+                difficulty: (difficulty as u32).into(),
             },
         );
     }
@@ -5978,7 +6066,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) -> impl Future<Output = bool> + Send + use<> {
-        let level_info = new_world.level_info.load();
+        let level_info = new_world.folder_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
         drop(level_info);
@@ -6172,7 +6260,8 @@ impl Player {
         }
     }
 
-    /// The request counts from this call on, not from the first poll of the future.
+    /// The request counts from this call on, not from the first poll of the future. During a
+    /// respawn, `true` only means that the change follows it.
     pub(crate) fn teleport_world_with_vehicle(
         self: &Arc<Self>,
         transition: TeleportTransition,
@@ -6182,6 +6271,18 @@ impl Player {
         let request = self.count_teleport_request();
         let player = self.clone();
         async move {
+            // The respawn can wait for whoever asks, a listener of its events.
+            if player.respawn_moves.load(Ordering::Acquire) {
+                let after = player.clone();
+                player.spawn_task(async move {
+                    drop(after.moving.lock().await);
+                    let request = after.count_teleport_request();
+                    after
+                        .change_world(transition, cause, mount_vehicle_id, request, false)
+                        .await
+                });
+                return true;
+            }
             player
                 .change_world(transition, cause, mount_vehicle_id, request, false)
                 .await
@@ -6266,9 +6367,13 @@ impl Player {
                 let Some(_entering) = new_world.can_enter_chunk(self, position).await else {
                     return false;
                 };
+                let Ok(moving) = timeout(TRANSFER_WAIT, self.moving.lock()).await else {
+                    return false;
+                };
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if self.teleport_requests.load(Ordering::Acquire) != request
+                    || self.is_leaving()
                     || !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
                     || current_world
                         .get_online_player_by_uuid(self.gameprofile.id)
@@ -6332,6 +6437,10 @@ impl Player {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
+                // At once: what the player does meanwhile must not happen at the old position.
+                player.get_entity().set_pos(position);
+                player.get_entity().set_rotation(yaw, pitch);
+                player.get_entity().last_pos.store(position);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6394,11 +6503,8 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                self.send_difficulty_update();
                 self.send_permission_lvl_update();
-
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6435,6 +6541,7 @@ impl Player {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
                 }
 
+                drop(moving);
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
@@ -6661,6 +6768,23 @@ impl Player {
         self.count_teleport_request();
         self.send_teleport(position, yaw, pitch, cause);
         true
+    }
+
+    /// Puts the client at the place of a respawn, which counted as a teleport when it began.
+    pub(crate) fn finish_respawn(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        let cause = TeleportCause::Spawn;
+        let world = self.world();
+        let Some((to_world, position, yaw, pitch)) =
+            self.fire_teleport_event(&world, position, Some(yaw), Some(pitch), cause)
+        else {
+            return;
+        };
+        if Arc::ptr_eq(&to_world, &world) {
+            self.send_teleport(position, yaw, pitch, cause);
+        } else {
+            let transition = TeleportTransition::absolute(to_world, position, yaw, pitch);
+            self.redirect_teleport(transition, cause);
+        }
     }
 
     /// Moves the player and sends the position packet, without firing an event.
@@ -7195,6 +7319,10 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        // Already here, because a parrot leaves the shoulder below.
+        let Some(_hit) = self.begin_hit() else {
+            return false;
+        };
         if self
             .abilities
             .lock()
@@ -7560,12 +7688,26 @@ impl Player {
         (!self.respawning.swap(true, Ordering::Acquire)).then(|| Respawning(self.clone()))
     }
 
+    /// Respawns the player from the world of a world change that still runs.
+    pub(crate) async fn respawn_in_world(self: &Arc<Self>, respawning: Respawning) {
+        // Whoever waits for this respawn can hold it. A late respawn is better than none.
+        let _moving = timeout(TRANSFER_WAIT, self.moving.lock()).await;
+        if self.is_leaving() {
+            return;
+        }
+        // A world change that already waits is older. One requested from now on comes after this.
+        self.count_teleport_request();
+        self.respawn_moves.store(true, Ordering::Release);
+        let _moves = RespawnMoves(&self.respawn_moves);
+        self.world().respawn_player(self, false, respawning).await;
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
         self.reset_mining();
-        self.world().respawn_player(self, false, respawning).await;
+        self.respawn_in_world(respawning).await;
         // The client rebuilt its attribute state on respawn, so send the held
         // weapon modifiers again.
         crate::entity::attributes::send_attribute_updates_for_living(
@@ -8118,6 +8260,16 @@ impl Player {
             sender_name,
             target_name,
         ));
+    }
+
+    /// Puts the stack into the inventory and drops what has no room there.
+    pub(crate) fn give_or_drop(&self, mut stack: ItemStack) {
+        self.run_in_tick(move |player| {
+            player.inventory().insert_stack_anywhere(&mut stack);
+            if !stack.is_empty() {
+                player.drop_item_quietly(stack);
+            }
+        });
     }
 
     pub fn drop_item(&self, item_stack: ItemStack) {
@@ -8916,12 +9068,13 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        if current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_behaviour()
-            .is_closed
-        {
+        let (window_type, is_closed) = {
+            let handler = current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (handler.window_type(), handler.get_behaviour().is_closed)
+        };
+        if is_closed {
             // Another thread or a listener of its closing is at it.
             return;
         }
@@ -8934,10 +9087,6 @@ impl Player {
             && let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
         {
-            let window_type = current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .window_type();
             let event =
                 crate::plugin::api::events::player::inventory_close::InventoryCloseEvent::new(
                     &player_arc,
@@ -10594,24 +10743,7 @@ impl EntityBase for Player {
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
-            let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
-            Some(entity.pos.load())
+            Some(self.get_entity().pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(

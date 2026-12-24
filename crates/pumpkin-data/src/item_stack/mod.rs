@@ -670,7 +670,10 @@ impl ItemStack {
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()
         {
-            return item_name.name.to_string();
+            return match &item_name.component {
+                Some(component) => component.as_ref().clone().get_text(),
+                None => item_name.name.to_string(),
+            };
         }
         self.item.registry_key.to_string()
     }

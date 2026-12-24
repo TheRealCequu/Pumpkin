@@ -23,6 +23,7 @@ use pumpkin_core::{
         argument_builder::{self, ArgumentBuilder, argument},
         argument_types::core::string::StringArgumentType,
         context::command_context::CommandContext,
+        context::command_source::Origin,
         context::string_range::StringRange,
         errors::command_syntax_error::CommandSyntaxError,
         node::{
@@ -200,7 +201,7 @@ impl CommandExecutor for JavaCommand {
         // The line may hold a password, so it stays out of the log.
         let answer = bridge.main.run_on_tick("a command", move |env| {
             let answer = call(env, jni_str!("CommandBridge"), jni_str!("run"), &request)?;
-            CommandResult::decode(answer.as_slice()).map_err(unreadable)
+            CommandResult::decode(answer.as_slice()).map_err(|error| unreadable(&error))
         });
         let Ok(Ok(result)) = crate::wait(answer) else {
             return Err(CommandSyntaxError::reported());
@@ -304,6 +305,8 @@ fn byte_index(line: &str, units: i32) -> usize {
 
 fn sender(source: &CommandSource) -> command::CommandSender {
     let kind = match &source.output {
+        // Plugins trust the console with everything, a function only has the rights of its level.
+        CommandSender::Console if source.origin == Origin::Function => Kind::Nobody(()),
         CommandSender::Console => Kind::Console(()),
         CommandSender::Player(player) => Kind::Player(player.gameprofile.id.into()),
         CommandSender::CommandBlock(..) => Kind::Block(()),
@@ -322,7 +325,7 @@ fn sender(source: &CommandSource) -> command::CommandSender {
     };
     command::CommandSender {
         kind: Some(kind),
-        permission_level: source.output.permission_lvl() as i32,
+        permission_level: source.permission_lvl() as i32,
         name: source.name.clone(),
         location: Some(common::Location {
             world: source.world.as_ref().map(|world| common::World {
@@ -369,7 +372,7 @@ impl PluginRuntime for Bukkit {
             .run("the commands of a player", move |env| {
                 let tree = jni_str!("CommandTreeBridge");
                 let answer = call(env, tree, jni_str!("tree"), &player)?;
-                CommandTree::decode(answer.as_slice()).map_err(unreadable)
+                CommandTree::decode(answer.as_slice()).map_err(|error| unreadable(&error))
             });
         crate::wait(job).ok()?.ok().map(tree)
     }
@@ -388,7 +391,8 @@ impl PluginRuntime for Bukkit {
                 )?
                 .l()?;
             let list = JByteArray::cast_local(env, list)?;
-            PluginList::decode(env.convert_byte_array(list)?.as_slice()).map_err(unreadable)
+            PluginList::decode(env.convert_byte_array(list)?.as_slice())
+                .map_err(|error| unreadable(&error))
         });
         let Ok(Ok(list)) = crate::wait(job) else {
             return Vec::new();
@@ -528,7 +532,7 @@ fn call(
     Ok(env.convert_byte_array(answer)?)
 }
 
-fn unreadable(error: prost::DecodeError) -> JobError {
+fn unreadable(error: &prost::DecodeError) -> JobError {
     JobError::Java(format!("the answer can't be read: {error}"))
 }
 

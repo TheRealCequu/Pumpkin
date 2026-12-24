@@ -142,7 +142,7 @@ async fn serve(folder: &Path, orders: mpsc::UnboundedReceiver<Order>) -> Result<
     let config = PumpkinConfig::load(folder)?;
     let vanilla_data = VanillaData::load()?;
     pumpkin_core::init_logger(&config.advanced);
-    let pumpkin = PumpkinServer::new(
+    let mut pumpkin = PumpkinServer::new(
         config.basic,
         config.advanced,
         config.telemetry,
@@ -152,6 +152,7 @@ async fn serve(folder: &Path, orders: mpsc::UnboundedReceiver<Order>) -> Result<
     )
     .await
     .map_err(|error| error.to_string())?;
+    pumpkin.open().await.map_err(|error| error.to_string())?;
     let server = &pumpkin.server;
     let port = pumpkin
         .tcp_listener

@@ -461,12 +461,17 @@ fn test_config(owner: PumpkinConfig, options: &BenchmarkOptions) -> PumpkinConfi
     advanced.vanilla_fixes = owner.advanced.vanilla_fixes;
     advanced.region_threading = owner.advanced.region_threading;
     let regions = &mut advanced.region_threading;
-    let main_world = &owner.basic.default_level_name;
+    // Worlds are called like their folder.
+    let main_world = Path::new(&owner.basic.default_level_name)
+        .file_name()
+        .map_or_else(
+            || "world".into(),
+            |name| name.to_string_lossy().to_lowercase(),
+        );
     let is_whole = |name: &String| {
         let name = name.trim().to_lowercase();
-        name == "*"
-            || name.trim_start_matches("minecraft:") == "overworld"
-            || name == main_world.to_lowercase()
+        let name = name.strip_prefix("minecraft:").unwrap_or(&name);
+        name == "*" || name == "overworld" || name == main_world
     };
     let whole = match options.regions {
         Some(chosen) => {

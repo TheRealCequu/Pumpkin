@@ -43,7 +43,7 @@ mod tests;
 mod worlds;
 
 pub use access::may_change_plugins;
-pub use config::hide_secret;
+pub use config::{hide_secret, works_without_pause};
 
 const DESCRIPTION: &str = "Shows and changes everything about the server.";
 const PERMISSION: &str = "pumpkin:command.phynix";

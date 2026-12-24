@@ -3531,7 +3531,7 @@ impl LivingEntity {
                 killer_entity: killer,
                 direct_killer_entity: source,
                 position: Some(self.entity.pos.load()),
-                world_time: world.level_info.load().day_time as u64,
+                world_time: world.folder_info.load().day_time as u64,
                 damage_type: Some(damage_type),
                 tool,
                 is_raining: Some(world.is_raining()),
@@ -5098,6 +5098,10 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        let hit = caller.get_player().map(super::player::Player::begin_hit);
+        if matches!(hit, Some(None)) {
+            return false;
+        }
         if caller.is_invulnerable_to(&damage_type, source, cause)
             || self.health.load() <= 0.0
             || self.dead.load(Relaxed)

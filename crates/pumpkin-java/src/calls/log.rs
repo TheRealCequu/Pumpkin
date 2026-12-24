@@ -1,5 +1,6 @@
 //! The log of Paper and its plugins.
 
+use pumpkin_core::containment;
 use pumpkin_util::text::TextComponent;
 use tracing::{debug, error, info, trace, warn};
 
@@ -23,14 +24,15 @@ const WITHOUT_NAME: [&str; 7] = [
 pub fn send_log(request: SendLogRequest) -> CallResult<()> {
     let level = request.level();
     let text = entry(&request.logger_name, &request.message);
-    match level {
+    // What plugins write is not the fault of the client whose packet they handle.
+    containment::uncontained(|| match level {
         LogLevel::Severe => error!("{text}"),
         LogLevel::Warning => warn!("{text}"),
         LogLevel::Info => info!("{text}"),
         LogLevel::Config | LogLevel::Fine => debug!("{text}"),
         LogLevel::Finer | LogLevel::Finest => trace!("{text}"),
         LogLevel::Off => {}
-    }
+    });
     Ok(())
 }
 
