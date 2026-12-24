@@ -8,6 +8,7 @@ use crate::entity::effect::MobEffect;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::slime::SlimeEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 
 pub struct OozingMobEffect;
 
@@ -35,7 +36,7 @@ impl MobEffect for OozingMobEffect {
             entity.yaw.store(rand::random::<f32>() * 360.0);
             entity.pitch.store(0.0);
 
-            world.spawn_entity(entity_arc);
+            world.spawn_entity_for(entity_arc, CreatureSpawnReason::PotionEffect);
         }
     }
 }

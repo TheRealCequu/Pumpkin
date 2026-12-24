@@ -44,6 +44,7 @@ use crate::entity::{
     },
     projectile::evoker_fangs::EvokerFangsEntity,
 };
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
@@ -691,7 +692,7 @@ impl Goal for EvokerSummonSpellGoal {
             vex.set_limited_life(life_ticks);
 
             let vex_uuid = vex.get_entity().entity_uuid.to_string();
-            if world.spawn_entity(vex) {
+            if world.spawn_entity_for(vex, CreatureSpawnReason::Spell) {
                 if let Some(ref team_name) = evoker_team {
                     let mut scoreboard = world
                         .scoreboard

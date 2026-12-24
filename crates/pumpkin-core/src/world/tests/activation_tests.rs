@@ -14,6 +14,7 @@ use crate::{
         ai::{brain::memory::types, test_support},
         r#type::from_type,
     },
+    plugin::api::events::entity::entity_potion_effect::EffectCause,
     world::{
         World,
         activation::{ActivationRange, Turn},
@@ -110,9 +111,8 @@ async fn only_entities_that_are_far_and_have_nothing_to_do_rest() -> TestResult 
             mob.get_mob_entity().set_love_ticks(100, None);
         }),
         ("has an effect", |cow| {
-            cow.get_living_entity()
-                .unwrap()
-                .add_effect(pumpkin_data::potion::Effect {
+            cow.get_living_entity().unwrap().add_effect(
+                pumpkin_data::potion::Effect {
                     effect_type: &StatusEffect::POISON,
                     duration: 100,
                     amplifier: 0,
@@ -120,7 +120,9 @@ async fn only_entities_that_are_far_and_have_nothing_to_do_rest() -> TestResult 
                     show_particles: false,
                     show_icon: false,
                     blend: false,
-                });
+                },
+                EffectCause::Command,
+            );
         }),
     ];
     for (change, apply) in changes {

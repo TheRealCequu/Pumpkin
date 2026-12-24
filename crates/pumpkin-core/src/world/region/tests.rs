@@ -792,6 +792,25 @@ async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     assert!(!watch.ticked.load(Ordering::SeqCst));
     let ticks = watch.probe.ticks();
     wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
+
+    // A tick that hangs: the command fails, and the functions wait for the next server tick.
+    let hang = watch.probe.gate.lock().await;
+    // One that was past the gate already still ends.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_until("a tick", || watch.probe.running.load(Ordering::SeqCst))?;
+    let id = "test:say".to_owned();
+    server
+        .scheduled_functions
+        .schedule(id.clone(), 0, id, false, false);
+    let source = CommandSender::Console.into_source(&server);
+    let mut ran = server.queue_command(source, "say hi".into());
+    server.tick();
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
+    drop(hang);
+    wait_until("the end of the tick", || watch.probe.ticks() > ticks + 1)?;
+    server.tick();
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 5);
     server.stop_regions();
     Ok(())
 }

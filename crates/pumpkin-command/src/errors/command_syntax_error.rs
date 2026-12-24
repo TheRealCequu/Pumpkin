@@ -1,6 +1,9 @@
 use pumpkin_util::text::TextComponent;
 
-use crate::errors::error_types::AnyCommandErrorType;
+use crate::errors::error_types::{AnyCommandErrorType, LiteralCommandErrorType};
+
+/// Marks a command that failed and told its sender why.
+static REPORTED: LiteralCommandErrorType = LiteralCommandErrorType::new("");
 
 /// A struct detailing the context of a syntax error, including where it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +40,17 @@ pub struct CommandSyntaxError {
 }
 
 impl CommandSyntaxError {
+    /// The failure of a command that already told its sender why. Nothing more is shown.
+    #[must_use]
+    pub fn reported() -> Self {
+        REPORTED.create_without_context()
+    }
+
+    #[must_use]
+    pub fn is_reported(&self) -> bool {
+        *self.error_type == REPORTED
+    }
+
     /// Constructs a new [`CommandSyntaxError`] without any context of the error,
     /// and only the error message itself.
     ///

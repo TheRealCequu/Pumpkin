@@ -45,6 +45,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 mod goals;
@@ -580,6 +581,7 @@ impl Mob for BeeEntity {
                         blend: false,
                     },
                     Some(self),
+                    EffectCause::Food,
                 );
             }
         }
@@ -618,7 +620,9 @@ impl Mob for BeeEntity {
             && let Some(effect) = effect
         {
             item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-            self.mob_entity.living_entity.add_effect(effect);
+            self.mob_entity
+                .living_entity
+                .add_effect(effect, EffectCause::Food);
             return true;
         }
         self.animal_interact(player, item_stack)

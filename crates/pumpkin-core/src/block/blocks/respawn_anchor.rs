@@ -77,7 +77,9 @@ impl BlockBehaviour for RespawnAnchorBlock {
                 args.world
                     .get_block_interaction(ExplosionInteraction::Block),
             )
-            .with_damage_type(DamageType::BAD_RESPAWN_POINT);
+            .with_damage_type(DamageType::BAD_RESPAWN_POINT)
+            .with_exploded_block(state_id)
+            .with_fire(true);
             args.world.run_explosion(&explosion);
             return BlockActionResult::SuccessServer;
         }

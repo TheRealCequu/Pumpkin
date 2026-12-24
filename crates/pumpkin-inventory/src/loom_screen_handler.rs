@@ -12,7 +12,7 @@ use crate::inventory::Inventory;
 use crate::inventory::SimpleInventory;
 use crate::window_property::PropertyDelegate;
 use pumpkin_data::data_component_impl::{
-    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl,
+    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl, IDSet, IDSetContent,
     ProvidesBannerPatternsImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
@@ -68,7 +68,15 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
+    let tag_name = match &provides.patterns {
+        IDSet::Tag(tag) => tag,
+        IDSet::IDs(patterns) => {
+            return patterns
+                .iter()
+                .map(|p| IDSetContent::to_string(*p))
+                .collect();
+        }
+    };
     get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
         values
             .iter()

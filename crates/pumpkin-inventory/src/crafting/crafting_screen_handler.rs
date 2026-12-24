@@ -1771,10 +1771,10 @@ pub(crate) mod tests {
         let (mut handler, _, player) = test_handler();
         let mut book = ItemStack::new(1, &Item::WRITTEN_BOOK);
         book.set_data_component(WrittenBookContentImpl {
-            title: "Guide".to_string(),
+            title: "Guide".to_string().into(),
             author: "Alex".to_string(),
             generation: 0,
-            pages: vec![TextComponent::text("Hello")],
+            pages: vec![TextComponent::text("Hello").into()],
             resolved: true,
         });
         set_slot(&handler, 1, book.clone());
@@ -1795,7 +1795,7 @@ pub(crate) mod tests {
 
         let (handler, _, _) = test_handler();
         book.set_data_component(WrittenBookContentImpl {
-            title: "Tattered".to_string(),
+            title: "Tattered".to_string().into(),
             author: "Alex".to_string(),
             generation: 2,
             pages: Vec::new(),

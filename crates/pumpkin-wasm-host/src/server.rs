@@ -252,7 +252,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     fn get_max_players(&mut self, _rep: Resource<Server>) -> wasmtime::Result<u32> {
         let server = self.require_server()?;
 
-        Ok(server.advanced_config.networking.java.max_players)
+        Ok(server.max_players())
     }
 
     fn is_hardcore(&mut self, _rep: Resource<Server>) -> wasmtime::Result<bool> {
@@ -548,7 +548,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
 
     fn is_whitelist_enforced(&mut self, _rep: Resource<Server>) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
-        Ok(server.basic_config.enforce_whitelist)
+        Ok(server.enforces_whitelist())
     }
 
     fn get_op_permission_level(
@@ -1489,7 +1489,7 @@ impl pumpkin::plugin::server::HostWhitelistManagerWithStore<PluginHostState>
             server
                 .white_list
                 .store(enabled, std::sync::atomic::Ordering::Relaxed);
-            if enabled && server.basic_config.enforce_whitelist {
+            if enabled && server.enforces_whitelist() {
                 let to_kick: Vec<_> = {
                     let whitelist = server.data.whitelist_config.read().ignore_poison().unwrap();
                     server

@@ -99,7 +99,7 @@ mod tests {
 mod view_tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use arc_swap::ArcSwap;
@@ -147,6 +147,7 @@ mod view_tests {
                 entity::entity_portal::EntityPortalEvent,
                 player::{
                     player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
+                    player_respawn::PlayerRespawnEvent,
                 },
             },
             server::packet::PacketSentEvent,
@@ -219,7 +220,16 @@ mod view_tests {
         world: &Arc<World>,
         name: &str,
     ) -> TestResult<(Arc<Player>, Peer)> {
-        let (transport, peer) = tokio::io::duplex(1 << 20);
+        join_with_buffer(server, world, name, 1 << 20)
+    }
+
+    fn join_with_buffer(
+        server: &Arc<Server>,
+        world: &Arc<World>,
+        name: &str,
+        buffer: usize,
+    ) -> TestResult<(Arc<Player>, Peer)> {
+        let (transport, peer) = tokio::io::duplex(buffer);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
             Box::new(read),
@@ -564,7 +574,7 @@ mod view_tests {
         let respawns = Arc::new(AtomicUsize::new(0));
         listen(&server, {
             let respawns = respawns.clone();
-            move |_: &mut crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent| {
+            move |_: &mut PlayerRespawnEvent| {
                 respawns.fetch_add(1, Ordering::Relaxed);
             }
         });
@@ -592,6 +602,96 @@ mod view_tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(respawns.load(Ordering::Relaxed), 1);
         assert_eq!(respawns_again.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    /// Sends a respawning player to the world, and notes whether they stayed out of it so far.
+    struct ChangeWorld(Arc<World>, Arc<AtomicBool>);
+
+    impl EventRwHandler<PlayerRespawnEvent> for ChangeWorld {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerRespawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let target = Vector3::new(0.5, 64.0, 0.5);
+                let change = event
+                    .player
+                    .teleport_world(self.0.clone(), target, None, None);
+                assert!(change.await);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let stayed = !Arc::ptr_eq(&event.player.world(), &self.0);
+                self.1.store(stayed, Ordering::Relaxed);
+            })
+        }
+    }
+
+    /// Otherwise the client ends up in the world of whichever packet comes last. The listener can
+    /// wait for the change, so the respawn must not wait for the listener.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_world_change_waits_for_the_respawn() -> TestResult<()> {
+        let (_directory, server, nether, player, _peer) =
+            java_player_in(&Dimension::THE_NETHER).await?;
+        let _overworld = load_spawn_chunk(&server);
+        nether
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let stayed = Arc::new(AtomicBool::new(false));
+        server
+            .plugin_manager
+            .register_blocking::<PlayerRespawnEvent, _>(
+                Arc::new(ChangeWorld(nether.clone(), stayed.clone())),
+                EventPriority::Normal,
+                None,
+            );
+        player.living_entity.health.store(0.0);
+        perform_respawn(&player)?;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !stayed.load(Ordering::Relaxed) || !Arc::ptr_eq(&player.world(), &nether) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert!(player.living_entity.health.load() > 0.0);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_world_change_moves_the_player_before_the_client_answers() -> TestResult<()> {
+        let (_directory, server, nether, ..) = java_player_in(&Dimension::THE_NETHER).await?;
+        let overworld = load_spawn_chunk(&server);
+        nether
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        // Nobody reads the packets, so the respawn packet is never written.
+        let (player, _peer) = join_with_buffer(&server, &overworld, "Slow", 1)?;
+        player.get_entity().set_pos(Vector3::new(100.5, 70.0, 0.5));
+        let target = Vector3::new(0.5, 64.0, 0.5);
+        player.spawn_task(player.teleport_world(nether.clone(), target, None, None));
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !Arc::ptr_eq(&player.world(), &nether) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(player.position(), target);
+
+        // Who leaves waits for the world change that runs, and no other one begins.
+        let wait = Duration::from_millis(300);
+        assert!(
+            tokio::time::timeout(wait, player.end_ticks())
+                .await
+                .is_err()
+        );
+        let (leaving, _peer) = join_test_player(&server, &overworld, "Leaving")?;
+        leaving.end_ticks().await;
+        let change = leaving.teleport_world(nether, target, None, None);
+        assert!(!change.await);
+        assert!(Arc::ptr_eq(&leaving.world(), &overworld));
         Ok(())
     }
 

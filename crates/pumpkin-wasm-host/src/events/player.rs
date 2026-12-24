@@ -95,6 +95,7 @@ use crate::{
     uuid::UuidExt,
 };
 use bytes::Bytes;
+use pumpkin_core::net::DisconnectReason;
 use pumpkin_core::plugin::player::{
     async_player_chat::AsyncPlayerChatEvent,
     async_player_pre_login::AsyncPlayerPreLoginEvent,
@@ -103,7 +104,7 @@ use pumpkin_core::plugin::player::{
     egg_throw::PlayerEggThrowEvent,
     exp_change::PlayerExpChangeEvent,
     fish::{PlayerFishEvent, PlayerFishState},
-    inventory_close::InventoryCloseEvent,
+    inventory_close::{InventoryCloseEvent, InventoryCloseReason},
     inventory_interact::InventoryClickEvent,
     item_held::PlayerItemHeldEvent,
     player_advancement_done::PlayerAdvancementDoneEvent,
@@ -126,7 +127,7 @@ use pumpkin_core::plugin::player::{
     player_input::PlayerInputEvent,
     player_interact_at_entity::PlayerInteractAtEntityEvent,
     player_interact_entity_event::PlayerInteractEntityEvent,
-    player_interact_event::{InteractAction, PlayerInteractEvent},
+    player_interact_event::{InteractAction, PlayerInteractEvent, UseDecision},
     player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent,
     player_item_break::PlayerItemBreakEvent,
     player_item_mend::PlayerItemMendEvent,
@@ -150,7 +151,7 @@ use pumpkin_core::plugin::player::{
     player_recipe_discover::PlayerRecipeDiscoverEvent,
     player_register_channel::PlayerRegisterChannelEvent,
     player_resource_pack_status::PlayerResourcePackStatusEvent,
-    player_respawn::PlayerRespawnEvent,
+    player_respawn::{PlayerRespawnEvent, RespawnPlace},
     player_riptide::PlayerRiptideEvent,
     player_shear_entity::PlayerShearEntityEvent,
     player_show_entity::PlayerShowEntityEvent,
@@ -211,7 +212,12 @@ impl ToFromWasmEvent for InventoryCloseEvent {
         Self {
             player: consume_player(state, &data.player),
             window_type: data.window_type.map(from_wit_screen),
+            reason: InventoryCloseReason::Unknown,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let _ = Self::from_wasm_event(data, state);
     }
 }
 
@@ -254,8 +260,15 @@ impl ToFromWasmEvent for InventoryClickEvent {
             clicked_item: None, // We don't change clicked_item from WASM
             cursor: None,       // We don't change cursor from WASM
             hotbar_button: data.hotbar_button,
+            sync_id: 0,
+            mode: pumpkin_protocol::java::server::play::SlotActionType::Pickup,
+            button: 0,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.cancelled = Self::from_wasm_event(data, state).cancelled;
     }
 }
 
@@ -307,8 +320,15 @@ impl ToFromWasmEvent for PlayerLeaveEvent {
         Self {
             player: consume_player(state, &data.player),
             leave_message: consume_text_component(state, &data.leave_message),
+            kicked: false,
             cancelled: data.cancelled,
         }
+    }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        *self = Self {
+            kicked: self.kicked,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -368,8 +388,15 @@ impl ToFromWasmEvent for PlayerLoginEvent {
         Self {
             player: consume_player(state, &data.player),
             kick_message: consume_text_component(state, &data.kick_message),
+            server_full: false,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let server_full = self.server_full;
+        *self = Self::from_wasm_event(data, state);
+        self.server_full = server_full;
     }
 }
 
@@ -406,8 +433,17 @@ impl ToFromWasmEvent for PlayerChatEvent {
                 .map(|recipient| consume_player(state, &recipient))
                 .collect(),
             signature: data.signature,
+            deliveries: None,
             cancelled: data.cancelled,
         }
+    }
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let changed = data.message != self.message;
+        let deliveries = self.deliveries.take().filter(|_| !changed);
+        *self = Self {
+            deliveries,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -479,11 +515,27 @@ impl ToFromWasmEvent for PlayerMoveEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let (from_look, to_look) = (self.from_look, self.to_look);
+        let to_world = self.to_world.clone();
+        *self = Self {
+            to_world,
+            from_look,
+            to_look,
+            ..Self::from_wasm_event(data, state)
+        };
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        let player = consume_player(state, &data.player);
+        let to_world = player.world();
         Self {
-            player: consume_player(state, &data.player),
+            player,
             from: from_wasm_position(data.from_position),
             to: from_wasm_position(data.to_position),
+            to_world,
+            from_look: (0.0, 0.0),
+            to_look: (0.0, 0.0),
             cancelled: data.cancelled,
         }
     }
@@ -501,7 +553,7 @@ pub(super) const fn to_wasm_teleport_cause(cause: TeleportCause) -> WasmTeleport
         TeleportCause::ConsumableEffect => WasmTeleportCause::ConsumableEffect,
         TeleportCause::Dismount => WasmTeleportCause::Dismount,
         TeleportCause::ExitBed => WasmTeleportCause::ExitBed,
-        TeleportCause::Unknown => WasmTeleportCause::Unknown,
+        TeleportCause::Spawn | TeleportCause::Unknown => WasmTeleportCause::Unknown,
     }
 }
 
@@ -538,8 +590,10 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        let player = consume_player(state, &data.player);
         Self {
-            player: consume_player(state, &data.player),
+            to_world: player.world(),
+            player,
             from: from_wasm_position(data.from_position),
             to: from_wasm_position(data.to_position),
             yaw: None,
@@ -551,6 +605,7 @@ impl ToFromWasmEvent for PlayerTeleportEvent {
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         *self = Self {
+            to_world: self.to_world.clone(),
             yaw: self.yaw,
             pitch: self.pitch,
             cause: self.cause,
@@ -631,7 +686,15 @@ impl ToFromWasmEvent for PlayerRespawnEvent {
             yaw: data.yaw,
             pitch: data.pitch,
             alive: data.alive,
+            place: RespawnPlace::WorldSpawn,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        *self = Self {
+            place: self.place,
+            ..Self::from_wasm_event(data, state)
+        };
     }
 }
 
@@ -882,6 +945,16 @@ impl ToFromWasmEvent for PlayerInteractEvent {
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let (cursor, use_block, use_item) = (self.cursor, self.use_block, self.use_item);
+        *self = Self {
+            cursor,
+            use_block,
+            use_item,
+            ..Self::from_wasm_event(data, state)
+        };
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
@@ -890,6 +963,9 @@ impl ToFromWasmEvent for PlayerInteractEvent {
             clicked_face: data.clicked_face.map(crate::mob::from_wit_block_direction),
             hand: from_wasm_hand(data.hand),
             block: from_wasm_block_name(&data.block),
+            cursor: None,
+            use_block: UseDecision::Default,
+            use_item: UseDecision::Default,
             cancelled: data.cancelled,
         }
     }
@@ -1032,6 +1108,7 @@ impl ToFromWasmEvent for PlayerInteractEntityEvent {
             action: from_wasm_entity_interaction_action(data.action),
             target_position: None,
             sneaking: data.sneaking,
+            hand: pumpkin_util::Hand::Right,
             cancelled: data.cancelled,
         }
     }
@@ -1054,12 +1131,20 @@ impl ToFromWasmEvent
         }
     }
 
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        consume_player(state, &data.player);
+        self.cancelled = data.cancelled;
+    }
+
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            item_name: data.item_name,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            consume_player(state, &data.player),
+            pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            pumpkin_util::Hand::Right,
+        );
+        event.item_name = data.item_name;
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -1197,8 +1282,19 @@ impl ToFromWasmEvent
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,
+            clicked: pumpkin_core::plugin::api::events::player::player_bucket::BucketClick {
+                position: from_wasm_block_position(data.block_pos),
+                face: pumpkin_data::BlockDirection::Up,
+                hand: pumpkin_util::Hand::Right,
+            },
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.bucket = data.bucket;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -1230,8 +1326,19 @@ impl ToFromWasmEvent
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,
+            clicked: pumpkin_core::plugin::api::events::player::player_bucket::BucketClick {
+                position: from_wasm_block_position(data.block_pos),
+                face: pumpkin_data::BlockDirection::Up,
+                hand: pumpkin_util::Hand::Right,
+            },
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.bucket = data.bucket;
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -1328,6 +1435,7 @@ impl ToFromWasmEvent for PlayerAdvancementDoneEvent {
         Self {
             player: consume_player(state, &data.player),
             advancement_id: data.advancement_id,
+            message: None,
             cancelled: data.cancelled,
         }
     }
@@ -1750,15 +1858,20 @@ impl ToFromWasmEvent for PlayerKickEvent {
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
         self.cancelled = data.cancelled;
-        self.reason = data.reason;
+        if self.reason != data.reason {
+            self.message = pumpkin_util::text::TextComponent::text(data.reason.clone());
+            self.reason = data.reason;
+        }
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            player: consume_player(state, &data.player),
-            reason: data.reason,
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            consume_player(state, &data.player),
+            pumpkin_util::text::TextComponent::text(data.reason),
+            DisconnectReason::Kicked,
+        );
+        event.cancelled = data.cancelled;
+        event
     }
 }
 
@@ -1902,6 +2015,8 @@ impl ToFromWasmEvent for PlayerOpenSignEvent {
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             is_front: data.is_front,
+            cause:
+                pumpkin_core::plugin::api::events::player::player_open_sign::SignOpenCause::Plugin,
             cancelled: data.cancelled,
         }
     }

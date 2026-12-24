@@ -25,7 +25,11 @@ pub struct FarmlandBlock;
 impl BlockBehaviour for FarmlandBlock {
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
         // TODO: push up entities
-        if !can_place_at(args.world.as_ref(), args.position) {
+        if !can_place_at(args.world.as_ref(), args.position)
+            && args
+                .world
+                .may_fade(args.position, Block::DIRT.default_state.id)
+        {
             args.world.set_block_state(
                 args.position,
                 Block::DIRT.default_state.id,
@@ -118,6 +122,9 @@ impl BlockBehaviour for FarmlandBlock {
                 .world
                 .get_block(&args.position.up())
                 .has_tag(&tag::Block::MINECRAFT_MAINTAINS_FARMLAND)
+                && args
+                    .world
+                    .may_fade(args.position, Block::DIRT.default_state.id)
             {
                 //TODO push entities up
                 args.world.set_block_state(

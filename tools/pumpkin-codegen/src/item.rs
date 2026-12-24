@@ -378,18 +378,14 @@ impl ToTokens for ItemComponents {
         }
 
         let TextContent::Translate {
-            translate: text,
-            bedrock_translate: _,
-            with: _,
+            translate: text, ..
         } = *self.item_name.clone().0.content
         else {
             unreachable!()
         };
         let item_name = LitStr::new(&text, Span::call_site());
         tokens.extend(quote! {
-            (ItemName, &ItemNameImpl {
-                name: Cow::Borrowed(#item_name),
-            }),
+            (ItemName, &ItemNameImpl::translate(Cow::Borrowed(#item_name))),
         });
 
         if let Some(d) = self.damage {
@@ -975,9 +971,7 @@ impl ToTokens for ItemComponents {
         if let Some(instrument) = &self.instrument {
             let inst_lit = LitStr::new(instrument, Span::call_site());
             tokens.extend(quote! {
-                (Instrument, &InstrumentImpl {
-                    instrument: Cow::Borrowed(#inst_lit),
-                }),
+                (Instrument, &InstrumentImpl::named(Cow::Borrowed(#inst_lit))),
             });
         }
         if let Some(interact) = &self.interact_animation {
@@ -1134,10 +1128,10 @@ impl ToTokens for ItemComponents {
             );
         }
         if let Some(key) = &self.provides_banner_patterns {
-            let key_lit = LitStr::new(key, Span::call_site());
+            let tag = key.strip_prefix('#').expect("a banner pattern tag");
             tokens.extend(quote! {
                 (ProvidesBannerPatterns, &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed(#key_lit),
+                    patterns: IDSet::Tag(Cow::Borrowed(#tag)),
                 }),
             });
         }
@@ -1448,6 +1442,7 @@ pub struct ConsumeEffect {
     r#type: String,
     probability: Option<f32>,
     diameter: Option<f32>,
+    directional_particles: Option<bool>,
     sound: Option<String>,
     effects: Option<StringOrStatusEffects>,
 }
@@ -1605,7 +1600,9 @@ fn consume_effects_tokens(effects: &[ConsumeEffect]) -> TokenStream {
             }
             "minecraft:teleport_randomly" => {
                 let diameter = float_literal(effect.diameter.unwrap_or(16.0));
-                effect_tokens.extend(quote! { ConsumeEffect::TeleportRandomly(#diameter), });
+                let directional = effect.directional_particles.unwrap_or(true);
+                effect_tokens
+                    .extend(quote! { ConsumeEffect::TeleportRandomly(#diameter, #directional), });
             }
             "minecraft:play_sound" => {
                 let s = effect.sound.as_deref().expect("play_sound missing sound");
@@ -1635,7 +1632,8 @@ fn consume_effects_tokens(effects: &[ConsumeEffect]) -> TokenStream {
                                 duration: #duration,
                                 ambient: #ambient,
                                 show_particles: #show_particles,
-                                show_icon: #show_icon
+                                show_icon: #show_icon,
+                                hidden_effect: None
                             },
                         });
                     }

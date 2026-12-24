@@ -14,6 +14,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::equipment::RegionalDifficulty;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_valid_empty_spawn_block;
 
@@ -155,6 +156,6 @@ impl PatrolSpawner {
             }
         }
         finalize_spawn(&pillager, world, EntitySpawnReason::Patrol, None);
-        world.spawn_entity(pillager)
+        world.spawn_entity_for(pillager, CreatureSpawnReason::Patrol)
     }
 }

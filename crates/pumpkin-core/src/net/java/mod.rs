@@ -242,6 +242,7 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
+    suggesting: std::sync::Mutex<play::command_suggestion::Suggesting>,
 }
 
 /// Whether plugins must not see a packet: a click in the menu of `/phynix`, whose form can contain a
@@ -319,6 +320,7 @@ impl JavaClient {
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             writer_in_transform: Arc::new(AtomicBool::new(false)),
+            suggesting: std::sync::Mutex::default(),
         }
     }
 
@@ -440,7 +442,7 @@ impl JavaClient {
                     };
                     self.last_packet_time.store(Instant::now());
 
-                    if !self.packet_limiter.check_packet() {
+                    if !self.packet_limiter.wait_for_packet().await {
                         warn!(
                             "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
                             self.id,

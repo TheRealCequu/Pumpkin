@@ -686,7 +686,7 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
 }
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.
-fn compute_margin(entity: &Entity) -> f64 {
+pub(super) fn compute_margin(entity: &Entity) -> f64 {
     let ticks = entity.tick_count.load(Ordering::Relaxed);
     f64::from(((ticks - 2) as f32 / 20.0).clamp(0.0, 0.3))
 }
@@ -735,7 +735,7 @@ pub fn get_hit_result_on_move_vector(
 }
 
 /// Every entity and player whose box touches `search_box`.
-fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
+pub(crate) fn entities_in(world: &World, search_box: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
     let mut candidates = world.get_entities_at_box(search_box);
     candidates.extend(
         world

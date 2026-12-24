@@ -38,6 +38,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 use super::water_animal;
@@ -174,9 +175,10 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
                 blend: false,
             },
             source,
+            EffectCause::Axolotl,
         );
     }
-    player.remove_effect(&StatusEffect::MINING_FATIGUE);
+    player.remove_effect(&StatusEffect::MINING_FATIGUE, EffectCause::Axolotl);
 }
 
 pub struct AxolotlEntity {

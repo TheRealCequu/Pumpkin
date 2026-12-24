@@ -2,13 +2,34 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
+import "patchbukkit/itemstack.proto";
+import "patchbukkit/events/block_events.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
+message BlockPosition {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
+// Where a potion broke: at a block or at an entity.
+message SplashHit {
+  patchbukkit.entity.EntityState entity = 1;
+  BlockPosition block = 2;
+  string face = 3;
+}
+
+message Splashed {
+  patchbukkit.entity.EntityState entity = 1;
+  double intensity = 2;
+}
+
 message AreaEffectCloudApplyEvent {
-  int32 entity_id = 1;
-  repeated int32 affected_entities = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  repeated patchbukkit.entity.EntityState affected = 2;
 }
 
 message ArrowBodyCountChangeEvent {
@@ -33,8 +54,8 @@ message CreatureSpawnEvent {
 }
 
 message CreeperPowerEvent {
-  int32 entity_id = 1;
-  string cause = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState lightning = 2;
 }
 
 message EnderDragonChangePhaseEvent {
@@ -71,8 +92,8 @@ message EntityChangeBlockEvent {
 }
 
 message EntityCombustEvent {
-  int32 entity_id = 1;
-  float duration_secs = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  float duration = 2;
 }
 
 message EntityCombustByBlockEvent {
@@ -89,31 +110,51 @@ message EntityCombustByEntityEvent {
   float duration = 3;
 }
 
+message DamageSource {
+  string type = 1;
+  patchbukkit.entity.EntityState direct_entity = 2;
+  patchbukkit.entity.EntityState causing_entity = 3;
+  patchbukkit.common.Vec3 position = 4;
+  // The block that hurts, for example a cactus.
+  patchbukkit.common.Location block = 5;
+}
+
+// A part of what a raised shield stops.
+message DamageReduction {
+  float base = 1;
+  float factor = 2;
+}
+
+// What a living entity takes off a hit. Nothing in it means that it does not work against this one.
+message DamageDefense {
+  float last_damage = 1;
+  float freezing_factor = 2;
+  float helmet_factor = 3;
+  repeated DamageReduction blocking = 4;
+  float armor = 5;
+  float armor_toughness = 6;
+  patchbukkit.itemstack.ItemStack weapon = 7;
+  int32 resistance_level = 8;
+  float protection = 9;
+  float absorption = 10;
+}
+
+// Also the one by an entity and the one by a block.
 message EntityDamageEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float damage = 2;
-  string damage_type = 3;
-}
-
-message EntityDamageByBlockEvent {
-  int32 entity_id = 1;
-  int32 damager_pos_x = 2;
-  int32 damager_pos_y = 3;
-  int32 damager_pos_z = 4;
-  float damage = 5;
-  string cause = 6;
-}
-
-message EntityDamageByEntityEvent {
-  int32 entity_id = 1;
-  int32 damager_id = 2;
-  float damage = 3;
-  string cause = 4;
+  DamageSource source = 3;
+  DamageDefense defense = 4;
+  // What plugins changed at the single parts of the damage, together.
+  float adjustment = 5;
 }
 
 message EntityDeathEvent {
-  int32 entity_id = 1;
-  int32 dropped_exp = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  DamageSource source = 2;
+  repeated patchbukkit.itemstack.ItemStack drops = 3;
+  int32 dropped_exp = 4;
+  float revive_health = 5;
 }
 
 message PlayerDeathEvent {
@@ -122,11 +163,24 @@ message PlayerDeathEvent {
   int32 dropped_exp = 3;
   bool keep_inventory = 4;
   bool clear_death_message = 5;
+  repeated patchbukkit.itemstack.ItemStack drops = 6;
+  // Items that stay although the inventory does not.
+  repeated patchbukkit.itemstack.ItemStack kept_items = 7;
+  bool keep_level = 8;
+  int32 new_level = 9;
+  int32 new_exp = 10;
+  bool show_message = 11;
+  // The key of the damage type.
+  string damage_type = 12;
+  optional patchbukkit.common.UUID direct_entity = 13;
+  optional patchbukkit.common.UUID causing_entity = 14;
+  double revive_health = 15;
+  bool play_sound = 16;
 }
 
 message EntityDismountEvent {
-  int32 entity_id = 1;
-  int32 dismounted_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState dismounted = 2;
 }
 
 message EntityDropItemEvent {
@@ -160,10 +214,13 @@ message EntityExhaustionEvent {
 
 message EntityExplodeEvent {
   int32 entity_id = 1;
-  double pos_x = 2;
-  double pos_y = 3;
-  double pos_z = 4;
+  patchbukkit.common.UUID world_uuid = 2;
+  patchbukkit.common.Vec3 position = 3;
+  repeated BlockAt blocks = 4;
   float yield_rate = 5;
+  ExplosionResult result = 6;
+  patchbukkit.common.UUID entity_uuid = 7;
+  string entity_type = 8;
 }
 
 message EntityInteractEvent {
@@ -190,8 +247,8 @@ message EntityKnockbackByEntityEvent {
 }
 
 message EntityMountEvent {
-  int32 entity_id = 1;
-  int32 mount_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState mount = 2;
 }
 
 message EntityPickupItemEvent {
@@ -238,15 +295,22 @@ message EntityPoseChangeEvent {
 }
 
 message EntityPotionEffectEvent {
-  int32 entity_id = 1;
-  string effect_name = 2;
-  int32 duration = 3;
-  uint32 amplifier = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.PotionEffect old_effect = 2;
+  // Without it the old one goes.
+  patchbukkit.entity.PotionEffect new_effect = 3;
+  patchbukkit.entity.EntityState source = 4;
+  string cause = 5;
+  // All effects go.
+  bool cleared = 6;
+  bool override = 7;
 }
 
 message EntityRegainHealthEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   float amount = 2;
+  string reason = 3;
+  bool fast = 4;
 }
 
 message EntityRemoveEvent {
@@ -265,12 +329,10 @@ message EntityShootBowEvent {
 }
 
 message EntitySpawnEvent {
-  int32 entity_id = 1;
-  string entity_type = 2;
-  double pos_x = 3;
-  double pos_y = 4;
-  double pos_z = 5;
-  patchbukkit.common.UUID world_uuid = 6;
+  // No world has it yet.
+  patchbukkit.entity.EntityState entity = 1;
+  // The name of the constant in Bukkit's SpawnReason, in lower case.
+  string reason = 2;
 }
 
 message EntitySpellCastEvent {
@@ -284,8 +346,8 @@ message EntityTameEvent {
 }
 
 message EntityTargetEvent {
-  int32 entity_id = 1;
-  int32 target_id = 2;
+  patchbukkit.entity.EntityState entity = 1;
+  patchbukkit.entity.EntityState target = 2;
   string reason = 3;
 }
 
@@ -328,8 +390,11 @@ message EntityTransformEvent {
 }
 
 message EntityUnleashEvent {
-  int32 entity_id = 1;
+  patchbukkit.entity.EntityState entity = 1;
   string reason = 2;
+  // The player who takes the leash off.
+  patchbukkit.common.UUID player = 3;
+  bool drop_leash = 4;
 }
 
 message ExpBottleEvent {
@@ -352,8 +417,10 @@ message FireworkExplodeEvent {
 }
 
 message FoodLevelChangeEvent {
-  int32 entity_id = 1;
+  patchbukkit.common.UUID player_uuid = 1;
   uint32 food_level = 2;
+  // What was eaten, if that is the reason.
+  optional patchbukkit.itemstack.ItemStack item = 3;
 }
 
 message HorseJumpEvent {
@@ -379,11 +446,9 @@ message ItemSpawnEvent {
 }
 
 message LingeringPotionSplashEvent {
-  int32 entity_id = 1;
-  int32 location_x = 2;
-  int32 location_y = 3;
-  int32 location_z = 4;
-  string potion_item = 5;
+  patchbukkit.entity.EntityState potion = 1;
+  SplashHit hit = 2;
+  patchbukkit.entity.EntityState cloud = 3;
 }
 
 message PigZapEvent {
@@ -405,12 +470,9 @@ message PiglinBarterEvent {
 }
 
 message PotionSplashEvent {
-  int32 entity_id = 1;
-  int32 location_x = 2;
-  int32 location_y = 3;
-  int32 location_z = 4;
-  string potion_item = 5;
-  repeated int32 affected_entities = 6;
+  patchbukkit.entity.EntityState potion = 1;
+  SplashHit hit = 2;
+  repeated Splashed affected = 3;
 }
 
 message ProjectileHitEvent {
@@ -446,10 +508,8 @@ message SlimeSplitEvent {
 }
 
 message SpawnerSpawnEvent {
-  int32 entity_id = 1;
-  int32 spawner_pos_x = 2;
-  int32 spawner_pos_y = 3;
-  int32 spawner_pos_z = 4;
+  patchbukkit.entity.EntityState entity = 1;
+  BlockPosition spawner = 2;
 }
 
 message StriderTemperatureChangeEvent {

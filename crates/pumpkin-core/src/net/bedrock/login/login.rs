@@ -233,26 +233,14 @@ impl BedrockClient {
         server: &Arc<Server>,
     ) -> bool {
         let max_players = server.advanced_config.networking.bedrock.max_players;
-        if max_players > 0 && server.get_player_count() >= max_players as usize {
-            if self.is_sub_client() {
+        let limit = (max_players > 0).then_some(max_players);
+        if let Some((kind, reason)) =
+            crate::net::can_not_join(profile, &self.address, server, limit).await
+        {
+            if matches!(kind, DisconnectReason::ServerFull) && self.is_sub_client() {
                 self.send_packet(&CPlayStatus::ServerFullSubClient).await;
             }
-            self.kick(
-                DisconnectReason::ServerFull,
-                TextComponent::translate_cross(
-                    translation::java::MULTIPLAYER_DISCONNECT_SERVER_FULL,
-                    translation::bedrock::DISCONNECTIONSCREEN_SERVERFULL,
-                    [],
-                )
-                .get_text(),
-            )
-            .await;
-            return false;
-        }
-
-        if let Some(reason) = crate::net::can_not_join(profile, &self.address, server).await {
-            self.kick(DisconnectReason::NotAllowed, reason.get_text())
-                .await;
+            self.kick(kind, reason.get_text()).await;
             return false;
         }
 

@@ -215,6 +215,9 @@ impl CreakingEntity {
             PlayerDamageCredit::from_attacker(attacker),
         );
         living.on_death_with_sound(damage_type, source, cause, false);
+        if !living.dead.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         self.make_sound(Sound::EntityCreakingTwitch);
         self.set_tearing_down();
         self.send_bedrock_pose(self.bedrock_pose());

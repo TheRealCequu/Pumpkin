@@ -48,6 +48,7 @@ use crate::entity::{
     player::Player,
     projectile::llama_spit::LlamaSpitEntity,
 };
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::world::World;
 
 const MAX_STRENGTH: i32 = 5;
@@ -388,7 +389,7 @@ impl AbstractHorse for LlamaEntity {
 
         let living = &self.mob_entity.living_entity;
         if living.health.load() < living.get_max_health() && heal > 0.0 {
-            living.heal(heal);
+            living.heal(heal, HealReason::Eating);
             item_used = true;
         }
 

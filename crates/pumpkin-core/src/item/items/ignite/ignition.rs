@@ -1,6 +1,7 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::entity::player::Player;
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::Taggable;
@@ -57,6 +58,10 @@ impl Ignition {
         ))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what a click on a block consists of"
+    )]
     pub(super) fn ignite_by_player(
         world: &Arc<World>,
         player: &Player,
@@ -64,10 +69,15 @@ impl Ignition {
         fire_pos: BlockPos,
         block: &Block,
         fire_event_pos: BlockPos,
+        cause: IgniteCause,
         before_write: impl FnOnce(BlockPos),
     ) -> Option<BlockPos> {
         let (pos, expected, state) = Self::target(world, location, fire_pos, block)?;
         if !Arc::ptr_eq(world, &player.world()) {
+            return None;
+        }
+        // An item that a plugin keeps from lighting anything isn't used up.
+        if !FireBlockBase::ignites_from_entity(world, &pos, cause, Some(player)) {
             return None;
         }
         before_write(pos);
