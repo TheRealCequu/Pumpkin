@@ -149,8 +149,9 @@ use pumpkin_world::chunk::io::Dirtiable;
 use uuid::Uuid;
 
 use super::{
-    NaturalSpawnChunkCache, TickArea, bedrock_block_breaking_rate, bedrock_chest_block_actor,
-    merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
+    EntityChunkRequests, NaturalSpawnChunkCache, REFUSED_RETRY_DELAY, TickArea,
+    bedrock_block_breaking_rate, bedrock_chest_block_actor, merge_entity_records,
+    natural_spawn_chunk_count, spawn_list_for_tick,
 };
 
 use crate::{
@@ -4580,4 +4581,21 @@ async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::
     assert!(!place.is_fallback);
     server.shutdown().await;
     Ok(())
+}
+
+#[test]
+fn a_refused_entity_chunk_is_not_read_every_tick() {
+    let mut requests = EntityChunkRequests::default();
+    let pos = Vector2::new(1, 2);
+    assert!(requests.start(pos));
+    assert!(!requests.start(pos));
+    requests.finish(pos, false);
+    assert!(!requests.start(pos));
+    let long_ago = std::time::Instant::now()
+        .checked_sub(REFUSED_RETRY_DELAY)
+        .unwrap();
+    requests.0.insert(pos, Some(long_ago));
+    assert!(requests.start(pos));
+    requests.finish(pos, true);
+    assert!(requests.start(pos));
 }
