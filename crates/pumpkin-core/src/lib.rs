@@ -407,6 +407,12 @@ impl PumpkinServer {
             );
         }
 
+        if networking.java.enabled && !networking.java.online_mode && !proxy.forwards_players() {
+            warn!(
+                "networking.java.online_mode is off, so anybody can join under any name, also under that of an operator"
+            );
+        }
+
         let tcp_listener = if server.advanced_config.networking.java.enabled {
             Some(Self::bind_java(server.advanced_config.networking.java.address).await?)
         } else {
