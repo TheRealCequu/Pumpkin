@@ -83,6 +83,11 @@ pub trait CommandSource: Clone + Send + Sync + 'static {
         true
     }
 
+    /// Whether a name that a plugin took over still leads to the command of the server.
+    fn wants_own_commands(&self) -> bool {
+        false
+    }
+
     /// The value of the game rule `max_command_forks` for this source.
     fn max_command_forks(&self) -> usize {
         65536
