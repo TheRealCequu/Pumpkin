@@ -116,7 +116,8 @@ async fn a_respawn_waits_for_the_items_of_the_death() -> TestResult {
     };
     let is_accepted = || {
         let action_id = VarInt(SClientCommand::PERFORM_RESPAWN);
-        client.handle_client_status(player, &SClientCommand { action_id });
+        let server = player.world().server.upgrade().unwrap();
+        client.handle_client_status(&server, player, &SClientCommand { action_id });
         player.begin_respawn().is_none()
     };
     let _turn = player.get_entity().claim_tick();
