@@ -905,12 +905,14 @@ mod tests {
     -> TestResult {
         use std::sync::atomic::{AtomicU8, Ordering};
 
-        use crate::entity::ai::test_support::server;
+        use crate::entity::ai::test_support::server_with_nether;
         use crate::plugin::api::events::EventPriority;
 
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         world
             .level
             .loaded_chunks

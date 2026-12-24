@@ -1818,7 +1818,9 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
-    use crate::entity::ai::test_support::{java_sound_recipient, server, world_in_dimension};
+    use crate::entity::ai::test_support::{
+        java_sound_recipient, server, server_with_nether, world_in_dimension,
+    };
     use crate::entity::mob::piglin::PiglinEntity;
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use crate::server::Server;
@@ -2069,8 +2071,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn anger_nearby_piglins_line_of_sight_and_universal_anger_rules() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let world = server.get_world_from_dimension(&Dimension::THE_NETHER);
+        let server = server_with_nether(&folder, true, |_| {}).await?;
+        let world = server
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let (player, _stream) = java_sound_recipient(&server, &world, "PiglinThief")?;
         player.get_entity().pos.store(Vector3::new(0.5, 64.0, 0.5));
         player.get_entity().refresh_dimensions();
@@ -2170,8 +2174,10 @@ mod tests {
     async fn stop_holding_offhand_item_fires_barter_event_and_respects_cancellation() -> TestResult
     {
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let piglin = spawn_piglin(&world, 0.5)?;
 
         // Death interrupt (`bartering_enabled = false`) drops nothing for a gold ingot.
@@ -2210,8 +2216,10 @@ mod tests {
         srv.shutdown().await;
 
         let folder2 = tempfile::tempdir()?;
-        let srv2 = server(&folder2).await?;
-        let world2 = srv2.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv2 = server_with_nether(&folder2, true, |_| {}).await?;
+        let world2 = srv2
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let piglin2 = spawn_piglin(&world2, 0.5)?;
         srv2.plugin_manager.register_blocking(
             Arc::new(BarterOverride {
@@ -2443,8 +2451,10 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         world
             .level
             .loaded_chunks
@@ -2531,8 +2541,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ineligible_anger_target_and_late_safe_armor_do_not_block_or_aggro() -> TestResult {
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let piglin = spawn_piglin(&world, 0.5)?;
         let (creative_a, _s1) = java_sound_recipient(&srv, &world, "CreativeA")?;
         let (survival_b, _s2) = java_sound_recipient(&srv, &world, "SurvivalB")?;
@@ -2641,8 +2653,10 @@ mod tests {
         use crate::entity::mob::{hoglin::HoglinEntity, zoglin::ZoglinEntity};
 
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let piglin = spawn_piglin(&world, 0.5)?;
         let (player, _stream) = java_sound_recipient(&srv, &world, "RedirectPlayer")?;
         player.get_entity().pos.store(Vector3::new(3.5, 64.0, 0.5));
@@ -2759,8 +2773,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         let mount_events = Arc::new(AtomicUsize::new(0));
         srv.plugin_manager.register_blocking(
             Arc::new(MountCounter(Arc::clone(&mount_events))),
@@ -2823,8 +2839,10 @@ mod tests {
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
         let folder = tempfile::tempdir()?;
-        let srv = server(&folder).await?;
-        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let srv = server_with_nether(&folder, true, |_| {}).await?;
+        let world = srv
+            .get_loaded_world(&Dimension::THE_NETHER)
+            .ok_or("No nether")?;
         world
             .level
             .loaded_chunks
