@@ -4017,9 +4017,15 @@ impl Player {
         let mut count = 0;
 
         let _exempt = ExemptionScope::enter(Exemption::Items);
-        while owned(self.get_entity().chunk_pos.load())
-            && let Some(mut packet) = self.inbound_packets.pop()
-        {
+        loop {
+            // Another player may have killed this one, also during the last packet.
+            self.run_tick_work();
+            if count >= MAX_PACKETS_PER_TICK || !owned(self.get_entity().chunk_pos.load()) {
+                break;
+            }
+            let Some(mut packet) = self.inbound_packets.pop() else {
+                break;
+            };
             self.inbound_bytes
                 .fetch_sub(Self::inbound_size(&packet), Ordering::Relaxed);
             if self.client.closed() {
@@ -4090,17 +4096,12 @@ impl Player {
 
                 ClientPlatform::SimulatedPlayer(_) => {}
             });
-            // Another player may have killed this one meanwhile.
-            self.run_tick_work();
             if handled.is_err() {
                 containment::disconnect(&self.client);
                 break;
             }
 
             count += 1;
-            if count >= MAX_PACKETS_PER_TICK {
-                break;
-            }
         }
     }
 
@@ -7954,6 +7955,14 @@ impl Player {
     pub(crate) fn is_death_pending(&self) -> bool {
         self.after_death.load().is_none()
             && (self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty())
+    }
+
+    /// Tells the client of the health again, unless the death still waits for the player's turn:
+    /// plugins may cancel it there.
+    pub(crate) fn decide_death(&self) {
+        if !self.living_entity.dead.load(Ordering::Relaxed) || self.after_death.load().is_some() {
+            self.death_undecided.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Respawns the player from the world of a world change that still runs.

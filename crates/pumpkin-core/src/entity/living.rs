@@ -3471,6 +3471,7 @@ impl LivingEntity {
                     if self.health.load() <= 0.0 {
                         player.set_health(revive_health);
                     }
+                    player.decide_death();
                     return;
                 }
             }
@@ -3541,6 +3542,7 @@ impl LivingEntity {
                 .show_message
                 .then(|| Self::get_death_message(dyn_self, damage_type, source, cause));
             player.handle_killed(death);
+            player.decide_death();
             if let Some(original) = announced
                 && !message.clone().get_text().is_empty()
                 && let Some(server) = world.server.upgrade()
@@ -5419,12 +5421,13 @@ impl LivingEntity {
             self.on_death(damage_type, source, cause);
             if let Some(player) = caller.get_player()
                 && self.health.load() <= 0.0
+                && player.after_death.load().is_some()
             {
                 player.set_health(0.0);
             }
         }
         if let Some(player) = caller.get_player() {
-            player.death_undecided.store(false, Relaxed);
+            player.decide_death();
         }
 
         if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
