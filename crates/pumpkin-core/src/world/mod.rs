@@ -40,6 +40,7 @@ use std::{
 use tracing::{debug, error, info, trace, warn};
 
 pub mod chunks;
+pub mod command_storage;
 pub use chunks::{chunker, generation_cache};
 pub mod entities;
 pub(crate) use entities::PlayerIndex;
@@ -9305,6 +9306,18 @@ impl World {
         }
     }
 
+    fn drop_block_entity_contents(
+        self: &Arc<Self>,
+        entity: &Arc<dyn BlockEntity>,
+        position: &BlockPos,
+        replaced: BlockStateId,
+    ) {
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        entity.pre_remove_side_effects(self, replaced);
+        crate::block::blocks::chests::unpack_loot_table(self, entity.as_ref(), None);
+        entity.clone().on_block_replaced(self, position);
+    }
+
     fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9331,9 +9344,7 @@ impl World {
 
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.clone().on_block_replaced(self, position);
+                self.drop_block_entity_contents(&entity, position, replaced_block_state_id);
             }
             entity.set_removed(self);
             let Some(current) = self.get_block_state_id_if_loaded(position) else {
@@ -9362,9 +9373,7 @@ impl World {
             && let Some(entity) = self.get_block_entity(position)
         {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                let _exempt = ExemptionScope::enter(Exemption::Items);
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
+                self.drop_block_entity_contents(&entity, position, replaced_block_state_id);
             }
             self.remove_block_entity(position);
         }

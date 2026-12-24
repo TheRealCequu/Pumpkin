@@ -38,6 +38,7 @@ pub struct ShulkerBoxBlockEntity {
     // Viewer
     pub viewers: ViewerCountTracker,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::pending_loot::PendingLoot,
 }
 
 fn set_contents(stack: &mut ItemStack, items: &[ItemStack]) {
@@ -77,6 +78,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::pending_loot::PendingLoot::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -93,6 +95,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+        self.loot.write_nbt(nbt);
     }
 
     fn is_ticking(&self) -> bool {
@@ -135,6 +138,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.loot.apply_item_components(stack);
         if let Some(container) = stack.get_data_component::<ContainerImpl>() {
             let mut items = self
                 .items
@@ -150,6 +154,8 @@ impl BlockEntity for ShulkerBoxBlockEntity {
         self.mark_dirty();
     }
 
+    crate::impl_pending_loot!();
+
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
         self.metadata.get_lock()
     }
@@ -159,7 +165,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn drops_for_creative_player(&self) -> bool {
-        !self.is_empty()
+        !self.is_empty() || self.has_loot_table()
     }
 
     fn is_comparator_dirty(&self) -> bool {
@@ -247,6 +253,7 @@ impl ShulkerBoxBlockEntity {
             progress: AtomicCell::new(0.0),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
+            loot: super::pending_loot::PendingLoot::default(),
         }
     }
 

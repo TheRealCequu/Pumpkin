@@ -32,6 +32,7 @@ pub struct BarrelBlockEntity {
     // Viewer
     viewers: ViewerCountTracker,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::pending_loot::PendingLoot,
 }
 
 impl BlockEntity for BarrelBlockEntity {
@@ -54,6 +55,7 @@ impl BlockEntity for BarrelBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::pending_loot::PendingLoot::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -70,10 +72,12 @@ impl BlockEntity for BarrelBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+        self.loot.write_nbt(nbt);
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -93,6 +97,8 @@ impl BlockEntity for BarrelBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
     }
+
+    crate::impl_pending_loot!();
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
         self.metadata.get_lock()
@@ -180,6 +186,7 @@ impl BarrelBlockEntity {
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
             metadata: super::ContainerMetadata::default(),
+            loot: super::pending_loot::PendingLoot::default(),
         }
     }
 

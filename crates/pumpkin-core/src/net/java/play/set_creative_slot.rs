@@ -15,7 +15,8 @@ impl JavaClient {
         let valid_slot = packet.slot >= 1 && packet.slot as usize <= 45;
         let mut item_stack = packet
             .clicked_item
-            .to_stack_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION);
+            .to_stack_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION)
+            .with_hidden_components_shown();
         let mut creative_event =
             crate::plugin::api::events::inventory::inventory_creative::InventoryCreativeEvent::new(
                 player.clone(),
