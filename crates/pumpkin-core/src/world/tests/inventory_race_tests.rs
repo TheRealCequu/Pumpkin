@@ -1,6 +1,9 @@
 //! Two players of one region tick at the same time, and one can hit or kill the other.
 
-use std::sync::{Arc, atomic::Ordering::Relaxed};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 
 use pumpkin_data::{
     damage::DamageType, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
@@ -13,15 +16,20 @@ use pumpkin_protocol::{
     java::server::play::{SClientCommand, SPlayerAction, SlotActionType, Status},
     packet::MultiVersionJavaPacket,
 };
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::chunk::ChunkData;
 
 use super::{
     client_input_tests::{Fixture, TestResult, fixture},
     listener_lock_tests::listen,
 };
 use crate::{
-    entity::EntityBase, net::ClientPlatform,
-    plugin::api::events::player::player_drop_item::PlayerDropItemEvent,
+    entity::{EntityBase, player::Player},
+    net::ClientPlatform,
+    plugin::api::events::{
+        entity::{entity_death::PlayerDeathEvent, entity_resurrect::EntityResurrectEvent},
+        player::player_drop_item::PlayerDropItemEvent,
+    },
 };
 
 fn screen(fixture: &Fixture) -> Arc<std::sync::Mutex<dyn ScreenHandler>> {
@@ -116,8 +124,7 @@ async fn a_respawn_waits_for_the_items_of_the_death() -> TestResult {
     };
     let is_accepted = || {
         let action_id = VarInt(SClientCommand::PERFORM_RESPAWN);
-        let server = player.world().server.upgrade().unwrap();
-        client.handle_client_status(&server, player, &SClientCommand { action_id });
+        client.handle_client_status(&fixture.server, player, &SClientCommand { action_id });
         player.begin_respawn().is_none()
     };
     let _turn = player.get_entity().claim_tick();
@@ -130,6 +137,8 @@ async fn a_respawn_waits_for_the_items_of_the_death() -> TestResult {
     std::thread::scope(|scope| scope.spawn(kill).join()).unwrap();
     assert!(!is_accepted());
     player.run_tick_work();
+    // This revives nobody.
+    player.set_health(20.0);
     assert!(is_accepted());
     Ok(())
 }
@@ -183,5 +192,136 @@ async fn who_is_killed_during_a_packet_finishes_it_first() -> TestResult {
     assert!(player.inventory().is_empty());
     assert_eq!(fallen(), 16);
     assert!(!player.death_undecided.load(Relaxed));
+    // The others see the death by the health.
+    let data = &player.get_entity().synched_data;
+    let told = data.get_non_default_values_for_version(&CURRENT_MC_VERSION);
+    player.living_entity.set_health(0.0);
+    assert_eq!(
+        told,
+        data.get_non_default_values_for_version(&CURRENT_MC_VERSION)
+    );
+    Ok(())
+}
+
+/// A listener on another thread asks for the respawn while the death still runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_respawn_out_of_the_event_of_the_death_comes_after_it() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(16, &Item::SNOWBALL));
+    let runtime = tokio::runtime::Handle::current();
+    listen(&fixture.server, move |event: &mut PlayerDeathEvent| {
+        let respawn = || runtime.block_on(event.player.respawn_by_plugin());
+        std::thread::scope(|scope| scope.spawn(respawn).join()).unwrap();
+    });
+    let mut healths = Vec::new();
+    // Killed in the own turn, and in the middle of it by somebody else.
+    for by_other in [false, true] {
+        player.living_entity.reset_state();
+        player.respawn_requested.store(false, Relaxed);
+        let kill = || {
+            player.living_entity.health.store(0.0);
+            player
+                .living_entity
+                .on_death(DamageType::GENERIC, None, None);
+        };
+        let turn = player.get_entity().claim_tick();
+        if by_other {
+            std::thread::scope(|scope| scope.spawn(kill).join()).unwrap();
+        } else {
+            kill();
+        }
+        player.run_tick_work();
+        drop(turn);
+        healths.push((
+            player.living_entity.health.load(),
+            player.living_entity.dead.load(Relaxed),
+            player.respawn_requested.load(Relaxed),
+        ));
+        player.after_death.store(None);
+    }
+    assert_eq!(healths, [(0.0, true, true); 2]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_leaves_while_the_death_waits_leaves_the_items_behind() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(16, &Item::SNOWBALL));
+    let turn = player.get_entity().claim_tick();
+    let kill = || {
+        player
+            .living_entity
+            .on_death(DamageType::GENERIC, None, None);
+    };
+    std::thread::scope(|scope| scope.spawn(kill).join()).unwrap();
+    assert!(!player.inventory().is_empty());
+    drop(turn);
+    player.end_ticks().await;
+    assert!(player.inventory().is_empty());
+    let entities = fixture.world.entities.load();
+    let items = entities
+        .iter()
+        .filter_map(|entity| entity.get_item_entity());
+    assert_eq!(items.count(), 1);
+    Ok(())
+}
+
+/// The second hit comes from another thread, after the first one has seen the totem.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_totem_saves_from_two_hits_at_once() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::TOTEM_OF_UNDYING));
+    let (hit, is_second) = (player.clone(), AtomicBool::new(false));
+    listen(&fixture.server, move |_: &mut EntityResurrectEvent| {
+        if !is_second.swap(true, Relaxed) {
+            let save = || is_saved(&hit);
+            assert!(std::thread::scope(|scope| scope.spawn(save).join()).unwrap());
+        }
+    });
+    player.living_entity.health.store(0.0);
+    assert!(is_saved(player));
+    assert_eq!(player.living_entity.health.load(), 1.0);
+    Ok(())
+}
+
+fn is_saved(player: &Player) -> bool {
+    player
+        .living_entity
+        .check_totem_death_protection(player, &DamageType::GENERIC)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bed_whose_chunk_cannot_load_now_is_kept() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let is_kept = || player.respawn_point.lock().unwrap().is_some();
+    let bed = BlockPos::new(1000, 70, 8);
+    player.set_respawn_point(&fixture.world, bed, 0.0, 0.0, false);
+    // No chunk loads any more.
+    let level = &fixture.world.level;
+    level.shut_down_chunk_system.store(true, Relaxed);
+    player.living_entity.health.store(0.0);
+    player.respawn().await;
+    assert!(is_kept());
+
+    let chunk = bed.chunk_position();
+    for x in chunk.x - 1..=chunk.x + 1 {
+        for z in chunk.y - 1..=chunk.y + 1 {
+            let empty = ChunkData::empty_sync(x, z);
+            level.loaded_chunks.insert(Vector2::new(x, z), empty);
+        }
+    }
+    player.living_entity.health.store(0.0);
+    player.respawn().await;
+    assert!(!is_kept());
     Ok(())
 }

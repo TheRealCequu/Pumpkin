@@ -193,6 +193,20 @@ fn visit_entity_items(entity: &mut NbtCompound, f: &mut impl FnMut(&mut NbtCompo
             visit_item_stack(c, f);
         }
     }
+    if let Some(NbtTag::Compound(offers)) = entity.child_tags.get_mut("Offers")
+        && let Some(NbtTag::List(recipes)) = offers.child_tags.get_mut("Recipes")
+    {
+        for recipe in recipes {
+            let NbtTag::Compound(recipe) = recipe else {
+                continue;
+            };
+            for stack in ["buy", "buyB", "sell"] {
+                if let Some(NbtTag::Compound(c)) = recipe.child_tags.get_mut(stack) {
+                    visit_item_stack(c, f);
+                }
+            }
+        }
+    }
     if let Some(NbtTag::List(passengers)) = entity.child_tags.get_mut("Passengers") {
         for passenger in passengers {
             if let NbtTag::Compound(c) = passenger {

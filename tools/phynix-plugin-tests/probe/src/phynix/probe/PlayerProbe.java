@@ -71,6 +71,15 @@ final class PlayerProbe {
             state.put("viewDistance", player.getClientViewDistance());
             return state;
         });
+        // The names of those that a selector of the console finds.
+        actions.put("select", call -> Bukkit.selectEntities(Bukkit.getConsoleSender(), call.word(0)).stream()
+            .map(found -> found.getName()).sorted().toList());
+        // How exhausted the player is, now and after some time in which only the main thread is busy.
+        actions.put("exhaustionWhileBusy", call -> {
+            float before = call.player(0).getExhaustion();
+            Thread.sleep(Long.parseLong(call.word(1)));
+            return List.of(before, call.player(0).getExhaustion());
+        });
         actions.put("permission", call -> call.player(0).hasPermission(call.word(1)));
         // PLAYER and permissions, which come on top of those of other plugins.
         actions.put("grant", call -> {
@@ -299,6 +308,12 @@ final class PlayerProbe {
             event.message(Component.text(call.word(0)));
             return event.getAdvancement().getKey().asString();
         });
+        // Whoever gets this advancement goes to a place.
+        actions.put("advanced-to", call -> {
+            PlayerAdvancementDoneEvent event = (PlayerAdvancementDoneEvent) call.event();
+            String key = event.getAdvancement().getKey().getKey();
+            return key.equals(call.word(0)) ? key + " " + event.getPlayer().teleport(call.location(1)) : key;
+        });
         actions.put("bed", call -> {
             PlayerBedEnterEvent event = (PlayerBedEnterEvent) call.event();
             event.setCancelled(true);
@@ -345,5 +360,50 @@ final class PlayerProbe {
             call.player(0).spigot().respawn();
             return "asked";
         });
+        // Like packet plugins: a handler in the connection that asks the player something for every packet, while
+        // other threads send and the main thread changes the player.
+        actions.put("packet-plugin", call -> {
+            Player player = call.player(0);
+            Object handle = player.getClass().getMethod("getHandle").invoke(player);
+            Object connection = field(field(handle, "connection"), "connection");
+            var channel = (io.netty.channel.Channel) field(connection, "channel");
+            channel.pipeline().addBefore("packet_handler", "probe", new io.netty.channel.ChannelDuplexHandler() {
+                @Override
+                public void write(io.netty.channel.ChannelHandlerContext context, Object packet, io.netty.channel.ChannelPromise promise) throws Exception {
+                    Thread.sleep(1);
+                    player.getLevel();
+                    super.write(context, packet, promise);
+                }
+            });
+            var senders = new java.util.ArrayList<Thread>();
+            for (int index = 0; index < 4; index++) {
+                Thread sender = new Thread(() -> {
+                    for (int message = 0; message < 50; message++) {
+                        player.sendMessage("packet");
+                    }
+                });
+                sender.start();
+                senders.add(sender);
+            }
+            for (int level = 0; senders.stream().anyMatch(Thread::isAlive); level++) {
+                player.setLevel(level % 20);
+                // This one sends the client a packet itself.
+                player.setWalkSpeed(level % 2 == 0 ? 0.1f : 0.2f);
+            }
+            channel.pipeline().remove("probe");
+            return "through";
+        });
+    }
+
+    private static Object field(Object object, String name) throws ReflectiveOperationException {
+        for (Class<?> type = object.getClass(); type != null; type = type.getSuperclass()) {
+            for (var field : type.getDeclaredFields()) {
+                if (field.getName().equals(name)) {
+                    field.setAccessible(true);
+                    return field.get(object);
+                }
+            }
+        }
+        throw new NoSuchFieldException(name);
     }
 }

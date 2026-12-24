@@ -1,5 +1,6 @@
 """Crafting tables, anvils, enchanting tables, furnaces and brewing stands: what plugins hear and change."""
 
+import re
 import time
 
 from testing import test
@@ -180,7 +181,7 @@ def station_grindstone_and_smithing(t):
     t.equal("the axe for the three items", {"emerald": 1, "netherite_axe": 1}, held(bot))
 
 
-@test(broken={"nobody puts anything in": "three offers"})
+@test(broken={"nobody puts anything in": "the offers"})
 def station_enchanting(t):
     """A plugin changes the offers and the enchantments of a table."""
     bot = t.bot("Mage", op=True)
@@ -196,7 +197,9 @@ def station_enchanting(t):
         bot.click(slot_of(bot, "diamond_sword"), 0, SHIFT)
     bot.click(slot_of(bot, "lapis_lazuli"), 0, SHIFT)
     offers = log()
-    t.check("three offers", "offers 3", offers, offers and offers[-1].startswith("offers 3 for 1 diamond_sword, 0 shelves"))
+    # Without shelves the second and the third are sometimes too cheap to be offered.
+    t.check("the offers", "offers 1 to 3", offers,
+            offers and re.match("offers [1-3] for 1 diamond_sword, 0 shelves", offers[-1]))
 
     probe(f"station-on {bot.name} enchant cancel")
     bot.do("button", button=0)
@@ -230,8 +233,8 @@ def station_enchanting(t):
     probe(f"station-put {bot.name} 0 golden_axe 1")
     bot.sync()
     lines = log()
-    t.check("offers for what a plugin puts in", "offers 3 for 1 golden_axe", lines,
-            any(line.startswith("offers 3 for 1 golden_axe") for line in lines))
+    t.check("offers for what a plugin puts in", "offers 1 to 3 for 1 golden_axe", lines,
+            any(re.match("offers [1-3] for 1 golden_axe", line) for line in lines))
     bot.close()
 
 

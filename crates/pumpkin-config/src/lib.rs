@@ -662,8 +662,9 @@ pub trait LoadConfiguration {
     fn fill_in(&self, source: &str) -> Result<Option<String>, String>;
 }
 
-/// Settings whose default can let in somebody the owner has kept out, or start another world.
-const GUARDS: [&str; 11] = [
+/// Settings whose default can let in somebody the owner has kept out, start another world or
+/// convert all of them.
+const GUARDS: [&str; 12] = [
     "white_list",
     "enforce_whitelist",
     "op_permission_level",
@@ -675,6 +676,7 @@ const GUARDS: [&str; 11] = [
     "networking.query.address",
     "plugins",
     "default_level_name",
+    "world.chunk.type",
 ];
 
 /// The parser gives up after this many mistakes.
@@ -953,7 +955,13 @@ mod tests {
         assert_eq!(networking.bedrock.simulation_distance.get(), 48);
         // What the owner wrote stays there.
         let file = fs::read_to_string(dir.path().join("phynix.toml")).unwrap();
-        assert!(file.contains(&motd) && file.contains(distances) && file.contains(chunk));
+        for line in distances
+            .lines()
+            .chain(chunk.lines())
+            .chain([motd.as_str()])
+        {
+            assert!(file.contains(line), "{line}");
+        }
     }
 
     #[test]
@@ -1220,6 +1228,7 @@ default_level_name = "my-precious-world"
                 "line 2",
             ),
             ("[networking.query]\naddress = 25565\n", "line 2"),
+            ("[world.chunk]\ntype = \"zip\"\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
@@ -1229,6 +1238,13 @@ default_level_name = "my-precious-world"
         let command = "white_list = true\n[commands.overrides.whitelist]\npermission_level = 4\n";
         fs::write(&path, command).unwrap();
         assert!(PumpkinConfig::load(dir.path()).unwrap().basic.white_list);
+        fs::write(&path, "[world.chunk]\ntype = \"Anvil\"\n").unwrap();
+        let chunk = PumpkinConfig::load(dir.path())
+            .unwrap()
+            .advanced
+            .world
+            .chunk;
+        assert!(matches!(chunk, ChunkConfig::Anvil(_)));
         fs::create_dir(dir.path().join("data")).unwrap();
         let list = dir.path().join("data/whitelist.json");
         fs::write(&path, "tps = 20.0\n").unwrap();

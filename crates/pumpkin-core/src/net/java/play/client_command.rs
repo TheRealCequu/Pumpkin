@@ -20,7 +20,7 @@ impl JavaClient {
                 if player.is_death_pending() {
                     return;
                 }
-                player.respawn_after_death();
+                player.respawn_after_death(true);
             }
             SClientCommand::REQUEST_STATS => {
                 // Request stats
