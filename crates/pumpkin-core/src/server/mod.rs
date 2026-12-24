@@ -20,6 +20,7 @@ use crate::plugin::player::player_login::PlayerLoginEvent;
 use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
+use crate::world::command_storage::CommandStorage;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::entities::entity_limits::ExemptionScope;
 use crate::world::region::{SimulationPool, threads::RegionThreads};
@@ -287,8 +288,7 @@ pub struct Server {
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
     /// Command storage for `/data` command
-    pub command_storage:
-        std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
+    pub command_storage: CommandStorage,
     /// Global server stopwatches
     pub stopwatches: std::sync::Mutex<crate::world::stopwatches::Stopwatches>,
     /// Global server random sequences
@@ -558,7 +558,7 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
-            command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
+            command_storage: CommandStorage::load(&world_path),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
                 crate::world::random_sequences::RandomSequences::new(),
@@ -1491,7 +1491,10 @@ impl Server {
             }
             result = result.and(Self::save_world_rules(world));
         }
-        result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
+        let world_path = self.basic_config.get_world_path();
+        result
+            .and(self.scoreboard.save(&world_path))
+            .and(self.command_storage.save(&world_path))
     }
 
     /// The time in the loaded Overworld of a world folder.

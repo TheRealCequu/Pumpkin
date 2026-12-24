@@ -134,9 +134,11 @@ impl Default for WanderingTraderData {
     }
 }
 
+const MINECRAFT_NAMESPACE: &str = "minecraft";
+
 #[must_use]
 pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
-    level_folder.join("data").join("minecraft")
+    level_folder.join("data").join(MINECRAFT_NAMESPACE)
 }
 
 /// Finds overworld data, keeping an existing root copy authoritative over the one in the overworld folder.
@@ -1164,11 +1166,27 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
+/// The namespaces that have a folder with saved data.
+#[must_use]
+pub fn saved_data_namespaces(dimension_folder: &Path) -> Vec<String> {
+    let Ok(folders) = fs::read_dir(dimension_folder.join("data")) else {
+        return Vec::new();
+    };
+    folders
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .collect()
+}
+
 pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_file(&minecraft_data_dir(dimension_folder).join(name))
+}
+
+fn read_saved_data_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1189,7 +1207,19 @@ pub fn take_saved_data<T>(
     name: &str,
     parse: impl FnOnce(&NbtCompound) -> Option<T>,
 ) -> Option<T> {
-    let error = match read_saved_data(dimension_folder, name) {
+    take_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, parse)
+}
+
+/// [`take_saved_data`] for a file of any namespace.
+#[must_use]
+pub fn take_saved_data_of<T>(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
+    let error = match read_saved_data_file(&path) {
         Ok(None) => return None,
         Ok(Some(data)) => match parse(&data) {
             Some(value) => return Some(value),
@@ -1197,7 +1227,6 @@ pub fn take_saved_data<T>(
         },
         Err(error) => error,
     };
-    let path = minecraft_data_dir(dimension_folder).join(name);
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1498,8 +1527,17 @@ pub fn write_saved_data(
     name: &str,
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
-    let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_of(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    inner: NbtCompound,
+) -> Result<(), WorldInfoError> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

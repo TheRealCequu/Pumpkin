@@ -385,22 +385,13 @@ impl StorageDataAccessor {
 
 impl DataAccessor for StorageDataAccessor {
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
-        let mut storage = self
-            .server
-            .command_storage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        storage.insert(self.id.clone(), tag.clone());
+        self.server.command_storage.set(&self.id, tag.clone());
         Ok(())
     }
 
     fn get_data(&self) -> Result<NbtCompound, CommandSyntaxError> {
-        let storage = self
-            .server
-            .command_storage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(storage.get(&self.id).cloned().unwrap_or_default())
+        let stored = self.server.command_storage.get(&self.id);
+        Ok(stored.unwrap_or_default())
     }
 
     fn get_modified_success(&self) -> TextComponent {
