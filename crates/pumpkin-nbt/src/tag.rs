@@ -242,7 +242,7 @@ impl NbtTag {
         tag_id: u8,
         depth: usize,
     ) -> Result<(), Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth > reader.max_depth() {
             return Err(Error::MaxDepthExceeded);
         }
 
@@ -329,7 +329,7 @@ impl NbtTag {
         tag_id: u8,
         depth: usize,
     ) -> Result<Self, Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth > reader.max_depth() {
             return Err(Error::MaxDepthExceeded);
         }
 
