@@ -60,6 +60,23 @@ impl<R: Read> Read for CompressionRead<R> {
     }
 }
 
+/// Whether every LZ4 block is as long as its header says. The decoder takes the memory first.
+fn lz4_blocks_fit(mut data: &[u8]) -> bool {
+    // "LZ4Block", a token, the length, the length of the content, a checksum.
+    const HEADER_BYTES: usize = 21;
+    while let Some((header, rest)) = data.split_at_checked(HEADER_BYTES) {
+        let length = u32::from_le_bytes([header[9], header[10], header[11], header[12]]) as usize;
+        if length == 0 {
+            return true;
+        }
+        let Some(rest) = rest.get(length..) else {
+            return false;
+        };
+        data = rest;
+    }
+    true
+}
+
 #[derive(Clone)]
 pub struct AnvilChunkData {
     compression: Option<Compression>,
@@ -91,6 +108,9 @@ impl Compression {
                 .map_err(CompressionError::GZipError),
             Self::ZLib => decode(ZlibDecoder::new(compressed_data), initial_capacity)
                 .map_err(CompressionError::ZlibError),
+            Self::LZ4 if !lz4_blocks_fit(compressed_data) => {
+                Err(CompressionError::LZ4Error(ErrorKind::UnexpectedEof.into()))
+            }
             Self::LZ4 => decode(
                 lz4_java_wrc::Lz4BlockInput::new(compressed_data),
                 initial_capacity,
@@ -966,6 +986,20 @@ mod tests {
                 taken[sector as usize] = true;
             }
         }
+    }
+
+    #[test]
+    fn a_wrong_lz4_length_takes_no_memory() {
+        let data = Compression::LZ4.compress_data(&[7; 200_000], 6).unwrap();
+        assert!(lz4_blocks_fit(&data));
+        assert_eq!(
+            *Compression::LZ4.decompress_data(&data).unwrap(),
+            [7; 200_000]
+        );
+        let mut wrong = data;
+        wrong[12] = 0x7f;
+        assert!(!lz4_blocks_fit(&wrong));
+        assert!(Compression::LZ4.decompress_data(&wrong).is_err());
     }
 
     #[test]
