@@ -449,22 +449,35 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
 
     async fn sync_regions(&self, positions: &[Vector2<i32>]) -> Result<(), ChunkWritingError> {
         let regions: rustc_hash::FxHashSet<_> = positions.iter().copied().map(region_of).collect();
-        let entries: Vec<_> = self
-            .entries()
-            .into_iter()
-            .filter(|entry| regions.contains(&entry.region))
-            .collect();
+        let mut entries = self.entries();
+        entries.retain(|entry| regions.contains(&entry.region));
+        self.sync_entries(entries).await
+    }
+
+    async fn sync_changed(&self) -> Result<(), ChunkWritingError> {
+        let mut entries = self.entries();
+        entries.retain(|entry| entry.has_pending_writes(true));
+        self.sync_entries(entries).await
+    }
+
+    /// Writes and syncs all of them, and returns the first error.
+    async fn sync_entries(
+        &self,
+        entries: Vec<Arc<RegionEntry<R, D>>>,
+    ) -> Result<(), ChunkWritingError> {
+        let mut result = Ok(());
         for entry in &entries {
-            entry.save_pending(self.config.clone()).await?;
+            result = result.and(entry.save_pending(self.config.clone()).await);
         }
-        run_io(move || {
+        let synced = run_io(move || {
             entries
                 .iter()
-                .try_for_each(|entry| entry.flush(true, false))
+                .map(|entry| entry.flush(true, false))
+                .fold(Ok(()), Result::and)
         })
         .await
-        .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?
-        .map_err(ChunkWritingError::IoError)
+        .map_err(|err| ChunkWritingError::IoError(std::io::Error::other(err.to_string())))?;
+        result.and(synced.map_err(ChunkWritingError::IoError))
     }
 
     async fn flush_entries(
@@ -770,6 +783,15 @@ impl<D: SingleChunkDataSerializer> LevelFileIO<D> {
             Self::Linear(io) => io.sync_regions(positions).await,
             Self::Anvil(io) => io.sync_regions(positions).await,
             Self::Pump(io) => io.sync_regions(positions).await,
+        }
+    }
+
+    /// Everything saved so far is on the disk after this.
+    pub(crate) async fn sync_changed(&self) -> Result<(), ChunkWritingError> {
+        match self {
+            Self::Linear(io) => io.sync_changed().await,
+            Self::Anvil(io) => io.sync_changed().await,
+            Self::Pump(io) => io.sync_changed().await,
         }
     }
 }

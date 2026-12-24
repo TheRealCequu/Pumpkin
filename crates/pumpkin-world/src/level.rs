@@ -55,6 +55,8 @@ use tokio_util::task::TaskTracker;
 
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
+/// Answered once the chunks are on the disk, and dropped if the level closes before.
+pub(crate) type SaveRequest = oneshot::Sender<Result<(), String>>;
 
 /// Flushes world-owned chunk state (such as live block entities) into `chunk`
 /// immediately before it is persisted or unloaded.
@@ -142,10 +144,14 @@ pub struct Level {
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
+    save_requests: crossbeam::channel::Sender<SaveRequest>,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
     pub save_enabled: AtomicBool,
+    /// While `/save-off` is active, chunks stay loaded instead of being written, so that the
+    /// files can be copied. Only a save on request and the stop write them.
+    pub writes_held: AtomicBool,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
@@ -573,6 +579,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let (save_requests, requested_saves) = crossbeam::channel::unbounded();
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -605,8 +612,10 @@ impl Level {
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
+            save_requests,
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
+            writes_held: AtomicBool::new(false),
             pending_entity_generations,
             level_channel: level_channel.clone(),
             thread_tracker,
@@ -618,6 +627,7 @@ impl Level {
             level_ref.clone(),
             level_channel,
             listener,
+            requested_saves,
             level_ref
                 .thread_tracker
                 .lock()
@@ -682,6 +692,27 @@ impl Level {
         } else {
             None
         }
+    }
+
+    /// Asks for a save of all changed chunks. The answer is for [`Self::finish_save`].
+    pub fn request_save(&self) -> oneshot::Receiver<Result<(), String>> {
+        let (request, answer) = oneshot::channel();
+        let _ = self.save_requests.send(request);
+        self.should_save.store(true, Ordering::Release);
+        self.level_channel.notify();
+        answer
+    }
+
+    /// Waits until the requested chunks and the entity chunks written so far are on the disk.
+    pub async fn finish_save(
+        &self,
+        requested: oneshot::Receiver<Result<(), String>>,
+    ) -> Result<(), String> {
+        let chunks = requested
+            .await
+            .unwrap_or_else(|_| Err("The world was closed before its chunks were saved".into()));
+        let entities = self.entity_saver.sync_changed().await;
+        chunks.and(entities.map_err(|err| format!("Failed to save entity chunks: {err}")))
     }
 
     pub async fn shutdown(&self) {
@@ -838,6 +869,10 @@ impl Level {
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
+        // They are found again by `clean_memory`.
+        if self.writes_held.load(Ordering::Relaxed) {
+            return;
+        }
         let chunks_to_process: Vec<_> = chunks
             .into_iter()
             .filter_map(|pos_borrow| {
@@ -2093,6 +2128,68 @@ mod tests {
         reopened.shutdown().await;
     }
 
+    /// Instead of the world generation.
+    fn generate_empty_chunks(level: &Level) {
+        let new_chunk = |pos: Vector2<i32>| {
+            let chunk = ChunkData::empty_sync(pos.x, pos.y);
+            chunk.mark_dirty(true);
+            Some(chunk)
+        };
+        assert!(level.chunk_source.set(Box::new(new_chunk)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_save_waits_for_the_files_and_save_off_holds_them() {
+        use crate::chunk::{format::pump::PumpFile, io::RegionFile};
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
+        generate_empty_chunks(&level);
+        let file = |x: i32| {
+            level
+                .level_folder
+                .region_folder
+                .join(format!("r.{x}.0.pump"))
+        };
+        let is_saved = |x: i32| {
+            let region = PumpFile::open(&file(x), Vector2::new(x, 0)).unwrap();
+            region.has_chunk(0)
+        };
+        let save = || async {
+            timeout(
+                Duration::from_secs(20),
+                level.finish_save(level.request_save()),
+            )
+            .await
+            .unwrap()
+        };
+
+        level.writes_held.store(true, Ordering::Relaxed);
+        let pos = Vector2::new(0, 0);
+        // Nothing needs it any more after this, so it would be written and unloaded.
+        level.fetch_chunk(pos).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!is_saved(0));
+        assert!(level.is_chunk_loaded(&pos));
+        assert_eq!(save().await, Ok(()));
+        assert!(is_saved(0));
+
+        let _ = level.fetch_chunk(Vector2::new(32, 0)).await.unwrap();
+        std::fs::create_dir(file(1)).unwrap();
+        assert!(save().await.is_err());
+        std::fs::remove_dir(file(1)).unwrap();
+        // The stop writes what is held.
+        level.shutdown().await;
+        assert!(is_saved(1));
+        assert!(save().await.is_err());
+    }
+
     /// Everything in `folder` whose name contains `part`.
     fn files_with(folder: &std::path::Path, part: &str) -> Vec<PathBuf> {
         let entries = std::fs::read_dir(folder).unwrap();
@@ -2133,13 +2230,7 @@ mod tests {
         }
         let damaged = std::fs::read(region.join("r.0.0.pump")).unwrap();
 
-        // Instead of the world generation.
-        let new_chunk = |pos: Vector2<i32>| {
-            let chunk = ChunkData::empty_sync(pos.x, pos.y);
-            chunk.mark_dirty(true);
-            Some(chunk)
-        };
-        assert!(level.chunk_source.set(Box::new(new_chunk)).is_ok());
+        generate_empty_chunks(&level);
 
         let fetch = |x| {
             let level = level.clone();

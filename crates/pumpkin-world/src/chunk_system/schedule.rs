@@ -3,13 +3,13 @@ use super::chunk_holder::ChunkHolder;
 use super::chunk_state::{Chunk, StagedChunkEnum};
 use super::dag::{DAG, EdgeKey, Node, NodeKey};
 use super::generation_cache::{Cache, SurfaceBiomeNeighborhood};
-use super::worker_logic::{RecvChunk, io_read_work, io_write_work};
+use super::worker_logic::{ChunkWrites, RecvChunk, io_read_work, io_write_work};
 use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
 use crate::chunk::io::Dirtiable;
-use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::level::{Level, LoadedChunkChange, SaveRequest, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -19,7 +19,7 @@ use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
 use std::mem::swap;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
@@ -95,7 +95,9 @@ pub struct GenerationSchedule {
     last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
     io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
-    io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
+    io_write: tokio::sync::mpsc::Sender<ChunkWrites>,
+    /// Closed when this thread ends, which also ends the wait for the answers.
+    save_requests: crossbeam::channel::Receiver<SaveRequest>,
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
@@ -127,6 +129,7 @@ impl GenerationSchedule {
         level: Arc<Level>,
         level_channel: Arc<LevelChannel>,
         listener: Arc<ChunkListener>,
+        save_requests: crossbeam::channel::Receiver<SaveRequest>,
         thread_tracker: &mut Vec<thread::JoinHandle<()>>,
     ) {
         let (send_chunk, recv_chunk) = crossbeam::channel::unbounded();
@@ -190,6 +193,7 @@ impl GenerationSchedule {
                     recv_chunk,
                     io_read: send_read_io,
                     io_write: send_write_io,
+                    save_requests,
                     send_chunk,
                     listener,
                     chunk_map: HashMap::default(),
@@ -955,7 +959,9 @@ impl GenerationSchedule {
     }
 
     fn process_unload_queue(&mut self, level: &Level) {
-        if self.unload_chunks.is_empty() {
+        let is_held =
+            level.writes_held.load(Relaxed) && !level.shut_down_chunk_system.load(Relaxed);
+        if self.unload_chunks.is_empty() || is_held {
             return;
         }
 
@@ -1043,19 +1049,11 @@ impl GenerationSchedule {
         if chunks.is_empty() {
             return;
         }
-        if let Err(e) = self.io_write.blocking_send(chunks) {
-            super::worker_logic::release_chunk_writes(
-                &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
-            );
-            error!(
-                "Failed to send chunks to io write thread during save (may have shut down): {:?}",
-                e
-            );
-        }
+        self.send_writes(chunks, Vec::new());
     }
 
     fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
+        let requests: Vec<_> = self.save_requests.try_iter().collect();
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
         let hook = level.chunk_save_hook();
 
@@ -1089,6 +1087,9 @@ impl GenerationSchedule {
         }
 
         if chunks.is_empty() {
+            if !requests.is_empty() {
+                self.send_writes(chunks, requests);
+            }
             return;
         }
 
@@ -1108,12 +1109,20 @@ impl GenerationSchedule {
         }
         drop(data);
 
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        self.send_writes(chunks, requests);
+    }
+
+    fn send_writes(&self, chunks: Vec<(ChunkPos, Chunk)>, requests: Vec<SaveRequest>) {
+        let writes = ChunkWrites { chunks, requests };
+        if let Err(e) = self.io_write.blocking_send(writes) {
             super::worker_logic::release_chunk_writes(
                 &self.io_lock,
-                e.0.iter().map(|(pos, _)| *pos),
+                e.0.chunks.iter().map(|(pos, _)| *pos),
             );
-            error!("Failed to send chunks to io write thread: {:?}", e);
+            error!(
+                "Failed to send {} chunks to the io write thread",
+                e.0.chunks.len()
+            );
         }
     }
 
@@ -1576,7 +1585,7 @@ impl GenerationSchedule {
                     });
                 }
             }
-            if level.should_save.swap(false, Relaxed) {
+            if level.should_save.swap(false, Acquire) {
                 self.save_all_chunk(false, level);
             }
             if level.shut_down_chunk_system.load(Relaxed) {

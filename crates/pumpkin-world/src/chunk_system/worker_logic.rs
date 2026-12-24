@@ -6,7 +6,7 @@ use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu, write_failed};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
-use crate::level::Level;
+use crate::level::{Level, SaveRequest};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
 use std::collections::hash_map::Entry;
@@ -266,8 +266,14 @@ pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<I
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
+pub struct ChunkWrites {
+    pub chunks: Vec<(ChunkPos, Chunk)>,
+    /// Answered once these and all earlier chunks are on the disk.
+    pub requests: Vec<SaveRequest>,
+}
+
 pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+    mut recv: tokio::sync::mpsc::Receiver<ChunkWrites>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
@@ -279,8 +285,11 @@ pub async fn io_write_work(
             level.flush_due_regions().await;
             last_flush = Instant::now();
         }
-        let data = match received {
-            Ok(Some(data)) => data,
+        let ChunkWrites {
+            chunks: data,
+            requests,
+        } = match received {
+            Ok(Some(writes)) => writes,
             Ok(None) => break,
             Err(_) => continue,
         };
@@ -325,6 +334,13 @@ pub async fn io_write_work(
         if upgrade_failed {
             write_failed(format_args!("Failed to upgrade chunks for saving"));
             break;
+        }
+        if !requests.is_empty() {
+            let synced = level.chunk_saver.sync_changed().await;
+            let synced = synced.map_err(|err| format!("Failed to save chunks: {err}"));
+            for request in requests {
+                let _ = request.send(synced.clone());
+            }
         }
     }
 }
