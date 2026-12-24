@@ -488,6 +488,25 @@ mod view_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn the_nether_is_closed_by_the_rule_of_the_world_one_leaves() -> TestResult<()> {
+        let (_dir, _server, nether, player, _peer) = java_player_in(&Dimension::THE_NETHER).await?;
+        for open in [false, true] {
+            nether.set_game_rule(
+                &GameRule::AllowEnteringNetherUsingPortals,
+                GameRuleValue::Bool(open),
+            );
+            let entered = player.get_entity().try_use_portal(
+                player.as_ref(),
+                nether.clone(),
+                PORTAL,
+                crate::world::portal::PortalType::Nether,
+            );
+            assert_eq!(entered, open);
+        }
+        Ok(())
+    }
+
     fn perform_respawn(player: &Arc<Player>) -> TestResult<()> {
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
