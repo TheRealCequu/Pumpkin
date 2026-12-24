@@ -4031,6 +4031,10 @@ impl LivingEntity {
 
         for hand in Hand::all() {
             let stack = self.get_stack_in_hand(caller, hand);
+            // A used up totem stays behind as a stack of zero, which still has its components.
+            if stack.is_empty() {
+                continue;
+            }
             let Some(death_protection) = stack.get_data_component::<DeathProtectionImpl>().cloned()
             else {
                 continue;
