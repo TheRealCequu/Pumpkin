@@ -37,19 +37,21 @@ const GUARDS: [&str; 3] = ["white_list", "enforce_whitelist", "op_permission_lev
 
 /// Fails if one of the [`GUARDS`] is in the text, but where nothing reads it.
 pub fn check_guards(source: &str) -> Result<(), String> {
-    fn find<'a>(table: &'a Table<'a>, is_root: bool) -> Option<(&'a Key<'a>, &'static str)> {
+    // `place` is missing where the server reads nothing.
+    fn find<'a>(table: &'a Table<'a>, place: Option<&Node>) -> Option<(&'a Key<'a>, &'static str)> {
         let plain = |name: &str| name.replace(['-', '_'], "").to_ascii_lowercase();
         table.iter().find_map(|(key, value)| {
+            let setting = place.and_then(|place| place.child(key.name));
             GUARDS
                 .into_iter()
-                .find(|guard| plain(key.name) == plain(guard) && !(is_root && key.name == *guard))
+                .find(|guard| setting.is_none() && plain(key.name) == plain(guard))
                 .map(|guard| (key, guard))
-                .or_else(|| find(value.as_table()?, false))
+                .or_else(|| find(value.as_table()?, setting.as_ref()))
         })
     }
     let arena = Arena::new();
     let document = toml_spanner::parse_recoverable(source, &arena);
-    find(document.table(), true).map_or(Ok(()), |(key, guard)| {
+    find(document.table(), Some(&Node::root())).map_or(Ok(()), |(key, guard)| {
         let start = source.floor_char_boundary((key.span.start as usize).min(source.len()));
         let line = source[..start].matches('\n').count() + 1;
         Err(format!(

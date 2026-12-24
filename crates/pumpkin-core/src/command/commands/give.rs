@@ -63,20 +63,23 @@ impl CommandExecutor for GiveExecutor {
                 let take = remaining.min(max_stack);
                 let mut stack = parsed_stack.clone();
                 stack.item_count = take as u8;
-                target.inventory().insert_stack_anywhere(&mut stack);
-                // Vanilla `Inventory.add` discards the rest for players with infinite materials.
-                if stack.is_empty() || target.is_creative() {
-                    let pitch = (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.7, 1.0);
-                    target.world().play_sound_fine(
-                        Sound::EntityItemPickup,
-                        SoundCategory::Players,
-                        &target.position(),
-                        0.2,
-                        pitch * 2.0,
-                    );
-                } else {
-                    target.drop_given_item(stack);
-                }
+                target.run_in_tick(move |player| {
+                    player.inventory().insert_stack_anywhere(&mut stack);
+                    // Vanilla `Inventory.add` discards the rest for players with infinite materials.
+                    if stack.is_empty() || player.is_creative() {
+                        let pitch =
+                            (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.7, 1.0);
+                        player.world().play_sound_fine(
+                            Sound::EntityItemPickup,
+                            SoundCategory::Players,
+                            &player.position(),
+                            0.2,
+                            pitch * 2.0,
+                        );
+                    } else {
+                        player.drop_given_item(stack);
+                    }
+                });
                 remaining -= take;
             }
         }

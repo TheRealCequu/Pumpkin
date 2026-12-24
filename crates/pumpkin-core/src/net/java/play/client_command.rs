@@ -24,11 +24,7 @@ impl JavaClient {
                 };
                 let hardcore = server.basic_config.hardcore;
                 player.spawn_task(async move {
-                    player_c
-                        .world()
-                        .clone()
-                        .respawn_player(&player_c, false, respawning)
-                        .await;
+                    player_c.respawn_in_world(respawning).await;
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }
@@ -80,7 +76,7 @@ impl JavaClient {
         let world = player.world();
         let level_info = world.level_info.load();
         let minecart_improvements_enabled = world
-            .level_info
+            .folder_info
             .load()
             .enabled_features
             .iter()

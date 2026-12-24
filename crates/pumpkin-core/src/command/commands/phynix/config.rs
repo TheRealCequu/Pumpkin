@@ -649,6 +649,19 @@ pub fn hide_secret(line: &str) -> String {
     line.to_string()
 }
 
+/// Whether the line is a `/phynix` that only shows something, or saves or stops the server.
+pub fn works_without_pause(line: &str) -> bool {
+    let words: Vec<_> = line.split_whitespace().collect();
+    match words[..] {
+        [name] | [name, _] => is_name(name),
+        [name, PART, action, ..] => is_name(name) && matches!(action, "list" | "get" | "search"),
+        [name, super::server::PART, action, ..] => {
+            is_name(name) && matches!(action, "save" | "stop")
+        }
+        _ => false,
+    }
+}
+
 fn is_name(word: &str) -> bool {
     let word = word.trim_start_matches('/');
     std::iter::once(&NAME)

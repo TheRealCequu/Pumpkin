@@ -1,0 +1,198 @@
+syntax = "proto3";
+
+package patchbukkit.player;
+
+import "google/protobuf/empty.proto";
+import "patchbukkit/common/types.proto";
+
+option java_multiple_files = true;
+option java_package = "patchbukkit.player";
+
+service PlayerCalls {
+  rpc GetPlayerProfile(patchbukkit.common.UUID) returns (PlayerProfile);
+  rpc GetPlayerState(patchbukkit.common.UUID) returns (PlayerState);
+  rpc ChangePlayer(ChangePlayerRequest) returns (ChangePlayerResponse);
+  rpc KickPlayer(KickPlayerRequest) returns (google.protobuf.Empty);
+  rpc TeleportPlayer(TeleportPlayerRequest) returns (TeleportPlayerResponse);
+  rpc SendChat(SendChatRequest) returns (google.protobuf.Empty);
+  rpc GetStatistic(Statistic) returns (Statistic);
+  rpc SetStatistic(Statistic) returns (google.protobuf.Empty);
+}
+
+// The numbers of the category and of what it counts are those of the registries.
+message Statistic {
+  patchbukkit.common.UUID player = 1;
+  int32 category = 2;
+  int32 id = 3;
+  int32 value = 4;
+}
+
+// What stays the same as long as a player is online.
+message PlayerProfile {
+  string name = 1;
+  int32 entity_id = 2;
+  repeated ProfileProperty properties = 3;
+  string address = 4;
+  int32 port = 5;
+  // What the client typed in to get here. Empty for Bedrock.
+  string hostname = 6;
+  int32 protocol_version = 7;
+  // Whether the client reads the packets of Java.
+  bool java = 8;
+  bool played_before = 9;
+  // In milliseconds since 1970.
+  int64 first_played = 10;
+  int64 last_played = 11;
+  // The persistent data of plugins, as a compound {"plugin:key": value}. Empty if there is none.
+  bytes persistent_data = 12;
+}
+
+message ProfileProperty {
+  string name = 1;
+  string value = 2;
+  optional string signature = 3;
+}
+
+message PlayerState {
+  // Nothing else is set if the player is gone.
+  bool online = 1;
+  patchbukkit.common.Location location = 2;
+  patchbukkit.common.Vec3 velocity = 3;
+  float head_yaw = 4;
+  bool on_ground = 5;
+  int32 game_mode = 6;
+  float health = 7;
+  Food food = 8;
+  Experience experience = 9;
+  PlayerAbilities abilities = 10;
+  bool sneaking = 11;
+  bool sprinting = 12;
+  bool swimming = 13;
+  bool gliding = 14;
+  // The bed, while the player sleeps.
+  patchbukkit.common.Vec3 bed = 15;
+  bool op = 16;
+  int32 ping = 17;
+  optional string brand = 18;
+  ClientOptions options = 19;
+  RespawnPoint respawn_point = 20;
+  bool sleeping_ignored = 21;
+}
+
+message Food {
+  int32 level = 1;
+  float saturation = 2;
+  float exhaustion = 3;
+}
+
+message Experience {
+  int32 level = 1;
+  float progress = 2;
+  // Only Java wants to know it.
+  int32 total = 3;
+}
+
+message PlayerAbilities {
+  bool invulnerable = 1;
+  bool flying = 2;
+  bool may_fly = 3;
+  bool instant_build = 4;
+  bool may_build = 5;
+  float fly_speed = 6;
+  float walk_speed = 7;
+}
+
+message ClientOptions {
+  string locale = 1;
+  int32 view_distance = 2;
+  int32 chat_mode = 3;
+  bool chat_colors = 4;
+  int32 skin_parts = 5;
+  bool left_handed = 6;
+  bool text_filtering = 7;
+  bool server_listing = 8;
+}
+
+message RespawnPoint {
+  patchbukkit.common.Location location = 1;
+  bool forced = 2;
+}
+
+message PersistentDataChange {
+  // Like PlayerProfile.persistent_data, only what is new.
+  bytes set = 1;
+  // "plugin:key"
+  repeated string removed = 2;
+}
+
+message ChangePlayerRequest {
+  patchbukkit.common.UUID uuid = 1;
+  oneof change {
+    int32 game_mode = 2;
+    Food food = 3;
+    Experience experience = 4;
+    PlayerAbilities abilities = 5;
+    bool op = 6;
+    bool sneaking = 7;
+    bool sprinting = 8;
+    float health = 9;
+    // The entity that this player does not see, or sees again.
+    patchbukkit.common.UUID hide_entity = 10;
+    patchbukkit.common.UUID show_entity = 11;
+    ListName list_name = 12;
+    int32 list_order = 13;
+    // Without a place, the player has none any more.
+    RespawnPoint respawn_point = 14;
+    bool sleeping_ignored = 15;
+    // Without a time, the player has the one of the world.
+    PlayerTime time = 16;
+    PersistentDataChange persistent_data = 17;
+    Skin skin = 18;
+    // Makes the client build its own player anew.
+    bool reload_client = 19;
+  }
+}
+
+message ListName {
+  // Without a name, the client shows the one of the player.
+  optional string name = 1;
+}
+
+message PlayerTime {
+  optional int64 time = 1;
+  bool relative = 2;
+}
+
+message Skin {
+  repeated ProfileProperty properties = 1;
+}
+
+message ChangePlayerResponse {
+  // False if a plugin prevented it.
+  bool changed = 1;
+}
+
+message KickPlayerRequest {
+  patchbukkit.common.UUID uuid = 1;
+  string message = 2;
+}
+
+message TeleportPlayerRequest {
+  patchbukkit.common.UUID uuid = 1;
+  patchbukkit.common.Location location = 2;
+  // A name of Bukkit's TeleportCause.
+  string cause = 3;
+}
+
+message TeleportPlayerResponse {
+  bool teleported = 1;
+}
+
+message SendChatRequest {
+  patchbukkit.common.UUID uuid = 1;
+  string message = 2;
+  // The key of the chat type without its namespace.
+  string chat_type = 3;
+  string sender_name = 4;
+  optional string target_name = 5;
+}

@@ -1,6 +1,7 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::entity::player::Player;
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::Taggable;
@@ -63,11 +64,15 @@ impl Ignition {
         location: BlockPos,
         fire_pos: BlockPos,
         block: &Block,
-        fire_event_pos: BlockPos,
+        cause: IgniteCause,
         before_write: impl FnOnce(BlockPos),
     ) -> Option<BlockPos> {
         let (pos, expected, state) = Self::target(world, location, fire_pos, block)?;
         if !Arc::ptr_eq(world, &player.world()) {
+            return None;
+        }
+        // An item that a plugin keeps from lighting anything isn't used up.
+        if !FireBlockBase::ignites_from_entity(world, &pos, cause, Some(player)) {
             return None;
         }
         before_write(pos);
@@ -77,8 +82,10 @@ impl Ignition {
         // Flint and steel signals at the clicked block, fire charges at the new fire.
         let (event, origin) = if pos == location {
             (GameEvent::BlockChange, location)
+        } else if matches!(cause, IgniteCause::FlintAndSteel) {
+            (GameEvent::BlockPlace, location)
         } else {
-            (GameEvent::BlockPlace, fire_event_pos)
+            (GameEvent::BlockPlace, fire_pos)
         };
         world.emit_game_event_with_context(
             event.name(),

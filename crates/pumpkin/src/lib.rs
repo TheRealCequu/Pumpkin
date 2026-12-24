@@ -4,8 +4,10 @@ use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
+use benchmark::BenchmarkOptions;
 use clap::Parser;
 
+pub mod benchmark;
 pub mod takeover;
 
 /// Selects the server startup path.
@@ -13,6 +15,9 @@ pub mod takeover;
 pub enum StartupCommand {
     DedicatedServer(DedicatedServerOptions),
     GameTestServer(GameTestOptions),
+    Benchmark(BenchmarkOptions),
+    /// The test server of a benchmark, which starts it itself.
+    BenchmarkServer,
 }
 
 /// Holds the options for a `GameTest` server run.
@@ -56,7 +61,8 @@ struct GameTestArgs {
 /// Holds the recognised options for dedicated startup.
 #[derive(Debug, Eq, Parser, PartialEq)]
 #[command(name = "phynix", version, disable_help_flag = true)]
-#[command(after_help = "Without options it starts the server in this folder.")]
+#[command(after_help = "Without options it starts the server in this folder.\n\
+    --benchmark measures how many players this machine can take, --benchmark --help says how.")]
 pub struct DedicatedServerOptions {
     /// Convert the chunks of all worlds to this format (anvil, linear or pump) and exit.
     #[arg(long = "convert-world")]
@@ -120,13 +126,41 @@ fn parse_dedicated_args(
     DedicatedServerOptions::try_parse_from(known)
 }
 
-/// Selects `GameTest` mode when `--tests` is present and parses its options.
+/// Leaves out what panels and `server.jar` add to every start.
+fn without_start_command(args: Vec<String>) -> Vec<String> {
+    let mut left = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        let has_value = args.peek().is_some_and(|next| !next.starts_with('-'));
+        match arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag) {
+            "nogui" | "--nogui" => {}
+            "-h" if !has_value => left.push(arg),
+            "-p" | "--port" | "-h" | "--host" => {
+                if has_value && !arg.contains('=') {
+                    args.next();
+                }
+            }
+            _ => left.push(arg),
+        }
+    }
+    left
+}
+
+/// Selects the benchmark for `--benchmark` and `GameTest` mode when `--tests` is
+/// present and parses its options.
 /// Unknown dedicated server arguments are reported through `warn_unknown`.
 pub fn parse_startup_command(
     args: impl IntoIterator<Item = String>,
     warn_unknown: impl FnMut(&str),
 ) -> Result<StartupCommand, clap::Error> {
     let args: Vec<String> = args.into_iter().collect();
+    if args.iter().any(|arg| arg == benchmark::SERVER_FLAG) {
+        return Ok(StartupCommand::BenchmarkServer);
+    }
+    if args.iter().any(|arg| arg == "--benchmark") {
+        let args = std::iter::once("phynix".to_string()).chain(without_start_command(args));
+        return BenchmarkOptions::try_parse_from(args).map(StartupCommand::Benchmark);
+    }
     if !args
         .iter()
         .any(|arg| arg == "--tests" || arg.starts_with("--tests="))
@@ -177,6 +211,25 @@ mod tests {
                     && options.init_settings
         ));
         assert_eq!(reported, ["--unknown-option"]);
+    }
+
+    #[test]
+    fn benchmark_starts_with_the_start_command_of_a_server() {
+        let parse = |args: &str| {
+            parse_startup_command(args.split(' ').map(str::to_owned), |arg| {
+                assert_eq!(arg, "");
+            })
+            .ok()
+        };
+        let plain = parse("--benchmark --players 5");
+        assert!(matches!(plain, Some(StartupCommand::Benchmark(_))));
+        for args in [
+            "--port 25565 --host 0.0.0.0 --benchmark --players 5 nogui",
+            "-p=25565 --benchmark -h 0.0.0.0 --players 5",
+        ] {
+            assert_eq!(parse(args), plain, "{args}");
+        }
+        assert_eq!(parse("--benchmark --player-count 5"), None);
     }
 
     #[test]

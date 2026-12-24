@@ -21,8 +21,35 @@ env:
   CARGO_PROFILE_RELEASE_LTO: thin
 
 jobs:
+  build_java_bridge:
+    name: Build the Java half of the plugin support
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Build
+        working-directory: crates/pumpkin-java/java
+        run: ./gradlew :patchbukkit:jar
+
+      # Nobody but Mojang may distribute them. Servers download them on their own.
+      - name: Check that no classes of Minecraft or Paper are in it
+        run: |
+          jar tf crates/pumpkin-java/java/patchbukkit/build/libs/patchbukkit.jar > classes.txt
+          grep -qx 'org/patchbukkit/bootstrap/HeadlessPaperServer.class' classes.txt
+          ! grep -E '(^|/)(net/minecraft|com/mojang|org/bukkit|org/spigotmc|io/papermc)/' classes.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java-bridge
+          path: crates/pumpkin-java/java/patchbukkit/build/libs/patchbukkit.jar
+          if-no-files-found: error
+
   build_release:
     name: Build Release
+    needs: build_java_bridge
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -55,6 +82,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.arch }}
+
+      # The build puts it into the executable.
+      - uses: actions/download-artifact@v8
+        with:
+          name: java-bridge
+          path: crates/pumpkin-java/java/patchbukkit/build/libs
 
       - name: Build Release
         shell: bash

@@ -104,11 +104,11 @@ pub struct GenerationSchedule {
 }
 
 impl GenerationSchedule {
-    fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
+    fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk, new: bool) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
         if previous.is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
+                .push(LoadedChunkChange::Loaded { pos, new });
         }
         previous
     }
@@ -695,7 +695,7 @@ impl GenerationSchedule {
                         match holder.chunk.as_ref().expect("chunk exists") {
                             Chunk::Level(chunk) => {
                                 self.apply_lighting_override(chunk);
-                                self.publish_chunk(pos, chunk.clone());
+                                self.publish_chunk(pos, chunk.clone(), false);
                                 self.listener.process_new_chunk(pos, chunk);
                             }
                             Chunk::Proto(_) => panic!(),
@@ -1254,7 +1254,7 @@ impl GenerationSchedule {
                 match &chunk {
                     Chunk::Level(data) => {
                         self.apply_lighting_override(data);
-                        let result = self.publish_chunk(pos, data.clone());
+                        let result = self.publish_chunk(pos, data.clone(), false);
                         if result.is_some() {
                             warn!(
                                 "receive_chunk(IO): replacing existing public chunk at {:?}",
@@ -1336,7 +1336,7 @@ impl GenerationSchedule {
                                 self.apply_lighting_override(&chunk);
                                 let public_chunk = chunk.clone();
                                 if was_public {
-                                    self.publish_chunk(new_pos, public_chunk);
+                                    self.publish_chunk(new_pos, public_chunk, true);
                                     info!(
                                         "Notifying players: regenerated chunk at {:?} (was already public)",
                                         new_pos
@@ -1345,7 +1345,7 @@ impl GenerationSchedule {
                                     holder.chunk = Some(Chunk::Level(chunk));
                                 } else {
                                     holder.chunk = Some(Chunk::Level(chunk));
-                                    let result = self.publish_chunk(new_pos, public_chunk);
+                                    let result = self.publish_chunk(new_pos, public_chunk, true);
                                     holder.public = true;
                                     if result.is_some() {
                                         warn!(

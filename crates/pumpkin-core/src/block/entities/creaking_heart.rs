@@ -28,6 +28,7 @@ use crate::block::blocks::creaking_heart::CreakingHeartBlock;
 use crate::entity::mob::{Mob, creaking::CreakingEntity, spawn::EntitySpawnReason};
 use crate::entity::spawn_util::{SpawnStrategy, try_spawn_mob};
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::{World, entity_islands::BLOCK_UPDATE_REACH, game_event::GameEventContext};
 
 use super::BlockEntity;
@@ -460,6 +461,7 @@ impl CreakingHeartBlockEntity {
             SPAWN_RANGE_Y,
             SpawnStrategy::OnTopOfColliderNoLeaves,
             true,
+            CreatureSpawnReason::Spawner,
         ) else {
             return;
         };

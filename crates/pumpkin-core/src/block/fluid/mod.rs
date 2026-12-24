@@ -31,12 +31,17 @@ pub(crate) fn form_from_fluid(
         world.clone(),
         *pos,
         formed,
+        formed.default_state.id,
     );
     if let Some(event) = world.fire_block_event(pos, fluid_block, event)
         && world
             .set_block_state_if(
                 pos,
-                event.block.default_state.id,
+                if event.block == formed {
+                    event.new_state_id
+                } else {
+                    event.block.default_state.id
+                },
                 pumpkin_world::world::BlockFlags::NOTIFY_ALL,
                 |id| id == state_id,
             )

@@ -21,6 +21,9 @@ pub struct BlockBurnEvent {
     /// The block that is igniting the fire.
     pub igniting_block: &'static Block,
 
+    /// The position of that block.
+    pub igniting_pos: BlockPos,
+
     /// The block that is burning.
     pub block: &'static Block,
 

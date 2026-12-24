@@ -1,0 +1,222 @@
+syntax = "proto3";
+
+package patchbukkit.entity;
+
+import "google/protobuf/empty.proto";
+import "patchbukkit/common/types.proto";
+
+option java_multiple_files = true;
+option java_package = "patchbukkit.entity";
+
+// Entities of all kinds, players too as far as every entity has it.
+service EntityCalls {
+  rpc FindEntities(EntityQuery) returns (EntityStates);
+  // Those of the given ones that are no longer in any world.
+  rpc FindGoneEntities(EntityIds) returns (EntityIds);
+  rpc GetEntityData(patchbukkit.common.UUID) returns (EntityData);
+  // Without an event for Java plugins, because Paper has called it before.
+  rpc SpawnEntity(SpawnEntityRequest) returns (SpawnedEntity);
+  rpc ChangeEntity(ChangeEntityRequest) returns (google.protobuf.Empty);
+  rpc RemoveEntity(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  rpc TeleportEntity(TeleportEntityRequest) returns (Success);
+  // Fires the event of regaining health.
+  rpc HealEntity(HealEntityRequest) returns (google.protobuf.Empty);
+  rpc DamageEntity(DamageEntityRequest) returns (Success);
+  rpc AddPotionEffect(AddPotionEffectRequest) returns (Success);
+  rpc RemovePotionEffect(RemovePotionEffectRequest) returns (Success);
+  rpc ChangePassenger(ChangePassengerRequest) returns (Success);
+  rpc SwingHand(SwingHandRequest) returns (google.protobuf.Empty);
+}
+
+message Success {
+  bool success = 1;
+}
+
+message EntityIds {
+  repeated patchbukkit.common.UUID ids = 1;
+}
+
+message Box {
+  patchbukkit.common.Vec3 min = 1;
+  patchbukkit.common.Vec3 max = 2;
+}
+
+message Chunk {
+  int32 x = 1;
+  int32 z = 2;
+}
+
+message EntityQuery {
+  // Without it all worlds are searched.
+  patchbukkit.common.UUID world = 1;
+  // Without one of these all entities are meant.
+  oneof what {
+    patchbukkit.common.UUID uuid = 2;
+    int32 id = 3;
+    Box box = 4;
+    Chunk chunk = 5;
+  }
+}
+
+message EntityStates {
+  repeated EntityState entities = 1;
+}
+
+// What plugins read most, in one message.
+message EntityState {
+  patchbukkit.common.UUID uuid = 1;
+  int32 id = 2;
+  string type = 3;
+  patchbukkit.common.UUID world = 4;
+  patchbukkit.common.Vec3 position = 5;
+  patchbukkit.common.Vec3 velocity = 6;
+  float yaw = 7;
+  float pitch = 8;
+  float head_yaw = 9;
+  Box box = 10;
+  bool on_ground = 11;
+  bool in_water = 12;
+  bool in_lava = 13;
+  // The number of the constant in Minecraft's Pose.
+  int32 pose = 14;
+  bool sneaking = 15;
+  bool swimming = 21;
+  bool invisible = 22;
+  repeated patchbukkit.common.UUID passengers = 16;
+  patchbukkit.common.UUID vehicle = 17;
+  int32 ticks_lived = 18;
+  // Only for living entities.
+  LivingState living = 19;
+  // What a mob attacks.
+  patchbukkit.common.UUID target = 20;
+}
+
+message LivingState {
+  float health = 1;
+  float absorption = 2;
+  float last_damage = 3;
+  int32 no_damage_ticks = 4;
+  patchbukkit.common.UUID killer = 5;
+  int32 no_action_ticks = 6;
+  int32 arrows = 7;
+  int32 stingers = 8;
+}
+
+message AttributeModifier {
+  string id = 1;
+  double amount = 2;
+  // The number of the constant in Bukkit's Operation.
+  int32 operation = 3;
+  // Whether it is saved with the entity.
+  bool permanent = 4;
+}
+
+message Attribute {
+  string name = 1;
+  double base = 2;
+  repeated AttributeModifier modifiers = 3;
+}
+
+// Everything that is saved with the entity. A player has no items and no abilities here.
+message EntityData {
+  // The attributes are not in it.
+  bytes nbt = 1;
+  repeated Attribute attributes = 2;
+}
+
+// Only what is set changes.
+message ChangeEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  // The top-level keys of the entity's NBT with a new value.
+  bytes nbt = 2;
+  repeated string removed_nbt = 3;
+  // Each with all of its modifiers.
+  repeated Attribute attributes = 4;
+  patchbukkit.common.Vec3 velocity = 5;
+  optional float yaw = 6;
+  optional float pitch = 7;
+  optional int32 pose = 8;
+  optional bool sneaking = 9;
+  optional bool swimming = 10;
+  optional bool invisible = 11;
+  optional float health = 12;
+  optional float absorption = 13;
+  optional float last_damage = 14;
+  optional int32 no_damage_ticks = 15;
+  optional int32 no_action_ticks = 16;
+  optional int32 arrows = 17;
+  optional int32 stingers = 18;
+  // An empty id takes the target away.
+  patchbukkit.common.UUID target = 19;
+}
+
+message SpawnEntityRequest {
+  string type = 1;
+  patchbukkit.common.UUID world = 2;
+  patchbukkit.common.Vec3 position = 3;
+  // The name of the constant in Bukkit's SpawnReason.
+  string reason = 4;
+  // All of it.
+  ChangeEntityRequest data = 5;
+  // Lightning that hurts nobody, which is not saved.
+  bool visual_only = 6;
+}
+
+message SpawnedEntity {
+  // Not set if the entity limits or another plugin did not let it in.
+  EntityState entity = 1;
+}
+
+message TeleportEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  patchbukkit.common.Location location = 2;
+  // The name of the constant in Bukkit's TeleportCause.
+  string cause = 3;
+}
+
+message HealEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  float amount = 2;
+}
+
+message DamageEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  float amount = 2;
+  string damage_type = 3;
+  patchbukkit.common.UUID direct_entity = 4;
+  patchbukkit.common.UUID causing_entity = 5;
+  patchbukkit.common.Vec3 position = 6;
+  // Lets it die, whatever protects it.
+  bool kill = 7;
+}
+
+message PotionEffect {
+  string type = 1;
+  int32 duration = 2;
+  int32 amplifier = 3;
+  bool ambient = 4;
+  bool particles = 5;
+  bool icon = 6;
+}
+
+message AddPotionEffectRequest {
+  patchbukkit.common.UUID uuid = 1;
+  PotionEffect effect = 2;
+}
+
+message RemovePotionEffectRequest {
+  patchbukkit.common.UUID uuid = 1;
+  // Without it all effects go.
+  optional string type = 2;
+}
+
+message ChangePassengerRequest {
+  patchbukkit.common.UUID vehicle = 1;
+  patchbukkit.common.UUID passenger = 2;
+  bool add = 3;
+}
+
+message SwingHandRequest {
+  patchbukkit.common.UUID uuid = 1;
+  bool off_hand = 2;
+}

@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package patchbukkit.itemstack;
+
+option java_multiple_files = true;
+option java_package = "patchbukkit.itemstack";
+option java_outer_classname = "ItemStackProto";
+
+// Empty stands for an empty slot.
+message ItemStack {
+  string type = 1;
+  uint32 amount = 2;
+  // The item as Minecraft saves it, with everything that is stored on it. Both sides read nothing else.
+  bytes item_nbt = 3;
+}

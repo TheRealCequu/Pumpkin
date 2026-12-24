@@ -1,11 +1,11 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, mem};
 
 use super::Player;
 use crate::containment::contain;
 
-type Call = Box<dyn FnOnce(&Player)>;
+type Call = Box<dyn FnOnce(&Player) + Send>;
 
-struct Held {
+pub(crate) struct Held {
     player: i32,
     levels: i32,
     calls: Vec<Call>,
@@ -23,6 +23,7 @@ thread_local! {
 pub struct HeldCalls<'a> {
     /// `None` when an outer one already holds back the calls.
     player: Option<&'a Player>,
+    asks_about_result: bool,
 }
 
 impl<'a> HeldCalls<'a> {
@@ -40,7 +41,15 @@ impl<'a> HeldCalls<'a> {
         });
         Self {
             player: is_outermost.then_some(player),
+            asks_about_result: true,
         }
+    }
+
+    /// For a caller that calls [`Player::ask_about_result`] itself, later on.
+    pub fn start_quietly(player: &'a Player) -> Self {
+        let mut held = Self::start(player);
+        held.asks_about_result = false;
+        held
     }
 }
 
@@ -56,7 +65,15 @@ impl Drop for HeldCalls<'_> {
                 call(player);
             }
         }
+        if self.asks_about_result && !std::thread::panicking() {
+            player.ask_about_result();
+        }
     }
+}
+
+/// Exchanges what this thread holds back, for a thread that lends its work to another one.
+pub(crate) fn swap(other: &mut Option<Held>) {
+    HELD.with_borrow_mut(|held| mem::swap(held, other));
 }
 
 /// Whether the calls of `player` are held back on this thread.
@@ -68,7 +85,7 @@ pub(super) fn is_held(player: &Player) -> bool {
 }
 
 /// Runs `call` at once, or later when the calls of `player` are held back.
-pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + 'static) {
+pub(crate) fn call_or_hold(player: &Player, call: impl FnOnce(&Player) + Send + 'static) {
     if !is_held(player) {
         call(player);
         return;

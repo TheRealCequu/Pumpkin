@@ -7,7 +7,7 @@ use crate::entity::player::Player;
 use super::PlayerEvent;
 
 /// Enum representing possible fishing event states.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerFishState {
     /// The player cast the fishing rod.
     Fishing,

@@ -133,6 +133,20 @@ thread_local! {
     static FUNCTION_CHAIN_HIT_COMMAND_LIMIT: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The function chain of one thread: depth, commands and the two limits it hit.
+#[derive(Default)]
+pub(crate) struct FunctionChain(usize, usize, bool, bool);
+
+impl FunctionChain {
+    /// Exchanges the chain of this thread with `self`.
+    pub(crate) fn swap(&mut self) {
+        self.0 = FUNCTION_CHAIN_DEPTH.replace(self.0);
+        self.1 = FUNCTION_CHAIN_COMMANDS.replace(self.1);
+        self.2 = FUNCTION_CHAIN_HIT_DEPTH_LIMIT.replace(self.2);
+        self.3 = FUNCTION_CHAIN_HIT_COMMAND_LIMIT.replace(self.3);
+    }
+}
+
 /// Why a function could not be executed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FunctionRunError {

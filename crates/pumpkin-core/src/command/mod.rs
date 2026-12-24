@@ -31,6 +31,7 @@ pub mod client_suggestions;
 pub mod commands;
 pub mod context;
 pub mod node;
+pub mod plugin_runtime;
 
 pub mod dispatcher {
     pub use pumpkin_command::dispatcher::*;
@@ -123,12 +124,14 @@ pub enum CommandSender {
     /// Nothingness. Anything sent to this sender is void.
     /// Has the same permissions as that of `CommandBlock`.
     Dummy,
+    /// Somebody that only a plugin knows, with their level. The plugin gets the messages.
+    Plugin(PermissionLvl, Arc<dyn Fn(TextComponent) + Send + Sync>),
 }
 
 impl fmt::Display for CommandSender {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Console => f.write_str("Server"),
+            Self::Console | Self::Plugin(..) => f.write_str("Server"),
             Self::Player(p) => f.write_str(&p.gameprofile.name),
             Self::CommandBlock(entity, ..) => f.write_str(&entity.name().get_text()),
             Self::Dummy => Ok(()),
@@ -182,6 +185,7 @@ impl CommandSender {
                 block_entity.on_updated(world);
             }
             Self::Dummy => {}
+            Self::Plugin(_, reply) => reply(text),
         }
     }
 
@@ -216,6 +220,7 @@ impl CommandSender {
             Self::Console => PermissionLvl::Four,
             Self::Player(p) => p.permission_lvl.load(),
             Self::CommandBlock(..) | Self::Dummy => PermissionLvl::Two,
+            Self::Plugin(level, _) => *level,
         }
     }
 
@@ -225,22 +230,23 @@ impl CommandSender {
             Self::Console => true,
             Self::Player(p) => p.permission_lvl.load().ge(&lvl),
             Self::CommandBlock(..) | Self::Dummy => PermissionLvl::Two >= lvl,
+            Self::Plugin(level, _) => *level >= lvl,
         }
     }
 
     /// Check if the sender has a specific permission
     pub fn has_permission(&self, server: &Server, node: &str) -> bool {
         match self {
-            Self::Console => true, // Console always has all permissions
+            Self::Console | Self::Plugin(PermissionLvl::Four, _) => true,
             Self::Player(p) => p.has_permission(server, node),
-            Self::CommandBlock(..) | Self::Dummy => {
+            Self::CommandBlock(..) | Self::Dummy | Self::Plugin(..) => {
                 let Some(p) = server.permission_manager.get_permission(node) else {
                     return false;
                 };
                 match p.default {
                     PermissionDefault::Allow => true,
                     PermissionDefault::Deny => false,
-                    PermissionDefault::Op(o) => o <= PermissionLvl::Two,
+                    PermissionDefault::Op(o) => o <= self.permission_lvl(),
                 }
             }
         }
@@ -249,7 +255,7 @@ impl CommandSender {
     #[must_use]
     pub fn position(&self) -> Option<Vector3<f64>> {
         match self {
-            Self::Console | Self::Dummy => None,
+            Self::Console | Self::Dummy | Self::Plugin(..) => None,
             Self::Player(p) => Some(p.living_entity.entity.pos.load()),
             Self::CommandBlock(c, ..) => Some(c.get_position().to_centered_f64()),
         }
@@ -258,7 +264,7 @@ impl CommandSender {
     #[must_use]
     pub fn rotation(&self) -> Option<(f32, f32)> {
         match self {
-            Self::Console | Self::Dummy => None,
+            Self::Console | Self::Dummy | Self::Plugin(..) => None,
             Self::Player(player) => Some(player.rotation()),
             Self::CommandBlock(command_block, world, _) => {
                 let pos = command_block.get_position();
@@ -286,7 +292,7 @@ impl CommandSender {
         match self {
             // These senders are not bound to a world. Use `world_or_first` to
             // fall back to the first world instead.
-            Self::Console | Self::Dummy => None,
+            Self::Console | Self::Dummy | Self::Plugin(..) => None,
             Self::Player(p) => Some(p.living_entity.entity.world.load_full()),
             Self::CommandBlock(_, w, _) => Some(w.clone()),
         }
@@ -307,7 +313,9 @@ impl CommandSender {
     #[must_use]
     pub fn get_locale(&self) -> Locale {
         match self {
-            Self::CommandBlock(..) | Self::Console | Self::Dummy => Locale::EnUs, // Default locale for console
+            Self::CommandBlock(..) | Self::Console | Self::Dummy | Self::Plugin(..) => {
+                Locale::EnUs // Default locale for console
+            }
             Self::Player(player) => {
                 Locale::from_str(&player.config.load().locale).unwrap_or(Locale::EnUs)
             }
@@ -329,7 +337,7 @@ impl CommandSender {
                     .game_rules
                     .send_command_feedback
             }
-            Self::Console => true,
+            Self::Console | Self::Plugin(..) => true,
             Self::Dummy => false,
         }
     }
@@ -343,7 +351,7 @@ impl CommandSender {
             }
             Self::Player(..) => true,
             Self::Console => BROADCAST_CONSOLE_TO_OPS.load(std::sync::atomic::Ordering::Relaxed),
-            Self::Dummy => false,
+            Self::Dummy | Self::Plugin(..) => false,
         }
     }
 
@@ -351,7 +359,7 @@ impl CommandSender {
     pub fn should_track_output(&self) -> bool {
         match self {
             Self::Dummy => false,
-            Self::Player(..) | Self::Console => true,
+            Self::Player(..) | Self::Console | Self::Plugin(..) => true,
             Self::CommandBlock(_, _, open) => open.load(Ordering::Acquire),
         }
     }
@@ -359,10 +367,10 @@ impl CommandSender {
     #[must_use]
     pub fn into_source(self, server: &Arc<Server>) -> CommandSource {
         match self {
-            Self::Console => {
+            Self::Console | Self::Plugin(..) => {
                 let (world, spawn_point) = Self::get_world_and_spawn_point(server);
                 CommandSource::new(
-                    Self::Console,
+                    self,
                     world,
                     None,
                     spawn_point,
@@ -421,7 +429,7 @@ impl CommandSender {
     fn get_world_and_spawn_point(server: &Arc<Server>) -> (Arc<World>, Vector3<f64>) {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let spawn_point = {
-            let level_data = world.level_info.load();
+            let level_data = world.folder_info.load();
 
             Vector3::new(level_data.spawn_x, level_data.spawn_y, level_data.spawn_z)
         };

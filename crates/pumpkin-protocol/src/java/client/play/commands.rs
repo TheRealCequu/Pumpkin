@@ -298,6 +298,9 @@ pub enum ArgumentType {
     Feature,
     SwingAnimation,
     Uuid,
+    /// A type that is already written for [`JavaMinecraftVersion::V_26_4`]. Older clients get a
+    /// text instead.
+    Serialized(Vec<u8>),
 }
 
 impl ArgumentType {
@@ -430,6 +433,10 @@ impl ArgumentType {
         if *version >= JavaMinecraftVersion::V_26_4 {
             return self.write_serializable(write);
         }
+        if let Self::Serialized(_) = self {
+            return Self::String(StringProtoArgBehavior::GreedyPhrase)
+                .write_to_buffer(write, version);
+        }
         if *version >= JavaMinecraftVersion::V_1_19 {
             let id = self.to_id(version);
             write.write_var_int(&(id).into())?;
@@ -515,7 +522,9 @@ impl ArgumentType {
             Self::Long { .. } => argument_type::LONG,
             Self::String(StringProtoArgBehavior::SingleWord) => argument_type::WORD,
             Self::String(StringProtoArgBehavior::QuotablePhrase) => argument_type::QUOTED_STRING,
-            Self::String(StringProtoArgBehavior::GreedyPhrase) => argument_type::GREEDY_STRING,
+            Self::String(StringProtoArgBehavior::GreedyPhrase) | Self::Serialized(_) => {
+                argument_type::GREEDY_STRING
+            }
             Self::Entity { .. } => argument_type::ENTITY,
             Self::GameProfile => argument_type::GAME_PROFILE,
             Self::BlockPos => argument_type::BLOCK_POS,
@@ -576,6 +585,9 @@ impl ArgumentType {
     }
 
     fn write_serializable(&self, write: &mut impl Write) -> Result<(), WritingError> {
+        if let Self::Serialized(bytes) = self {
+            return write.write_slice(bytes);
+        }
         write.write_var_int(&self.serializable_id().into())?;
         match self {
             Self::Float { min, max } => Self::write_number_arg(*min, *max, write),

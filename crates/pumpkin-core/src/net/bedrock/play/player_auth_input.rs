@@ -10,7 +10,7 @@ use crate::entity::player::ClientMove;
 
 impl BedrockClient {
     pub fn handle_player_auth_input(
-        &self,
+        self: &Arc<Self>,
         player: &Arc<Player>,
         packet: SPlayerAuthInput,
         server: &Arc<Server>,

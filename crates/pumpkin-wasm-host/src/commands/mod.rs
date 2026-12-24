@@ -293,7 +293,8 @@ impl pumpkin::plugin::command::HostCommandSender for PluginHostState {
             return Ok(CommandSenderType::Dummy);
         }
         match source.output.clone() {
-            pumpkin_core::command::CommandSender::Console => Ok(CommandSenderType::Console),
+            pumpkin_core::command::CommandSender::Console
+            | pumpkin_core::command::CommandSender::Plugin(..) => Ok(CommandSenderType::Console),
             pumpkin_core::command::CommandSender::Player(player) => {
                 Ok(CommandSenderType::Player(self.add(player)?))
             }

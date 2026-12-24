@@ -670,7 +670,10 @@ impl ItemStack {
         if let Some(item_name) =
             self.get_data_component::<crate::data_component_impl::ItemNameImpl>()
         {
-            return item_name.name.to_string();
+            return match &item_name.component {
+                Some(component) => component.as_ref().clone().get_text(),
+                None => item_name.name.to_string(),
+            };
         }
         self.item.registry_key.to_string()
     }
@@ -1127,6 +1130,26 @@ mod tests {
         ItemStack::new(1, &Item::IRON_SWORD)
     }
 
+    /// Each line is an item as in `/give` and the bytes that Paper 26.4.1 writes for it.
+    #[test]
+    fn items_written_by_paper_keep_every_value() {
+        for line in include_str!("paper_items.txt").lines() {
+            let (name, hex) = line.split_once('\t').unwrap();
+            let bytes: Vec<u8> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|byte| u8::from_str_radix(str::from_utf8(byte).unwrap(), 16).unwrap())
+                .collect();
+            let vanilla = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes))).unwrap();
+            let stack = ItemStack::read_item_stack(&vanilla.root_tag).expect(name);
+            let written = stack.to_nbt().unwrap();
+            assert!(
+                pumpkin_nbt::tag::compare_compound(&vanilla.root_tag, &written),
+                "{name} became {written:?}"
+            );
+        }
+    }
+
     fn stack_nbt(count: Option<NbtTag>) -> NbtCompound {
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", "minecraft:stone".to_string());
@@ -1378,12 +1401,7 @@ mod tests {
         let mut stack = ItemStack::new(1, &Item::FILLED_MAP);
         stack.patch.push((
             DataComponent::ItemName,
-            Some(
-                ItemNameImpl {
-                    name: Cow::Borrowed("filled_map.mansion"),
-                }
-                .to_dyn(),
-            ),
+            Some(ItemNameImpl::translate(Cow::Borrowed("filled_map.mansion")).to_dyn()),
         ));
 
         let compound = stack.to_nbt().expect("stack saves");

@@ -163,7 +163,7 @@ pub trait FlowingFluid: Send + Sync {
         // Try to flow down first
         if is_hole {
             let falling_props = self.get_flowing(Level::L8, true);
-            self.spread_to(world, fluid, &below_pos, falling_props);
+            self.spread_to(world, fluid, block_pos, &below_pos, falling_props);
 
             // Check if we should also spread to sides
             if props.level == Level::L8 && props.falling == Falling::False {
@@ -303,6 +303,7 @@ pub trait FlowingFluid: Send + Sync {
         &self,
         world: &Arc<World>,
         fluid: &'static Fluid,
+        from: &BlockPos,
         pos: &BlockPos,
         new_props: FlowingFluidProperties,
     ) {
@@ -348,11 +349,10 @@ pub trait FlowingFluid: Send + Sync {
         }
 
         // Before the replaced block breaks, so a cancel leaves it in place.
-        // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
         let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
             world.clone(),
-            *pos,
+            *from,
             *pos,
             Block::from_state_id(state_id),
         );
@@ -452,10 +452,11 @@ pub trait FlowingFluid: Send + Sync {
         &self,
         world: &Arc<World>,
         fluid: &'static Fluid,
+        from: &BlockPos,
         pos: &BlockPos,
         props: FlowingFluidProperties,
     ) {
-        self.apply_spread(world, fluid, pos, props);
+        self.apply_spread(world, fluid, from, pos, props);
     }
 
     /// Spreads fluid horizontally to adjacent positions using pathfinding.
@@ -487,7 +488,7 @@ pub trait FlowingFluid: Send + Sync {
         {
             let side_pos = block_pos.offset(direction.to_offset());
 
-            self.spread_to(world, fluid, &side_pos, props);
+            self.spread_to(world, fluid, block_pos, &side_pos, props);
         }
     }
 }

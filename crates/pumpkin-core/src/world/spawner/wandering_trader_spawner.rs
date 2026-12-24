@@ -18,6 +18,7 @@ use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::passive::wandering_trader::WanderingTraderEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_spawn_position_ok;
 
@@ -53,7 +54,7 @@ impl WanderingTraderSpawner {
         }
         self.tick_delay.store(DEFAULT_TICK_DELAY, Relaxed);
 
-        let info = world.level_info.load();
+        let info = world.folder_info.load();
         let mut spawn_delay = info.wandering_trader_spawn_delay - DEFAULT_TICK_DELAY;
         let mut spawn_chance = info.wandering_trader_spawn_chance;
         if spawn_delay <= 0 {
@@ -65,7 +66,7 @@ impl WanderingTraderSpawner {
                 spawn_chance = MIN_SPAWN_CHANCE;
             }
         }
-        world.level_info.rcu(|current| {
+        world.folder_info.rcu(|current| {
             let mut new_info = (**current).clone();
             new_info.wandering_trader_spawn_delay = spawn_delay;
             new_info.wandering_trader_spawn_chance = spawn_chance;
@@ -150,7 +151,9 @@ impl WanderingTraderSpawner {
         let yaw = rand::rng().random::<f32>() * 360.0;
         entity.get_entity().set_rotation(yaw, 0.0);
         finalize_spawn(&entity, world, EntitySpawnReason::Event, None);
-        world.spawn_entity(entity.clone()).then_some(entity)
+        world
+            .spawn_entity_for(entity.clone(), CreatureSpawnReason::Natural)
+            .then_some(entity)
     }
 
     fn find_spawn_position_near(

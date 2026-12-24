@@ -366,6 +366,11 @@ thread_local! {
     static EXEMPTIONS: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
+/// Exchanges the open scopes of this thread with `exemptions`.
+pub fn swap_exemptions(exemptions: &mut (u32, u32)) {
+    *exemptions = EXEMPTIONS.replace(*exemptions);
+}
+
 /// Spawns on this thread ignore the limits until this is dropped.
 #[must_use]
 pub struct ExemptionScope {
@@ -519,12 +524,7 @@ impl World {
             tally.counted_at = Some(now);
             tally.spawned.clear();
             drop(tally);
-            let simulation_distance = server
-                .advanced_config
-                .networking
-                .java
-                .simulation_distance
-                .get();
+            let simulation_distance = self.simulation_distance().get();
             let counted = self.count_entities(limits, i32::from(simulation_distance));
             tally = lock(&self.entity_limiter.tally);
             tally.replace(counted);
@@ -891,7 +891,7 @@ mod tests {
             .downcast_ref::<EndermanEntity>()
             .ok_or("no enderman")?
             .set_carried_block(Some(Block::DIRT.default_state.id));
-        enderman.get_mob().ok_or("no mob")?.on_die(None);
+        enderman.get_mob().ok_or("no mob")?.drop_inventory();
         note("enderman");
         let zombie = from_type(&EntityType::ZOMBIE, center, &world, Uuid::new_v4());
         let zombie = zombie.get_mob().ok_or("no mob")?.get_mob_entity();

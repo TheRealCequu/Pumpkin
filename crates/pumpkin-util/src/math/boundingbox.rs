@@ -466,6 +466,21 @@ impl BoundingBox {
             && self.max.z > other.min.z
     }
 
+    /// The squared distance between the nearest points of two boxes, `0` if they touch.
+    #[must_use]
+    pub const fn squared_distance(&self, other: &Self) -> f64 {
+        let x = (self.min.x - other.max.x)
+            .max(other.min.x - self.max.x)
+            .max(0.0);
+        let y = (self.min.y - other.max.y)
+            .max(other.min.y - self.max.y)
+            .max(0.0);
+        let z = (self.min.z - other.max.z)
+            .max(other.min.z - self.max.z)
+            .max(0.0);
+        x * x + y * y + z * z
+    }
+
     /// Computes the squared magnitude from a point to the nearest point on this bounding box.
     ///
     /// # Arguments

@@ -5,6 +5,7 @@ use crate::entity::MoverType;
 use crate::entity::player::advancement::predicate::KilledArrowVictim;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crossbeam::atomic::AtomicCell;
 use std::sync::Arc;
@@ -474,6 +475,7 @@ impl ArrowEntity {
             ambient: false,
             show_particles: true,
             show_icon: true,
+            hidden_effect: None,
         });
         item_stack.set_data_component(contents);
         drop(item_stack);
@@ -767,21 +769,30 @@ impl EntityBase for ArrowEntity {
             _ => {}
         }
 
+        let mut stack = Self::pickup_item_stack(
+            &self
+                .item_stack
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         if let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id)
             && let Some(server) = player.world().server.upgrade()
         {
             let mut event = crate::plugin::api::events::player::player_pickup_arrow::PlayerPickupArrowEvent::new(
                 player_arc,
                 self.entity.entity_id,
+                stack,
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
+            stack = event.item;
         }
 
-        // Pickup callbacks may teleport or respawn the player.
-        if player.living_entity.health.load() <= 0.0
+        // Pickup callbacks may teleport or respawn the player, or remove the arrow.
+        if self.entity.is_removed()
+            || player.living_entity.health.load() <= 0.0
             || player.is_spectator()
             || player.world().uuid != self.entity.world.load().uuid
             || !crate::world::pickup_area(player).intersects(&self.entity.bounding_box.load())
@@ -789,12 +800,6 @@ impl EntityBase for ArrowEntity {
             return;
         }
 
-        let mut stack = Self::pickup_item_stack(
-            &self
-                .item_stack
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
         let item_id = i32::from(stack.item.id);
         let picked_up = match pickup {
             ArrowPickup::Disallowed => false,
@@ -1021,7 +1026,11 @@ impl ArrowEntity {
         let source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
         if self.entity.entity_type.id == EntityType::SPECTRAL_ARROW.id {
             let duration = self.duration.load(Ordering::Relaxed);
-            living.add_effect_with_source(Self::spectral_glowing_effect(duration), Some(source));
+            living.add_effect_with_source(
+                Self::spectral_glowing_effect(duration),
+                Some(source),
+                EffectCause::Arrow,
+            );
             return;
         }
         let item_stack = self
@@ -1213,6 +1222,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1232,6 +1242,7 @@ mod tests {
                 ambient: false,
                 show_particles: false,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1556,6 +1567,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });

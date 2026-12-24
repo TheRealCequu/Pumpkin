@@ -2,6 +2,7 @@ mod client_input_tests;
 mod entity_store_bench;
 mod late_peaceful_tests;
 mod listener_lock_tests;
+mod menu_tests;
 mod tnt_bench;
 
 #[tokio::test]
@@ -4172,6 +4173,61 @@ async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// A tick can read a slot and write it back, and what came between would be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gift_waits_for_the_tick_of_the_player() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        command::CommandSender,
+        entity::{EntityBase, ai::test_support},
+    };
+    use pumpkin_data::{dimension::Dimension, item::Item};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Gifted")?;
+    let gold = || player.inventory.count_item(&Item::GOLD_INGOT);
+    let run = |command: &str| {
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, command);
+    };
+    let give = || run("give Gifted gold_ingot 3");
+    let wait_for_work = || {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while player.tick_work.is_empty() {
+            assert!(
+                std::time::Instant::now() < end,
+                "nothing waits for the tick"
+            );
+            std::thread::yield_now();
+        }
+    };
+    give();
+    assert_eq!(gold(), 3, "nobody ticks the player");
+
+    std::thread::scope(|scope| {
+        let tick = player.get_entity().claim_tick();
+        scope.spawn(give);
+        wait_for_work();
+        assert_eq!(gold(), 3);
+        give();
+        assert_eq!(gold(), 6, "a command in the tick of the player");
+        player.run_tick_work();
+        assert_eq!(gold(), 9);
+
+        scope.spawn(|| {
+            give();
+            run("clear Gifted gold_ingot");
+        });
+        wait_for_work();
+        drop(tick);
+    });
+    assert_eq!(gold(), 0);
+    server.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{
@@ -4216,6 +4272,79 @@ async fn a_player_who_left_picks_nothing_up() -> Result<(), Box<dyn std::error::
     drop_diamond(&late);
     touch_entities(&world, &late);
     assert_eq!(diamonds(&late), 0);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+/// Tells that a death began and takes its time.
+struct SlowDeath(tokio::sync::Notify);
+
+impl
+    crate::plugin::EventRwHandler<
+        crate::plugin::api::events::entity::entity_death::EntityDeathEvent,
+    > for SlowDeath
+{
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut crate::plugin::api::events::entity::entity_death::EntityDeathEvent,
+    ) -> crate::plugin::BoxFuture<'a, ()> {
+        Box::pin(async {
+            self.0.notify_one();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_who_dies_while_leaving_drops_their_things_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{EntityBase, ai::test_support, item::ItemEntity};
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::Inventory;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let dropped = || {
+        let entities = world.entities.load();
+        let items = entities
+            .iter()
+            .filter(|entity| entity.cast_any().is::<ItemEntity>());
+        items.count()
+    };
+    let (safe, _peer) = test_support::java_sound_recipient(&server, &world, "Safe")?;
+    safe.inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+    let (dying, _peer) = test_support::java_sound_recipient(&server, &world, "Dying")?;
+    dying
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+
+    // Somebody else is near, or the dropped things unload together with their chunk.
+    let chunk = dying.get_entity().chunk_pos.load();
+    world.level.mark_chunks_as_newly_watched(&[chunk]);
+    // Too late: the player keeps their things.
+    safe.end_ticks().await;
+    safe.kill();
+    assert!(safe.living_entity.health.load() > 0.0);
+    assert_eq!((dropped(), safe.inventory.get_stack(0).item_count), (0, 1));
+
+    let death = Arc::new(SlowDeath(tokio::sync::Notify::new()));
+    server
+        .plugin_manager
+        .register_blocking::<crate::plugin::api::events::entity::entity_death::EntityDeathEvent, _>(
+            death.clone(),
+            crate::plugin::EventPriority::Normal,
+            None,
+        );
+    let killed = dying.clone();
+    let blow = tokio::task::spawn_blocking(move || killed.kill());
+    death.0.notified().await;
+    crate::end_session(&server, &dying).await;
+    assert_eq!((dropped(), dying.inventory.get_stack(0).item_count), (1, 0));
+    blow.await?;
+    assert_eq!(dropped(), 1);
     world.level.shutdown().await;
     Ok(())
 }
@@ -4266,9 +4395,8 @@ async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::
     }
     let near = BlockPos::new(8, 90, 8);
     let place = NetherPortal::find_safe_location(&world, near, HorizontalAxis::X);
-    let (corner, axis, is_fallback) = place.ok_or("no place")?;
-    assert_eq!((corner, axis), (BlockPos::new(6, 81, 6), HorizontalAxis::X));
-    assert!(!is_fallback);
+    assert_eq!(place.lower_corner, BlockPos::new(6, 81, 6));
+    assert!(!place.is_fallback);
     server.shutdown().await;
     Ok(())
 }

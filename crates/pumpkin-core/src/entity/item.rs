@@ -1,5 +1,7 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+use crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent;
+use crate::plugin::api::events::player::player_attempt_pickup_item::PlayerAttemptPickupItemEvent;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
@@ -125,6 +127,34 @@ fn is_turn(clock: &Entity, item: &Entity, interval: u32) -> bool {
 
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
+
+    /// A copy of what lies there.
+    pub fn stack(&self) -> ItemStack {
+        self.item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn may_attempt_pickup(&self, player: &Arc<Player>) -> bool {
+        let world = self.entity.world.load();
+        let Some(item) = world.get_entity_by_id(self.entity.entity_id) else {
+            return false;
+        };
+        !world.cancelled_by_plugin(|| {
+            let remaining = Self::left_behind(player, &self.stack());
+            PlayerAttemptPickupItemEvent::new(player.clone(), item, remaining)
+        })
+    }
+
+    /// How many of `stack` stay on the ground when the player picks it up.
+    fn left_behind(player: &Player, stack: &ItemStack) -> u8 {
+        if player.is_creative() {
+            0
+        } else {
+            stack.item_count - player.inventory.room_for(stack)
+        }
+    }
 
     pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
         // TODO: vanilla rolls velocity and yaw from the entity `random`; not seed-reproducible.
@@ -826,8 +856,8 @@ impl EntityBase for ItemEntity {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         // Vanilla `ItemEntity.hurtServer`.
@@ -858,6 +888,7 @@ impl EntityBase for ItemEntity {
                 damage_type,
                 amount,
             )
+            .with_source(source, cause, position)
         }) {
             Some(event) if event.cancelled => return false,
             Some(event) => event.damage,
@@ -913,8 +944,12 @@ impl EntityBase for ItemEntity {
             }
         }
 
+        if !self.may_attempt_pickup(player) {
+            return;
+        }
+
         // No event while the pickup cannot happen, this runs every tick of contact.
-        let (item_name, count) = {
+        let (item_name, count, remaining) = {
             let stack = self
                 .item_stack
                 .lock()
@@ -923,14 +958,16 @@ impl EntityBase for ItemEntity {
             {
                 return;
             }
-            (stack.item.registry_key.to_string(), stack.item_count)
-        };
-        if self.entity.world.load().cancelled_by_plugin(|| {
-            crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent::new(
-                player.entity_id(),
-                item_name,
-                count,
+            (
+                stack.item.registry_key.to_string(),
+                stack.item_count,
+                Self::left_behind(player, &stack),
             )
+        };
+        let world = self.entity.world.load();
+        if world.cancelled_by_plugin(|| {
+            EntityPickupItemEvent::new(player.entity_id(), item_name, count - remaining)
+                .with_item(world.get_entity_by_id(self.entity.entity_id), remaining)
         }) {
             return;
         }
@@ -1023,7 +1060,11 @@ impl EntityBase for ItemEntity {
     }
 
     fn get_gravity(&self) -> f64 {
-        0.04
+        if self.entity.has_no_gravity() {
+            0.0
+        } else {
+            0.04
+        }
     }
 
     fn bedrock_y_offset(&self) -> f64 {

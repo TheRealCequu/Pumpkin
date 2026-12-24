@@ -23,6 +23,7 @@ use crate::entity::{
     mob::{Mob, MobEntity},
     player::Player,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 
 const STATE_SMALL: i32 = 0;
 const STATE_MID: i32 = 1;
@@ -129,7 +130,7 @@ impl PufferfishEntity {
             Some(self),
         ) {
             if let Some(living) = mob.get_living_entity() {
-                living.add_effect(Self::poison(state));
+                living.add_effect(Self::poison(state), EffectCause::Attack);
             }
             self.play_entity_sound(Sound::EntityPufferFishSting, 1.0, 1.0);
         }
@@ -217,7 +218,7 @@ impl Mob for PufferfishEntity {
                     0.0,
                 ));
             }
-            player.add_effect_with_source(Self::poison(state), this);
+            player.add_effect_with_source(Self::poison(state), this, EffectCause::Attack);
         }
     }
 

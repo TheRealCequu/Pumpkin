@@ -10,7 +10,10 @@ use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
-use crate::net::{ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig};
+use crate::net::chunk_cache::ChunkCache;
+use crate::net::{
+    ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
+};
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
 use crate::plugin::player::player_login::PlayerLoginEvent;
@@ -37,11 +40,13 @@ use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::{has_world_gen_settings, read_world_gen_settings};
+use pumpkin_world::world_info::data_files::{
+    adopt_dimension_rules, has_world_gen_settings, read_world_gen_settings,
+};
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
-use pumpkin_protocol::java::client::play::{CChangeDifficulty, CPlayerInfoUpdate, CTabList};
+use pumpkin_protocol::java::client::play::{CPlayerInfoUpdate, CTabList};
 use pumpkin_protocol::{BClientPacket, ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
@@ -66,13 +71,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::task::{Context, Poll};
-use std::{future::Future, sync::atomic::Ordering, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 pub mod builtin_test_functions;
+pub(crate) mod command_queue;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
@@ -99,6 +109,15 @@ use crate::data::advancement_data::AdvancementManager;
 /// How long [`Server::unload_world`] waits for the ticks of the world. One of them can wait for
 /// the plugin call that unloads it.
 const UNLOAD_GRACE: Duration = Duration::from_millis(250);
+
+/// How long a server that stops waits for a tick that may never end.
+const HANG_PATIENCE: Duration = Duration::from_secs(10);
+
+/// When a server that stops waits for nothing any more, counted from the wait for the last tick.
+const STOP_PATIENCE: Duration = Duration::from_secs(45);
+
+/// What a task gets at least, however late it is.
+const TASK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long [`Server::wait_for_unload`] waits at most.
 const UNLOAD_WAIT: Duration = Duration::from_secs(30);
@@ -218,6 +237,10 @@ pub struct Server {
     branding: CachedBranding,
     /// Saves and dispatches commands to appropriate handlers.
     pub command_dispatcher: ArcSwap<CommandDispatcher>,
+    /// Runs the plugins that have commands and permissions of their own, if there are any.
+    pub plugin_runtime: std::sync::OnceLock<Arc<dyn crate::command::plugin_runtime::PluginRuntime>>,
+    /// Chunk packets shared by all players.
+    pub chunk_cache: ChunkCache,
     /// Block behaviour.
     pub block_registry: Arc<BlockRegistry>,
     /// Item behaviour.
@@ -290,7 +313,16 @@ pub struct Server {
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
+    command_queue: command_queue::CommandQueue,
+    /// Whether a tick that doesn't end holds up the functions of datapacks.
+    functions_wait: AtomicBool,
+    /// The last command that had to look up a player, see `GameProfileArgumentType`.
+    pub(crate) last_profile_command: std::sync::Mutex<Option<JoinHandle<()>>>,
     tasks: TaskTracker,
+    /// Whether the server or a region can tick.
+    pub(crate) ticking: watch::Sender<bool>,
+    /// Set once by [`Self::ticks_ended`].
+    ticks_ended: OnceCell<Instant>,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
     pub simulation_pool: Arc<SimulationPool>,
@@ -505,6 +537,8 @@ impl Server {
             metadata_save: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
+            plugin_runtime: std::sync::OnceLock::new(),
+            chunk_cache: ChunkCache::default(),
             block_registry: block_registry.clone(),
             item_registry: super::item::items::default_registry(),
             key_store: OnceCell::new(),
@@ -535,6 +569,8 @@ impl Server {
             debug_profiler: debug_profiler::DebugProfiler::new(),
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
+            ticking: watch::Sender::default(),
+            ticks_ended: OnceCell::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
@@ -547,6 +583,9 @@ impl Server {
             autosaving: AtomicBool::new(false),
             compute_pool,
             scheduled_functions: Arc::new(crate::server::scheduler::ScheduledFunctionQueue::new()),
+            command_queue: command_queue::CommandQueue::default(),
+            functions_wait: AtomicBool::new(false),
+            last_profile_command: std::sync::Mutex::default(),
             server_guid: rand::random(),
             player_idle_timeout: AtomicI32::new(idle_timeout),
             mojang_public_keys: ArcSwap::from_pointee(Vec::new()),
@@ -682,13 +721,37 @@ impl Server {
         server.worlds.store(Arc::new(worlds_vec));
 
         info!("All worlds loaded successfully.");
-
-        let source = crate::command::CommandSender::Console.into_source(&server);
-        let _ = server
-            .datapack_manager
-            .execute_function(&server, &source, "#minecraft:load");
-
         Ok(server)
+    }
+
+    /// The last steps of a start, which need all worlds. The functions of the data packs come
+    /// after the spawn point, as they may move it.
+    pub async fn finish_loading(self: &Arc<Self>) {
+        self.choose_initial_spawn().await;
+        let source = crate::command::CommandSender::Console.into_source(self);
+        let _ = self
+            .datapack_manager
+            .execute_function(self, &source, "#minecraft:load");
+    }
+
+    /// Gives a new main world its spawn point.
+    async fn choose_initial_spawn(&self) {
+        if !self.level_info.load().spawn_is_open {
+            return;
+        }
+        let world = self.get_world_from_dimension(&Dimension::OVERWORLD);
+        let spawn = world.find_initial_spawn().await;
+        self.level_info.rcu(|current| {
+            let mut info = (**current).clone();
+            info.spawn_is_open = false;
+            info.spawn_x = spawn.0.x;
+            info.spawn_y = spawn.0.y;
+            info.spawn_z = spawn.0.z;
+            info
+        });
+        if let Err(error) = self.save_world_spawn(&world) {
+            error!("Failed to save the spawn point: {error}");
+        }
     }
 
     /// Spawns a task associated with this server. All tasks spawned with this method are awaited
@@ -701,21 +764,15 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
-    /// Runs the command of a player. In a whole world that happens in the tick that handles the
-    /// packet, as in vanilla.
-    // TODO: elsewhere commands write the world off-tick, racing tick read-then-write.
-    pub(crate) fn run_player_command<F>(self: &Arc<Self>, player: &Arc<Player>, command: F)
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
+    /// Runs the command of a player in the tick that handles the packet, as vanilla does.
+    pub(crate) fn run_player_command(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        command: impl Future<Output = ()>,
+    ) {
+        let _limits = ExemptionScope::suspend();
         let command = player.contained("a command", command);
-        let world = player.world();
-        if world.regions.is_whole() && world.may_help_region() {
-            let _limits = ExemptionScope::suspend();
-            PluginManager::block_on_dispatch(self, std::pin::pin!(command));
-        } else {
-            self.spawn_task(command);
-        }
+        PluginManager::block_on_dispatch(self, std::pin::pin!(command));
     }
 
     /// Finds the loaded dimension without falling back to the default world.
@@ -777,6 +834,7 @@ impl Server {
                 }
                 return Ok(world);
             }
+            let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
             let info = if let Some(info) = self.level_info_for_root(&path)? {
                 let saved = info.load().world_gen_settings.seed;
@@ -792,8 +850,10 @@ impl Server {
             } else {
                 let primary = self.level_info.load();
                 let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+                is_new = is_new_world(&path);
+                info.difficulty = primary.difficulty;
                 if let Some(custom_seed) = seed {
-                    if is_new_world(&path) {
+                    if is_new {
                         info.world_gen_settings
                             .clone_from(&primary.world_gen_settings);
                         info.world_gen_settings.seed = custom_seed;
@@ -825,6 +885,19 @@ impl Server {
             let level =
                 Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
                     .map_err(|err| format!("failed to open world storage: {err}"))?;
+            if is_new {
+                let spawn = level.world_gen.load().find_spawn_position();
+                info.rcu(|info| {
+                    let mut info = (**info).clone();
+                    dimension
+                        .minecraft_name
+                        .clone_into(&mut info.spawn_dimension);
+                    info.spawn_x = spawn.0.x;
+                    info.spawn_y = spawn.0.y;
+                    info.spawn_z = spawn.0.z;
+                    info
+                });
+            }
             self.publish_world(level, dimension, info, lock)
         };
         self.fire_world_init(&world);
@@ -907,6 +980,7 @@ impl Server {
                 info
             } else {
                 let mut info = LevelData::default(Seed(seed as u64));
+                info.difficulty = self.level_info.load().difficulty;
                 if initialize {
                     let spawn = world_gen.find_spawn_position();
                     info.spawn_dimension = dimension.minecraft_name.to_string();
@@ -961,7 +1035,7 @@ impl Server {
             .iter()
             .find(|world| same_folder(&world.level.level_folder.root_folder, path))
         {
-            return Ok(Some(world.level_info.clone()));
+            return Ok(Some(world.folder_info.clone()));
         }
         let info = match AnvilLevelInfo.read_world_info(path) {
             Ok(info) => info,
@@ -974,6 +1048,8 @@ impl Server {
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
                 info.world_gen_settings = settings;
+                info.difficulty = self.level_info.load().difficulty;
+                adopt_dimension_rules(path, &info).map_err(|err| err.to_string())?;
                 info
             }
             Err(err) => {
@@ -1011,7 +1087,7 @@ impl Server {
             .worlds
             .load()
             .iter()
-            .find(|other| Arc::ptr_eq(&other.level_info, &world.level_info))
+            .find(|other| Arc::ptr_eq(&other.folder_info, &world.folder_info))
         {
             world.metadata_save = sibling.metadata_save.clone();
         }
@@ -1020,6 +1096,8 @@ impl Server {
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
         self.world_locks().push(lock);
+        // Until `fire_world_init` is done.
+        world.regions.initializing.store(true, Ordering::Release);
         // Before the server tick sees the world, which must not tick a whole one.
         if let Some(threads) = self.region_threads.get() {
             threads.attach(&world);
@@ -1067,9 +1145,34 @@ impl Server {
     /// something and write it back later.
     ///
     /// Only for the server tick. A plugin call must not wait here: a running region tick can
-    /// wait for that call.
-    pub(crate) fn pause_regions(&self) -> Option<Pause> {
-        self.gate.pause()
+    /// wait for that call. The error names the ticks that did not end in time.
+    pub(crate) fn pause_regions(&self) -> Result<Pause, String> {
+        self.gate
+            .pause_within(gate::PAUSE_LIMIT)
+            .map_err(|err| self.describe_stop_error(err))
+    }
+
+    /// Like [`Self::pause_regions`], for the functions of datapacks. They have to wait for the
+    /// next tick if this is `None`.
+    pub(crate) fn pause_for_functions(&self) -> Option<Pause> {
+        match self.pause_regions() {
+            Ok(pause) => {
+                self.functions_wait.store(false, Ordering::Relaxed);
+                Some(pause)
+            }
+            Err(err) => {
+                if !self.functions_wait.swap(true, Ordering::Relaxed) {
+                    warn!("The functions of datapacks have to wait, {err}");
+                }
+                None
+            }
+        }
+    }
+
+    /// Waits for a thread that may call [`Self::stop_others`]. The tick of this thread, if it has
+    /// one, stands still meanwhile.
+    pub fn parked<R>(&self, wait: impl FnOnce() -> R) -> R {
+        self.gate.parked(wait)
     }
 
     /// Stops every tick except the one that waits for this thread, until the guard is dropped.
@@ -1078,8 +1181,14 @@ impl Server {
     /// Works only with [`Self::tick_in_order`], and never wait for the end of the server with the
     /// guard. The error names the ticks that did not stop in time. Nothing may be changed then.
     pub fn stop_others(&self) -> Result<Stopped, String> {
-        self.gate.stop_others().map_err(|err| match err {
-            StopError::Taken => err.to_string(),
+        self.gate
+            .stop_others()
+            .map_err(|err| self.describe_stop_error(err))
+    }
+
+    fn describe_stop_error(&self, err: StopError) -> String {
+        match err {
+            StopError::InRegion | StopError::Taken => err.to_string(),
             StopError::StillRunning(ticks) => {
                 let names = ticks.into_iter().map(|id| match self.region_threads() {
                     Some(threads) if id != gate::SERVER_TICK => threads.describe(id),
@@ -1087,11 +1196,11 @@ impl Server {
                 });
                 format!("still running: {}", names.collect::<Vec<_>>().join("; "))
             }
-        })
+        }
     }
 
     /// From now on, everything in a tick that can fire an event happens on the thread of the tick
-    /// and in order. For plugins that know only one thread. Call it before the first tick.
+    /// and in order. For plugins that know only one thread. Call it before they get events.
     pub fn tick_in_order(&self) {
         self.ticks_in_order.store(true, Ordering::Release);
     }
@@ -1130,6 +1239,10 @@ impl Server {
         let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
         self.plugin_manager.fire_blocking(self, event);
+        world.regions.initializing.store(false, Ordering::Release);
+        if let Some(threads) = self.region_threads() {
+            threads.wake_all();
+        }
     }
 
     /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.
@@ -1203,10 +1316,7 @@ impl Server {
     }
 
     /// Like [`Self::unload_world`], for a world that another one shares its name with.
-    pub(crate) async fn unload(
-        self: &Arc<Self>,
-        world_to_unload: Arc<World>,
-    ) -> Result<(), String> {
+    pub async fn unload(self: &Arc<Self>, world_to_unload: Arc<World>) -> Result<(), String> {
         let name = self.name_of_world(&world_to_unload);
         let worlds = self.worlds.load();
 
@@ -1307,9 +1417,13 @@ impl Server {
         world.unload().await;
         // Unload handlers can reopen regions after shutdown flushed them.
         world.level.flush_all_regions().await;
-        if !Arc::ptr_eq(&world.level_info, &self.level_info)
-            && let Err(err) = self.save_world_spawn(world)
-        {
+        if let Err(err) = Self::save_world_rules(world).and(
+            if Arc::ptr_eq(&world.folder_info, &self.level_info) {
+                Ok(())
+            } else {
+                self.save_world_spawn(world)
+            },
+        ) {
             error!(
                 "Failed to save level.dat for {}: {err}",
                 world.get_world_name()
@@ -1337,7 +1451,7 @@ impl Server {
     }
 
     pub(crate) fn save_world_spawn(&self, world: &World) -> Result<(), WorldInfoError> {
-        if Arc::ptr_eq(&world.level_info, &self.level_info) {
+        if Arc::ptr_eq(&world.folder_info, &self.level_info) {
             return self.save_world_info();
         }
         let _save = world
@@ -1345,8 +1459,23 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnvilLevelInfo::write_spawn(
-            &world.level_info.load(),
+            &world.folder_info.load(),
             &world.level.level_folder.root_folder,
+        )
+    }
+
+    /// Writes the game rules and the difficulty of a world that `level.dat` doesn't have.
+    fn save_world_rules(world: &World) -> Result<(), WorldInfoError> {
+        if world.dimension == Dimension::OVERWORLD {
+            return Ok(());
+        }
+        let _save = world
+            .metadata_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        world.level_info.load().write(
+            &world.folder_info.load(),
+            &world.level.level_folder.dim_folder,
         )
     }
 
@@ -1355,9 +1484,10 @@ impl Server {
         let mut saved = std::collections::HashSet::new();
         saved.insert(Arc::as_ptr(&self.level_info));
         for world in self.worlds.load().iter() {
-            if saved.insert(Arc::as_ptr(&world.level_info)) {
+            if saved.insert(Arc::as_ptr(&world.folder_info)) {
                 result = result.and(self.save_world_spawn(world));
             }
+            result = result.and(Self::save_world_rules(world));
         }
         result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
@@ -1370,7 +1500,7 @@ impl Server {
         let mut level_data = (**self.level_info.load()).clone();
         if let Some(world) = self.worlds.load().iter().find(|world| {
             world.dimension == Dimension::OVERWORLD
-                && Arc::ptr_eq(&world.level_info, &self.level_info)
+                && Arc::ptr_eq(&world.folder_info, &self.level_info)
         }) {
             level_data.day_time = world.get_time_of_day();
         }
@@ -1425,6 +1555,11 @@ impl Server {
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
+        self.save_with(&self.worlds.load_full()).await
+    }
+
+    /// Saves the players and what all worlds share, and of the worlds only these.
+    async fn save_with(&self, worlds: &[Arc<World>]) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
         let mut result = Ok(());
@@ -1448,8 +1583,7 @@ impl Server {
 
         // Both take their snapshots before they wait for a file, so they fit together.
         let players = self.player_data_storage.save_in_background(self);
-        let worlds = self.worlds.load_full();
-        let saves = worlds.iter().map(|world| world.save());
+        let saves = worlds.iter().map(World::save);
         for saved in futures::future::join_all(saves).await {
             if let Err(err) = saved {
                 error!("{err}");
@@ -1607,11 +1741,11 @@ impl Server {
 
         if let Some(mut nbt_data) = nbt {
             player.read_nbt(&mut nbt_data);
-            // Older Bedrock sessions could persist HasPlayedBefore as false and mask a valid Pos.
-            // Without one, the player goes to the spawn like a new one.
+            // Older Bedrock sessions could persist HasPlayedBefore as false.
+            player.has_played_before.store(true, Ordering::Relaxed);
             player
-                .has_played_before
-                .store(nbt_data.get_list("Pos").is_some(), Ordering::Relaxed);
+                .joins_at_spawn
+                .store(nbt_data.get_list("Pos").is_none(), Ordering::Relaxed);
         }
         if let Some(statistics) = statistics {
             player
@@ -1679,9 +1813,24 @@ impl Server {
         world: Arc<World>,
         config: Option<PlayerConfig>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
+        // Bedrock Edition has a limit of its own and is asked earlier.
+        let refusal = matches!(player.client.as_ref(), ClientPlatform::Java(_))
+            .then(|| {
+                let event = full_check(&player.gameprofile, self, self.player_limit());
+                self.plugin_manager.fire_blocking(self, event)
+            })
+            .filter(|event| event.cancelled);
+        let login = if let Some(refusal) = refusal {
+            PlayerLoginEvent::server_full(player.clone(), refusal.kick_message)
+        } else {
+            PlayerLoginEvent::new(
+                player.clone(),
+                TextComponent::text("You have been kicked from the server"),
+            )
+        };
         send_cancellable_blocking! {{
             self;
-            &mut PlayerLoginEvent::new(player.clone(), TextComponent::text("You have been kicked from the server"));
+            &mut login;
             'after: {
                 player.screen_handler_sync_handler.store_player(player.clone());
                 if !self.admit_player(&world, &player) {
@@ -2014,6 +2163,36 @@ impl Server {
         self.stop_token.cancel();
     }
 
+    /// Waits for the last tick of a server that stops. A plugin that hangs in one must not keep
+    /// the worlds from being saved, so this gives up at some point. Returns when the wait began.
+    pub async fn ticks_ended(&self) -> Instant {
+        let wait = async || {
+            let began = Instant::now();
+            let mut ticking = self.ticking.subscribe();
+            let ended = ticking.wait_for(|ticking| !ticking);
+            if tokio::time::timeout(HANG_PATIENCE, ended).await.is_err() {
+                error!("A tick does not end. The server stops and saves without it");
+                if let Some(threads) = self.region_threads.get() {
+                    threads.halt();
+                }
+            }
+            began
+        };
+        *self.ticks_ended.get_or_init(wait).await
+    }
+
+    /// Waits for the end of `tasks`, but not for ever: some of them can wait for a plugin that
+    /// hangs.
+    pub(crate) async fn wait_for_tasks(&self, tasks: &TaskTracker) {
+        tasks.close();
+        let end = self.ticks_ended().await + STOP_PATIENCE;
+        let left = end.saturating_duration_since(Instant::now());
+        let ended = tokio::time::timeout(left.max(TASK_PATIENCE), tasks.wait()).await;
+        if ended.is_err() {
+            error!("Something does not end. The server saves without waiting for it");
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.stop();
         self.management_hub.broadcast_server_stopping();
@@ -2021,10 +2200,10 @@ impl Server {
         server_test_manager::stop_game_tests(self);
         self.game_test_driver.shutdown().await;
 
-        self.tasks.close();
         debug!("Awaiting tasks for server");
-        self.tasks.wait().await;
+        self.wait_for_tasks(&self.tasks).await;
         debug!("Done awaiting tasks for server");
+        self.drop_queued_commands();
 
         info!("Starting worlds");
         for world in self.worlds.load().iter() {
@@ -2153,68 +2332,21 @@ impl Server {
         self.level_info.load().difficulty
     }
 
-    /// Sets the difficulty of the server.
+    /// Sets the difficulty of every world and tells the players there.
     ///
-    /// This function updates the difficulty level of the server and broadcasts the change to all players.
-    /// It also iterates through all worlds to ensure the difficulty is applied consistently.
-    /// If `force_update` is `Some(true)`, the difficulty will be set regardless of the current state.
-    /// If `force_update` is `Some(false)` or `None`, the difficulty will only be updated if it is not locked.
-    ///
-    /// # Arguments
-    ///
-    /// * `difficulty`: The new difficulty level to set. This should be one of the variants of the `Difficulty` enum.
-    /// * `force_update`: An optional boolean that, if set to `Some(true)`, forces the difficulty to be updated even if it is currently locked.
-    ///
-    /// # Note
-    ///
-    /// This function does not handle the actual mob spawn options update, which is a TODO item for future implementation.
+    /// With `force_update` also in the worlds where it is locked.
     pub fn set_difficulty(&self, difficulty: Difficulty, force_update: bool) {
-        let new_difficulty = if self.basic_config.hardcore {
-            Difficulty::Hard
-        } else {
-            difficulty
-        };
-
-        let previous_info = self.level_info.rcu(|current_info| {
-            if current_info.difficulty_locked && !force_update {
-                return current_info.clone();
-            }
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty = new_difficulty;
-            Arc::new(new_info)
-        });
-        let locked = previous_info.difficulty_locked;
-        if locked && !force_update {
-            return;
-        }
-
         for world in self.worlds.load().iter() {
-            world.set_difficulty(new_difficulty);
-            world.broadcast_editioned(
-                &CChangeDifficulty::new(new_difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                    difficulty: (new_difficulty as u32).into(),
-                },
-            );
+            if force_update || !world.level_info.load().difficulty_locked {
+                world.set_difficulty(difficulty);
+            }
         }
     }
 
-    /// Sets the difficulty lock status of the server and broadcasts the update to all players.
+    /// Locks the difficulty of every world, or unlocks it, and tells all players.
     pub fn set_difficulty_locked(&self, locked: bool) {
-        let previous_info = self.level_info.rcu(|current_info| {
-            let mut new_info = (**current_info).clone();
-            new_info.difficulty_locked = locked;
-            new_info
-        });
-        let difficulty = previous_info.difficulty;
-
         for world in self.worlds.load().iter() {
-            world.broadcast_editioned(
-                &CChangeDifficulty::new(difficulty as u8, locked),
-                &pumpkin_protocol::bedrock::client::CSetDifficulty {
-                    difficulty: (difficulty as u32).into(),
-                },
-            );
+            world.set_difficulty_locked(locked);
         }
     }
 
@@ -2383,10 +2515,63 @@ impl Server {
         count + self.players_in_credits().count() >= n
     }
 
-    /// Returns the maximum number of players allowed on the server.
+    /// Returns the maximum number of players allowed on the server. 0 means that there is none.
     #[must_use]
     pub fn max_players(&self) -> u32 {
-        self.advanced_config.networking.java.max_players
+        let settings = &self.management_hub.settings;
+        settings.max_players.load(Ordering::Relaxed)
+    }
+
+    /// How many players may join, if there is a limit. 0 is none in the configuration, but
+    /// somebody who sets it later wants to let nobody in.
+    #[must_use]
+    pub fn player_limit(&self) -> Option<u32> {
+        let configured = self.advanced_config.networking.java.max_players;
+        let max_players = self.max_players();
+        (configured > 0 || max_players > 0).then_some(max_players)
+    }
+
+    /// Changes the maximum number of players until the next start.
+    pub fn set_max_players(&self, max_players: u32) {
+        let settings = &self.management_hub.settings;
+        settings.max_players.store(max_players, Ordering::Relaxed);
+        self.get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_max_players(max_players);
+    }
+
+    /// Whether players who are not on the whitelist have to leave.
+    #[must_use]
+    pub fn enforces_whitelist(&self) -> bool {
+        let settings = &self.management_hub.settings;
+        settings.enforce_allowlist.load(Ordering::Relaxed)
+    }
+
+    /// The text in the server list, without the colors that [`CachedStatus::describe`] adds.
+    #[must_use]
+    pub fn motd(&self) -> TextComponent {
+        let motd = self.management_hub.settings.motd.load();
+        let status = self
+            .get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *status.description() == CachedStatus::describe(&motd) {
+            TextComponent::from_legacy_string(&motd)
+        } else {
+            status.description().clone()
+        }
+    }
+
+    /// Changes the text in the server list until the next start. `description` is the same text
+    /// as `motd`, if that is not all of it.
+    pub fn set_motd(&self, motd: String, description: Option<TextComponent>) {
+        let description = description.unwrap_or_else(|| CachedStatus::describe(&motd));
+        self.management_hub.settings.motd.store(Arc::new(motd));
+        self.get_status()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_description(description);
     }
 
     /// Starts the background telemetry task if enabled in configuration.
@@ -2512,6 +2697,7 @@ impl Server {
     }
 
     fn run_tick(self: &Arc<Self>) {
+        self.run_queued_commands();
         // Do not flush mid-tick; `Flush` is `flushChannel`.
         let suspended = self.root_players();
         Self::suspend_flushes(&suspended);
@@ -2545,13 +2731,14 @@ impl Server {
     /// worlds in about the same state. Not in exactly the same: the regions keep ticking while
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
-        let enabled = |world: &Arc<World>| world.level.save_enabled.load(Ordering::Relaxed);
-        if !self.worlds.load().iter().all(enabled) || self.autosaving.swap(true, Ordering::AcqRel) {
+        let mut worlds = self.worlds.load().to_vec();
+        worlds.retain(|world| world.level.save_enabled.load(Ordering::Relaxed));
+        if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }
         let server = self.clone();
         self.spawn_task(async move {
-            if let Err(error) = server.save_all().await {
+            if let Err(error) = server.save_with(&worlds).await {
                 error!("Failed to autosave: {error}");
             }
             server.autosaving.store(false, Ordering::Release);
@@ -2575,11 +2762,12 @@ impl Server {
     /// Ticks the game logic for all worlds. This is the part that is affected by `/tick freeze`.
     pub fn tick_worlds(self: &Arc<Self>) {
         const TICK_FUNCTIONS: &str = "#minecraft:tick";
-        if self.datapack_manager.has_commands(TICK_FUNCTIONS) {
+        if self.datapack_manager.has_commands(TICK_FUNCTIONS)
+            && let Some(_pause) = self.pause_for_functions()
+        {
             let source = crate::command::CommandSender::Console
                 .into_source(self)
                 .with_silent();
-            let _pause = self.pause_regions();
             let _ = self
                 .datapack_manager
                 .execute_function(self, &source, TICK_FUNCTIONS);
@@ -2963,7 +3151,7 @@ mod worldgen_tests {
         })
         .await??;
         assert_eq!(reopened.level.seed.0, 1234);
-        assert_eq!(reopened.level_info.load().world_gen_settings.seed, 1234);
+        assert_eq!(reopened.folder_info.load().world_gen_settings.seed, 1234);
         let settings = read_world_gen_settings(&path).ok_or("missing settings")?;
         assert_eq!(settings.seed, 1234);
         assert_eq!(settings.dimensions, original.dimensions);
@@ -3030,6 +3218,11 @@ mod worldgen_tests {
         }
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
+        server.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.difficulty = pumpkin_util::Difficulty::Hard;
+            info
+        });
         let primary = server.level_info.load_full();
         let world = tokio::task::spawn_blocking({
             let server = server.clone();
@@ -3044,6 +3237,10 @@ mod worldgen_tests {
         })
         .await??;
         assert_eq!(world.get_spawn_location().0, BlockPos::new(42, 80, -10));
+        assert_eq!(
+            world.level_info.load().difficulty,
+            pumpkin_util::Difficulty::Hard
+        );
         assert!(Arc::ptr_eq(&primary, &server.level_info.load_full()));
         let path = folder.path().join("worker");
         assert_eq!(
@@ -3058,7 +3255,7 @@ mod worldgen_tests {
             move || server.create_world("worker".into(), Dimension::OVERWORLD)
         })
         .await??;
-        assert!(Arc::ptr_eq(&overworld.level_info, &world.level_info));
+        assert!(Arc::ptr_eq(&overworld.folder_info, &world.folder_info));
         let conflict = server.create_world_with_generator(
             "worker".into(),
             Dimension::THE_END,
@@ -3076,16 +3273,16 @@ mod worldgen_tests {
                 .seed,
             1234
         );
-        let mut changed = (*world.level_info.load_full()).clone();
+        let mut changed = (*world.folder_info.load_full()).clone();
         changed.spawn_x = 100;
         changed.game_rules.mob_griefing = false;
-        world.level_info.store(Arc::new(changed));
+        world.folder_info.store(Arc::new(changed));
         server.save_all_world_info()?;
         assert_eq!(AnvilLevelInfo.read_world_info(&path)?.spawn_x, 100);
-        let mut changed = (*world.level_info.load_full()).clone();
+        let mut changed = (*world.folder_info.load_full()).clone();
         changed.spawn_x = 101;
         changed.spawn_dimension = Dimension::OVERWORLD.minecraft_name.to_string();
-        world.level_info.store(Arc::new(changed));
+        world.folder_info.store(Arc::new(changed));
         server.unload_world("worker").await?;
         let saved = AnvilLevelInfo.read_world_info(&path)?;
         assert_eq!(saved.spawn_x, 101);

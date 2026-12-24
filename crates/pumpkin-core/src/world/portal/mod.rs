@@ -4,17 +4,19 @@ use crate::block::entities::end_gateway::{EndGatewayBlockEntity, GatewayExit};
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::{HorizontalAxis, NetherPortalLikeProperties};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_util::math::boundingbox::EntityDimensions;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 
-use super::World;
+use super::{PendingArrival, World};
 
 pub mod end;
 pub mod nether;
 pub mod poi;
 
 use nether::CREATE_RADIUS;
+pub(crate) use nether::NewPortal;
 pub use nether::{NetherPortal, PortalSearchResult};
 pub use poi::PortalPoiStorage;
 
@@ -33,6 +35,69 @@ impl From<&PortalSearchResult> for SourcePortalInfo {
             axis: result.axis,
             width: result.width,
             height: result.height,
+        }
+    }
+}
+
+/// How a traveller entered a Nether portal.
+pub(crate) struct NetherEntry {
+    /// The same place in the other dimension.
+    pub target: BlockPos,
+    pub position: Vector3<f64>,
+    pub dimensions: EntityDimensions,
+    pub axis: HorizontalAxis,
+    pub source_portal: Option<SourcePortalInfo>,
+}
+
+impl NetherEntry {
+    pub(crate) fn transition(
+        &self,
+        dest_world: Arc<World>,
+        exit_portal: &PortalSearchResult,
+    ) -> TeleportTransition {
+        let relative_offset = self.source_portal.as_ref().map_or_else(
+            || Vector3::new(0.5, 0.0, 0.0),
+            |source| {
+                let source_result = PortalSearchResult {
+                    lower_corner: source.lower_corner,
+                    axis: source.axis,
+                    width: source.width,
+                    height: source.height,
+                };
+                source_result.entity_pos_in_portal(self.position, &self.dimensions)
+            },
+        );
+        let target_pos = exit_portal.calculate_exit_position(relative_offset, &self.dimensions);
+        TeleportTransition {
+            position: exit_portal.find_open_position(&dest_world, target_pos, &self.dimensions),
+            new_world: dest_world,
+            yaw: Some(exit_portal.teleport_yaw_turn(self.axis)),
+            pitch: None,
+            relative_rotation: true,
+            missing_respawn_block: false,
+        }
+    }
+}
+
+/// What has to be in place before a traveller arrives. The region that owns the place builds it.
+pub(crate) enum ArrivalSite {
+    EndPlatform(TeleportTransition),
+    NetherPortal(NetherEntry, NewPortal),
+}
+
+impl ArrivalSite {
+    /// Whoever owns this block builds all of it.
+    pub(crate) const fn anchor(&self) -> BlockPos {
+        match self {
+            Self::EndPlatform(_) => end::EndPortal::END_SPAWN_POINT,
+            Self::NetherPortal(_, portal) => portal.lower_corner,
+        }
+    }
+
+    pub(crate) fn chunks(&self) -> Vec<Vector2<i32>> {
+        match self {
+            Self::EndPlatform(_) => end::EndPortal::platform_chunks().to_vec(),
+            Self::NetherPortal(_, portal) => portal.chunks().to_vec(),
         }
     }
 }
@@ -165,9 +230,10 @@ impl PortalType {
         })
     }
 
+    /// `None` when there is nowhere to go, or when the exit has to be built first.
     pub(crate) async fn get_portal_destination(
         &self,
-        current_level: &World,
+        current_level: &Arc<World>,
         dest_world: Arc<World>,
         caller: &dyn crate::entity::EntityBase,
         entry_pos: BlockPos,
@@ -211,70 +277,42 @@ impl PortalType {
                     HorizontalAxis::X
                 };
 
-                let mut exit_portal =
-                    NetherPortal::search_for_portal(&dest_world, approximate_exit_pos).await;
-
-                if exit_portal.is_none() {
-                    // The frame reaches two blocks further than the search.
-                    let reach = CREATE_RADIUS + 2;
-                    let chunks = |center: i32| (center - reach) >> 4..=(center + reach) >> 4;
-                    for x in chunks(approximate_exit_pos.0.x) {
-                        for z in chunks(approximate_exit_pos.0.z) {
-                            let chunk_pos = Vector2::new(x, z);
-                            dest_world
-                                .level
-                                .try_get_or_fetch_chunk(chunk_pos, |_| ())
-                                .await?;
-                        }
-                    }
-
-                    if let Some((build_pos, axis, is_fallback)) = NetherPortal::find_safe_location(
-                        &dest_world,
-                        approximate_exit_pos,
-                        source_portal_axis,
-                    ) {
-                        NetherPortal::build_portal_frame(&dest_world, build_pos, axis, is_fallback);
-                        exit_portal = Some(PortalSearchResult {
-                            lower_corner: build_pos,
-                            axis,
-                            width: 2,
-                            height: 3,
-                        });
-                    }
+                let entry = NetherEntry {
+                    target: approximate_exit_pos,
+                    position: pos,
+                    dimensions,
+                    axis: source_portal_axis,
+                    source_portal: source_portal.cloned(),
+                };
+                if let Some(exit) =
+                    NetherPortal::search_for_portal(&dest_world, approximate_exit_pos).await
+                {
+                    let transition = entry.transition(dest_world, &exit);
+                    return Some(PortalDestination::Ready(transition));
                 }
 
-                let (final_pos, yaw) = exit_portal.map_or_else(
-                    || (approximate_exit_pos.0.to_f64(), None),
-                    |exit_portal| {
-                        let relative_offset = source_portal.map_or_else(
-                            || Vector3::new(0.5, 0.0, 0.0),
-                            |source| {
-                                let source_result = PortalSearchResult {
-                                    lower_corner: source.lower_corner,
-                                    axis: source.axis,
-                                    width: source.width,
-                                    height: source.height,
-                                };
-                                source_result.entity_pos_in_portal(pos, &dimensions)
-                            },
-                        );
-                        let target_pos =
-                            exit_portal.calculate_exit_position(relative_offset, &dimensions);
-                        let collision_free_pos =
-                            exit_portal.find_open_position(&dest_world, target_pos, &dimensions);
-                        let yaw = exit_portal.teleport_yaw_turn(source_portal_axis);
-                        (collision_free_pos, Some(yaw))
-                    },
+                // The frame reaches two blocks further than the search.
+                let reach = CREATE_RADIUS + 2;
+                let chunks = |center: i32| (center - reach) >> 4..=(center + reach) >> 4;
+                for x in chunks(approximate_exit_pos.0.x) {
+                    for z in chunks(approximate_exit_pos.0.z) {
+                        dest_world
+                            .level
+                            .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
+                            .await?;
+                    }
+                }
+                let portal = NetherPortal::find_safe_location(
+                    &dest_world,
+                    approximate_exit_pos,
+                    source_portal_axis,
                 );
-
-                Some(PortalDestination::Ready(TeleportTransition {
-                    new_world: dest_world,
-                    position: final_pos,
-                    yaw,
-                    pitch: None,
-                    relative_rotation: true,
-                    missing_respawn_block: false,
-                }))
+                dest_world.prepare_arrival(PendingArrival {
+                    source_world: current_level.clone(),
+                    entity_id: caller.get_entity().entity_id,
+                    site: ArrivalSite::NetherPortal(entry, portal),
+                });
+                None
             }
         }
     }

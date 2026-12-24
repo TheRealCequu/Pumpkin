@@ -12,7 +12,7 @@ pub struct EnchantItemEvent {
     /// The player enchanting the item.
     pub player: Arc<Player>,
 
-    /// The item being enchanted.
+    /// The item being enchanted. Listeners may put another one here.
     pub item: ItemStack,
 
     /// The button index selected (0, 1, or 2).
@@ -23,6 +23,9 @@ pub struct EnchantItemEvent {
 
     /// The list of enchantments and levels to apply.
     pub enchantments_to_add: Vec<(&'static Enchantment, i32)>,
+
+    /// The enchantment that the button showed.
+    pub hint: Option<(&'static Enchantment, i32)>,
 }
 
 impl EnchantItemEvent {
@@ -33,6 +36,7 @@ impl EnchantItemEvent {
         option: i32,
         exp_level_cost: i32,
         enchantments_to_add: Vec<(&'static Enchantment, i32)>,
+        hint: Option<(&'static Enchantment, i32)>,
     ) -> Self {
         Self {
             player,
@@ -40,6 +44,7 @@ impl EnchantItemEvent {
             option,
             exp_level_cost,
             enchantments_to_add,
+            hint,
             cancelled: false,
         }
     }

@@ -17,7 +17,10 @@ struct PluginsExecutor;
 impl CommandExecutor for PluginsExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let server_arc = context.server();
-        let plugins = server_arc.plugin_manager.active_plugins();
+        let mut plugins = server_arc.plugin_manager.active_plugins();
+        if let Some(runtime) = server_arc.plugin_runtime.get() {
+            plugins.extend(runtime.plugins());
+        }
 
         let message_text = if plugins.is_empty() {
             TextComponent::text("No plugins are loaded on the server.")
@@ -62,9 +65,10 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         PermissionDefault::Op(PermissionLvl::Three),
     ));
 
-    dispatcher.register(
+    dispatcher.register_with_aliases(
         command("plugins", DESCRIPTION)
             .requires(PERMISSION)
             .executes(PluginsExecutor),
+        &["pl"],
     );
 }

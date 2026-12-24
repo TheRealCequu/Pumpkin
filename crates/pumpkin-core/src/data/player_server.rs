@@ -4,6 +4,7 @@ use crate::{
         NBTStorage,
         player::{Player, held_calls::HeldCalls},
     },
+    plugin::player::InventoryCloseReason,
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
@@ -59,7 +60,7 @@ impl ServerPlayerData {
                 .on_closed(player.as_ref());
         });
         let _ = contain(format_args!("closing the menu of {name}"), || {
-            player.on_handled_screen_closed();
+            player.on_screen_closed(InventoryCloseReason::Disconnect);
         });
 
         self.extract_data_and_save_player(player)

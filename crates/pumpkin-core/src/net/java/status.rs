@@ -48,20 +48,27 @@ impl PendingConnection {
             num_players,
             status_response.favicon.clone(),
         );
+        event.port = self.server_port;
+        event.client_protocol = self.client_protocol;
+        event.version = status_response.version;
+        event.sample = status_response
+            .players
+            .map(|players| players.sample)
+            .unwrap_or_default();
         event = server.plugin_manager.fire(server, event).await;
+        if event.cancelled {
+            self.close();
+            return;
+        }
 
         status_response.description = event.motd;
         status_response.favicon = event.favicon;
-        if let Some(players) = &mut status_response.players {
-            players.max = event.max_players;
-            players.online = event.num_players;
-        } else {
-            status_response.players = Some(Players {
-                max: event.max_players,
-                online: event.num_players,
-                sample: vec![],
-            });
-        }
+        status_response.version = event.version;
+        status_response.players = (!event.hides_players).then_some(Players {
+            max: event.max_players,
+            online: event.num_players,
+            sample: event.sample,
+        });
 
         let status_json = serde_json::to_string(&status_response).unwrap_or_default();
         self.send_packet_now(&CStatusResponse::new(status_json))

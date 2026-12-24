@@ -11,6 +11,9 @@ use crate::{
     serial::PacketRead,
 };
 
+/// A client starts, continues and stops breaking a few blocks per tick at most.
+const MAX_BLOCK_ACTIONS: usize = 64;
+
 /// Sent by the client every tick to transmit player movement, view orientation, and input state under server authoritative movement.
 #[derive(Debug)]
 #[packet(144)]
@@ -115,13 +118,13 @@ impl PacketRead for SPlayerAuthInput {
         // 3. Block Actions
         let block_actions = if bool::read(reader)? {
             let count = VarUInt::read(reader)?.0 as usize;
-            if count > 1024 {
+            if count > MAX_BLOCK_ACTIONS {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
                     "block_actions count exceeds limit",
                 ));
             }
-            let mut actions = Vec::with_capacity(count.min(64));
+            let mut actions = Vec::with_capacity(count);
             for _ in 0..count {
                 actions.push(PlayerBlockAction::read(reader)?);
             }

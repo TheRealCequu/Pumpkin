@@ -666,12 +666,8 @@ async fn a_team_hides_its_death_messages() -> TestResult {
             client.received().await?;
         }
         let player = &victim.player;
-        player.living_entity.broadcast_death_message(
-            &**player,
-            pumpkin_data::damage::DamageType::GENERIC,
-            None,
-            None,
-        );
+        let cause = pumpkin_data::damage::DamageType::GENERIC;
+        player.living_entity.on_death(cause, None, None);
         let message =
             pumpkin_protocol::java::client::play::CSystemChatMessage::to_id(CURRENT_MC_VERSION);
         let mut seen = [0, 0];

@@ -1,5 +1,7 @@
 use super::flowing_trait::FlowingFluid;
 use super::form_from_fluid;
+use crate::block::blocks::fire::FireBlockBase;
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::{
     block::{
         FluidMetadata,
@@ -81,9 +83,18 @@ impl FlowingLava {
             && (z & 15 != 15 || loaded(x, z + 1))
     }
 
-    fn ignite_fire_if_possible(world: &Arc<World>, fire_pos: &BlockPos, state_pos: &BlockPos) {
+    /// Whether the search for a place is over: not if the plugins don't want fire there.
+    fn ignite_fire_if_possible(
+        world: &Arc<World>,
+        lava_pos: &BlockPos,
+        fire_pos: &BlockPos,
+        state_pos: &BlockPos,
+    ) -> bool {
         if !Self::can_resolve_fire_state_without_loading(world, state_pos) {
-            return;
+            return true;
+        }
+        if !FireBlockBase::ignites_from_block(world, fire_pos, IgniteCause::Lava, *lava_pos) {
+            return false;
         }
 
         let fire_state_id = if SoulFireBlock::is_soul_base(world.get_block(&state_pos.down())) {
@@ -92,6 +103,7 @@ impl FlowingLava {
             FireBlock.get_state_for_position(world.as_ref(), &Block::FIRE, state_pos)
         };
         world.set_block_state(fire_pos, fire_state_id, BlockFlags::NOTIFY_ALL);
+        true
     }
 
     fn receive_neighbor_fluids(world: &Arc<World>, block_pos: &BlockPos) -> bool {
@@ -177,7 +189,7 @@ impl FluidBehaviour for FlowingLava {
     fn on_entity_collision(&self, entity: &dyn EntityBase) {
         let base_entity = entity.get_entity();
         if !base_entity.is_fire_immune() {
-            entity.set_on_fire_for(15.0);
+            entity.lava_ignite();
 
             // Also apply lava damage
             base_entity.damage(entity, 4.0, DamageType::LAVA);
@@ -206,8 +218,9 @@ impl FluidBehaviour for FlowingLava {
 
                 let (block, state) = BlockState::from_id_with_block(state_id);
                 if state.is_air() {
-                    if Self::has_flammable_neighbours(world, &test_pos) {
-                        Self::ignite_fire_if_possible(world, &test_pos, &test_pos);
+                    if Self::has_flammable_neighbours(world, &test_pos)
+                        && Self::ignite_fire_if_possible(world, block_pos, &test_pos, &test_pos)
+                    {
                         return;
                     }
                 } else if block.has_tag(&tag::Block::MINECRAFT_BLOCKS_LAVA_FIRE_SPREAD) {
@@ -232,7 +245,7 @@ impl FluidBehaviour for FlowingLava {
                         .get_block_state_if_loaded(&above_pos)
                         .is_some_and(BlockState::is_air)
                 {
-                    Self::ignite_fire_if_possible(world, &above_pos, &test_pos);
+                    Self::ignite_fire_if_possible(world, block_pos, &above_pos, &test_pos);
                 }
             }
         }
@@ -257,6 +270,7 @@ impl FlowingFluid for FlowingLava {
         &self,
         world: &Arc<World>,
         fluid: &'static Fluid,
+        from: &BlockPos,
         pos: &BlockPos,
         new_props: FlowingFluidProperties,
     ) {
@@ -286,6 +300,6 @@ impl FlowingFluid for FlowingLava {
         }
 
         // Delegate quiescence, replacement and scheduling to the shared helper
-        self.apply_spread(world, fluid, pos, new_props);
+        self.apply_spread(world, fluid, from, pos, new_props);
     }
 }

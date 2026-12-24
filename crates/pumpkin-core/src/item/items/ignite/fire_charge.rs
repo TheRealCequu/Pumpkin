@@ -12,6 +12,7 @@ use crate::block::registry::BlockActionResult;
 use crate::entity::player::Player;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::plugin::api::events::world::portal_create::{PortalCreateEvent, PortalType};
 use crate::server::Server;
 
@@ -37,18 +38,11 @@ impl ItemBehaviour for FireChargeItem {
         let world = player.world();
         let server_ref = world.server.upgrade();
         if let Some(server_ref) = server_ref {
-            let player_arc = world.get_player_by_uuid(player.gameprofile.id);
-            let mut event = crate::plugin::api::events::block::block_ignite::BlockIgniteEvent::new(
-                location,
-                &pumpkin_data::Block::FIRE,
-                player_arc,
-            );
-            event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
             let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
             portal_event = server_ref
                 .plugin_manager
                 .fire_blocking(&server_ref, portal_event);
-            if event.cancelled || portal_event.cancelled {
+            if portal_event.cancelled {
                 return BlockActionResult::Fail;
             }
         }
@@ -60,7 +54,7 @@ impl ItemBehaviour for FireChargeItem {
             location,
             fire_pos,
             block,
-            fire_pos,
+            IgniteCause::Fireball,
             |pos| {
                 let pitch = (rng().random::<f32>() - rng().random::<f32>()).mul_add(0.2, 1.0);
                 world.play_sound_fine(

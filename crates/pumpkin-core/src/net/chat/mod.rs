@@ -8,7 +8,9 @@ use pumpkin_protocol::java::client::play::{CDisguisedChatMessage, CPlayerChatMes
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
-use crate::{entity::player::Player, net::ClientPlatform};
+use crate::{
+    entity::player::Player, net::ClientPlatform, plugin::api::events::player::ChatDelivery,
+};
 
 /// Mask specifying how a message should be filtered for a receiving client.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +217,32 @@ impl PlayerChatMessage {
         };
         self.unsigned_content = if is_same { None } else { Some(content) };
         self
+    }
+
+    /// Sends the message as a plugin has formatted it for every recipient.
+    pub fn deliver(&self, sender: &Player, deliveries: &[ChatDelivery]) {
+        for delivery in deliveries {
+            let recipient = &delivery.recipient;
+            let message = delivery.content.as_ref().map_or_else(
+                || self.clone(),
+                |content| self.clone().with_unsigned_content(content.clone()),
+            );
+            OutgoingChatMessage::create(message).send_to_player(
+                recipient,
+                recipient.is_text_filtering_enabled(),
+                // The client gets the entry of a registry here, where 0 stands for an inline one.
+                (delivery.chat_type + 1).into(),
+                &delivery.sender_name,
+                delivery.target_name.as_ref(),
+            );
+        }
+        if self.has_signature() {
+            sender
+                .chat_session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .messages_sent += 1;
+        }
     }
 
     #[must_use]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::inventory::Inventory;
 use pumpkin_data::Enchantment;
-use pumpkin_data::data_component_impl::EnchantableImpl;
+use pumpkin_data::data_component_impl::{EnchantableImpl, StoredEnchantmentsImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
@@ -68,6 +68,12 @@ pub struct OfferedEnchantment {
     pub item: ItemStack,
     pub level_requirement: i32,
     pub enchantments: Vec<(&'static Enchantment, i32)>,
+    /// The enchantment that the button shows.
+    pub hint: Option<(&'static Enchantment, i32)>,
+    /// The levels that the player needs. A listener may have changed them.
+    pub cost: i32,
+    /// What gets the enchantments. A listener may have put another item here.
+    pub enchanted: ItemStack,
 }
 
 impl EnchantingTableScreenHandler {
@@ -96,6 +102,12 @@ impl EnchantingTableScreenHandler {
         handler.add_player_slots(&player_inventory);
 
         handler
+    }
+
+    /// Whether the slots hold something else than the last time.
+    fn are_slots_changed(&self) -> bool {
+        let slots = vec![self.inventory.get_stack(0), self.inventory.get_stack(1)];
+        self.behaviour.result.is_outdated(slots, String::new())
     }
 
     pub fn update_enchantments(&mut self, player: &dyn InventoryPlayer) {
@@ -179,7 +191,10 @@ impl EnchantingTableScreenHandler {
         }
 
         let level_requirement = self.level_requirements[id as usize];
-        if player.experience_level() < level_requirement && !player.is_creative() {
+        // A button without an offer has no price.
+        if level_requirement <= 0
+            || player.experience_level() < level_requirement && !player.is_creative()
+        {
             return None;
         }
 
@@ -199,8 +214,15 @@ impl EnchantingTableScreenHandler {
 
         let mut random = self.create_enchantment_random(id as usize);
         let enchantments = Self::get_enchantment_list(&mut random, &item, level_requirement);
+        let hint = u8::try_from(self.enchantment_id[id as usize])
+            .ok()
+            .and_then(Enchantment::from_id)
+            .map(|enchantment| (enchantment, self.enchantment_level[id as usize]));
         (!enchantments.is_empty()).then_some(OfferedEnchantment {
+            enchanted: item.clone(),
             item,
+            hint,
+            cost: level_requirement,
             level_requirement,
             enchantments,
         })
@@ -217,11 +239,12 @@ impl EnchantingTableScreenHandler {
             current.level_requirement == offer.level_requirement
                 && current.item.are_equal(&offer.item)
         });
-        if !is_current || offer.enchantments.is_empty() {
+        let can_pay = player.is_creative() || player.experience_level() >= offer.cost;
+        if !is_current || !can_pay || offer.enchantments.is_empty() {
             return false;
         }
 
-        let mut item_stack = offer.item;
+        let mut item_stack = offer.enchanted;
         if !player.is_creative() {
             player.add_experience_levels(-(id + 1));
             let mut lapis_stack = self.inventory.get_stack(1);
@@ -229,8 +252,15 @@ impl EnchantingTableScreenHandler {
             self.inventory.set_stack(1, lapis_stack);
         }
 
-        for (enchant, level) in offer.enchantments {
-            item_stack.add_enchantment(enchant, level as u16);
+        if item_stack.item == &Item::BOOK {
+            item_stack.item = &Item::ENCHANTED_BOOK;
+            item_stack.set_data_component(StoredEnchantmentsImpl {
+                enchantment: offer.enchantments.into(),
+            });
+        } else {
+            for (enchant, level) in offer.enchantments {
+                item_stack.enchant(enchant, level);
+            }
         }
         self.inventory.set_stack(0, item_stack);
 
@@ -238,6 +268,7 @@ impl EnchantingTableScreenHandler {
         player.set_enchantment_seed(rand::random());
         self.enchantment_seed = player.enchantment_seed();
 
+        self.are_slots_changed();
         self.update_enchantments(player);
         self.send_content_updates();
 
@@ -427,12 +458,13 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         let Some(mut offer) = self.offered_enchantment(player, id) else {
             return false;
         };
-        !player.fire_enchant_item_event(
-            &offer.item,
-            id,
-            offer.level_requirement,
-            &mut offer.enchantments,
-        ) && self.enchant(player, id, offer)
+        !player.fire_enchant_item_event(id, &mut offer) && self.enchant(player, id, offer)
+    }
+
+    fn inputs_changed(&mut self, player: &dyn InventoryPlayer) {
+        if self.are_slots_changed() {
+            self.update_enchantments(player);
+        }
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
@@ -472,7 +504,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
             }
 
             // CRITICAL FIX: Ensure the client is notified when shift-clicking items into the slots
-            self.update_enchantments(player);
+            self.inputs_changed(player);
         }
 
         stack_left
@@ -486,9 +518,7 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         self.internal_on_slot_click(slot_index, button, action_type, player);
-        if slot_index == 0 || slot_index == 1 {
-            self.update_enchantments(player);
-        }
+        self.inputs_changed(player);
     }
 }
 

@@ -1,16 +1,20 @@
+use pumpkin_data::environment_attribute::{DayTimeline, MoonTimeline, VillagerScheduleTimeline};
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
+use crate::command::argument_types::argument_type::JavaClientArgumentType;
 use crate::command::argument_types::core::float::FloatArgumentType;
 use crate::command::argument_types::identifier::IdentifierArgumentType;
 use crate::command::argument_types::registry_id::RegistryIdArgumentType;
 use crate::command::argument_types::time::TimeArgumentType;
 use crate::command::context::command_context::CommandContext;
+use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::plugin::world::time_skip::TimeSkipReason;
 use pumpkin_util::identifier::Identifier;
 
 const DESCRIPTION: &str = "Query or modify the world time and clocks.";
@@ -18,6 +22,26 @@ const PERMISSION: &str = "minecraft:command.time";
 
 const DEFAULT_CLOCK: &str = "minecraft:overworld";
 const DAY_TIMELINE: &str = "minecraft:day";
+
+static ERROR_UNKNOWN_TIMELINE: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
+    translation::java::ARGUMENT_RESOURCE_NOT_FOUND,
+);
+static ERROR_WRONG_TIMELINE_FOR_CLOCK: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::COMMANDS_TIME_WRONG_TIMELINE_FOR_CLOCK,
+    translation::java::COMMANDS_TIME_WRONG_TIMELINE_FOR_CLOCK,
+);
+
+/// The timelines of the game with their period. All of them follow the clock of the overworld.
+const TIMELINES: [(&str, Option<i32>); 4] = [
+    (DAY_TIMELINE, Some(DayTimeline::PERIOD_TICKS)),
+    ("minecraft:early_game", None),
+    ("minecraft:moon", Some(MoonTimeline::PERIOD_TICKS)),
+    (
+        "minecraft:villager_schedule",
+        Some(VillagerScheduleTimeline::PERIOD_TICKS),
+    ),
+];
 
 #[derive(Clone, Copy)]
 enum PresetTime {
@@ -59,31 +83,29 @@ const fn wrap_time(ticks: i64) -> i32 {
     (ticks % 2_147_483_647) as i32
 }
 
-/// The Java 26.3 client no longer has `commands.time.query`, so Java gets the text vanilla
-/// prints for `/time query minecraft:day` (and `... repetitions`). Bedrock keeps its own
-/// one-argument keys.
-fn day_timeline_feedback(
-    context: &CommandContext,
-    java_key: &'static str,
-    bedrock_key: &'static str,
-    value: i64,
-) -> TextComponent {
-    let value = TextComponent::text(value.to_string());
-    let is_bedrock = context.source.output.as_player().is_some_and(|player| {
+/// `day` counts the days on Bedrock. Everybody else gets the timeline of this name.
+fn is_bedrock(context: &CommandContext) -> bool {
+    context.source.output.as_player().is_some_and(|player| {
         matches!(
             player.client.as_ref(),
             crate::net::ClientPlatform::Bedrock(_)
         )
-    });
-    if is_bedrock {
-        TextComponent::translate_cross(java_key, bedrock_key, [value])
-    } else {
+    })
+}
+
+fn query_timeline(context: &CommandContext, name: &'static str, ticks: i64) -> i32 {
+    context.source.send_feedback(
         TextComponent::translate_cross(
-            java_key,
-            bedrock_key,
-            [TextComponent::text(DAY_TIMELINE), value],
-        )
-    }
+            translation::java::COMMANDS_TIME_QUERY_TIMELINE,
+            translation::java::COMMANDS_TIME_QUERY_TIMELINE,
+            [
+                TextComponent::text(name),
+                TextComponent::text(ticks.to_string()),
+            ],
+        ),
+        false,
+    );
+    wrap_time(ticks)
 }
 
 struct QueryExecutor {
@@ -133,33 +155,82 @@ impl CommandExecutor for QueryExecutor {
                 );
                 Ok(wrap_time(total_ticks))
             }
+            QueryMode::DayTime | QueryMode::Day if !is_bedrock(context) => Ok(query_timeline(
+                context,
+                DAY_TIMELINE,
+                level_time.query_daytime(),
+            )),
             QueryMode::DayTime => {
                 let curr_time = level_time.query_daytime();
                 context.source.send_feedback(
-                    day_timeline_feedback(
-                        context,
+                    TextComponent::translate_cross(
                         translation::java::COMMANDS_TIME_QUERY_TIMELINE,
                         translation::bedrock::COMMANDS_TIME_QUERY_DAYTIME,
-                        curr_time,
+                        [TextComponent::text(curr_time.to_string())],
                     ),
                     false,
                 );
                 Ok(wrap_time(curr_time))
             }
             QueryMode::Day => {
-                let curr_time = level_time.query_day();
+                let day = level_time.query_day();
                 context.source.send_feedback(
-                    day_timeline_feedback(
-                        context,
+                    TextComponent::translate_cross(
                         translation::java::COMMANDS_TIME_QUERY_TIMELINE_REPETITIONS,
                         translation::bedrock::COMMANDS_TIME_QUERY_DAY,
-                        curr_time,
+                        [TextComponent::text(day.to_string())],
                     ),
                     false,
                 );
-                Ok(curr_time as i32)
+                Ok(day as i32)
             }
         }
+    }
+}
+
+struct TimelineExecutor {
+    repetitions: bool,
+    has_clock: bool,
+}
+
+impl CommandExecutor for TimelineExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let timeline = RegistryIdArgumentType::get(context, "timeline")
+            .map_or_else(|_| DAY_TIMELINE.to_owned(), |name| name.to_string());
+        let Some((name, period)) = TIMELINES.iter().find(|(name, _)| *name == timeline) else {
+            return Err(ERROR_UNKNOWN_TIMELINE.create_without_context(
+                TextComponent::text(timeline),
+                TextComponent::text("minecraft:timeline"),
+            ));
+        };
+        if self.has_clock {
+            let clock = RegistryIdArgumentType::get(context, "clock")?.to_string();
+            if clock != DEFAULT_CLOCK {
+                return Err(ERROR_WRONG_TIMELINE_FOR_CLOCK.create_without_context(
+                    TextComponent::text(*name),
+                    TextComponent::text(clock),
+                ));
+            }
+        }
+
+        let ticks = context.source.world().get_time_of_day();
+        if !self.repetitions {
+            let ticks = period.map_or(ticks, |period| ticks % i64::from(period));
+            return Ok(query_timeline(context, name, ticks));
+        }
+        let repetitions = period.map_or(0, |period| ticks / i64::from(period));
+        context.source.send_feedback(
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_TIME_QUERY_TIMELINE_REPETITIONS,
+                translation::java::COMMANDS_TIME_QUERY_TIMELINE_REPETITIONS,
+                [
+                    TextComponent::text(*name),
+                    TextComponent::text(repetitions.to_string()),
+                ],
+            ),
+            false,
+        );
+        Ok(wrap_time(repetitions))
     }
 }
 
@@ -187,15 +258,7 @@ impl CommandExecutor for ActionExecutor {
                 } else {
                     TimeArgumentType::get(context, "time")?
                 };
-                let level_time = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.set_time(time_count.into());
-                    guard.clone()
-                };
-                level_time.send_time(world);
+                world.skip_time_to(time_count.into(), TimeSkipReason::Command);
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,
@@ -209,16 +272,9 @@ impl CommandExecutor for ActionExecutor {
             }
             Action::Add => {
                 let time_count = TimeArgumentType::get(context, "time")?;
-                let (level_time, total_ticks) = {
-                    let mut guard = world
-                        .level_time
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.add_time(time_count.into());
-                    let total_ticks = guard.time_of_day;
-                    (guard.clone(), total_ticks)
-                };
-                level_time.send_time(world);
+                let total_ticks = world
+                    .skip_time(time_count.into(), TimeSkipReason::Command)
+                    .unwrap_or_else(|| world.get_time_of_day());
                 context.source.send_feedback(
                     pumpkin_macros::translate_cross!(
                         translation::java::COMMANDS_TIME_SET_ABSOLUTE,
@@ -358,10 +414,37 @@ macro_rules! build_branches {
                 mode: QueryMode::DayTime,
                 has_clock: $has_clock,
             }))
-            .then(literal("day").executes(QueryExecutor {
-                mode: QueryMode::Day,
-                has_clock: $has_clock,
-            }));
+            .then(
+                literal("day")
+                    .executes(QueryExecutor {
+                        mode: QueryMode::Day,
+                        has_clock: $has_clock,
+                    })
+                    .then(literal("repetition").executes(TimelineExecutor {
+                        repetitions: true,
+                        has_clock: $has_clock,
+                    })),
+            )
+            .then(
+                argument(
+                    "timeline",
+                    RegistryIdArgumentType::with_names(
+                        JavaClientArgumentType::Resource {
+                            identifier: Identifier::vanilla_static("timeline"),
+                        },
+                        || TIMELINES.map(|(name, _)| name.to_owned()).to_vec(),
+                        &[DAY_TIMELINE],
+                    ),
+                )
+                .executes(TimelineExecutor {
+                    repetitions: false,
+                    has_clock: $has_clock,
+                })
+                .then(literal("repetition").executes(TimelineExecutor {
+                    repetitions: true,
+                    has_clock: $has_clock,
+                })),
+            );
 
         $builder
             .then(set_node)

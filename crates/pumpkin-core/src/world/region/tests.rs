@@ -18,6 +18,7 @@ use pumpkin_region::{RegionHooks, RegionizerConfig};
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl};
 use pumpkin_world::world::BlockFlags;
 use rand::{RngExt, SeedableRng, rngs::SmallRng};
+use tokio::sync::oneshot::error::TryRecvError;
 
 use super::{
     threads::{RegionThreads, is_called, plain_name},
@@ -25,6 +26,7 @@ use super::{
 };
 use crate::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
+    command::CommandSender,
     enchantment::EnchantmentHelper,
     entity::{
         Entity, EntityBase,
@@ -42,12 +44,12 @@ use crate::{
             server::{
                 server_broadcast::ServerBroadcastEvent, server_tick_start::ServerTickStartEvent,
             },
-            world::world_load::WorldUnloadEvent,
+            world::{world_init::WorldInitEvent, world_load::WorldUnloadEvent},
         },
     },
     server::{Server, ticker::Ticker},
     world::{
-        portal::{PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
+        portal::{NetherPortal, PortalProcessor, PortalType, TeleportTransition, end::EndPortal},
         tests::set_test_ticket,
     },
 };
@@ -577,9 +579,9 @@ impl EventRoHandler<WorldUnloadEvent> for Unloads {
     }
 }
 
-fn list_command() -> RawPacket {
+fn command(command: &str) -> RawPacket {
     let mut payload = Vec::new();
-    payload.write_string("list").unwrap();
+    payload.write_string(command).unwrap();
     RawPacket {
         id: SChatCommand::to_id(CURRENT_MC_VERSION),
         payload: payload.into(),
@@ -604,7 +606,7 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
             if let Some(arena) = arena
                 && !Arc::ptr_eq(&arena, &event.player.world())
             {
-                assert!(event.player.queue_inbound(list_command()));
+                assert!(event.player.queue_inbound(command("list")));
                 let _ = arena.add_player(&event.player);
                 event.player.get_entity().set_world(arena);
             }
@@ -612,26 +614,68 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
     }
 }
 
+/// The age of a new world after the event took a while, and whether the server knew the world.
+#[derive(Default)]
+struct SlowInit(Mutex<Option<(i64, bool)>>);
+
+impl EventRwHandler<WorldInitEvent> for SlowInit {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut WorldInitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let known = server.get_world_by_name("arena").is_some();
+            *lock(&self.0) = Some((event.world.get_world_age(), known));
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commands_run_in_the_tick_of_a_whole_world() -> TestResult {
+async fn a_new_whole_world_ticks_after_its_init_event() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let server = server_with_whole_worlds(&folder, true, &["spawn", "arena"]).await?;
-    let threads = Arc::new(CommandThreads::default());
+    let server = server_with_whole_worlds(&folder, false, &["arena"]).await?;
+    let init = Arc::new(SlowInit::default());
     server
         .plugin_manager
-        .register_blocking::<PlayerCommandPreprocessEvent, _>(
-            threads.clone(),
-            EventPriority::Normal,
-            None,
-        );
-    let create =
-        |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
-    let (spawn, _arena) = (create("spawn")?, create("arena")?);
-    let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
-    assert!(player.queue_inbound(list_command()));
-    wait_until("both commands", || lock(&threads.0).len() == 2)?;
-    assert_eq!(*lock(&threads.0), ["World-spawn", "World-arena"]);
+        .register_blocking::<WorldInitEvent, _>(init.clone(), EventPriority::Normal, None);
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
+    assert_eq!(*lock(&init.0), Some((0, true)));
+    wait_until("ticks", || arena.get_world_age() > 0)?;
     server.stop_regions();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commands_run_in_the_tick_of_the_player() -> TestResult {
+    for (whole_worlds, expected) in [
+        (&["spawn", "arena"][..], ["World-spawn", "World-arena"]),
+        (&[], ["Region-Ticker-0"; 2]),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let server = server_with_whole_worlds(&folder, true, whole_worlds).await?;
+        let threads = Arc::new(CommandThreads::default());
+        server
+            .plugin_manager
+            .register_blocking::<PlayerCommandPreprocessEvent, _>(
+                threads.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let create =
+            |name: &str| server.try_create_world_with_seed(name.into(), Dimension::OVERWORLD, None);
+        let (spawn, arena) = (create("spawn")?, create("arena")?);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &spawn, "Resident")?;
+        let chunk = player.get_entity().chunk_pos.load();
+        for world in [&spawn, &arena] {
+            world.regions.update_active(&[chunk], &[]);
+        }
+        assert!(player.queue_inbound(command("list")));
+        wait_until("both commands", || lock(&threads.0).len() == 2)?;
+        assert_eq!(*lock(&threads.0), expected);
+        server.stop_regions();
+    }
     Ok(())
 }
 
@@ -697,7 +741,7 @@ impl EventRoHandler<ServerBroadcastEvent> for Watch {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_region_ticks_during_a_datapack_function() -> TestResult {
+async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     let folder = tempfile::tempdir()?;
     let data = folder.path().join("datapacks/test/data");
     for (file, content) in [
@@ -739,18 +783,42 @@ async fn no_region_ticks_during_a_datapack_function() -> TestResult {
     server
         .scheduled_functions
         .schedule(id.clone(), 0, id, false, false);
-    server.tick_worlds();
-    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 2);
+    let source = CommandSender::Console.into_source(&server);
+    let mut ran = server.queue_command(source, "say hi".into());
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Empty));
+    server.tick();
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
     assert!(!watch.ticked.load(Ordering::SeqCst));
     let ticks = watch.probe.ticks();
     wait_until("the regions to go on", || watch.probe.ticks() > ticks)?;
+
+    // A tick that hangs: the command fails, and the functions wait for the next server tick.
+    let hang = watch.probe.gate.lock().await;
+    // One that was past the gate already still ends.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    wait_until("a tick", || watch.probe.running.load(Ordering::SeqCst))?;
+    let id = "test:say".to_owned();
+    server
+        .scheduled_functions
+        .schedule(id.clone(), 0, id, false, false);
+    let source = CommandSender::Console.into_source(&server);
+    let mut ran = server.queue_command(source, "say hi".into());
+    server.tick();
+    assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
+    let ticks = watch.probe.ticks();
+    drop(hang);
+    wait_until("the end of the tick", || watch.probe.ticks() > ticks + 1)?;
+    server.tick();
+    assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 5);
     server.stop_regions();
     Ok(())
 }
 
 /// The ticks of the probe that its chunk has on record.
 fn saved_ticks(chunk: &ChunkData, probe: &Probe) -> Option<u64> {
-    let saved = lock(&chunk.pending_block_entities);
+    let saved = chunk.pending_block_entities.lock().unwrap();
     let ticks = saved.get(&probe.position)?.get_int("ticks")?;
     u64::try_from(ticks).ok()
 }
@@ -1443,13 +1511,81 @@ async fn mining_ends_when_the_player_changes_the_region() -> TestResult {
     Ok(())
 }
 
+/// A world that is `whole` or split, without threads that tick it.
+fn own_by_hand(world: &Arc<World>, whole: bool, active: &[Vector2<i32>]) {
+    if whole {
+        for &chunk in active {
+            world
+                .level
+                .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        world.regions.whole.store(true, Ordering::Release);
+    } else {
+        split_by_hand(world, active);
+    }
+}
+
+#[tokio::test]
+async fn the_region_of_the_exit_builds_one_nether_portal_for_two_travellers() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let overworld = test_support::world(&folders[0]);
+    let nether = test_support::world_in_dimension(&folders[1], Dimension::THE_NETHER.clone());
+    let around: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
+        .collect();
+    split_by_hand(&nether, &around);
+    let exit = BlockPos::new(8, 64, 8);
+    let portal = || NetherPortal::closest_portal(&nether, exit).is_some();
+    // The second one alone would get a portal beside the first.
+    for x in [68.5, 100.5] {
+        let start = Vector3::new(x, 64.0, 68.5);
+        let cow = from_type(&EntityType::COW, start, &overworld, Uuid::new_v4());
+        assert!(overworld.add_entity_silent(cow.clone()));
+        let destination = PortalType::Nether
+            .get_portal_destination(
+                &overworld,
+                nether.clone(),
+                cow.as_ref(),
+                BlockPos::floored_v(start),
+                None,
+                None,
+            )
+            .await;
+        assert!(destination.is_none());
+        assert!(!portal());
+    }
+
+    let owner = nether.region_at(exit.chunk_position());
+    let scope = RegionScope::enter(&nether, &owner);
+    nether.drain_pending_portal_teleports(&owner);
+    drop(scope);
+    assert!(portal());
+    let blocks = lock(&nether.portal_poi).get_in_square(exit, 16, None);
+    assert_eq!(blocks.len(), 6);
+    let back = overworld
+        .regions
+        .root
+        .take(|mail| mail.portal_teleports.len());
+    assert_eq!(back, 2);
+    overworld.level.shutdown().await;
+    nether.level.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_region_of_the_end_platform_builds_it() -> TestResult {
+    for whole in [false, true] {
+        end_platform_waits_for_its_region(whole).await?;
+    }
+    Ok(())
+}
+
+async fn end_platform_waits_for_its_region(whole: bool) -> TestResult {
     let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
     let overworld = test_support::world(&folders[0]);
     let end = test_support::world_in_dimension(&folders[1], Dimension::THE_END.clone());
     let spawn = EndPortal::END_SPAWN_POINT;
-    split_by_hand(&end, &EndPortal::platform_chunks());
+    own_by_hand(&end, whole, &EndPortal::platform_chunks());
     end.set_block_state(
         &spawn,
         Block::STONE.default_state.id,
@@ -1570,6 +1706,39 @@ async fn thorns_leave_a_far_shooter_to_his_region() -> TestResult {
         .store(0, Ordering::Relaxed);
     assert!(hit_from(&home) < health);
     server.shutdown().await;
+    Ok(())
+}
+
+/// What a plugin may change without stopping the others.
+#[tokio::test]
+async fn a_tick_only_owns_what_nobody_else_ticks() -> TestResult {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let split = test_support::world(&folders[0]);
+    let other = test_support::world(&folders[1]);
+    split_by_hand(&split, &chunks([0, 100]));
+    let [near, far, idle] = [0, 100, 50].map(|x| Some(Vector2::new(x, 0)));
+    let owned = || {
+        [
+            split.is_ticked_here(near),
+            split.is_ticked_here(far),
+            split.is_ticked_here(idle),
+            split.is_ticked_here(None),
+            other.is_ticked_here(near),
+            other.is_ticked_here(None),
+        ]
+    };
+
+    assert_eq!(owned(), [false; 6], "a login");
+    let region = split.enter_region_at(near);
+    assert_eq!(owned(), [true, false, false, false, false, false]);
+    drop(region);
+
+    super::mark_server_tick_thread();
+    assert_eq!(owned(), [false, false, true, false, true, true]);
+    other.regions.whole.store(true, Ordering::SeqCst);
+    assert_eq!(owned(), [false, false, true, false, false, false]);
+    let _whole = other.enter_region_at(None);
+    assert_eq!(owned(), [false, false, false, false, true, true]);
     Ok(())
 }
 

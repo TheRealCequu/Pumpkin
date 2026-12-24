@@ -10,7 +10,7 @@
 use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
-use crate::inventory::{Clearable, Inventory};
+use crate::inventory::{Clearable, Inventory, update_locked_stack};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -130,6 +130,28 @@ impl PlayerInventory {
                     .put(slot, stack);
             }
         }
+    }
+
+    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
+        if let Some(slot) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_unchanged = equipment.get(slot).are_equal(expected);
+            if is_unchanged {
+                equipment.put(slot, stack);
+            }
+            return is_unchanged;
+        }
+        update_locked_stack(&self.main_inventory, slot, &mut |current| {
+            let is_unchanged = current.are_equal(expected);
+            if is_unchanged {
+                *current = stack.clone();
+            }
+            is_unchanged
+        })
     }
 
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
@@ -283,6 +305,9 @@ impl PlayerInventory {
 
         if self_stack.is_empty() {
             *self_stack = stack.copy_with_count(0);
+        } else if !self_stack.are_items_and_components_equal(&stack) {
+            // Another thread was faster than the search for a slot.
+            return stack.item_count as usize;
         }
 
         let count_left = self_stack
@@ -352,6 +377,25 @@ impl PlayerInventory {
     /// Whether `insert_stack_anywhere` would place at least one item of `stack`.
     pub fn can_hold_any(&self, stack: &ItemStack) -> bool {
         self.get_occupied_slot_with_room_for_stack(stack) != -1 || self.get_empty_slot() != -1
+    }
+
+    /// How many items of `stack` find a place.
+    pub fn room_for(&self, stack: &ItemStack) -> u8 {
+        if self.get_empty_slot() != -1 {
+            return stack.item_count;
+        }
+        let inv = self
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let off_hand = self.off_hand_item();
+        inv.iter()
+            .chain([&off_hand])
+            .filter(|item| Self::can_stack_add_more(item, stack))
+            .fold(0, |room: u8, item| {
+                room.saturating_add(item.get_max_stack_size() - item.item_count)
+            })
+            .min(stack.item_count)
     }
 
     /// Inserts a stack into any available slot.
@@ -505,6 +549,31 @@ impl PlayerInventory {
         self.offer(stack, true, player);
     }
 
+    /// Like [`Inventory::update_stack`], but nobody else can change the slot meanwhile. `update` must
+    /// not reach into this inventory.
+    pub fn update_locked(
+        &self,
+        slot: usize,
+        update: &mut dyn FnMut(&mut ItemStack) -> bool,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            return crate::update_locked_stack(&self.main_inventory, slot, update);
+        }
+        let Some(slot) = self.equipment_slots.get(&slot) else {
+            return false;
+        };
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(slot);
+        let changed = update(&mut stack);
+        if changed {
+            equipment.put(slot, stack);
+        }
+        changed
+    }
+
     /// Gives a stack to the player, optionally notifying the client.
     ///
     /// # Arguments
@@ -536,7 +605,11 @@ impl PlayerInventory {
                 player.drop_item(stack, false);
                 break;
             }
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            let mut part = stack.copy_with_count(items_fit.min(stack.item_count));
+            let before = part.item_count;
+            let is_inserted = self.insert_stack(room_for_stack, &mut part);
+            stack.decrement(before - part.item_count);
+            if is_inserted && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),
@@ -776,6 +849,14 @@ mod tests {
         let off_hand = inv.off_hand_item();
         assert_eq!(off_hand.item.id, Item::SHIELD.id);
         assert_eq!(off_hand.item_count, 1);
+    }
+
+    #[test]
+    fn add_stack_to_slot_rejects_a_slot_that_another_item_took() {
+        let inv = create_test_inventory();
+        inv.set_stack(5, ItemStack::new(10, &Item::DIRT));
+        let leftover = inv.add_stack_to_slot(5, ItemStack::new(3, &Item::DIAMOND));
+        assert_eq!((leftover, inv.get_stack(5).item_count), (3, 10));
     }
 
     #[test]
