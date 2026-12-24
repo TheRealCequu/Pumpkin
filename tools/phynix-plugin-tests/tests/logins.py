@@ -275,7 +275,7 @@ def sent_on_for_an_advancement(t):
     since = time.monotonic()
     while time.monotonic() - since < 20 and not any("enter_the_nether" in answer for answer in answers):
         before = time.monotonic()
-        t.query("time query daytime", "time")
+        t.query("time query daytime", "[Tt]ime")
         slowest = max(slowest, time.monotonic() - before)
         answers = [str(line.get("answer")) for line in t.server.probe_answers(listener)]
         time.sleep(0.1)
