@@ -157,6 +157,32 @@ def essentials_invsee(t):
     t.equal("the item is gone from the other one", {}, guest.marks())
 
 
+@test(plugins=["EssentialsX"], broken={"the player asks for nothing": "the kit"})
+def essentials_kit_and_trash(t):
+    """A kit arrives once, and only what lies in the window of /trash is gone when it closes."""
+    bot = t.bot("Tidy", op=True)
+    slots = lambda: sorted(t.server.probe(f"slots player:{bot.name}").values())
+    bot.sync()
+    if not t.broken_by("the player asks for nothing"):
+        bot.command("kit tools", "tools|kit")
+    bot.sync()
+    kit = slots()
+    t.check("the kit", "a pickaxe and more", kit, any("pickaxe" in item for item in kit) and len(kit) > 1)
+    t.equal("the client has it, too", len(kit), sum(item is not None for item in bot.state()["inventory"]))
+    mark = bot.mark()
+    bot.command("trash")
+    t.need(t.check("the window opens", "a window", bot.window(), bot.wait("window_opened", since=mark) is not None))
+    window = bot.window()["slots"]
+    mine = [slot for slot in range(len(window) - 36, len(window)) if window[slot]]
+    bot.click(mine[0], mode=SHIFT_CLICK)
+    bot.sync()
+    t.equal("one item lies in the window", len(kit) - 1, len(slots()))
+    bot.close()
+    bot.sync()
+    t.equal("only that one is gone", (len(kit) - 1, len(kit) - 1),
+            (len(slots()), sum(item is not None for item in bot.state()["inventory"])))
+
+
 @test(plugins=ESSENTIALS, files=ESSENTIALS_FILES, broken={"another sum": "/balance shows the money"})
 def essentials_money(t):
     """The economy of EssentialsX, set by the console and read by the player."""
