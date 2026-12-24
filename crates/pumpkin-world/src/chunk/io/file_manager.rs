@@ -303,26 +303,22 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         })
     }
 
-    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        let _save = self.save_lock.lock().await;
-        if self
-            .pending
+    fn lock_pending(&self) -> std::sync::MutexGuard<'_, FxHashMap<usize, Arc<D>>> {
+        self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
-        {
+    }
+
+    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
+        let _save = self.save_lock.lock().await;
+        if self.lock_pending().is_empty() {
             return Ok(());
         }
         self.open().await.map_err(|err| match err {
             ChunkReadingError::IoError(err) => ChunkWritingError::IoError(err),
             err => ChunkWritingError::IoError(std::io::Error::other(err.to_string())),
         })?;
-        let chunks = std::mem::take(
-            &mut *self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let chunks = std::mem::take(&mut *self.lock_pending());
         let retry = chunks.clone();
         let entry = self.clone();
         let encoded = run_cpu(move || {
@@ -394,10 +390,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             )))
         });
         if result.is_err() {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pending = self.lock_pending();
             for (index, chunk) in retry {
                 chunk.mark_dirty(true);
                 // A later save may already have queued a newer chunk at this position.

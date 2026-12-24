@@ -194,10 +194,22 @@ fn damaged_path(path: &Path) -> PathBuf {
 }
 
 /// Copies a damaged file next to itself, whole or not at all.
-fn copy_damaged(path: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn copy_damaged(path: &Path) -> std::io::Result<PathBuf> {
     let kept = damaged_path(path);
-    match std::fs::copy(path, &kept) {
-        Ok(_) => Ok(kept),
+    let copied = std::fs::copy(path, &kept).and_then(|_| {
+        // It has to be there before the original changes. The copy can be read-only like the
+        // original, but Windows only syncs a file that is open for writing.
+        File::options()
+            .read(true)
+            .write(cfg!(windows))
+            .open(&kept)?
+            .sync_all()
+    });
+    match copied {
+        Ok(()) => {
+            sync_folder_of(&kept);
+            Ok(kept)
+        }
         Err(err) => {
             let _ = std::fs::remove_file(kept);
             Err(err)
@@ -299,6 +311,18 @@ pub fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> std::io::
     }
     drop(file);
     std::fs::rename(temp_path, path)
+}
+
+/// Makes new names of files in the folder of `path` last. Some network file systems can't do that.
+pub(crate) fn sync_folder_of(path: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = path.parent()
+        && let Err(err) = File::open(folder).and_then(|folder| folder.sync_all())
+    {
+        tracing::debug!("Failed to sync the folder {}: {err}", folder.display());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Syncs a file that an earlier `write_file_atomically` wrote without syncing.
