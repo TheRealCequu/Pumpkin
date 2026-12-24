@@ -1080,4 +1080,47 @@ mod tests {
         .unwrap();
         assert!(!reopened.has_chunk(region_chunk_index(pos)));
     }
+
+    /// The disk has the header of the last sync and all data written after it.
+    fn check_power_loss<R: RegionFile>(header_len: usize, config: &R::Config) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let path = dir.path().join(R::file_name(region));
+        let mut file = R::open(&path, region).unwrap();
+        let mut stage = |file: &mut R, index: usize, value: u8| {
+            let chunk = R::encode_chunk(vec![value; 500].into(), config);
+            file.stage_chunk(index, chunk.unwrap_or_else(|_| panic!()));
+        };
+        for index in 0..4 {
+            stage(&mut file, index, 1);
+        }
+        file.flush(true).unwrap();
+        let header = std::fs::read(&path).unwrap()[..header_len].to_vec();
+
+        for value in 2..5 {
+            stage(&mut file, 0, value);
+            stage(&mut file, 1, value);
+            file.flush(false).unwrap();
+        }
+        file.delete_chunk(2).unwrap();
+        file.delete_chunk(3).unwrap();
+        stage(&mut file, 4, 5);
+        file.flush(false).unwrap();
+        let mut on_disk = std::fs::read(&path).unwrap();
+        on_disk[..header_len].copy_from_slice(&header);
+        let path = dir.path().join("after");
+        std::fs::write(&path, on_disk).unwrap();
+
+        let file = R::open(&path, region).unwrap();
+        for index in 0..4 {
+            let raw = file.read_chunk(index).unwrap().unwrap();
+            assert_eq!(R::decode_chunk(raw).unwrap(), vec![1; 500], "chunk {index}");
+        }
+    }
+
+    #[test]
+    fn synced_chunks_survive_a_power_loss() {
+        check_power_loss::<PumpFile>(33 * 256, &());
+        check_power_loss::<AnvilRegion>(2 * 4096, &AnvilChunkConfig::default());
+    }
 }
