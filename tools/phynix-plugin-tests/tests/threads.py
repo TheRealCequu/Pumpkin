@@ -123,7 +123,10 @@ def thread_others_stand_still(t):
     dig(t, near, 0, 1)
     t.equal("nothing else ticks after a foreign write", 0, t.server.probe_answer(run, 5))
     t.server.probe(f"stop {run}")
-    t.at_least("the clock runs again", 5, t.server.probe(look))
+    # Not with a command of the console, no region ticks while that runs.
+    run = t.server.when("BlockBreakEvent", look)
+    dig(t, near, 1, 1)
+    t.at_least("the clock runs again", 5, t.server.probe_answer(run, 5))
 
 
 @test(only="phynix", broken={"no command runs": "nothing else ticks once the command has run"})
@@ -143,7 +146,10 @@ def thread_foreign_command(t):
     t.equal("nothing else ticks once the command has run", 0, t.server.probe_answer(run, 5))
     t.server.probe(f"stop {run}")
     t.equal("the other region has the block", GOLD, far.wait_block(*gold, GOLD))
-    t.at_least("the clock runs again", 5, t.server.probe(look))
+    # Not with a command of the console, no region ticks while that runs.
+    run = t.server.when("BlockBreakEvent", look)
+    dig(t, near, 1, 1)
+    t.at_least("the clock runs again", 5, t.server.probe_answer(run, 5))
 
 
 @test(broken={"the listener blocks the main thread": "the others are ticked while the listener sleeps"})

@@ -26,6 +26,7 @@ import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.OutgoingChatMessage;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.PlayerList;
 import net.minecraft.stats.ServerStatsCounter;
 import net.minecraft.server.network.ServerCommonPacketListenerImpl;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
@@ -73,6 +74,9 @@ public final class PlayerBridge {
     public static void patch() {
         BridgePatcher.register(ServerPlayer.class, "PlayerBridge", builder -> builder
             .visit(Advice.to(Statistics.class).on(named("getStats")))
+        );
+        BridgePatcher.register(PlayerList.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(Respawn.class).on(named("respawn").and(takesArguments(4))))
         );
         BridgePatcher.register(CraftEntity.class, "PlayerBridge", builder -> builder
             .visit(Advice.to(Fresh.class).on(namedOneOf("getWorld", "getLocation")))
@@ -178,7 +182,8 @@ public final class PlayerBridge {
         ServerPlayer handle = player.getHandle();
         ChangePlayerRequest.Builder change = change(player).setExperience(Experience.newBuilder()
             .setLevel(handle.experienceLevel)
-            .setProgress(handle.experienceProgress));
+            .setProgress(handle.experienceProgress)
+            .setTotal(handle.totalExperience));
         endChange(player);
         if (failed == null) send(player, change);
     }
@@ -445,6 +450,25 @@ public final class PlayerBridge {
         return true;
     }
 
+    public static final class Respawn {
+        @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
+        public static boolean enter(@Advice.Argument(0) ServerPlayer player) {
+            return respawn(player);
+        }
+
+        @Advice.OnMethodExit
+        public static void exit(@Advice.Argument(0) ServerPlayer player, @Advice.Return(readOnly = false) ServerPlayer respawned) {
+            respawned = player;
+        }
+    }
+
+    /** The server does it in the next tick of the player, and players stay the same object. */
+    public static boolean respawn(ServerPlayer player) {
+        CraftPlayer bukkit = player.getBukkitEntity();
+        send(bukkit, change(bukkit).setRespawn(true));
+        return true;
+    }
+
     public static final class SaveData {
         @Advice.OnMethodEnter(skipOn = Advice.OnNonDefaultValue.class)
         public static boolean enter(@Advice.This CraftPlayer player) {
@@ -452,9 +476,9 @@ public final class PlayerBridge {
         }
     }
 
-    /** The server writes the file, here it only has to know everything. */
     public static boolean saveData(CraftPlayer player) {
         ShadowPlayers.storeData(player.getHandle());
+        send(player, change(player).setSave(true));
         return true;
     }
 

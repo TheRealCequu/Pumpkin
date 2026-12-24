@@ -963,6 +963,8 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    /// Vanilla `totalExperience`: all points since the last death. Levels don't change it.
+    pub total_experience: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -978,6 +980,10 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    /// Plugins may still save the player, whose client must not hear of the death before.
+    pub(crate) death_undecided: AtomicBool,
+    /// A plugin wants the dead player back. The next tick does it, the death may still be going on.
+    pub respawn_requested: AtomicBool,
     /// What the player file has under [`PLAYED`].
     played: std::sync::Mutex<NbtCompound>,
     /// When the player first came here, in milliseconds since 1970.
@@ -1353,6 +1359,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            total_experience: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1368,6 +1375,8 @@ impl Player {
             joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            death_undecided: AtomicBool::new(false),
+            respawn_requested: AtomicBool::new(false),
             played: std::sync::Mutex::default(),
             first_played: AtomicI64::new(now_millis()),
             last_played: AtomicI64::new(0),
@@ -4435,6 +4444,11 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
+        if self.respawn_requested.swap(false, Ordering::Relaxed)
+            && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            player.respawn_after_death();
+        }
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -7473,8 +7487,50 @@ impl Player {
         }
     }
 
+    /// Brings a dead player back, as the button on the death screen does.
+    pub fn respawn_after_death(self: &Arc<Self>) {
+        let Some(respawning) = self.begin_respawn() else {
+            return;
+        };
+        if self.living_entity.health.load() > 0.0 {
+            return;
+        }
+        let player = self.clone();
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let hardcore = server.basic_config.hardcore;
+        self.spawn_task(async move {
+            player.respawn_in_world(respawning).await;
+            if hardcore {
+                player.set_gamemode(GameMode::Spectator);
+            }
+
+            {
+                let screen_handler = player
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut screen_handler = screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                screen_handler.sync_state();
+            };
+
+            // Restore abilities based on gamemode after respawn
+            {
+                let mut abilities = player
+                    .abilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                abilities.set_for_gamemode(player.gamemode.load());
+            };
+            player.send_abilities_update();
+        });
+    }
+
     pub fn tick_health(&self) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.death_undecided.load(Ordering::Relaxed) {
             return;
         }
 
@@ -8011,15 +8067,16 @@ impl Player {
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);
 
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
-        }
         if death.show_message {
             self.send_combat_death(&death.death_message);
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
+        // A client that is not loaded gets no health.
         self.send_health();
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+            self.set_client_loaded(false);
+        }
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
@@ -8899,6 +8956,9 @@ impl Player {
 
     /// Add experience points to the player.
     pub fn add_experience_points(self: &Arc<Self>, mut added_points: i32) {
+        if added_points == 0 {
+            return;
+        }
         let server = self.world().server.upgrade();
         if let Some(server) = server {
             let mut event = PlayerExpChangeEvent::new(self.clone(), added_points);
@@ -8913,6 +8973,9 @@ impl Player {
         let current_level = self.experience_level.load(Ordering::Relaxed);
         let current_points = self.experience_points.load(Ordering::Relaxed);
 
+        let total = self.total_experience.load(Ordering::Relaxed);
+        self.total_experience
+            .store(total.saturating_add(added_points).max(0), Ordering::Relaxed);
         let (new_level, new_points) =
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
@@ -9094,9 +9157,10 @@ impl Player {
                     reason,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-            self.closing_screen.store(0, Ordering::Relaxed);
+            // An opened screen takes the address away, even if it is this one again.
+            let is_opened = self.closing_screen.swap(0, Ordering::Relaxed) != address;
             // A listener has closed this one already, and may have opened another.
-            if !self.is_current_screen(&current_screen_handler) {
+            if is_opened || !self.is_current_screen(&current_screen_handler) {
                 return;
             }
         }
@@ -9199,6 +9263,7 @@ impl Player {
 
         // Plugins can open the same menu more than once.
         screen_handler.get_behaviour_mut().is_closed = false;
+        self.closing_screen.store(0, Ordering::Relaxed);
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }
@@ -10910,11 +10975,9 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_float("XpP", self.experience_progress.load());
         nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        nbt.put_int("XpTotal", self.total_experience.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -11057,6 +11120,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.total_experience.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);

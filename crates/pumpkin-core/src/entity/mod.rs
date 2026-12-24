@@ -85,6 +85,7 @@ use pumpkin_util::math::{
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::hover::HoverEvent;
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{
     Arc, Weak,
@@ -1656,13 +1657,22 @@ pub(crate) struct TickClaim<'a>(&'a AtomicU64);
 /// No thread has this number.
 const NOBODY: u64 = 0;
 
+thread_local! {
+    static THREAD_NUMBER: Cell<u64> = {
+        static NEXT: AtomicU64 = AtomicU64::new(NOBODY + 1);
+        Cell::new(NEXT.fetch_add(1, Ordering::Relaxed))
+    };
+}
+
 /// A number for the current thread, for [`Entity::claim_tick`].
-fn thread_number() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(NOBODY + 1);
-    thread_local! {
-        static NUMBER: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
-    }
-    NUMBER.with(|number| *number)
+pub(crate) fn thread_number() -> u64 {
+    THREAD_NUMBER.get()
+}
+
+/// Lets this thread count as the one with this number, and returns its own. Only while the other
+/// one waits for it.
+pub(crate) fn replace_thread_number(number: u64) -> u64 {
+    THREAD_NUMBER.replace(number)
 }
 
 impl Drop for TickClaim<'_> {

@@ -32,7 +32,6 @@ use pumpkin_core::{
         player_move::PlayerMoveEvent,
         player_resource_pack_status::PlayerResourcePackStatusEvent,
         player_respawn::{PlayerRespawnEvent, RespawnPlace},
-        player_shear_entity::PlayerShearEntityEvent,
         player_teleport::{PlayerTeleportEvent, TeleportCause},
         player_toggle_flight_event::PlayerToggleFlightEvent,
         player_toggle_sneak_event::PlayerToggleSneakEvent,
@@ -188,10 +187,6 @@ pub const EVENTS: &[Connection] = &[
     (
         "org.bukkit.event.player.PlayerFishEvent",
         listen::<PlayerFishEvent>,
-    ),
-    (
-        "org.bukkit.event.player.PlayerShearEntityEvent",
-        listen::<PlayerShearEntityEvent>,
     ),
 ];
 
@@ -980,6 +975,9 @@ impl JavaEvent for PlayerResourcePackStatusEvent {
 
 impl JavaEvent for PlayerAdvancementDoneEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerAdvancementDone(
@@ -1008,6 +1006,9 @@ impl JavaEvent for PlayerAdvancementDoneEvent {
 
 impl JavaEvent for PlayerBedEnterEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         let BlockPos(position) = self.bed_pos;
         Some(Event {
             cancelled: self.cancelled,
@@ -1028,6 +1029,9 @@ impl JavaEvent for PlayerBedEnterEvent {
 
 impl JavaEvent for PlayerEggThrowEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::PlayerEggThrow(events::PlayerEggThrowEvent {
@@ -1054,6 +1058,9 @@ impl JavaEvent for PlayerEggThrowEvent {
 
 impl JavaEvent for PlayerFishEvent {
     fn to_java(&self) -> Option<Event> {
+        if !players::has_joined(&self.player) {
+            return None;
+        }
         let state = match self.state {
             PlayerFishState::Fishing => "FISHING",
             PlayerFishState::CaughtFish => "CAUGHT_FISH",
@@ -1081,28 +1088,5 @@ impl JavaEvent for PlayerFishEvent {
         if let Data::PlayerFish(data) = data {
             self.exp_to_drop = data.exp_to_drop;
         }
-    }
-}
-
-impl JavaEvent for PlayerShearEntityEvent {
-    fn to_java(&self) -> Option<Event> {
-        let off_hand = self.hand == Hand::Left.packet_id();
-        let hand = if off_hand { Hand::Left } else { Hand::Right };
-        let entity = self.player.world().get_entity_by_id(self.entity_id)?;
-        Some(Event {
-            cancelled: self.cancelled,
-            data: Some(Data::PlayerShearEntity(events::PlayerShearEntityEvent {
-                player_uuid: Some(self.player.gameprofile.id.into()),
-                entity_uuid: Some(entity.get_entity().entity_uuid.into()),
-                item: Some(itemstack::to_java(
-                    &self.player.inventory().get_stack_in_hand(hand),
-                )),
-                off_hand,
-            })),
-        })
-    }
-
-    fn apply(&mut self, cancelled: bool, _: Data) {
-        self.cancelled = cancelled;
     }
 }

@@ -45,13 +45,13 @@ def luckperms_permission(t):
         )
 
     permission("true" if t.broken_by("the permission is given at once") else "false")
-    bot.command("gamemode creative")
+    bot.command(t.server.vanilla("gamemode creative"))
     time.sleep(1)
     t.equal("refused while the permission is false", SURVIVAL, bot.state()["game_mode"])
     permission("false" if t.broken_by("the permission stays false") else "true")
     deadline = time.monotonic() + 8
     while bot.state()["game_mode"] != CREATIVE and time.monotonic() < deadline:
-        bot.command("gamemode creative")
+        bot.command(t.server.vanilla("gamemode creative"))
         time.sleep(0.5)
     t.equal("works when the permission is true", CREATIVE, bot.state()["game_mode"])
     answer = t.server.probe(f"permission {bot.name} minecraft.command.gamemode")
