@@ -40,9 +40,10 @@ use crate::{
     },
     item::{
         ItemBehaviour,
-        items::{bow::BowItem, crossbow::CrossbowItem},
+        items::{bow::BowItem, crossbow::CrossbowItem, place_on_water::PlaceOnWaterBlockItem},
     },
     plugin::api::events::{
+        block::block_place::BlockPlaceEvent,
         entity::{
             creature_spawn::CreatureSpawnReason,
             entity_change_block::EntityChangeBlockEvent,
@@ -720,6 +721,9 @@ async fn entities_and_players_change_blocks_only_with_the_leave_of_the_plugins()
         (&Block::COPPER_BLOCK, item_used(), one(&Item::HONEYCOMB)),
         (&Block::END_PORTAL_FRAME, item_used(), one(&Item::ENDER_EYE)),
         (&Block::DIRT, item_used(), water),
+        (&Block::DIRT, item_used(), one(&Item::IRON_HOE)),
+        (&Block::OAK_LOG, item_used(), one(&Item::IRON_AXE)),
+        (&Block::GRASS_BLOCK, item_used(), one(&Item::IRON_SHOVEL)),
     ];
     for (block, deed, held) in cases {
         put(&world, CENTER.down(), &Block::STONE);
@@ -739,6 +743,36 @@ async fn entities_and_players_change_blocks_only_with_the_leave_of_the_plugins()
             item.get_entity().remove();
         }
         player.hunger_manager.level.store(5);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_floats_is_placed_only_with_the_leave_of_the_plugins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = test_world(&folder).await?;
+    let player = player(&server, &world)?;
+    world.add_player(&player)?;
+    let (refuse, refused) = switch();
+    listen::<BlockPlaceEvent>(&server, move |event| event.cancelled = refused());
+    let above = CENTER.add(2, 1, 0);
+    player.get_entity().set_pos(above.to_centered_f64());
+    put(&world, CENTER.add(2, -1, 0), &Block::STONE);
+    put(&world, above.down(), &Block::WATER);
+    let inventory = player.inventory();
+    inventory.set_stack_in_hand(Hand::Right, ItemStack::new(2, &Item::LILY_PAD));
+    for refuse_it in [true, false] {
+        refuse.store(refuse_it, Ordering::Relaxed);
+        PlaceOnWaterBlockItem.normal_use_with_hand(
+            &Item::LILY_PAD,
+            &player,
+            0.0,
+            90.0,
+            Hand::Right,
+        );
+        assert_eq!(world.get_block(&above) == &Block::LILY_PAD, !refuse_it);
+        let left = inventory.get_stack_in_hand(Hand::Right).item_count;
+        assert_eq!(left, 2 - u8::from(!refuse_it));
     }
     Ok(())
 }

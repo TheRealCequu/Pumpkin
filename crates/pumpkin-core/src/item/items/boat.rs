@@ -142,6 +142,10 @@ impl ItemBehaviour for BoatItem {
             }
         }
 
+        if !world.may_click_fluid(player, hand, &hit) {
+            return;
+        }
+
         // Create the boat entity
         let entity_type = Self::item_to_entity(item);
         let dimensions = Self::get_entity_dimensions(entity_type);
