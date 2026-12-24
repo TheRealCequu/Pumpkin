@@ -440,6 +440,9 @@ impl ScreenHandler for GrindstoneScreenHandler {
                 slot.on_take_item(player, &stack_left);
                 self.create_result();
                 self.send_content_updates();
+                if !slot_stack.is_empty() {
+                    player.drop_item(slot_stack, false);
+                }
                 return stack_left;
             } else if slot_index < Self::INV_SLOT_START {
                 // Input slots (0, 1): from grindstone to player inventory (3..39, reversed = false)

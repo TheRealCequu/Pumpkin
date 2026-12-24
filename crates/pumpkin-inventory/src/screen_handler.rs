@@ -1366,8 +1366,17 @@ pub trait ScreenHandler: Send + Sync {
                 return;
             }
             let player_inventory = player.get_inventory();
-            let mut button_stack = player_inventory.get_stack(button as usize);
             let source_slot = self.get_behaviour().slots[slot_index as usize].clone();
+            if source_slot.get_index() == button as usize
+                && std::ptr::addr_eq(
+                    Arc::as_ptr(&source_slot.get_inventory()),
+                    Arc::as_ptr(&player_inventory),
+                )
+            {
+                // The rest of a stack above its maximum would be there twice.
+                return;
+            }
+            let mut button_stack = player_inventory.get_stack(button as usize);
             let source_stack = source_slot.get_cloned_stack();
             let can_put = self.get_behaviour().can_put_in_slot(slot_index as usize);
             let can_grab = self.get_behaviour().can_grab_from_slot(slot_index as usize);
@@ -1736,25 +1745,76 @@ impl ScreenHandlerBehaviour {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::item::Item;
     use std::sync::atomic::AtomicI32;
+
+    fn test_player() -> crate::crafting::crafting_screen_handler::tests::TestPlayer {
+        crate::crafting::crafting_screen_handler::tests::TestPlayer::new(Arc::new(
+            PlayerInventory::new(
+                Arc::new(Mutex::new(crate::entity_equipment::EntityEquipment::new())),
+                Arc::new(crate::build_equipment_slots()),
+            ),
+        ))
+    }
+
+    fn count(inventory: &dyn Inventory) -> u32 {
+        (0..inventory.size())
+            .map(|slot| u32::from(inventory.get_stack(slot).item_count))
+            .sum()
+    }
+
+    #[test]
+    fn a_stack_above_its_maximum_stays_one_under_its_own_key() {
+        let player = test_player();
+        let inventory = player.get_inventory();
+        inventory.set_stack(0, ItemStack::new(64, &Item::POTION));
+        let mut menu = crate::player::player_screen_handler::PlayerScreenHandler::new(
+            &inventory, None, 0, None,
+        );
+        menu.on_slot_click(36, 0, SlotActionType::Swap, &player);
+        assert_eq!(count(inventory.as_ref()), 64);
+    }
+
+    #[test]
+    fn what_has_no_room_of_a_result_falls_down() {
+        let player = test_player();
+        let inventory = player.get_inventory();
+        inventory
+            .main_inventory
+            .write()
+            .unwrap()
+            .fill(ItemStack::new(64, &Item::DIRT));
+        inventory.set_stack(0, ItemStack::new(63, &Item::FILLED_MAP));
+        let mut menu = crate::cartography_table_screen_handler::CartographyTableScreenHandler::new(
+            1, &inventory,
+        );
+        let slots = menu.get_behaviour().slots.clone();
+        slots[0].set_stack(ItemStack::new(2, &Item::FILLED_MAP));
+        slots[1].set_stack(ItemStack::new(2, &Item::MAP));
+        menu.inputs_changed(&player);
+        menu.quick_move(&player, 2);
+        let dropped = player
+            .drops
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|stack| stack.item_count)
+            .sum::<u8>();
+        assert_eq!((inventory.get_stack(0).item_count, dropped), (64, 1));
+        assert_eq!(slots[2].get_stack().item_count, 2, "the next one");
+    }
 
     #[test]
     fn a_result_goes_with_the_items_that_something_else_took_out() {
         use crate::{
             cartography_table_screen_handler::CartographyTableScreenHandler,
-            crafting::crafting_screen_handler::tests::TestPlayer,
             loom_screen_handler::LoomScreenHandler,
             merchant::merchant_screen_handler::{MerchantScreenHandler, tests::single_cost_offer},
-            player::player_inventory::PlayerInventory,
             stonecutter_screen_handler::StonecutterScreenHandler,
         };
-        use pumpkin_data::item::Item;
 
-        let inventory = Arc::new(PlayerInventory::new(
-            Arc::new(Mutex::new(crate::entity_equipment::EntityEquipment::new())),
-            Arc::new(crate::build_equipment_slots()),
-        ));
-        let player = TestPlayer::new(inventory.clone());
+        let player = test_player();
+        let inventory = player.get_inventory();
         let menus: [(Box<dyn ScreenHandler>, &[&'static Item], usize); 4] = [
             (
                 Box::new(MerchantScreenHandler::new(

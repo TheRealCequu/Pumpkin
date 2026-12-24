@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use pumpkin_data::{
     Block, Enchantment,
+    damage::DamageType,
     data_component_impl::{BundleContentsImpl, ContainerImpl, EnchantmentsImpl},
     entity::EntityType,
     item::Item,
@@ -24,6 +25,8 @@ use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
     random::{RandomImpl, legacy_rand::LegacyRand},
 };
+
+use pumpkin_world::world::BlockFlags;
 
 use super::{
     client_input_tests::{Fixture, TestResult, finishes_in, fixture, second_player},
@@ -77,6 +80,9 @@ const WORTH: &[(&Item, u64)] = &[
     (&Item::MAP, 1),
     (&Item::WRITTEN_BOOK, 1),
 ];
+
+/// What falls when an animal or a minecart is destroyed.
+const LOOT: &[&str] = &["chest", "chest_minecart", "leather", "nautilus_shell"];
 
 const GENERAL: &[&Item] = &[
     &Item::DIRT,
@@ -164,6 +170,8 @@ enum Packet {
     Held(i16),
     Action(i32),
     Tick,
+    /// Somebody else breaks the block or kills the animal.
+    Destroy,
 }
 
 /// The recipes that the items of [`WORTH`] are for.
@@ -277,6 +285,10 @@ fn random_packets(random: &mut LegacyRand, menu: &str, slots: i32) -> Vec<Packet
         };
         packets.push(packet);
     }
+    if random.next_bounded_i32(3) == 0 {
+        let at = random.next_bounded_i32(packets.len() as i32) as usize;
+        packets.insert(at, Packet::Destroy);
+    }
     packets
 }
 
@@ -369,6 +381,23 @@ fn send(fixture: &Fixture, menu: &'static str, packet: &Packet) {
             &fixture.server,
         ),
         Packet::Tick => player.tick(&fixture.server),
+        Packet::Destroy => destroy(fixture),
+    }
+}
+
+fn destroy(fixture: &Fixture) {
+    let world = &fixture.world;
+    for pos in [POS, POS.east()] {
+        if world.get_block(&pos) == &Block::SHULKER_BOX {
+            world.break_block(&pos, None, BlockFlags::empty());
+        } else {
+            place(fixture, &pos, Block::AIR.default_state.id);
+        }
+    }
+    for entity in world.get_entities_at_box(&everything()) {
+        if entity.get_player().is_none() && entity.get_item_entity().is_none() {
+            entity.damage(entity.as_ref(), 1000.0, DamageType::GENERIC_KILL);
+        }
     }
 }
 
@@ -394,6 +423,7 @@ fn worth(stack: &ItemStack) -> u64 {
         .map_or_else(
             // What a stonecutter makes of a stone.
             || match name.rsplit('_').next() {
+                _ if LOOT.contains(&name) => 0,
                 _ if !name.contains("stone") => panic!("nobody knows what {name} costs"),
                 Some("slab") => 1,
                 Some("plate") => 4,
@@ -422,6 +452,10 @@ fn random_stack(random: &mut LegacyRand, items: &[&'static Item]) -> ItemStack {
         1 => 1,
         _ => random.next_inbetween_i32(1, max),
     } as u8;
+    // Plugins give out such stacks. Bundles in one share their content, in vanilla too.
+    if item != &Item::BUNDLE && random.next_bounded_i32(12) == 0 {
+        stack.item_count = random.next_inbetween_i32(max, 127) as u8;
+    }
     let content = ItemStack::new(3, &Item::DIRT);
     if item == &Item::BUNDLE && random.next_bool() {
         stack.set_data_component(BundleContentsImpl {
@@ -540,7 +574,7 @@ fn run(
             }
         }
     }
-    let count = |fixtures: &[Fixture]| -> u64 {
+    let count = |fixtures: &[Fixture], storage: &[Arc<dyn Inventory>]| -> u64 {
         let own: u64 = fixtures
             .iter()
             .map(|fixture| worth_of(fixture.player.inventory().as_ref()))
@@ -557,7 +591,7 @@ fn run(
             .sum();
         own + stored + dropped
     };
-    let before = count(fixtures);
+    let before = count(fixtures, &storage);
     let packets = packets.map_or_else(
         || {
             random_packets(&mut random, menu, filled.len() as i32)
@@ -580,7 +614,15 @@ fn run(
         // The grid of the inventory is a menu that is always open.
         fixture.player.on_handled_screen_closed();
     }
-    let after = count(fixtures);
+    let is_destroyed = packets
+        .iter()
+        .any(|(_, packet)| matches!(packet, Packet::Destroy));
+    let after = if is_destroyed && menu == "shulker_box" {
+        // Its items are in the one that fell down.
+        count(fixtures, &[]) - 1
+    } else {
+        count(fixtures, &storage)
+    };
     for entity in world.get_entities_at_box(&everything()) {
         if entity.get_player().is_none() {
             world.remove_entity(entity.as_ref());

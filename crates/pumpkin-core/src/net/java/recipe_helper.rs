@@ -33,7 +33,8 @@ pub fn take_n_ingredient(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter_mut() {
-        if !stack.is_empty() && ingredient.match_item(stack.item) {
+        if !stack.is_empty() && stack.is_usable_for_crafting() && ingredient.match_item(stack.item)
+        {
             if let Some(existing) = &result
                 && !existing.are_items_and_components_equal(stack)
             {
@@ -73,7 +74,7 @@ pub fn compute_biggest_craftable(
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter() {
-        if !stack.is_empty() {
+        if !stack.is_empty() && stack.is_usable_for_crafting() {
             let max_stack = stack.get_max_stack_size();
             if let Some(e) = available
                 .iter_mut()
@@ -99,4 +100,35 @@ pub fn compute_biggest_craftable(
         return amount as u8;
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+    use pumpkin_inventory::{Inventory, build_equipment_slots, entity_equipment::EntityEquipment};
+
+    #[test]
+    fn the_recipe_book_leaves_an_enchanted_item_alone() {
+        let inventory = PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        );
+        let mut enchanted = ItemStack::new(1, &Item::BOW);
+        enchanted.set_data_component(EnchantmentsImpl {
+            enchantment: vec![(&Enchantment::POWER, 5)].into(),
+        });
+        inventory.set_stack(0, enchanted);
+        let bow = OwnedRecipeIngredient::Simple("minecraft:bow".into());
+        let bow = [GenericIngredient::Dynamic(&bow)];
+        assert_eq!(compute_biggest_craftable(&bow, &inventory), 0);
+        assert!(take_n_ingredient(&inventory, &bow[0], 1).is_empty());
+
+        inventory.set_stack(9, ItemStack::new(1, &Item::BOW));
+        assert_eq!(compute_biggest_craftable(&bow, &inventory), 1);
+        assert!(!take_n_ingredient(&inventory, &bow[0], 1).has_enchantments());
+        assert!(inventory.get_stack(0).has_enchantments());
+    }
 }

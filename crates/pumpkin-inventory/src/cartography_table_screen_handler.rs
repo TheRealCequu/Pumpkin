@@ -129,7 +129,7 @@ impl CartographyTableScreenHandler {
             };
 
             let current_result = self.output_inventory.get_stack(0);
-            if !current_result.are_items_and_components_equal(&result) {
+            if !current_result.are_equal(&result) {
                 self.output_inventory.set_stack(0, result);
             }
         } else {
@@ -190,12 +190,14 @@ impl ScreenHandler for CartographyTableScreenHandler {
 
         let mut stack = slot.get_cloned_stack();
         let clicked = stack.clone();
+        let mut rest = ItemStack::EMPTY.clone();
         if slot_index == 2 {
             player.on_crafted_post_process(&mut stack);
             if !self.insert_item(&mut stack, 3, 39, true) {
                 return ItemStack::EMPTY.clone();
             }
             slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+            std::mem::swap(&mut stack, &mut rest);
         } else if slot_index != 1 && slot_index != 0 {
             if is_map_item(&stack) {
                 if !self.insert_item(&mut stack, 0, 1, false) {
@@ -232,6 +234,9 @@ impl ScreenHandler for CartographyTableScreenHandler {
 
         slot.on_take_item(player, &stack);
         self.slots_changed_with_player(Some(player));
+        if !rest.is_empty() {
+            player.drop_item(rest, false);
+        }
 
         clicked
     }
