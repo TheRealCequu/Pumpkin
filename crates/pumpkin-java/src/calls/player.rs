@@ -32,7 +32,7 @@ use super::{message, plugin_data};
 use crate::{
     calls,
     host::{
-        access::{Access, claim_entity, claim_player, claim_world},
+        access::{self, Access, claim_entity, claim_player, claim_world},
         ffi::CallResult,
         lock,
     },
@@ -40,9 +40,9 @@ use crate::{
         common,
         player::{
             ChangePlayerRequest, ChangePlayerResponse, ClientOptions, Experience, Food,
-            KickPlayerRequest, PlayerAbilities, PlayerProfile, PlayerState, ProfileProperty,
-            RespawnPoint, SendChatRequest, Statistic, TeleportPlayerRequest,
-            TeleportPlayerResponse, change_player_request::Change,
+            KickPlayerRequest, OnlinePlayer, OnlinePlayers, PlayerAbilities, PlayerProfile,
+            PlayerState, ProfileProperty, RespawnPoint, SendChatRequest, Statistic,
+            TeleportPlayerRequest, TeleportPlayerResponse, change_player_request::Change,
         },
     },
 };
@@ -87,6 +87,8 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     let Ok(player) = claim_player(calls::id(Some(&id))?, Access::Read) else {
         return Ok(PlayerState::default());
     };
+    // Before anything is read, or it could change in between.
+    let held = access::is_held(&player);
     let entity = player.get_entity();
     let level = player.experience_level.load(Relaxed);
     let abilities = {
@@ -104,6 +106,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
     let options = player.config.load();
     Ok(PlayerState {
         online: true,
+        held,
         location: Some(common::Location {
             world: Some(common::World {
                 uuid: Some(entity.world.load().uuid.into()),
@@ -159,6 +162,25 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
         }),
         respawn_point: respawn_point(&player),
         sleeping_ignored: player.sleeping_ignored.load(Relaxed),
+    })
+}
+
+pub fn get_online_players(_: common::EmptyRequest) -> CallResult<OnlinePlayers> {
+    let players = crate::server()?.get_all_players();
+    Ok(OnlinePlayers {
+        players: players
+            .iter()
+            .map(|player| {
+                let entity = player.get_entity();
+                OnlinePlayer {
+                    uuid: Some(player.gameprofile.id.into()),
+                    world: Some(entity.world.load().uuid.into()),
+                    position: Some(vector(entity.pos.load())),
+                    op: is_operator(player),
+                    game_mode: player.gamemode.load() as i32,
+                }
+            })
+            .collect(),
     })
 }
 

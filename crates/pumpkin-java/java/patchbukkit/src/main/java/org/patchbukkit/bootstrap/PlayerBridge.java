@@ -16,11 +16,13 @@ import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 import com.google.common.base.Preconditions;
 import io.papermc.paper.adventure.PaperAdventure;
 import io.papermc.paper.entity.TeleportFlag;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
+import net.minecraft.commands.arguments.selector.EntitySelector;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.Component;
@@ -82,8 +84,14 @@ public final class PlayerBridge {
             .visit(Advice.to(Fresh.class).on(namedOneOf("getWorld", "getLocation")))
             .visit(Advice.to(TeleportAsync.class).on(named("teleportAsync")))
         );
+        BridgePatcher.register(EntitySelector.class, "PlayerBridge", builder -> builder
+            .visit(Advice.to(Select.class).on(namedOneOf("findPlayers", "findEntities")))
+        );
         BridgePatcher.register(CraftHumanEntity.class, "PlayerBridge", builder -> builder
-            .visit(Advice.to(Fresh.class).on(namedOneOf("getFoodLevel", "getSaturation", "getExhaustion", "isSleeping", "isBlocking")))
+            .visit(Advice.to(Fresh.class).on(namedOneOf(
+                "getFoodLevel", "getSaturation", "getExhaustion", "getExpToLevel", "getMainHand",
+                "getPotentialRespawnLocation", "isSleeping", "isBlocking"
+            )))
             .visit(Advice.to(ChangeFood.class).on(namedOneOf("setFoodLevel", "setSaturation", "setExhaustion")))
         );
         BridgePatcher.register(CraftPlayer.class, "PlayerBridge", builder -> builder
@@ -150,6 +158,14 @@ public final class PlayerBridge {
         @Advice.OnMethodEnter
         public static void enter(@Advice.This CraftEntity entity) {
             if (entity instanceof CraftPlayer player) ShadowPlayers.refresh(player.getHandle());
+        }
+    }
+
+    public static final class Select {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.FieldValue("contextFreePredicates") List<?> predicates) {
+            // One of them may be about tags.
+            ShadowPlayers.refreshAll(!predicates.isEmpty());
         }
     }
 

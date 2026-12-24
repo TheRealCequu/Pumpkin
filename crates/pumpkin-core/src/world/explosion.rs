@@ -731,7 +731,6 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    #[expect(clippy::too_many_lines)]
     fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         // Explosion is too small
         if self.power < 1.0e-5 {
@@ -739,16 +738,11 @@ impl<'a> Explosion<'a> {
         }
 
         let radius = self.power as f64 * 2.0;
-        let min_x = (self.pos.x - radius - 1.0).floor() as i32;
-        let max_x = (self.pos.x + radius + 1.0).floor() as i32;
-        let min_y = (self.pos.y - radius - 1.0).floor() as i32;
-        let max_y = (self.pos.y + radius + 1.0).floor() as i32;
-        let min_z = (self.pos.z - radius - 1.0).floor() as i32;
-        let max_z = (self.pos.z + radius + 1.0).floor() as i32;
-
+        let low = |at: f64| (at - radius - 1.0).floor();
+        let high = |at: f64| (at + radius + 1.0).floor();
         let search_box = BoundingBox::new(
-            Vector3::new(min_x as f64, min_y as f64, min_z as f64),
-            Vector3::new(max_x as f64, max_y as f64, max_z as f64),
+            Vector3::new(low(self.pos.x), low(self.pos.y), low(self.pos.z)),
+            Vector3::new(high(self.pos.x), high(self.pos.y), high(self.pos.z)),
         );
 
         let entities = world.get_all_at_box(&search_box);
