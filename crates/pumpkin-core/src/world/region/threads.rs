@@ -420,10 +420,10 @@ impl Tickable for RegionTicker {
         let Some(server) = world.server.upgrade() else {
             return TickOutcome::Parked;
         };
+        if world.regions.initializing.load(Ordering::Acquire) {
+            return TickOutcome::Blocked;
+        }
         let Some(region) = &self.region else {
-            if world.regions.initializing.load(Ordering::Acquire) {
-                return TickOutcome::Blocked;
-            }
             return self.run(&world, &server);
         };
         let Some(regionizer) = world.regions.regionizer() else {

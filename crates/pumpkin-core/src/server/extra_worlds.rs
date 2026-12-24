@@ -177,7 +177,7 @@ impl Server {
             return None;
         }
         let worlds = self.worlds.load();
-        let loaded = || worlds.iter().filter(|world| !world.is_unloading());
+        let loaded = || worlds.iter().filter(|world| world.is_open());
         loaded()
             .find(|world| plain_name(&self.name_of_world(world)) == name)
             .or_else(|| loaded().find(|world| is_called(world, &name)))

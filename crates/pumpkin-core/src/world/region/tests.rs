@@ -614,9 +614,10 @@ impl EventRwHandler<PlayerCommandPreprocessEvent> for CommandThreads {
     }
 }
 
-/// The age of a new world after the event took a while, and whether the server knew the world.
+/// The age of a new world after the event took a while, whether the server knew the world and
+/// whether somebody could come. Refuses the world in the next event if it is told to.
 #[derive(Default)]
-struct SlowInit(Mutex<Option<(i64, bool)>>);
+struct SlowInit(Mutex<Option<(i64, bool, bool)>>, AtomicBool);
 
 impl EventRwHandler<WorldInitEvent> for SlowInit {
     fn handle<'a>(
@@ -627,21 +628,32 @@ impl EventRwHandler<WorldInitEvent> for SlowInit {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_millis(300)).await;
             let known = server.get_world_by_name("arena").is_some();
-            *lock(&self.0) = Some((event.world.get_world_age(), known));
+            let can_enter = event.world.let_in().is_some();
+            *lock(&self.0) = Some((event.world.get_world_age(), known, can_enter));
+            if self.1.swap(false, Ordering::SeqCst) {
+                event.problem = Some("nobody protects it".to_owned());
+            }
         })
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_whole_world_ticks_after_its_init_event() -> TestResult {
+async fn a_new_world_opens_after_its_init_event() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = server_with_whole_worlds(&folder, false, &["arena"]).await?;
     let init = Arc::new(SlowInit::default());
     server
         .plugin_manager
         .register_blocking::<WorldInitEvent, _>(init.clone(), EventPriority::Normal, None);
-    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
-    assert_eq!(*lock(&init.0), Some((0, true)));
+    let create = || server.create_world("arena".into(), Dimension::OVERWORLD);
+    init.1.store(true, Ordering::SeqCst);
+    assert_eq!(create().err().as_deref(), Some("nobody protects it"));
+    wait_until("goes", || {
+        server.get_world_by_name("arena").is_none() && server.worlds.load().len() == 1
+    })?;
+    let arena = create()?;
+    assert_eq!(*lock(&init.0), Some((0, true, false)));
+    assert!(arena.let_in().is_some());
     wait_until("ticks", || arena.get_world_age() > 0)?;
     server.stop_regions();
     Ok(())

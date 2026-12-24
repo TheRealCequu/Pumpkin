@@ -820,12 +820,12 @@ impl Server {
         self.loaded_world_named(dimension.minecraft_name)
     }
 
-    /// Leaves out a world that is about to go: who enters it now is lost.
+    /// Leaves out a world that nobody can enter now.
     pub(crate) fn loaded_world_named(&self, dimension_name: &str) -> Option<Arc<World>> {
         self.worlds
             .load()
             .iter()
-            .find(|world| world.dimension.minecraft_name == dimension_name && !world.is_unloading())
+            .find(|world| world.dimension.minecraft_name == dimension_name && world.is_open())
             .cloned()
     }
 
@@ -929,6 +929,9 @@ impl Server {
                 if world.is_unloading() {
                     return Err(format!("world '{}' is still unloading", name.display()));
                 }
+                if !world.is_open() {
+                    return Err(format!("world '{}' is still being loaded", name.display()));
+                }
                 return Ok(world);
             }
             if self.is_listed_world(&path) {
@@ -982,7 +985,7 @@ impl Server {
             }
             self.publish_world(level, dimension, info, lock)
         };
-        self.fire_world_init(&world);
+        self.fire_world_init(&world)?;
         Ok(world)
     }
 
@@ -1085,7 +1088,7 @@ impl Server {
             );
             self.publish_world(level, dimension, info, lock)
         };
-        self.fire_world_init(&world);
+        self.fire_world_init(&world)?;
         Ok(world)
     }
 
@@ -1326,14 +1329,25 @@ impl Server {
             .is_some_and(|threads| threads.splits_worlds())
     }
 
-    fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
+    /// Opens a new world once the plugins know it, or takes it off again.
+    fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) -> Result<(), String> {
         let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
-        self.plugin_manager.fire_blocking(self, event);
+        if let Some(problem) = self.plugin_manager.fire_blocking(self, event).problem {
+            world.unloading.store(true, Ordering::SeqCst);
+            let (server, world) = (self.clone(), world.clone());
+            // A plugin that waits for this call can be what the end of the world waits for.
+            self.spawn_task(async move {
+                world.end_ticks().await;
+                server.finish_unload(&world).await;
+            });
+            return Err(problem);
+        }
         world.regions.initializing.store(false, Ordering::Release);
         if let Some(threads) = self.region_threads() {
             threads.wake_all();
         }
+        Ok(())
     }
 
     /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.
@@ -1407,6 +1421,9 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
+        if world_to_unload.regions.initializing.load(Ordering::Acquire) {
+            return Err(format!("World '{name}' is still being loaded"));
+        }
         let check_empty = || {
             let player_count = world_to_unload.visitors();
             if player_count == 0 {
@@ -1770,7 +1787,7 @@ impl Server {
             .iter()
             .find(|world| {
                 world.dimension == *dimension
-                    && !world.is_unloading()
+                    && world.is_open()
                     && world.extra_world_name().as_deref() == extra_world
             })
             .cloned()
@@ -2881,7 +2898,9 @@ impl Server {
     /// The worlds whose root region the server tick ticks. A whole world does it itself.
     fn worlds_to_tick(&self) -> Vec<Arc<World>> {
         let worlds = self.worlds.load();
-        let shared = worlds.iter().filter(|world| !world.regions.is_whole());
+        let shared = worlds.iter().filter(|world| {
+            !world.regions.is_whole() && !world.regions.initializing.load(Ordering::Acquire)
+        });
         shared.cloned().collect()
     }
 

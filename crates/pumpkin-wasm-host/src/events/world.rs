@@ -632,9 +632,11 @@ impl ToFromWasmEvent for pumpkin_core::plugin::api::events::world::world_init::W
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-        }
+        Self::new(consume_world(state, &data.target_world))
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        data.cleanup_event(state);
     }
 }
 

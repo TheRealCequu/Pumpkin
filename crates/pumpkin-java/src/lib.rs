@@ -162,6 +162,11 @@ impl RunningPlugins {
         unless_stopped(&self.0.server, self.on_paper("the ready server", "ready")).await?;
         events::start_ticking(&self.0.server);
         self.0.active.store(true, Ordering::Release);
+        let told = async {
+            events::world::tell_all(self.0).await;
+            Ok(())
+        };
+        unless_stopped(&self.0.server, told).await?;
         self.0.main.start_ticking();
         Ok(())
     }

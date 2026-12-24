@@ -3,6 +3,7 @@
 import shutil
 import time
 
+from bots import Bot
 from testing import test
 from tests.events import normal
 
@@ -463,6 +464,44 @@ def further_worlds(t):
     t.server.stop()
     t.need(t.equal("the server starts again", True, t.server.start()))
     t.equal("with all of them", owned, known())
+
+
+@test(only="phynix", alone=True, nether=True, broken={"nobody protects it": "nobody breaks a block there"})
+def worlds_at_run_time(t):
+    """Plugins protect a world that the owner loads while the server runs, and hear who joins there."""
+    ask, console = t.server.probe, t.server.ask
+    events = ("WorldInitEvent", "WorldLoadEvent", "WorldUnloadEvent", "PlayerLoginEvent", "PlayerJoinEvent")
+    ask("record 50 " + " ".join(events))
+    if not t.broken_by("nobody protects it"):
+        t.server.when("BlockBreakEvent", "cancel")
+    counts = lambda: {event: ask("counts").get(event, 0) for event in events}
+
+    run = t.server.when("WorldLoadEvent", "unload-world Lobby")
+    t.like("the world is loaded", "Loaded: Lobby", console("phynix worlds create Lobby", "Loaded: Lobby", 90))
+    ask(f"stop {run}")
+    t.equal("a plugin can't take it off again meanwhile", True, "Lobby" in str(ask("worlds")))
+    t.equal("plugins hear of it once", [1, 1], [counts()[event] for event in events[:2]])
+    t.server.run("phynix worlds spawn Lobby")
+    bot = Bot(t.program(), t.name_of("Newcomer"))
+    t.players.append(bot)
+    bot.join(60)
+    t.equal("and of who joins there", [1, 1], [counts()[event] for event in events[3:]])
+    world, x, y, z = ask(f"player {bot.name}")["at"].split()
+    t.equal("the new player is there", "Lobby", world)
+
+    block = [int(x) + 1, int(y), int(z)]
+    ask(f"set-block Lobby {block[0]} {block[1]} {block[2]} minecraft:dirt")
+    t.equal("the client sees the block", "minecraft:dirt", bot.wait_block(*block, "minecraft:dirt"))
+    t.console(f"gamemode creative {bot.name}")
+    bot.do("dig", at=block, ticks=20)
+    time.sleep(1)
+    t.equal("nobody breaks a block there", "minecraft:dirt", ask("block Lobby {} {} {}".format(*block)))
+
+    listed = lambda: "world_nether" in str(ask("worlds"))
+    t.like("the nether goes", "Saved and unloaded", console("phynix worlds unload minecraft:the_nether", "Saved and unloaded", 60))
+    t.equal("for plugins too", [1, False], [counts()["WorldUnloadEvent"], listed()])
+    t.like("and comes back", "Loaded", console("phynix worlds load world the_nether", "Loaded:", 60))
+    t.equal("with its name", [2, True], [counts()["WorldLoadEvent"], listed()])
 
 
 @test(alone=True, nether=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})

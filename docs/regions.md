@@ -81,9 +81,6 @@ whole_worlds = ["Spawn"]
 A map from an older Minecraft has to be upgraded first. Open it once in Minecraft of the server's
 version with "Optimize World", or start Minecraft's own server on it with `--forceUpgrade`.
 
-Java plugins know the map as soon as it is loaded. If one of them reads its worlds only at the start,
-restart the server.
-
 If the folder is missing or damaged at a start, the server starts without the map and names it in
 the log. No new world takes its place. The same goes for a map without a `level.dat`: without its seed
 the land around it would be made anew and not fit. That is no matter in `void_worlds`. Copy the whole folder of a map, not only `region`. Players who left there join at the spawn, and are back in

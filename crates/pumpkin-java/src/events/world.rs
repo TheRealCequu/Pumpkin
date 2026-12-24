@@ -1,18 +1,24 @@
 //! Events of worlds. `WorldEvents.java` is the other half.
 
-use pumpkin_core::plugin::world::{
-    chunk_load::ChunkLoad,
-    chunk_unload::ChunkUnloadEvent,
-    lightning_strike::{LightningCause, LightningStrikeEvent},
-    spawn_change::SpawnChangeEvent,
-    time_skip::{TimeSkipEvent, TimeSkipReason},
-    weather_change::{ThunderChangeEvent, WeatherCause, WeatherChangeEvent},
-    world_init::WorldInitEvent,
-    world_load::WorldUnloadEvent,
-    world_save::WorldSaveEvent,
+use std::time::Duration;
+
+use pumpkin_core::plugin::{
+    Payload,
+    world::{
+        chunk_load::ChunkLoad,
+        chunk_unload::ChunkUnloadEvent,
+        lightning_strike::{LightningCause, LightningStrikeEvent},
+        spawn_change::SpawnChangeEvent,
+        time_skip::{TimeSkipEvent, TimeSkipReason},
+        weather_change::{ThunderChangeEvent, WeatherCause, WeatherChangeEvent},
+        world_init::WorldInitEvent,
+        world_load::WorldUnloadEvent,
+        world_save::WorldSaveEvent,
+    },
 };
 
-use super::{Connection, JavaEvent, listen};
+use super::{Connection, JavaEvent, Lane, fire, listen};
+use crate::Bridge;
 use crate::proto::patchbukkit::events::{self, Event, event::Data};
 
 pub const EVENTS: &[Connection] = &[
@@ -55,10 +61,29 @@ pub const EVENTS: &[Connection] = &[
     ),
 ];
 
+/// Loading a world takes Java a moment. A plugin that hangs must not keep the world waiting.
+const WORLD_PATIENCE: Duration = Duration::from_secs(60);
+
 /// Java has to know every world, whether plugins ask or not.
 pub fn always_listen() {
     listen::<WorldInitEvent>();
     listen::<WorldUnloadEvent>();
+}
+
+/// Tells Java the worlds that came while it started. It makes no difference for those that it
+/// knows.
+pub async fn tell_all(bridge: &Bridge) {
+    for world in bridge.server.worlds.load().iter() {
+        if let Some(event) = WorldInitEvent::new(world.clone()).to_java() {
+            fire(
+                bridge,
+                WorldInitEvent::get_name_static(),
+                &event,
+                Lane::Main,
+            )
+            .await;
+        }
+    }
 }
 
 impl JavaEvent for WorldInitEvent {
@@ -72,6 +97,14 @@ impl JavaEvent for WorldInitEvent {
     }
 
     fn apply(&mut self, _cancelled: bool, _data: Data) {}
+
+    fn patience(&self) -> Option<Duration> {
+        Some(WORLD_PATIENCE)
+    }
+
+    fn unanswered(&mut self) {
+        self.problem = Some("the Java plugins didn't take it, see the log".to_owned());
+    }
 }
 
 impl JavaEvent for WorldUnloadEvent {

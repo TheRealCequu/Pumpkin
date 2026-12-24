@@ -180,6 +180,7 @@ public final class WorldSettings {
         BridgePatcher.register(MinecraftServer.class, SOURCE, builder -> builder
             .visit(Advice.to(GameRuleChanged.class).on(named("onGameRuleChanged")))
             .visit(Advice.to(DifficultyChanged.class).on(named("setDifficulty")))
+            .visit(Advice.to(NewLevel.class).on(named("initWorld")))
         );
         BridgePatcher.register(PlayerList.class, SOURCE, builder -> builder
             .method(named("broadcast").and(takesArguments(7)))
@@ -582,6 +583,14 @@ public final class WorldSettings {
 
     private static <T> void setRule(GameRules rules, GameRule<T> rule, String value) {
         rules.rules.set(rule, rule.deserialize(value).getOrThrow());
+    }
+
+    /** The first event of a level comes in this method, and a plugin may change the level there already. */
+    public static final class NewLevel {
+        @Advice.OnMethodEnter
+        public static void enter(@Advice.Argument(0) ServerLevel level) {
+            ShadowChunks.attach(level);
+        }
     }
 
     public static final class GameRuleChanged {
