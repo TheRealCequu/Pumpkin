@@ -37,6 +37,7 @@ pub(crate) use tree::of_config as tree_of;
 pub use value::{Kind, Shown};
 
 /// A sentence about each value that its setting doesn't take.
+#[must_use]
 pub fn out_of_range(config: &PumpkinConfig) -> Vec<String> {
     let values = tree_of(config).unwrap_or_default();
     Node::root()
