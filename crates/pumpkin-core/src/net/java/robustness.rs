@@ -25,14 +25,14 @@ use pumpkin_protocol::{
         client::{
             config::{CFinishConfig, CKnownPacks},
             login::{CLoginSuccess, CSetCompression},
-            play::CPlayDisconnect,
+            play::{CKeepAlive, CPlayDisconnect},
         },
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
         server::{
             config::{SAcknowledgeFinishConfig, SKnownPacks},
             login::{SLoginAcknowledged, SLoginStart},
-            play::{SChatCommand, SCommandSuggestion, SPlayPingRequest},
+            play::{SChatCommand, SCommandSuggestion, SKeepAlive, SPlayPingRequest},
         },
     },
     packet::MultiVersionJavaPacket,
@@ -43,10 +43,12 @@ use tokio::{
     io::{DuplexStream, ReadHalf, WriteHalf, split},
     task::JoinHandle,
 };
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::pending::PendingConnection;
 use crate::{
+    PumpkinServer,
     command::{
         CommandSender,
         argument_builder::{ArgumentBuilder, command},
@@ -58,7 +60,10 @@ use crate::{
     net::PacketRateLimiter,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
-        player::{player_login::PlayerLoginEvent, player_tab_complete::PlayerTabCompleteEvent},
+        player::{
+            player_kick::PlayerKickEvent, player_login::PlayerLoginEvent,
+            player_tab_complete::PlayerTabCompleteEvent,
+        },
         server::packet::PacketReceivedEvent,
     },
     serve_java_connection,
@@ -466,11 +471,22 @@ async fn packets_that_wait_for_a_tick_cannot_fill_the_memory() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let server = test_support::server_with(&folder, |config| {
+    let server = test_support::server_with_nether(&folder, true, |config| {
         config.networking.java.encryption = false;
     })
     .await?;
     let (_client, player) = Client::join(&server, "Deaf").await?;
+    let overworld = player.world();
+    let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+    assert!(!Arc::ptr_eq(&overworld, &nether));
+    let place = Vector3::new(8.5, 100.0, 8.5);
+    // Begins during the join, which must not put the player elsewhere afterwards.
+    let change = || player.teleport_world(nether.clone(), place, None, None);
+    tokio::time::timeout(LIMIT, async { while !change().await {} }).await?;
+    end_of_join(&player).await?;
+    assert!(Arc::ptr_eq(&player.world(), &nether));
+    assert_eq!(player.position(), place);
+
     let java = player.client.java().ok_or("a Java client")?;
     // More than the connection holds even compressed, so its writer is stuck from here on.
     let mut filler = vec![0; 1 << 20];
@@ -480,10 +496,7 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
         assert!(java.try_enqueue_packet_data(filler.clone()));
     }
     let at_once = Duration::from_secs(20);
-    let overworld = player.world();
-    let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
-    let place = Vector3::new(8.5, 100.0, 8.5);
-    for world in [&nether, &overworld, &nether] {
+    for world in [&overworld, &nether] {
         let teleport = player.teleport_world(world.clone(), place, None, None);
         assert!(tokio::time::timeout(at_once, teleport).await?);
         assert!(Arc::ptr_eq(&player.world(), world));
@@ -495,6 +508,90 @@ async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
     assert!(java.pending_bytes.load(Ordering::Relaxed) > 1 << 20);
     java.close();
     server.stop();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn neither_a_slow_line_nor_a_slow_server_ends_a_connection() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+        config.networking.java.keep_alive_time = 3;
+    })
+    .await?;
+    let (mut client, player) = Client::join(&server, "Slow").await?;
+    let keep_alive = CKeepAlive::to_id(CURRENT_MC_VERSION);
+
+    // The length, no compression, and 8 of the 9 bytes come after the next keep-alive.
+    let ping = SPlayPingRequest::to_id(CURRENT_MC_VERSION) as u8;
+    client.write.write_frame(&mut [10, 0]).await?;
+    client.write.flush().await?;
+    client.wait_for(keep_alive).await?;
+    client
+        .write
+        .write_frame(&mut [ping, 0, 0, 0, 0, 0, 0, 0, 7])
+        .await?;
+    client.write.flush().await?;
+
+    // Nothing ticks for longer than a client may be silent.
+    for _ in 0..4 {
+        let keep_alive_id = client.wait_for(keep_alive).await?.as_ref().get_i64_be()?;
+        client.send(&SKeepAlive { keep_alive_id }).await?;
+    }
+    assert!(player.has_inbound());
+    assert!(!player.client.closed());
+
+    // Who says nothing still has to go.
+    client
+        .wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION))
+        .await?;
+    server.stop();
+    Ok(())
+}
+
+async fn end_of_join(player: &Player) -> TestResult {
+    tokio::time::timeout(LIMIT, async {
+        while !player.has_played_before.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+struct HangOnKick;
+
+impl EventRwHandler<PlayerKickEvent> for HangOnKick {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerKickEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let (_client, player) = Client::join(&server, "Kicked").await?;
+    end_of_join(&player).await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(HangOnKick), EventPriority::Normal, None);
+    let stopping = PumpkinServer {
+        server,
+        tcp_listener: None,
+        nethernet_listener: None,
+        ice_socket: None,
+        standalone: false,
+    };
+    tokio::time::timeout(LIMIT, stopping.shutdown(&TaskTracker::new())).await?;
+    assert!(player.client.closed());
     Ok(())
 }
 

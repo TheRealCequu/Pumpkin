@@ -6163,6 +6163,9 @@ impl World {
         let Some(client) = player.client.java() else {
             return;
         };
+        // A world change that begins now has to find the player in their place. Nothing in here
+        // waits for the client: the time limit for its answers only begins afterwards.
+        let placing = player.moving.lock().await;
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6176,7 +6179,7 @@ impl World {
         player.known_distances.store(Some(distances));
         // Send the login packet for our new player
         client
-            .send_packet(&CLogin::new(
+            .enqueue_client_packet(&CLogin::new(
                 entity_id,
                 base_config.hardcore,
                 &dimensions,
@@ -6247,7 +6250,7 @@ impl World {
                 }
             }
             let packet = pumpkin_protocol::java::client::play::CUpdateTagsPlay::new(&tags);
-            client.send_packet(&packet).await;
+            client.enqueue_client_packet(&packet).await;
         }
 
         let (position, yaw, pitch) = if player.keeps_place() {
@@ -6282,6 +6285,7 @@ impl World {
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport_to(position, Some(yaw), Some(pitch), TeleportCause::Spawn);
+        drop(placing);
 
         // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
         self.pair_new_player_with_tracked_entities(player);
@@ -6393,7 +6397,7 @@ impl World {
             // Start waiting for level chunks. Sets the "Loading Terrain" screen (Added in 1.20.2)
             debug!("Sending waiting chunks to {}", player.gameprofile.name);
             client
-                .send_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
+                .enqueue_client_packet(&CGameEvent::new(GameEvent::StartWaitingChunks, 0.0))
                 .await;
         }
 
@@ -6423,7 +6427,7 @@ impl World {
         };
 
         client
-            .send_packet(&CPlayerSpawnPosition::new(
+            .enqueue_client_packet(&CPlayerSpawnPosition::new(
                 spawn_block_pos,
                 yaw,
                 pitch,
@@ -6487,12 +6491,12 @@ impl World {
         {
             let settings_packet = CRecipeBookSettings::default_closed();
             if let Ok(data) = java_client.serialize_packet(&settings_packet) {
-                java_client.send_packet_now(data).await;
+                java_client.enqueue_packet(data).await;
             }
             let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
             let add_packet = CRecipeBookAdd::new(true, &dynamic_recipes);
             if let Ok(data) = java_client.serialize_packet(&add_packet) {
-                java_client.send_packet_now(data).await;
+                java_client.enqueue_packet(data).await;
             }
         }
         self.announce_player_join(player, server).await;
@@ -6691,9 +6695,9 @@ impl World {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
             {
-                client.send_packet(&remove).await;
-                client.send_packet(&player_list).await;
-                client.send_packet(&add_player).await;
+                client.try_enqueue_client_packet(&remove);
+                client.try_enqueue_client_packet(&player_list);
+                client.try_enqueue_client_packet(&add_player);
                 if !subject.tab_list_listed.load(Ordering::Relaxed)
                     && let Ok(data) =
                         client.serialize_packet(&subject.bedrock_player_list_removal())

@@ -1019,8 +1019,8 @@ pub struct Player {
     respawning: AtomicBool,
     /// The hits that are dealt to the player right now, and [`LEAVING`].
     hits: AtomicU32,
-    /// Held during a respawn or a world change: both move the player and tell the client.
-    moving: tokio::sync::Mutex<()>,
+    /// Held during a join, a respawn or a world change: all move the player and tell the client.
+    pub(crate) moving: tokio::sync::Mutex<()>,
     /// Whether it is a respawn that holds `moving`.
     respawn_moves: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
@@ -1720,7 +1720,7 @@ impl Player {
             }
             if let Some(end) = commit.batch_end
                 && let Some(sender_state) = end.wait_for_unsent().await
-                && let Some(player) = world.get_player_by_uuid(uuid)
+                && let Some(player) = world.get_online_player_by_uuid(uuid)
             {
                 player
                     .chunk_sender
@@ -1737,7 +1737,7 @@ impl Player {
         deliveries: &[(Vector2<i32>, u64)],
         dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
     ) -> Option<Arc<Self>> {
-        let player = world.get_player_by_uuid(uuid)?;
+        let player = world.get_online_player_by_uuid(uuid)?;
         let mut sender = player
             .chunk_sender
             .lock()
@@ -3810,6 +3810,11 @@ impl Player {
         }
         self.inbound_packets.push(packet);
         true
+    }
+
+    /// Whether packets wait for the next tick of the player.
+    pub(crate) fn has_inbound(&self) -> bool {
+        !self.inbound_packets.is_empty()
     }
 
     const fn inbound_size(packet: &RawPacket) -> usize {

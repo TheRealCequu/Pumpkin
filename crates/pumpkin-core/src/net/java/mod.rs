@@ -2,8 +2,9 @@ use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPl
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::panic::Location;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
@@ -367,6 +368,49 @@ impl JavaClient {
         self.player.store(Arc::new(Some(player)));
     }
 
+    /// Asks the client whether it is still there. Returns false if it said nothing for too long.
+    fn keep_alive(&self, player: &Player, patience: Duration) -> bool {
+        let is_late = || {
+            let asked = self.wait_for_keep_alive.load(Ordering::Relaxed)
+                && self.last_keep_alive_time.load().elapsed() > patience;
+            asked
+                || self
+                    .pending_keep_alives
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|(_, send_time)| send_time.elapsed() > patience)
+        };
+        // An answer that waits for a tick is not late, the server is.
+        if self.last_packet_time.load().elapsed() > patience || !player.has_inbound() && is_late() {
+            return false;
+        }
+
+        let keep_alive_id = i64::from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i32,
+        );
+
+        self.keep_alive_id.store(keep_alive_id);
+        self.wait_for_keep_alive.store(true, Ordering::Relaxed);
+        self.last_keep_alive_time.store(Instant::now());
+        {
+            let mut pending = self
+                .pending_keep_alives
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.push((keep_alive_id, Instant::now()));
+            if pending.len() > 16 {
+                pending.remove(0);
+            }
+        }
+        let packet = pumpkin_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
+        self.try_send_packet(&packet);
+        true
+    }
+
     pub async fn progress_player_packets(&self, player: &Arc<Player>, server: &Arc<Server>) {
         let Some(mut network_reader) = self
             .network_reader
@@ -379,93 +423,62 @@ impl JavaClient {
 
         let keep_alive_time = server.advanced_config.networking.java.keep_alive_time;
         let mut keep_alive_interval =
-            tokio::time::interval(std::time::Duration::from_secs(keep_alive_time.max(1)));
-        let timeout_duration =
-            std::time::Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
+            tokio::time::interval(Duration::from_secs(keep_alive_time.max(1)));
+        let timeout_duration = Duration::from_secs(keep_alive_time.saturating_mul(2).max(1));
 
         // Skip the immediate first tick so we don't send a keep-alive the exact millisecond they join
         keep_alive_interval.tick().await;
+        // Nobody read what came during the join, however long it took.
+        self.last_packet_time.store(Instant::now());
 
         loop {
-            tokio::select! {
-                // KEEP-ALIVE TIMER
-                _ = keep_alive_interval.tick() => {
-                    // Check if the client has timed out on keep-alive responses or no packet activity
-                    let has_timed_out = {
-                        let pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.iter().any(|(_, send_time)| send_time.elapsed() > timeout_duration)
-                    } || (self.wait_for_keep_alive.load(Ordering::Relaxed) && self.last_keep_alive_time.load().elapsed() > timeout_duration)
-                      || (self.last_packet_time.load().elapsed() > timeout_duration);
-
-                    if has_timed_out {
-                        self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
-                        break;
-                    }
-
-                    let keep_alive_id = i64::from(
-                        SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i32,
-                    );
-
-                    self.keep_alive_id.store(keep_alive_id);
-                    self.wait_for_keep_alive.store(true, Ordering::Relaxed);
-                    self.last_keep_alive_time.store(Instant::now());
-                    {
-                        let mut pending = self
-                            .pending_keep_alives
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        pending.push((keep_alive_id, Instant::now()));
-                        if pending.len() > 16 {
-                            pending.remove(0);
+            // Goes on over the ticks of the timer, or the part of a packet it has already read
+            // would be lost.
+            let mut next_packet = pin!(self.get_packet_with_reader(&mut network_reader));
+            let packet = loop {
+                tokio::select! {
+                    _ = keep_alive_interval.tick() => {
+                        if !self.keep_alive(player, timeout_duration) {
+                            self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
+                            break None;
                         }
                     }
-                    let packet = pumpkin_protocol::java::client::play::CKeepAlive::new(keep_alive_id);
-                    self.enqueue_client_packet(&packet).await;
+                    () = self.close_token.cancelled() => break None,
+                    packet = &mut next_packet => break packet,
                 }
+            };
+            let Some(packet) = packet else {
+                break;
+            };
+            self.last_packet_time.store(Instant::now());
 
-                () = self.close_token.cancelled() => {
-                    break;
-                }
+            if !self.packet_limiter.wait_for_packet().await {
+                warn!(
+                    "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
+                    self.id,
+                    self.gameprofile.name,
+                    self.packet_limiter.max_rate()
+                );
+                self.kick(TextComponent::text(
+                    server
+                        .advanced_config
+                        .networking
+                        .java
+                        .packet_limiter
+                        .kick_message
+                        .clone(),
+                ))
+                .await;
+                break;
+            }
 
-                // INCOMING PACKETS
-                packet_opt = self.get_packet_with_reader(&mut network_reader) => {
-                    let Some(packet) = packet_opt else {
-                        break;
-                    };
-                    self.last_packet_time.store(Instant::now());
-
-                    if !self.packet_limiter.wait_for_packet().await {
-                        warn!(
-                            "Client {} ({}) exceeded packet rate limit (rate: {}/s)",
-                            self.id,
-                            self.gameprofile.name,
-                            self.packet_limiter.max_rate()
-                        );
-                        self.kick(TextComponent::text(
-                            server
-                                .advanced_config
-                                .networking
-                                .java
-                                .packet_limiter
-                                .kick_message
-                                .clone(),
-                        ))
-                        .await;
-                        break;
-                    }
-
-                    if !player.queue_inbound(packet) {
-                        warn!("{} sent more than the server can handle", self.gameprofile.name);
-                        self.try_kick(&TextComponent::text("Too many packets"));
-                        break;
-                    }
-                }
+            if !player.queue_inbound(packet) {
+                warn!(
+                    "{} sent more than the server can handle",
+                    self.gameprofile.name
+                );
+                self.try_kick(&TextComponent::text("Too many packets"));
+                break;
             }
         }
     }
@@ -507,11 +520,6 @@ impl JavaClient {
         world: &Arc<crate::world::World>,
         chunk: SyncChunk,
     ) -> Option<Bytes> {
-        // While a handler runs on the writer, `ChunkSend` and the encoding would be for nothing
-        // if it sends the player elsewhere. The retry repeats them.
-        if self.writer_in_transform.load(Ordering::Acquire) {
-            return None;
-        }
         let chunk = ChunkSend::filter(server, world, &[chunk]).await.pop()?;
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
@@ -1683,7 +1691,6 @@ mod tests {
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
-    use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
 
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
@@ -1709,21 +1716,6 @@ mod tests {
                 } else if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
                     event.cancelled = self.cancel_chunk.load(Ordering::Relaxed);
                 }
-            })
-        }
-    }
-
-    #[derive(Default)]
-    struct CountChunkSend(AtomicUsize);
-
-    impl EventRwHandler<ChunkSend> for CountChunkSend {
-        fn handle<'a>(
-            &'a self,
-            _server: &'a Arc<Server>,
-            _event: &'a mut ChunkSend,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                self.0.fetch_add(1, Ordering::Relaxed);
             })
         }
     }
@@ -1829,7 +1821,7 @@ mod tests {
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, handler.entered.notified()).await?;
         timeout(deadline, world.send_center_chunk(&player)).await?;
-        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_ready(&center));
 
         handler.resume.notify_one();
         wait_for_java_packets(&player, &mut peer).await?;
@@ -1852,47 +1844,6 @@ mod tests {
         handler.cancel_chunk.store(false, Ordering::Relaxed);
         timeout(deadline, world.send_center_chunk(&player)).await?;
         timeout(deadline, settled(true)).await?;
-        server.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn center_chunk_deferred_by_a_running_handler_skips_chunk_send()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "DeferredCenter")?;
-        let center = player.get_entity().chunk_pos.load();
-        world
-            .level
-            .loaded_chunks
-            .insert(center, ChunkData::empty_sync(center.x, center.y));
-        player.chunk_sender.lock().unwrap().enqueue_chunk(center);
-
-        let client = player.client.java().ok_or("Expected Java client")?;
-        let blocker = Arc::new(CenterChunkHandler {
-            entered: Notify::new(),
-            resume: Notify::new(),
-            cancel_chunk: AtomicBool::new(false),
-        });
-        let chunk_sends = Arc::new(CountChunkSend::default());
-        server
-            .plugin_manager
-            .register_blocking(blocker.clone(), EventPriority::Normal, None);
-        server
-            .plugin_manager
-            .register_blocking(chunk_sends.clone(), EventPriority::Normal, None);
-
-        let deadline = Duration::from_secs(3);
-        assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
-        timeout(deadline, blocker.entered.notified()).await?;
-        timeout(deadline, world.send_center_chunk(&player)).await?;
-        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
-        // The chunk stays pending, so the batch path fires `ChunkSend` for it later.
-        assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);
-
-        blocker.resume.notify_one();
         server.shutdown().await;
         Ok(())
     }
