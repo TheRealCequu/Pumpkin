@@ -277,6 +277,9 @@ def worldedit_chest(t):
 def worldguard_region(t):
     """What a stranger may not do in a region, each first without the region."""
     owner, guest = t.bot("Lord", op=True), t.bot("Thief", at=t.at(2, 2))
+    # EssentialsX gives a new player tools, and no fights in the first five seconds.
+    time.sleep(5)
+    t.console(f"clear {guest.name}")
     t.give(guest, 1, 64)
     t.chest(t.at(4, 2))
 
