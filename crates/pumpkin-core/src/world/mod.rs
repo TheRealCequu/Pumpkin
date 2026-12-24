@@ -5,7 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, is_block_entity_of};
 use crate::containment::IgnorePoison;
-use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entities::entity_limits::{self, Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -70,7 +70,10 @@ pub mod stopwatches;
 use crate::block::RandomTickArgs;
 use crate::net::java::chunk_data::{CChunkData, section_biomes};
 use crate::world::chunker::is_within_chebyshev_distance;
-use crate::{block::BlockEvent, entity::item::ItemEntity};
+use crate::{
+    block::BlockEvent, entity::item::ItemEntity,
+    plugin::api::events::block::block_drop_item::BlockDropItemEvent,
+};
 use crate::{
     block::{OnScheduledTickArgs, registry::BlockRegistry},
     command::client_suggestions,
@@ -564,6 +567,115 @@ pub(crate) struct RecordedChanges {
     pub blocks: Vec<ChangedBlock>,
     /// The items that would lie there. Nothing has spawned them yet.
     pub drops: Vec<(Vector3<f64>, ItemStack)>,
+}
+
+std::thread_local! {
+    /// The items that this thread drops, while it breaks a block for a player and a plugin wants
+    /// to know.
+    static MINED_DROPS: RefCell<Option<Vec<MinedDrop>>> = const { RefCell::new(None) };
+}
+
+struct MinedDrop {
+    item: Arc<dyn EntityBase>,
+    exemptions: (u32, u32),
+}
+
+impl MinedDrop {
+    fn stack(&self) -> Option<&std::sync::Mutex<ItemStack>> {
+        self.item
+            .cast_any()
+            .downcast_ref::<ItemEntity>()
+            .map(ItemEntity::get_item_stack)
+    }
+}
+
+/// Holds back the items that this thread drops. They are spawned when it is dropped.
+struct MinedDrops<'a> {
+    world: &'a Arc<World>,
+    outer: Option<Vec<MinedDrop>>,
+    /// What the block had of its own.
+    entity: Option<NbtCompound>,
+}
+
+impl<'a> MinedDrops<'a> {
+    fn hold(world: &'a Arc<World>, position: &BlockPos) -> Self {
+        let mut entity = world.get_block_entity_nbt(position);
+        if let Some(entity) = &mut entity
+            && let Some(data) = world.custom_block_entity_data.get(position)
+        {
+            entity.put_compound("PumpkinCustomData", data.clone());
+        }
+        Self {
+            world,
+            entity,
+            outer: MINED_DROPS.replace(Some(Vec::new())),
+        }
+    }
+
+    /// Asks the plugins about the items.
+    fn ask(mut self, player: &Arc<Player>, position: &BlockPos, state: BlockStateId) {
+        let Some(server) = self.world.server.upgrade() else {
+            return;
+        };
+        // What the listeners drop is not part of it.
+        let mut drops = MINED_DROPS.replace(None).unwrap_or_default();
+        let stacks = drops
+            .iter()
+            .filter_map(|drop| {
+                let stack = drop.stack()?.lock();
+                Some(
+                    stack
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
+                )
+            })
+            .collect();
+        let mut event =
+            BlockDropItemEvent::new(*position, self.world.clone(), Some(player.clone()), stacks);
+        event.broken_state = Some(state);
+        event.broken_entity = self.entity.take();
+        event.positions = drops
+            .iter()
+            .map(|drop| drop.item.get_entity().pos.load())
+            .collect();
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        let mut items = if event.cancelled {
+            Vec::new()
+        } else {
+            event.items
+        }
+        .into_iter();
+        drops.retain(|drop| {
+            let item = items.next().filter(|item| !item.is_empty());
+            if let (Some(item), Some(stack)) = (&item, drop.stack()) {
+                *stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone();
+            }
+            item.is_some()
+        });
+        MINED_DROPS.set(Some(drops));
+        let world = self.world;
+        drop(self);
+        for added in items {
+            world.drop_stack(position, added);
+        }
+    }
+}
+
+impl Drop for MinedDrops<'_> {
+    fn drop(&mut self) {
+        let drops = MINED_DROPS.replace(self.outer.take()).unwrap_or_default();
+        for MinedDrop {
+            item,
+            mut exemptions,
+        } in drops
+        {
+            entity_limits::swap_exemptions(&mut exemptions);
+            self.world.spawn_entity(item);
+            entity_limits::swap_exemptions(&mut exemptions);
+        }
+    }
 }
 
 /// Puts back what was recorded outside, after a panic too.
@@ -8348,6 +8460,20 @@ impl World {
     /// Returns `false` when the entity limits leave no room or a plugin cancels the
     /// [`EntitySpawnEvent`].
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        if entity.get_entity().entity_type == &EntityType::ITEM {
+            let held_back = MINED_DROPS.with_borrow_mut(|drops| {
+                let item = entity.clone();
+                drops.as_mut().map(|drops| {
+                    drops.push(MinedDrop {
+                        item,
+                        exemptions: entity_limits::exemptions(),
+                    });
+                })
+            });
+            if held_back.is_some() {
+                return true;
+            }
+        }
         self.spawn_entity_for(entity, CreatureSpawnReason::Default)
     }
 
@@ -9323,6 +9449,7 @@ impl World {
             None
         };
         let state_id = broken_block_state.id;
+        let had_drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let experience = self.fire_block_break_event(
             position,
             broken_block,
@@ -9331,6 +9458,11 @@ impl World {
             mining_tool,
             &mut flags,
         )?;
+        let is_forbidden = had_drops && flags.contains(BlockFlags::SKIP_DROPS);
+        let mined_drops = cause
+            .filter(|_| mining_tool.is_some() && !is_forbidden)
+            .filter(|_| self.asks_about_mined_drops())
+            .map(|player| (MinedDrops::hold(self, position), player));
         let state = self.player_will_destroy(
             position,
             broken_block,
@@ -9417,6 +9549,9 @@ impl World {
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
+        if let Some((drops, player)) = mined_drops {
+            drops.ask(player, position, state_id);
+        }
         // The heart drops its experience itself.
         if broken_block != &Block::CREAKING_HEART {
             crate::block::drop_experience(self, position, experience, true);
@@ -9432,6 +9567,34 @@ impl World {
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
         Some(broken_state_id)
+    }
+
+    fn asks_about_mined_drops(&self) -> bool {
+        self.server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_handlers::<BlockDropItemEvent>())
+    }
+
+    /// Spawns an item that a player has got out of a block, unless a plugin is against it.
+    pub(crate) fn spawn_mined_item(
+        self: &Arc<Self>,
+        player: &Arc<Player>,
+        position: &BlockPos,
+        state: BlockStateId,
+        item: Arc<ItemEntity>,
+    ) {
+        let drops = self
+            .asks_about_mined_drops()
+            .then(|| MinedDrops::hold(self, position));
+        self.spawn_entity(item);
+        if let Some(drops) = drops {
+            drops.ask(player, position, state);
+        }
+    }
+
+    /// Whether this thread asks the plugins about all items of a block at once.
+    pub(crate) fn holds_drops_back() -> bool {
+        MINED_DROPS.with_borrow(Option::is_some)
     }
 
     fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {
