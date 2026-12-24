@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 /// Configuration for proxy support.
 ///
 /// Allows integration with proxy servers like Velocity and `BungeeCord`.
-#[derive(Deserialize, Serialize, Default, toml_spanner::Toml, Settings)]
+#[derive(Deserialize, Serialize, toml_spanner::Toml, Settings)]
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 #[setting(next = "players who join from now on")]
@@ -12,6 +12,12 @@ pub struct ProxyConfig {
     /// Whether proxy support is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
+    /// Whether Velocity, `BungeeCord` or Vine checks the accounts of the players. Commands like
+    /// /whitelist, /ban and /op then ask Mojang who a player is that never joined. Turn it off if
+    /// the proxy itself lets anybody in under any name.
+    #[toml(default = Self::default().online_mode)]
+    #[setting(live)]
+    pub online_mode: bool,
     /// Configuration for `HAProxy` PROXY protocol integration.
     #[toml(default = Self::default().haproxy)]
     pub haproxy: HAProxyConfig,
@@ -24,6 +30,27 @@ pub struct ProxyConfig {
     /// Configuration for Vine modern proxy integration with Ed25519 authentication.
     #[toml(default = Self::default().vine)]
     pub vine: VineConfig,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            online_mode: true,
+            haproxy: HAProxyConfig::default(),
+            velocity: VelocityConfig::default(),
+            bungeecord: BungeeCordConfig::default(),
+            vine: VineConfig::default(),
+        }
+    }
+}
+
+impl ProxyConfig {
+    /// Whether a proxy says who the players are.
+    #[must_use]
+    pub const fn forwards_players(&self) -> bool {
+        self.enabled && (self.velocity.enabled || self.bungeecord.enabled || self.vine.enabled)
+    }
 }
 
 /// Configuration for `HAProxy` PROXY protocol integration.

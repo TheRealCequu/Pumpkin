@@ -260,9 +260,6 @@ impl NbtTag {
                     return Err(Error::NegativeLength(len));
                 }
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
                 reader.skip_bytes(len as i64)
             }
             STRING_ID => reader.skip_string(),
@@ -277,15 +274,21 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
 
-                for _ in 0..len {
-                    Self::skip_data_depth(reader, tag_type_id, depth + 1)?;
-                }
-
-                Ok(())
+                // Jumping doesn't notice the end of the data, so a loop could run very long.
+                let element_size = match tag_type_id {
+                    BYTE_ID => 1,
+                    SHORT_ID => 2,
+                    INT_ID | FLOAT_ID => 4,
+                    LONG_ID | DOUBLE_ID => 8,
+                    _ => {
+                        for _ in 0..len {
+                            Self::skip_data_depth(reader, tag_type_id, depth + 1)?;
+                        }
+                        return Ok(());
+                    }
+                };
+                reader.skip_bytes(len as i64 * element_size)
             }
             COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth + 1),
             INT_ARRAY_ID => {
@@ -295,15 +298,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
-
-                for _ in 0..len {
-                    reader.skip_i32()?;
-                }
-
-                Ok(())
+                reader.skip_bytes(len as i64 * 4)
             }
             LONG_ARRAY_ID => {
                 let len = reader.get_i32()?;
@@ -312,15 +307,7 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
-
-                for _ in 0..len {
-                    reader.skip_i64()?;
-                }
-
-                Ok(())
+                reader.skip_bytes(len as i64 * 8)
             }
             _ => Err(Error::UnknownTagId(tag_id)),
         }
@@ -385,9 +372,6 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
                 reader.account(24 + len)?;
                 Ok(Self::ByteArray(reader.get_byte_array(len)?.into()))
             }
@@ -407,9 +391,6 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
 
                 reader.account(36 + 4 * len)?;
                 let mut list = Vec::with_capacity(len.min(4096));
@@ -434,9 +415,6 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
 
                 reader.account(24 + 4 * len)?;
                 Ok(Self::IntArray(reader.get_i32_array(len)?))
@@ -448,9 +426,6 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > crate::MAX_ARRAY_LENGTH {
-                    return Err(Error::LargeLength(len));
-                }
 
                 reader.account(24 + 8 * len)?;
                 Ok(Self::LongArray(reader.get_i64_array(len)?))

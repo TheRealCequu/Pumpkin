@@ -86,6 +86,13 @@ where
     Ok(ArcSwap::new(Arc::new(v)))
 }
 
+/// The address of a client as people write it: a socket for IPv6 also takes IPv4 clients and calls
+/// them `::ffff:a.b.c.d`.
+#[must_use]
+pub const fn canonical_address(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
+}
+
 /// Mirrors vanilla `UUIDUtil.createOfflinePlayerUUID`: `UUID.nameUUIDFromBytes` (MD5, version 3) of `"OfflinePlayer:" + name`.
 #[must_use]
 pub fn offline_uuid(username: &str) -> Uuid {

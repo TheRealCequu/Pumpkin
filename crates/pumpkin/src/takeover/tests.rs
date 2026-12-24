@@ -214,7 +214,7 @@ fn takes_over_forwarding_with_its_secret() {
     write(
         folder.path(),
         "config/paper-global.yml",
-        "proxies:\n  velocity: {enabled: true, secret: hidden}\n",
+        "proxies:\n  velocity: {enabled: true, secret: hidden, online-mode: false}\n",
     );
     run(folder.path(), false).unwrap().unwrap();
     let networking = PumpkinConfig::load(folder.path())
@@ -225,6 +225,7 @@ fn takes_over_forwarding_with_its_secret() {
     let proxy = networking.proxy;
     assert!(proxy.enabled && proxy.velocity.enabled);
     assert_eq!(proxy.velocity.secret, "hidden");
+    assert!(!proxy.online_mode);
     assert!(!read(folder.path(), "phynix/taken-over.txt").contains("hidden"));
     let copy = "phynix/old-settings/config/paper-global.yml";
     assert!(read(folder.path(), copy).contains("hidden"));
@@ -248,6 +249,7 @@ fn takes_over_forwarding_with_its_secret() {
         .proxy;
     assert!(proxy.enabled && proxy.bungeecord.enabled);
     assert_eq!(proxy.bungeecord.secret, "token");
+    assert!(proxy.online_mode);
 }
 
 fn old_world() -> TempDir {

@@ -221,6 +221,12 @@ struct Queue {
     running: Vec<Arc<HandleInner>>,
 }
 
+impl Queue {
+    fn first_due(&self) -> Option<Instant> {
+        self.due.peek().map(|Reverse(due)| due.at)
+    }
+}
+
 struct Shared {
     /// Locked before the gate, never after it.
     queue: Mutex<Queue>,
@@ -254,6 +260,7 @@ impl Shared {
         if let Some(tick) = self.gate.try_begin_tick(id) {
             return (queue, Some(tick));
         }
+        self.gate.set_first_due(queue.first_due());
         drop(queue);
         let tick = self.gate.begin_tick(id, || self.is_stopped());
         (self.lock(), tick)
@@ -315,9 +322,12 @@ impl Shared {
                 && is_due
                 && let Some(Reverse(due)) = queue.due.pop()
             {
-                if due.handle.id != id {
-                    tick.set_owner(due.handle.id);
-                }
+                let next = if self.is_stopped() {
+                    None
+                } else {
+                    queue.first_due()
+                };
+                tick.came_from_queue(due.handle.id, next);
                 queue = self.run(queue, &due.handle, now, tick);
             }
         }
@@ -476,6 +486,7 @@ impl RegionScheduler {
     /// Starts `thread_count` workers. Without any, only [`Self::schedule_alone`] ticks something.
     /// Every tick passes through the gate.
     pub fn new(thread_count: usize, stack_size: usize, gate: Arc<Gate>) -> std::io::Result<Self> {
+        gate.set_workers(thread_count);
         let shared = Arc::new(Shared {
             queue: Mutex::default(),
             stopped: AtomicBool::new(false),
@@ -636,6 +647,7 @@ impl RegionScheduler {
     pub fn halt(&self) {
         let queue = self.shared.lock();
         self.shared.stopped.store(true, Ordering::Release);
+        self.shared.gate.set_first_due(None);
         drop(queue);
         self.shared.gate.wake();
         self.shared.work.notify_all();
@@ -886,5 +898,138 @@ mod tests {
         assert!((35.0..=51.0).contains(&stats.tps), "{stats:?}");
         assert!(stats.mspt >= 20.0, "{stats:?}");
         assert!(stats.utilisation > 0.9, "{stats:?}");
+    }
+
+    /// Somebody stops all ticks over and over, like a plugin that writes into another region each
+    /// tick.
+    fn ticks_beside_stops(scheduler: &RegionScheduler, regions: usize, work: Duration) -> usize {
+        let gate = &scheduler.shared.gate;
+        let regions: Vec<_> = (0..regions)
+            .map(|_| Job::new(PERIOD / 10, TickOutcome::Ticked))
+            .collect();
+        for job in &regions {
+            scheduler.schedule(job.clone());
+        }
+        let start = Instant::now();
+        while start.elapsed() < PERIOD * 100 {
+            let _stopped = gate.stop_others().unwrap();
+            std::thread::sleep(work);
+        }
+        regions.iter().map(|job| job.count()).min().unwrap()
+    }
+
+    #[test]
+    fn a_slow_world_and_stops_in_a_row_slow_nobody_down() {
+        let scheduler = scheduler(2);
+        let slow = Job::new(PERIOD * 20, TickOutcome::Ticked);
+        scheduler
+            .schedule_alone(slow.clone(), "slow".into())
+            .unwrap();
+        let least = ticks_beside_stops(&scheduler, 8, PERIOD / 5);
+        assert!(least >= 70, "only {least} of 100 ticks");
+        assert!(slow.count() >= 3, "{} ticks of the slow one", slow.count());
+    }
+
+    #[test]
+    fn a_slow_region_and_stops_in_a_row_slow_nobody_down() {
+        let scheduler = scheduler(3);
+        scheduler.schedule(Job::new(PERIOD * 20, TickOutcome::Ticked));
+        let least = ticks_beside_stops(&scheduler, 8, PERIOD / 5);
+        assert!(least >= 70, "only {least} of 100 ticks");
+    }
+
+    #[test]
+    fn stops_are_short_with_more_regions_than_the_threads_can_tick() {
+        let scheduler = scheduler(1);
+        for _ in 0..200 {
+            scheduler.schedule(Job::new(PERIOD / 10, TickOutcome::Ticked));
+        }
+        std::thread::sleep(PERIOD * 5);
+        let start = Instant::now();
+        for _ in 0..20 {
+            drop(scheduler.shared.gate.stop_others().unwrap());
+        }
+        assert!(start.elapsed() < PERIOD * 60, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn everybody_has_a_turn_between_two_stops() {
+        let least = ticks_beside_stops(&scheduler(2), 40, PERIOD * 3);
+        assert!(least >= 8, "only {least} ticks in about 18 breaks");
+    }
+
+    /// Neither a long queue nor long ticks that overlap keep a stop waiting.
+    #[test]
+    fn a_stop_comes_in_time() {
+        let scheduler = scheduler(1);
+        let overlapping: Vec<_> = [3, 4, 5]
+            .map(|work| Job::new(PERIOD * work, TickOutcome::Ticked))
+            .into();
+        for job in &overlapping {
+            scheduler
+                .schedule_alone(job.clone(), "long".into())
+                .unwrap();
+        }
+        let gate = scheduler.shared.gate.clone();
+        drop(gate.stop_others().unwrap());
+        for _ in 0..40 {
+            scheduler.schedule(Job::new(PERIOD, TickOutcome::Ticked));
+        }
+        drop(gate.stop_others().unwrap());
+        let start = Instant::now();
+        drop(gate.stop_others().unwrap());
+        assert!(start.elapsed() < PERIOD * 25, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn stops_in_a_row_let_a_pause_through() {
+        let scheduler = scheduler(3);
+        for _ in 0..12 {
+            scheduler.schedule(Job::new(PERIOD * 2, TickOutcome::Ticked));
+        }
+        let gate = &scheduler.shared.gate;
+        let over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    drop(gate.stop_others().unwrap());
+                    std::thread::sleep(PERIOD);
+                }
+            });
+            std::thread::sleep(PERIOD * 10);
+            let pause = gate.pause_within(Duration::from_secs(3));
+            over.store(true, Ordering::Relaxed);
+            assert!(pause.is_ok());
+        });
+    }
+
+    /// For example a function that a tick in an endless loop keeps from running.
+    #[test]
+    fn pauses_that_give_up_do_not_hold_up_a_stop() {
+        let scheduler = scheduler(1);
+        for work in [3, 4, 5] {
+            scheduler
+                .schedule_alone(Job::new(PERIOD * work, TickOutcome::Ticked), "long".into())
+                .unwrap();
+        }
+        let gate = &scheduler.shared.gate;
+        let over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Relaxed) {
+                    drop(gate.pause_within(Duration::from_millis(1)));
+                    std::thread::sleep(PERIOD);
+                }
+            });
+            std::thread::sleep(PERIOD * 5);
+            let start = Instant::now();
+            for _ in 0..5 {
+                let stop = gate.stop_others();
+                over.store(stop.is_err(), Ordering::Relaxed);
+                drop(stop.unwrap());
+            }
+            over.store(true, Ordering::Relaxed);
+            assert!(start.elapsed() < PERIOD * 100, "{:?}", start.elapsed());
+        });
     }
 }

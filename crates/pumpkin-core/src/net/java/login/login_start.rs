@@ -39,7 +39,7 @@ impl PendingConnection {
                 &proxy.bungeecord.secret,
             ) {
                 Ok((ip, profile)) => {
-                    self.address.set_ip(ip);
+                    self.address.set_ip(ip.to_canonical());
                     self.gameprofile = Some(profile.clone());
                     self.finish_login(server, &profile).await
                 }
