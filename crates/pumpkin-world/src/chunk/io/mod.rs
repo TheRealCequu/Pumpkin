@@ -188,6 +188,18 @@ fn damaged_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Copies a damaged file next to itself, whole or not at all.
+fn copy_damaged(path: &Path) -> std::io::Result<PathBuf> {
+    let kept = damaged_path(path);
+    match std::fs::copy(path, &kept) {
+        Ok(_) => Ok(kept),
+        Err(err) => {
+            let _ = std::fs::remove_file(kept);
+            Err(err)
+        }
+    }
+}
+
 /// Opens the region at `path`. A file that is no region is renamed, and the region starts empty.
 pub(crate) fn open_region<R: RegionFile>(
     path: &Path,

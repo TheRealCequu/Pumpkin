@@ -32,6 +32,7 @@ pub enum RecvChunk {
     Refused {
         pos: ChunkPos,
         error: String,
+        may_retry: bool,
     },
 }
 
@@ -208,6 +209,7 @@ pub async fn io_read_work(
                             RecvChunk::Refused {
                                 pos,
                                 error: err.to_string(),
+                                may_retry: !err.is_unsupported_version(),
                             },
                         ))
                         .is_err()

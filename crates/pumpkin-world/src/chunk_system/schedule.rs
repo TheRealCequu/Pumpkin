@@ -63,7 +63,12 @@ impl Ord for TaskHeapNode {
 enum BlockedStage {
     MissingBiome(Box<str>),
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+    /// Since when the stored chunk can't be read, or `None` if this build never can.
+    Refused(Option<Instant>),
 }
+
+/// How long a chunk stays refused after an error that may pass.
+const REFUSED_RETRY_DELAY: Duration = Duration::from_mins(1);
 
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
@@ -643,27 +648,6 @@ impl GenerationSchedule {
                 self.dependency_gc_pending = true;
             }
             holder.target_stage = new_stage;
-            if holder.refused {
-                if new_stage == StagedChunkEnum::None {
-                    if holder.dependency_stage != StagedChunkEnum::None {
-                        let has_valid_task = self.graph.prune_edge_chain(&mut holder.occupied_by);
-                        if !has_valid_task {
-                            holder.dependency_stage = StagedChunkEnum::None;
-                        }
-                    }
-                    if holder.dependency_stage != StagedChunkEnum::None {
-                        self.chunk_map.insert(pos, holder);
-                    }
-                } else {
-                    self.listener.fail_single_chunk_listeners(
-                        pos,
-                        "Chunk can't be read and was left as it is",
-                    );
-                    self.chunk_map.insert(pos, holder);
-                }
-                continue;
-            }
-
             // Effective target is what we actually need to schedule tasks up to.
             let effective_old = old_stage.max(holder.dependency_stage);
             let effective_new = new_stage.max(holder.dependency_stage);
@@ -1155,6 +1139,9 @@ impl GenerationSchedule {
                 BlockedStage::FailedNoise(generator) => {
                     std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
                 }
+                BlockedStage::Refused(since) => {
+                    since.is_none_or(|since| since.elapsed() < REFUSED_RETRY_DELAY)
+                }
             };
             if blocked {
                 return true;
@@ -1504,36 +1491,19 @@ impl GenerationSchedule {
             RecvChunk::Refused {
                 pos: fail_pos,
                 error,
+                may_retry,
             } => {
                 error!(
                     "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
                     fail_pos, error
                 );
                 self.listener.fail_single_chunk_listeners(fail_pos, &error);
-                if let Some(mut holder) = self.chunk_map.remove(&pos) {
-                    if !holder.occupied.is_null() {
-                        if self.graph.nodes.contains_key(holder.occupied) {
-                            self.drop_node(holder.occupied);
-                        }
-                        holder.occupied = NodeKey::null();
-                    }
-                    for i in 0..holder.tasks.len() {
-                        if !holder.tasks[i].is_null() {
-                            self.waiting_for_chunks.remove(&holder.tasks[i]);
-                            self.drop_node(holder.tasks[i]);
-                            holder.tasks[i] = NodeKey::null();
-                        }
-                    }
-                    holder.current_stage = StagedChunkEnum::None;
-                    holder.chunk = None;
-                    holder.refused = true;
-                    // Keep the holder while ticket bookkeeping still tracks a non-None stage.
-                    if holder.target_stage != StagedChunkEnum::None
-                        || holder.dependency_stage != StagedChunkEnum::None
-                    {
-                        self.chunk_map.insert(pos, holder);
-                    }
-                }
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Empty,
+                    BlockedStage::Refused(may_retry.then(Instant::now)),
+                    None,
+                );
             }
         }
         self.running_task_count -= 1;

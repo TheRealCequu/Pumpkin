@@ -35,6 +35,8 @@ pub enum ChunkReadingError {
     IoError(std::io::Error),
     #[error("Invalid header")]
     InvalidHeader,
+    #[error("Unsupported version of the region format: {0}")]
+    UnsupportedRegionVersion(u32),
     #[error("Region is invalid")]
     RegionIsInvalid,
     #[error("Compression error {0}")]
@@ -51,10 +53,11 @@ impl ChunkReadingError {
     pub const fn is_unsupported_version(&self) -> bool {
         matches!(
             self,
-            Self::ParsingError(
-                ChunkParsingError::UnsupportedDataVersion(_)
-                    | ChunkParsingError::UnsupportedPumpVersion(_)
-            )
+            Self::UnsupportedRegionVersion(_)
+                | Self::ParsingError(
+                    ChunkParsingError::UnsupportedDataVersion(_)
+                        | ChunkParsingError::UnsupportedPumpVersion(_)
+                )
         )
     }
 
