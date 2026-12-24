@@ -382,6 +382,13 @@ impl JavaClient {
         self.player.store(Arc::new(Some(player)));
     }
 
+    /// Whether the player may do with a packet what the command `name` does. The configuration and
+    /// permission plugins only know the command.
+    fn may_use_command(server: &Server, player: &Arc<Player>, name: &str) -> bool {
+        !server.command_dispatcher.load().is_turned_off(name)
+            && player.has_permission(server, &format!("minecraft:command.{name}"))
+    }
+
     /// Asks the client whether it is still there. Returns false if it said nothing for too long.
     fn keep_alive(&self, player: &Player, patience: Duration) -> bool {
         let is_late = || {
@@ -1223,6 +1230,7 @@ impl JavaClient {
             }
             id if id == SChangeGameMode::to_id(version) => {
                 self.handle_change_game_mode(
+                    server,
                     player,
                     &SChangeGameMode::read(&mut payload, &version)?,
                 );
@@ -1322,7 +1330,11 @@ impl JavaClient {
                 );
             }
             id if id == SClientCommand::to_id(version) => {
-                self.handle_client_status(player, &SClientCommand::read(&mut payload, &version)?);
+                self.handle_client_status(
+                    server,
+                    player,
+                    &SClientCommand::read(&mut payload, &version)?,
+                );
             }
             id if id == SPlayerInput::to_id(version) => {
                 self.handle_player_input(
@@ -1671,6 +1683,7 @@ impl JavaClient {
             }
             id if id == SChangeDifficulty::to_id(version) => {
                 self.handle_change_difficulty(
+                    server,
                     player,
                     &SChangeDifficulty::read(&mut payload, &version)?,
                 );
@@ -1703,7 +1716,11 @@ impl JavaClient {
                 );
             }
             id if id == SSetGameRule::to_id(version) => {
-                self.handle_set_game_rule(player, &SSetGameRule::read(&mut payload, &version)?);
+                self.handle_set_game_rule(
+                    server,
+                    player,
+                    &SSetGameRule::read(&mut payload, &version)?,
+                );
             }
             id if id == SBlockEntityTagQuery::to_id(version) => {
                 self.handle_block_entity_tag_query(

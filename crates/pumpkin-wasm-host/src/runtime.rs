@@ -175,6 +175,7 @@ impl PluginRuntime {
             api_version,
             binding_language,
             store,
+            generation: LegacySyncReentry::new(),
             task_scheduler: Arc::clone(&self.task_scheduler),
         });
         let weak_plugin = Arc::downgrade(&wasm_plugin);
@@ -262,6 +263,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
             api_version,
             binding_language: Some("native-wit".to_string()),
             store,
+            generation: LegacySyncReentry::new(),
             task_scheduler,
         });
         let weak_plugin = Arc::downgrade(&wasm_plugin);

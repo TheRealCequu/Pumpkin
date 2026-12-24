@@ -40,7 +40,7 @@ use crate::{
     entity::player::ChatMode,
     net::{
         DisconnectReason, EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter,
-        PendingSlot, PlayerConfig, is_kept_out,
+        PendingSlot, PlayerConfig, canonical_address, is_kept_out,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
@@ -160,7 +160,7 @@ impl PendingConnection {
         network_reader.set_max_packet_size(MAX_PENDING_PACKET_SIZE);
         Self {
             id,
-            address,
+            address: canonical_address(address),
             server_address: String::new(),
             server_port: 0,
             client_protocol: 0,
@@ -498,7 +498,7 @@ impl PendingConnection {
         match result {
             Ok(Some(address)) => {
                 debug!("Updated address from HAProxy header for client {}", self.id);
-                self.address = address;
+                self.address = canonical_address(address);
                 true
             }
             Ok(None) => true,

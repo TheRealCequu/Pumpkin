@@ -211,7 +211,7 @@ async fn fetch_profile_by_name_helper(server: &Server, name: &str) -> Option<Gam
         });
     }
 
-    if !server.advanced_config.networking.java.online_mode {
+    if !server.has_account_ids() {
         let uuid = offline_uuid(name);
         let profile = GameProfile {
             id: uuid,
