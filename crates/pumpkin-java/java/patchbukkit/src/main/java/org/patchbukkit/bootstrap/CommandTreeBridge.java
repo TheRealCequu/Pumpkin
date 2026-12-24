@@ -36,6 +36,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.plugin.Plugin;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.world.ShadowBlockEntities;
 import patchbukkit.command.CommandCalls;
@@ -66,6 +67,7 @@ public final class CommandTreeBridge {
 
     /** The commands of the plugins for one player, in the way of Commands.sendCommands. */
     public static byte[] tree(byte[] message) throws InvalidProtocolBufferException {
+        NativeCall.changed();
         ServerPlayer player = ((CraftPlayer) Convert.player(patchbukkit.common.UUID.parseFrom(message))).getHandle();
         // They get their commands again when they become an operator, which changes the defaults of Bukkit.
         player.getBukkitEntity().recalculatePermissions();
@@ -134,6 +136,7 @@ public final class CommandTreeBridge {
 
     /** Asks how a line can go on. The answer is a call, because plugins may take their time. */
     public static void suggest(byte[] message) throws InvalidProtocolBufferException {
+        NativeCall.changed();
         SuggestionRequest request = SuggestionRequest.parseFrom(message);
         CommandSourceStack source = CommandBridge.source(request.getCommand().getSender(), CommandResult.newBuilder());
         // Plugins look for the slash in their events.
@@ -176,6 +179,7 @@ public final class CommandTreeBridge {
      * operator does not count, because the server has its own levels.
      */
     public static int decides(byte[] message) throws InvalidProtocolBufferException {
+        NativeCall.changed();
         PermissionRequest request = PermissionRequest.parseFrom(message);
         Player player = Convert.player(request.getPlayer());
         String permission = request.getPermission();

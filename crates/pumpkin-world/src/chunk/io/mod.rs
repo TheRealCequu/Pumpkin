@@ -1,9 +1,9 @@
 use std::{
     error,
     fs::File,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
@@ -136,6 +136,11 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
         0
     }
 
+    /// The file next to the region that holds the chunk at `index`, if it has one of its own.
+    fn external_file(&self, _index: usize) -> Option<PathBuf> {
+        None
+    }
+
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;
 
@@ -164,6 +169,58 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
+}
+
+/// A free name next to `path` for what is left of a damaged file.
+fn damaged_path(path: &Path) -> PathBuf {
+    let mut seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    loop {
+        let mut kept = path.as_os_str().to_owned();
+        kept.push(format!(".damaged_{seconds}"));
+        let kept = PathBuf::from(kept);
+        if !kept.exists() {
+            return kept;
+        }
+        seconds += 1;
+    }
+}
+
+/// Copies a damaged file next to itself, whole or not at all.
+fn copy_damaged(path: &Path) -> std::io::Result<PathBuf> {
+    let kept = damaged_path(path);
+    match std::fs::copy(path, &kept) {
+        Ok(_) => Ok(kept),
+        Err(err) => {
+            let _ = std::fs::remove_file(kept);
+            Err(err)
+        }
+    }
+}
+
+/// Opens the region at `path`. A file that is no region is renamed, and the region starts empty.
+pub(crate) fn open_region<R: RegionFile>(
+    path: &Path,
+    region: Vector2<i32>,
+) -> Result<R, ChunkReadingError> {
+    let damage = match R::open(path, region) {
+        Err(damage) if damage.is_damage() => damage,
+        result => return result,
+    };
+    let kept = damaged_path(path);
+    std::fs::rename(path, &kept).map_err(|err| {
+        ChunkReadingError::IoError(std::io::Error::other(format!(
+            "{damage}, and the file can't be renamed: {err}"
+        )))
+    })?;
+    error!(
+        "{} is damaged, its chunks are made anew. The old file was kept as {}: {damage}",
+        path.display(),
+        kept.display()
+    );
+    R::open(path, region)
 }
 
 /// Index of a chunk inside its 32x32 region.

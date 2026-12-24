@@ -229,8 +229,9 @@ impl BedrockClient {
                 let Some(respawning) = player.begin_respawn() else {
                     return;
                 };
-                if !player.living_entity.dead.load(Ordering::Relaxed)
-                    && player.living_entity.health.load() > 0.0
+                if (!player.living_entity.dead.load(Ordering::Relaxed)
+                    && player.living_entity.health.load() > 0.0)
+                    || player.is_death_pending()
                 {
                     return;
                 }

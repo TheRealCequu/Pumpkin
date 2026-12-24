@@ -5,10 +5,14 @@ world first, and keep backups.
 
 ## What you need
 
+- **A program that can run them.** The files for Linux, Windows and macOS under
+  [releases](https://github.com/TheRealCequu/PhynixMC/releases) can, the one for Android can't. A build of your own needs
+  [one more step](../crates/pumpkin-java/README.md#building).
 - **Java 25 or newer.** The server looks for it by itself.
 - **Memory:** 2 GB for the whole server at least, better 4 GB.
 - **An internet connection for the first start.** The server downloads Paper once (about 50 MB), and Paper downloads
-  Minecraft's own server. This takes a few minutes. Later starts need neither.
+  Minecraft's own server. This takes a few minutes. Later starts don't need it, until you update Phynix to a version that
+  uses another Paper.
 - **Your consent to [Minecraft's EULA](https://aka.ms/MinecraftEULA).** The plugins use parts of Minecraft's own server.
   Read it, and if you agree, write `eula=true` into a file `eula.txt` next to `phynix.toml`. Phynix never does that for you.
 
@@ -23,7 +27,7 @@ from other servers. The settings of Bukkit, Spigot and Paper (`bukkit.yml`, `spi
 If something of the list above is missing, the server **does not start** and says why. One of your plugins may be what
 protects your world. A single plugin that fails to load is different: the log has the error, and the server starts without
 it. So look at the log after you have added a plugin. If you want to start without your Java plugins, set
-`[plugins.java] enabled = false`.
+`enabled = false` under `[plugins.java]` in `phynix.toml`.
 
 ## Settings
 
@@ -41,24 +45,46 @@ download = true                       # whether the server may download Paper
 The server looks for Java in `PHYNIX_JAVA_HOME`, in `JAVA_HOME`, on the command line and in the usual folders, in this
 order. If it finds none that fits, it lists where it looked.
 
-**No internet?** Start a server once on another machine with the same version, copy its folder `cache/java/paper`, and set
-`download = false`.
+**No internet?** Start a server once on another machine with the same version of Phynix, copy its folder
+`cache/java/paper`, and set `download = false`. An update of Phynix can need a new copy.
 
-**Docker:** the image has Java 25. `cache` and `plugins` are in the folder of the server, which has to be writable. If you use
-`docker stop` without our `docker-compose.yml`, add `-t 90`. After 10 seconds Docker kills a server that is still saving.
+**Docker:** the image that you build with our `Dockerfile` has Java 25. `cache` and `plugins` are in the folder of the
+server, which has to be writable. If you use `docker stop` without our `docker-compose.yml`, add `-t 90`. After 10 seconds
+Docker kills a server that is still saving.
 
 ## Limits
 
 - Not every event and not every part of the API works. When the server starts, the log names the events that a plugin
   wants and does not get. If a plugin protects something with one of them, that protection does not work.
-- Map and backup plugins find the folders of your worlds. Those that read the region files themselves need the format
-  `anvil`. A new world has the format `pump`, which such plugins can't read.
+- Map and backup plugins find the folders of your worlds. Those that read the region files themselves need another
+  [world format](#world-format).
+- Plugins can't make flat or empty worlds, worlds without structures or worlds with a generator of their own yet. The log
+  says so, and the plugin gets no world. So most plugins for skyblock, plots and empty lobbies don't work.
+- A plugin can't unload a world without saving it yet. An arena that should be reset that way keeps its damage.
 - Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
-- Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet.
+- Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet. With both in `plugins`,
+  the server does not start.
 - For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you
   trust place command blocks or add data packs.
-- `/reload` is not supported. Restart the server.
-- `/restart` stops the server. Your panel or your start script has to start it again.
+- `/reload` only loads the data packs again, not the plugins. Restart the server to load a new or changed plugin.
+- There is no command `/restart`. Restart the server with your panel, or use `/stop` and a start script that starts it
+  again. A plugin that restarts the server only stops it.
+
+## World format
+
+Phynix saves the chunks in its own format `pump`, also those of a world it has taken over. If a map or backup plugin can't
+read it, stop the server, make a backup, and change `[world.chunk]` in `phynix.toml` to this:
+
+```toml
+[world.chunk]
+type = "anvil" # .mca files, like in vanilla
+
+[world.chunk.compression]
+algorithm = "ZLib" # the default is LZ4, which older tools can't read
+```
+
+Every world is converted when it is loaded the next time, which can take a while. Set both before that: chunks that are
+`anvil` already keep their compression until they are saved again.
 
 ## Plugins and regions
 

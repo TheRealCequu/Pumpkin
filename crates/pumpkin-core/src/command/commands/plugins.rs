@@ -16,11 +16,7 @@ struct PluginsExecutor;
 
 impl CommandExecutor for PluginsExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let server_arc = context.server();
-        let mut plugins = server_arc.plugin_manager.active_plugins();
-        if let Some(runtime) = server_arc.plugin_runtime.get() {
-            plugins.extend(runtime.plugins());
-        }
+        let plugins = context.server().active_plugins();
 
         let message_text = if plugins.is_empty() {
             TextComponent::text("No plugins are loaded on the server.")

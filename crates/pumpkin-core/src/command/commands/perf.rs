@@ -12,6 +12,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::containment::contain_future;
 use crate::server::perf_profiler::{
     PERF_PROFILE_DURATION, PerfProfileResult, StartPerfError, StopPerfError,
 };
@@ -74,19 +75,20 @@ impl CommandExecutor for PerfStartExecutor {
         );
 
         // The command can run on the tick thread, outside a Tokio runtime context.
-        let runtime = server.runtime.clone();
-        let server = server.clone();
+        let task_server = server.clone();
         let source = context.source.clone();
-        runtime.spawn(async move {
-            tokio::time::sleep(PERF_PROFILE_DURATION).await;
-            let current_tick = server.tick_count.load(Ordering::Relaxed);
-            if let Some(result) = server
-                .perf_profiler
-                .stop_if_generation(generation, current_tick)
-            {
-                send_stopped_feedback(&source, result);
-            }
-        });
+        server
+            .runtime
+            .spawn(contain_future("the end of a profile", async move {
+                tokio::time::sleep(PERF_PROFILE_DURATION).await;
+                let current_tick = task_server.tick_count.load(Ordering::Relaxed);
+                if let Some(result) = task_server
+                    .perf_profiler
+                    .stop_if_generation(generation, current_tick)
+                {
+                    send_stopped_feedback(&source, result);
+                }
+            }));
 
         Ok(0)
     }

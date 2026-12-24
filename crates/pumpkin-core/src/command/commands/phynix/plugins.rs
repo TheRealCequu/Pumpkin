@@ -16,17 +16,17 @@ pub fn build() -> LiteralArgumentBuilder {
         })
     };
     part(PART, |context: &CommandContext| {
-        let plugins = context.server().plugin_manager.active_plugins();
+        let plugins = context.server().active_plugins();
         let mut page = Page::new("Plugins").fact("Loaded", plugins.len().to_string());
         for plugin in &plugins {
             let version = plugin.version.strip_prefix('v').unwrap_or(&plugin.version);
             page = page.fact(&format!("{} {version}", plugin.name), &*plugin.description);
         }
-        for plugin in &plugins {
+        for name in names(context.server()) {
             page = page.button(
-                format!("Unload {}", plugin.name),
+                format!("Unload {name}"),
                 "",
-                format!("plugins unload {}", plugin.name),
+                format!("plugins unload {name}"),
             );
         }
         page.argument("File of a plugin")
@@ -76,6 +76,7 @@ pub fn build() -> LiteralArgumentBuilder {
     )
 }
 
+/// Those that the server can unload.
 fn names(server: &Server) -> Vec<String> {
     let plugins = server.plugin_manager.active_plugins();
     plugins.into_iter().map(|plugin| plugin.name).collect()

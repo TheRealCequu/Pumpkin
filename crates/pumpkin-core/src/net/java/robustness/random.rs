@@ -720,6 +720,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
     let mut handled = 0;
     let mut kicks = BTreeMap::<i32, usize>::new();
     let mut kinds = BTreeMap::<i32, usize>::new();
+    let mut left = Vec::new();
     while handled < 3000 || start.elapsed() < duration {
         if round % 40 == 0 {
             furnish(&world, &mut input, 0);
@@ -781,6 +782,7 @@ async fn random_play_packets_do_no_harm() -> TestResult {
             if current.client.closed() {
                 *kicks.entry(id).or_default() += 1;
                 crate::end_session(&server, &current).await;
+                left.push((id, Arc::downgrade(&current)));
             } else {
                 player = Some(current);
             }
@@ -808,6 +810,12 @@ async fn random_play_packets_do_no_harm() -> TestResult {
         "{round} ticks, {handled} packets, connections ended by packet: {kicks:?} of {kinds:?}"
     ));
     assert!(found.0.is_empty(), "{found:#?}");
+    left.retain(|(_, player)| player.strong_count() > 0);
+    let kept: Vec<_> = left.iter().map(|(id, _)| id).collect();
+    assert!(
+        kept.len() < 10,
+        "players that left are still there: {kept:?}"
+    );
     // Or this proved nothing. A few refused in a row say nothing about their kind.
     assert!(kicks.values().sum::<usize>() * 2 < handled, "{kicks:?}");
     for (id, _) in packets {

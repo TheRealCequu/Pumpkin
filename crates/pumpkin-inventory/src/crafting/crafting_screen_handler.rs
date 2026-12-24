@@ -1186,7 +1186,8 @@ impl Slot for ResultSlot {
                 self.inventory.set_stack(i, merged);
             } else {
                 let mut leftover = remainder;
-                if !player.get_inventory().insert_stack_anywhere(&mut leftover) {
+                player.get_inventory().insert_stack_anywhere(&mut leftover);
+                if !leftover.is_empty() {
                     player.drop_item(leftover, false);
                 }
             }
@@ -1797,7 +1798,7 @@ pub(crate) mod tests {
             title: "Guide".to_string().into(),
             author: "Alex".to_string(),
             generation: 0,
-            pages: vec![TextComponent::text("Hello").into()],
+            pages: vec![TextComponent::text("Hello").into()].into(),
             resolved: true,
         });
         set_slot(&handler, 1, book.clone());
@@ -1821,7 +1822,7 @@ pub(crate) mod tests {
             title: "Tattered".to_string().into(),
             author: "Alex".to_string(),
             generation: 2,
-            pages: Vec::new(),
+            pages: Vec::new().into(),
             resolved: true,
         });
         set_slot(&handler, 1, book);

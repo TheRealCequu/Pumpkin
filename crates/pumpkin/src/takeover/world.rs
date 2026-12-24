@@ -28,7 +28,7 @@ use pumpkin_world::{
     },
     world_info::{
         MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION,
-        directory_lock::LOCK_FILE_NAME,
+        data_files::holds_a_world, directory_lock::LOCK_FILE_NAME,
     },
 };
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
@@ -39,6 +39,7 @@ use super::{
 };
 
 const LEVEL_DAT: &str = "level.dat";
+const LEVEL_DAT_BACKUP: &str = "level.dat_old";
 const NETHER: &str = "DIM-1";
 const END: &str = "DIM1";
 const CHUNKS_PER_REGION: usize = 32 * 32;
@@ -106,10 +107,7 @@ pub fn find(
         refuse_broken_link(&container.join(format!("{level_name}{part}")))?;
     }
     if !root.join(LEVEL_DAT).exists() {
-        if ["region", "dimensions"]
-            .iter()
-            .any(|part| root.join(part).exists())
-        {
+        if holds_a_world(&root) || root.join(LEVEL_DAT_BACKUP).exists() {
             return Err(format!("{} has no {LEVEL_DAT}", shown(folder, &root)));
         }
         if !report.is_new {
@@ -263,6 +261,14 @@ impl OldWorld {
         if let Some(rules) = level.get_compound("game_rules") {
             write_data(&data.join("game_rules.dat"), version, rules.clone())?;
         }
+        for (level, name) in [
+            (&self.nether_level, "the_nether"),
+            (&self.end_level, "the_end"),
+        ] {
+            if let Some(level) = level {
+                keep_rules(level, &target.join("dimensions/minecraft").join(name))?;
+            }
+        }
         if let Some(settings) = level.get_compound("WorldGenSettings") {
             let settings = renamed(settings, &[("generate_features", "generate_structures")]);
             write_data(&data.join("world_gen_settings.dat"), version, settings)?;
@@ -334,15 +340,35 @@ impl OldWorld {
         }
         Ok(())
     }
+}
 
-    /// Whether the Nether and the End had other game rules than the main world.
-    pub fn has_other_rules(&self) -> bool {
-        let rules = |level: &NbtCompound| level.get_compound("game_rules").cloned();
-        [&self.nether_level, &self.end_level]
-            .into_iter()
-            .flatten()
-            .any(|level| rules(level) != rules(&self.level))
-    }
+/// Gives a dimension the game rules and the difficulty that it had as a world of its own.
+fn keep_rules(level: &NbtCompound, dimension: &Path) -> Result<(), String> {
+    let version = level.get_int("DataVersion").unwrap_or_default();
+    let Some(rules) = level.get_compound("game_rules") else {
+        return Ok(());
+    };
+    let rules_file = dimension.join("data/minecraft/game_rules.dat");
+    write_data(&rules_file, version, rules.clone())?;
+
+    let difficulty = match level.get_byte("Difficulty") {
+        Some(0) => "peaceful",
+        Some(1) => "easy",
+        Some(3) => "hard",
+        _ => "normal",
+    };
+    let mut settings = NbtCompound::new();
+    settings.put_string("difficulty", difficulty.to_owned());
+    let locked = level.get_bool("DifficultyLocked").unwrap_or_default();
+    settings.put_bool("locked", locked);
+    let mut data = NbtCompound::new();
+    data.put_compound("difficulty_settings", settings);
+    // The server only reads the rules above if this file is there too.
+    write_data(
+        &dimension.join("data/pumpkin/difficulty.dat"),
+        version,
+        data,
+    )
 }
 
 fn renamed(tag: &NbtCompound, names: &[(&str, &str)]) -> NbtCompound {

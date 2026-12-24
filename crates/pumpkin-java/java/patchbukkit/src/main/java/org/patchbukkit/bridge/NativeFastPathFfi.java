@@ -42,6 +42,8 @@ public final class NativeFastPathFfi {
         ThreadLocal.withInitial(() -> Arena.ofAuto().allocate(PACKET_SCRATCH_SIZE, 8));
 
     private static volatile boolean initialized;
+    /** The number in {@code access::STOPS}. */
+    private static MemorySegment stops;
     private static MethodHandle errorText;
     private static MethodHandle errorLength;
     private static MethodHandle getBlockStateId;
@@ -69,6 +71,9 @@ public final class NativeFastPathFfi {
     public static void init(String names, long[] addresses) {
         Map<String, Long> functions = new HashMap<>();
         for (String name : names.split(",")) functions.put(name, addresses[functions.size()]);
+        Long counter = functions.remove("stops");
+        if (counter == null) throw different("stops");
+        stops = MemorySegment.ofAddress(counter).reinterpret(Long.BYTES);
         errorText = bind(functions, "errorText", POINTER);
         errorLength = bind(functions, "errorLength", LONG);
         getBlockStateId = bind(functions, "getBlockStateId", INT, LONG, LONG, INT, INT, INT);
@@ -106,6 +111,11 @@ public final class NativeFastPathFfi {
     /** Whether there is a server. Only tests run without one. */
     public static boolean isInitialized() {
         return initialized;
+    }
+
+    /** How often jobs have stopped the ticks of the server. Exact on the main thread, which does it. */
+    static long stops() {
+        return initialized ? stops.get(ValueLayout.JAVA_LONG, 0) : 0;
     }
 
     private static int check(String name, int answer) throws Throwable {

@@ -144,7 +144,6 @@ impl ReplaceDisk {
         entity: Option<&crate::entity::Entity>,
         position: Vector3<f64>,
     ) {
-        let mut changed = false;
         let source = entity.and_then(|entity| world.get_entity_by_id(entity.entity_id));
         if source
             .as_ref()
@@ -171,19 +170,15 @@ impl ReplaceDisk {
                 continue;
             };
             let old_state_id = world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
-            if old_state_id != new_state_id {
-                changed = true;
-                if let Some(event) = self.trigger_game_event {
-                    world.emit_game_event_with_context(
-                        event.name(),
-                        pos.to_centered_f64(),
-                        &GameEventContext::new(source.as_deref(), None),
-                    );
-                }
+            if old_state_id != new_state_id
+                && let Some(event) = self.trigger_game_event
+            {
+                world.emit_game_event_with_context(
+                    event.name(),
+                    pos.to_centered_f64(),
+                    &GameEventContext::new(source.as_deref(), None),
+                );
             }
-        }
-        if changed {
-            world.flush_block_updates();
         }
     }
 }
