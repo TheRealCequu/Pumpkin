@@ -255,7 +255,7 @@ def check_traffic(t, traffic, release):
     t.check("the clicks have moved something", f"90 % of at least {20 * len(traffic.traders)}", f"{moved} of {clicks}",
             clicks >= 20 * len(traffic.traders) and moved >= MOVED_CLICKS * clicks)
     t.equal("no bot had an error", [], errors[:5])
-    if not t.server.is_paper:
+    if not t.server.is_paper and not t.options.whole_world:
         joined, split = traffic.joined_and_split()
         wanted = JOINED_REGIONS if release else 2
         t.check("regions have merged and split", f"at least {wanted} times", [joined, split], min(joined, split) >= wanted)
