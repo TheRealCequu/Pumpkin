@@ -2009,6 +2009,38 @@ mod tests {
         Ok(())
     }
 
+    /// Block changes made while the center chunk was on its way are only in the second one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn center_chunk_goes_out_again_with_the_batches() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "CenterAgain")?;
+        let center = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+        let chunk_sends = Arc::new(CountChunkSend::default());
+        server
+            .plugin_manager
+            .register_blocking(chunk_sends.clone(), EventPriority::Normal, None);
+
+        let deadline = Duration::from_secs(3);
+        timeout(deadline, world.send_center_chunk(&player)).await?;
+        assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 1);
+        timeout(deadline, async {
+            while chunk_sends.0.load(Ordering::Relaxed) < 2 {
+                player.tick(&server);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn center_chunk_deferred_by_a_running_handler_skips_chunk_send()
     -> Result<(), Box<dyn std::error::Error>> {
