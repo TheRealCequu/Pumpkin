@@ -10,7 +10,7 @@ use super::{
 };
 use crate::chunk::io::Dirtiable;
 use crate::level::{Level, LoadedChunkChange, SyncChunk};
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxBuildHasher;
@@ -74,6 +74,7 @@ pub struct GenerationSchedule {
     send_level: Arc<LevelChannel>,
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    failed_chunks: Arc<DashSet<Vector2<i32>, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
@@ -106,6 +107,7 @@ pub struct GenerationSchedule {
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk, new: bool) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
+        self.failed_chunks.remove(&pos);
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded { pos, new });
@@ -176,6 +178,7 @@ impl GenerationSchedule {
                     last_high_priority: Vec::new(),
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
+                    failed_chunks: level_sched.failed_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
@@ -1122,6 +1125,7 @@ impl GenerationSchedule {
         reason: BlockedStage,
         chunk: Option<Chunk>,
     ) {
+        self.failed_chunks.insert(pos);
         if let Some(holder) = self.chunk_map.get_mut(&pos) {
             holder.chunk = chunk;
             let task = holder.tasks[stage as usize];
@@ -1432,6 +1436,7 @@ impl GenerationSchedule {
                     "Received generation failure notification for chunk {:?} at stage {:?}: {}",
                     fail_pos, stage, error
                 );
+                self.failed_chunks.insert(pos);
 
                 if let Some(mut holder) = self.chunk_map.remove(&pos) {
                     let target_stage = holder.target_stage;
@@ -1498,6 +1503,7 @@ impl GenerationSchedule {
                     "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
                     fail_pos, error
                 );
+                self.failed_chunks.insert(pos);
                 self.listener.fail_single_chunk_listeners(fail_pos, &error);
                 if let Some(mut holder) = self.chunk_map.remove(&pos) {
                     if !holder.occupied.is_null() {
