@@ -1,7 +1,6 @@
-use std::sync::Arc;
-
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
+use std::sync::Arc;
 
 use super::potion_splash::SplashHit;
 use crate::entity::EntityBase;

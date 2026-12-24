@@ -63,7 +63,8 @@ impl BlockBehaviour for BambooSaplingBlock {
 fn grow_bamboo(world: &std::sync::Arc<crate::world::World>, position: &BlockPos) {
     let mut props = BambooLikeProperties::from_state_id(Block::BAMBOO.default_state.id);
     props.leaves = BambooLeaves::Small;
-    world.set_block_state(
+    world.spread_block(
+        position,
         &position.up(),
         props.to_state_id(&Block::BAMBOO),
         BlockFlags::NOTIFY_ALL,

@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::block::registry::BlockActionResult;
-use crate::entity::Entity;
 use crate::entity::decoration::item_frame::ItemFrameEntity;
 use crate::entity::decoration::painting::PaintingEntity;
 use crate::entity::player::Player;
+use crate::entity::{Entity, EntityBase};
 use crate::item::{ItemBehaviour, ItemMetadata};
+use crate::plugin::api::events::hanging::HangingPlaceEvent;
 use crate::server::Server;
+use crate::world::World;
 use pumpkin_data::data_component_impl::PaintingVariantImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -22,6 +24,28 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 pub struct HangingEntityItem;
+
+/// Spawns the entity unless the plugins are against it.
+fn place(
+    world: &Arc<World>,
+    entity: Arc<dyn EntityBase>,
+    player: &Player,
+    position: BlockPos,
+    face: BlockDirection,
+    item: &ItemStack,
+) -> bool {
+    let refused = world.cancelled_by_plugin(|| {
+        HangingPlaceEvent::new(
+            entity.clone(),
+            world.get_player_by_uuid(player.gameprofile.id),
+            position,
+            Some(face),
+            player.hand_with(item),
+            Some(item.clone()),
+        )
+    });
+    !refused && world.spawn_entity(entity)
+}
 
 impl ItemMetadata for HangingEntityItem {
     fn ids() -> Box<[u16]> {
@@ -90,7 +114,7 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
-            if !world.spawn_entity(painting) {
+            if !place(&world, painting, player, target_pos, face, item) {
                 return BlockActionResult::Fail;
             }
             world.play_sound(
@@ -103,10 +127,7 @@ impl ItemBehaviour for HangingEntityItem {
             if !world.is_in_build_limit(target_pos) {
                 return BlockActionResult::Fail;
             }
-            let (support_block, support_state) = world.get_block_and_state(&location);
-            let is_diode = face.is_horizontal()
-                && (support_block == &Block::REPEATER || support_block == &Block::COMPARATOR);
-            if !support_state.is_side_solid(face) && !support_state.is_solid() && !is_diode {
+            if !ItemFrameEntity::fits(&world, target_pos, face) {
                 return BlockActionResult::Consume;
             }
 
@@ -142,7 +163,7 @@ impl ItemBehaviour for HangingEntityItem {
             crate::item::items::spawn_egg::apply_entity_variant(item, &frame, Some(player));
             frame.set_facing(face);
             let sound = frame.get_place_sound();
-            if !world.spawn_entity(Arc::new(frame)) {
+            if !place(&world, Arc::new(frame), player, target_pos, face, item) {
                 return BlockActionResult::Fail;
             }
             world.play_sound(sound, SoundCategory::Blocks, &frame_pos);

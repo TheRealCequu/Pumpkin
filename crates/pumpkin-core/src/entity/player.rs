@@ -6,6 +6,7 @@ use crate::plugin::api::events::entity::{
     entity_death::PlayerDeathEvent, food_level_change::FoodLevelChangeEvent,
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent;
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -41,6 +42,8 @@ use crossbeam::queue::SegQueue;
 use held_calls::{HeldCalls, call_or_hold, count_held_levels, held_levels, is_held};
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::item::Item;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
@@ -356,10 +359,10 @@ use pumpkin_protocol::java::client::play::{
     COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle, CPlayServerLinks,
     CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition, CRespawn,
     CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
-    CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
-    CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
-    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
-    PreviousMessage, Statistic,
+    CSetEntityLink, CSetEntityMetadata, CSetExperience, CSetHealth, CSetPlayerInventory,
+    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
+    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -2117,9 +2120,18 @@ impl Player {
     }
 
     /// Hitting a fireball or wind charge sends it where the player looks.
-    fn deflect_projectile(&self, victim: &dyn EntityBase) -> bool {
+    fn deflect_projectile(&self, victim: &dyn EntityBase, amount: f32) -> bool {
         if !crate::entity::projectile::is_redirectable(victim.get_entity())
             || victim.get_projectile_owner().is_none()
+            || (entity_consent::Hit {
+                amount,
+                damage_type: DamageType::PLAYER_ATTACK,
+                position: None,
+                source: Some(self),
+                cause: Some(self),
+            })
+            .on(victim.get_entity(), false)
+            .is_none()
             || !crate::entity::projectile_deflection::deflect(
                 victim,
                 crate::entity::projectile_deflection::ProjectileDeflection::AimDeflect,
@@ -2145,6 +2157,9 @@ impl Player {
         let Some(server) = world.server.upgrade() else {
             return;
         };
+        if victim.skip_attack_interaction(self) {
+            return;
+        }
         let victim_entity = victim.get_entity();
         let attacker_entity = &self.living_entity.entity;
         let config = &server.advanced_config.pvp;
@@ -2237,7 +2252,7 @@ impl Player {
         };
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
-        if self.deflect_projectile(victim.as_ref()) {
+        if self.deflect_projectile(victim.as_ref(), base_damage as f32) {
             return;
         }
 
@@ -2411,11 +2426,14 @@ impl Player {
             } else {
                 let strength = knockback_strength / 2.0;
                 let yaw = attacker_entity.yaw.load().to_radians();
-                victim_entity.add_velocity(Vector3::new(
+                let push = Vector3::new(
                     -f64::from(pumpkin_util::math::sin(yaw)) * strength,
                     0.1,
                     f64::from(pumpkin_util::math::cos(yaw)) * strength,
-                ));
+                );
+                if let Some(push) = victim_entity.may_be_pushed(push, attacker_entity) {
+                    victim_entity.add_velocity(push);
+                }
                 let velocity = attacker_entity.velocity.load();
                 attacker_entity
                     .velocity
@@ -2584,6 +2602,56 @@ impl Player {
             stack.clear();
         }
         Some(stack)
+    }
+
+    /// Tells the client again who holds the leash of `entity`.
+    pub(crate) fn send_leash_of(&self, entity: &Entity) {
+        let holder = entity
+            .get_leash_holder()
+            .map_or(-1, |holder| holder.get_entity().entity_id);
+        self.try_send_client_packet(&CSetEntityLink::new(entity.entity_id, holder, true));
+    }
+
+    /// Corrects what the client believes after an interaction with `target` that a plugin refused.
+    pub(crate) fn undo_interaction(self: &Arc<Self>, target: &dyn EntityBase, item: &ItemStack) {
+        self.resync_container();
+        let entity = target.get_entity();
+        let buckets = [&Item::WATER_BUCKET, &Item::BUCKET];
+        let bucketable = target
+            .get_mob()
+            .is_some_and(|mob| mob.as_bucketable().is_some());
+        if bucketable && buckets.contains(&item.item) {
+            // The client has removed the entity already.
+            if let Some(tracked) = self
+                .world()
+                .entity_tracker
+                .get_tracked_entity(entity.entity_id)
+            {
+                tracked.add_pairing(self);
+            }
+            return;
+        }
+        if let Some(metadata) = entity
+            .synched_data
+            .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        {
+            self.try_send_client_packet(&CSetEntityMetadata::new(
+                entity.entity_id.into(),
+                metadata,
+            ));
+        }
+        if item.item == &Item::LEAD {
+            self.send_leash_of(entity);
+        }
+    }
+
+    /// The hand that uses `stack`, for items that are used without knowing it.
+    pub(crate) fn hand_with(&self, stack: &ItemStack) -> Hand {
+        if self.inventory.held_item().are_equal(stack) {
+            Hand::Right
+        } else {
+            Hand::Left
+        }
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
@@ -9590,7 +9658,7 @@ impl Player {
         self.open_container_pos.store(None);
     }
 
-    fn resync_container(&self) {
+    pub(crate) fn resync_container(&self) {
         let screen_handler = self
             .current_screen_handler
             .lock()

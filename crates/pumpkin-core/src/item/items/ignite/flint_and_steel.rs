@@ -13,8 +13,6 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::plugin::api::events::block::block_ignite::IgniteCause;
 
-use crate::plugin::api::events::world::portal_create::{PortalCreateEvent, PortalType};
-
 pub struct FlintAndSteelItem;
 
 impl ItemMetadata for FlintAndSteelItem {
@@ -35,16 +33,6 @@ impl ItemBehaviour for FlintAndSteelItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        let server_ref = world.server.upgrade();
-        if let Some(server_ref) = server_ref {
-            let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
-            portal_event = server_ref
-                .plugin_manager
-                .fire_blocking(&server_ref, portal_event);
-            if portal_event.cancelled {
-                return BlockActionResult::Fail;
-            }
-        }
 
         let play_sound = |pos: BlockPos| {
             let pitch = rand::RngExt::random::<f32>(&mut rand::rng()).mul_add(0.4, 0.8);

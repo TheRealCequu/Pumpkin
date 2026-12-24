@@ -393,6 +393,7 @@ impl WitherEntity {
         ) {
             let (block, state) = world.get_block_and_state(&bpos);
             if Self::can_destroy(block)
+                && world.entity_may_break_block(entity, &bpos, false)
                 && world
                     .break_block_if_state(&bpos, state.id, BlockFlags::NOTIFY_ALL, Some(self))
                     .is_some()
@@ -424,12 +425,14 @@ impl WitherEntity {
         if new_count <= 0 {
             let pos = entity.pos.load();
             let eye_y = pos.y + entity.get_eye_height();
-            world.explode_from(
-                self,
-                Vector3::new(pos.x, eye_y, pos.z),
-                7.0,
-                ExplosionInteraction::Mob,
-            );
+            if let Some(blast) = entity.may_explode(7.0, false) {
+                world.explode_from(
+                    self,
+                    Vector3::new(pos.x, eye_y, pos.z),
+                    blast,
+                    ExplosionInteraction::Mob,
+                );
+            }
 
             if !entity.silent.load(Ordering::Relaxed) {
                 world.sync_global_world_event(

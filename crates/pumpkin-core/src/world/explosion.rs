@@ -1,6 +1,7 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::fire::{FireBlockBase, fire::FireBlock};
 use crate::plugin::api::events::block::block_ignite::IgniteCause;
+use crate::plugin::api::events::entity::entity_knockback::KnockbackCause;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering::Relaxed},
@@ -839,7 +840,10 @@ impl<'a> Explosion<'a> {
             if pushed {
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
-                    entity.fire_knockback_events(knockback_power, knockback, None)
+                    let by = self.indirect_source().or(self.source);
+                    let by = by.map(EntityBase::get_entity);
+                    let cause = KnockbackCause::Explosion;
+                    entity.fire_knockback_events(knockback_power, knockback, by, cause)
                 } else {
                     Some(knockback)
                 };

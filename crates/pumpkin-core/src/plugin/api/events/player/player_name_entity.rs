@@ -17,6 +17,9 @@ pub struct PlayerNameEntityEvent {
 
     /// The custom name applied.
     pub name: TextComponent,
+
+    /// Whether a mob with the name never despawns.
+    pub persistent: bool,
 }
 
 impl PlayerEvent for PlayerNameEntityEvent {

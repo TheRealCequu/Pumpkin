@@ -11,7 +11,7 @@ use pumpkin_core::{
         entity::{
             area_effect_cloud_apply::AreaEffectCloudApplyEvent,
             creeper_power::CreeperPowerEvent,
-            entity_combust::EntityCombustEvent,
+            entity_combust::{CombustedBy, EntityCombustEvent},
             entity_damage::{DamageDefense, EntityDamageEvent},
             entity_death::{EntityDeathEvent, PlayerDeathEvent},
             entity_dismount::EntityDismountEvent,
@@ -39,6 +39,7 @@ use pumpkin_data::{
     entity::EntityType,
     tag::{self, Taggable},
 };
+use pumpkin_util::Hand;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use tracing::warn;
 
@@ -93,6 +94,14 @@ pub const EVENTS: &[Connection] = &[
     ),
     (
         "org.bukkit.event.entity.EntityCombustEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustByEntityEvent",
+        listen::<EntityCombustEvent>,
+    ),
+    (
+        "org.bukkit.event.entity.EntityCombustByBlockEvent",
         listen::<EntityCombustEvent>,
     ),
     (
@@ -209,7 +218,7 @@ fn listen_to_spawns(kinds: u8) {
 }
 
 /// An entity by its id, in the world of the event or in any.
-fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
+pub(super) fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
     if let Some(world) = world {
         return world.get_entity_by_id(id);
     }
@@ -247,7 +256,7 @@ fn harmful_block(entity: &dyn EntityBase, damage_type: &DamageType) -> Option<Bl
     })
 }
 
-fn source(
+pub(super) fn source(
     entity: &dyn EntityBase,
     damage_type: &DamageType,
     direct: Option<&Arc<dyn EntityBase>>,
@@ -416,7 +425,7 @@ impl JavaEvent for EntitySpawnEvent {
     }
 }
 
-fn known(id: i32) -> Option<EntityState> {
+pub(super) fn known(id: i32) -> Option<EntityState> {
     find(None, id).map(|entity| state(entity.as_ref()))
 }
 
@@ -590,6 +599,14 @@ impl JavaEvent for EntityCombustEvent {
             data: Some(Data::EntityCombust(events::EntityCombustEvent {
                 entity: Some(known(self.entity_id)?),
                 duration: self.duration_secs,
+                by_entity: match self.by {
+                    Some(CombustedBy::Entity(id)) => known(id),
+                    _ => None,
+                },
+                by_block: match self.by {
+                    Some(CombustedBy::Block(pos)) => Some(position(pos)),
+                    _ => None,
+                },
             })),
         })
     }
@@ -769,6 +786,7 @@ impl JavaEvent for EntityUnleashEvent {
                     .as_ref()
                     .map(|player| player.gameprofile.id.into()),
                 drop_leash: self.drop_leash,
+                off_hand: self.hand == Hand::Left,
             })),
         })
     }
@@ -789,6 +807,7 @@ impl JavaEvent for PlayerLeashEntityEvent {
                 player_uuid: Some(self.player.gameprofile.id.into()),
                 entity: Some(known(self.entity_id)?),
                 holder: Some(known(self.holder_id)?),
+                off_hand: self.hand == Hand::Left,
             })),
         })
     }

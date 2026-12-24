@@ -105,7 +105,14 @@ impl ItemBehaviour for CushionItem {
             entity,
             CushionEntity::color_from_stack(item),
         ));
-        if !world.spawn_entity(cushion.clone()) {
+        if !world.may_place_entity(
+            cushion.clone(),
+            player,
+            location,
+            face,
+            player.hand_with(item),
+        ) || !world.spawn_entity(cushion.clone())
+        {
             return BlockActionResult::Fail;
         }
         world.play_sound_fine(

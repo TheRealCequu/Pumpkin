@@ -1,5 +1,6 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::plugin::api::events::block::block_ignite::IgniteCause;
 use crate::world::World;
@@ -76,8 +77,10 @@ impl Ignition {
             return None;
         }
         before_write(pos);
-        world.set_block_state_if(&pos, state, BlockFlags::NOTIFY_ALL, |current| {
-            current == expected && current != state
+        World::lit_by(player.get_entity().entity_id, || {
+            world.set_block_state_if(&pos, state, BlockFlags::NOTIFY_ALL, |current| {
+                current == expected && current != state
+            })
         })?;
         // Flint and steel signals at the clicked block, fire charges at the new fire.
         let (event, origin) = if pos == location {

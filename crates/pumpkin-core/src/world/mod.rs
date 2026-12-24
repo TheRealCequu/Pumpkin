@@ -5,6 +5,7 @@ use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt, is_block_entity_of};
 use crate::containment::IgnorePoison;
+use crate::plugin::api::events::vehicle::vehicle_create::VehicleCreateEvent;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
@@ -47,11 +48,13 @@ mod block_update;
 pub mod explosion;
 pub mod game_event;
 pub(crate) use game_event::vibration;
+pub(crate) mod entity_consent;
 mod initial_spawn;
 mod limits;
 pub mod load;
 pub mod loot;
 pub mod map;
+pub(crate) mod plugin_consent;
 pub mod poi;
 pub use poi::poi_scan;
 pub mod portal;
@@ -226,7 +229,6 @@ pub mod scoreboard;
 pub use environment::{EnvironmentAttributes, brightness, sleep_status, time, weather};
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
-use crate::plugin::api::events::block::block_fade::BlockFadeEvent;
 use crate::plugin::api::events::entity::{
     creature_spawn::CreatureSpawnReason, entity_spawn::EntitySpawnEvent,
 };
@@ -567,6 +569,8 @@ pub(crate) struct RecordedChanges {
     pub blocks: Vec<ChangedBlock>,
     /// The items that would lie there. Nothing has spawned them yet.
     pub drops: Vec<(Vector3<f64>, ItemStack)>,
+    /// Plugins were against a part of it.
+    pub refused: bool,
 }
 
 /// Puts back what was recorded outside, after a panic too.
@@ -1924,8 +1928,13 @@ impl World {
                 }
                 portal::ArrivalSite::NetherPortal(entry, portal) => {
                     // Somebody may have built one since the search, or something else in its place.
-                    let exit = portal::NetherPortal::closest_portal(self, entry.target)
-                        .or_else(|| portal.has_room(self).then(|| portal.build(self)));
+                    let mut exit = portal::NetherPortal::closest_portal(self, entry.target);
+                    if exit.is_none() && portal.has_room(self) {
+                        exit = portal.build(self, entity_id);
+                        if exit.is_none() {
+                            continue;
+                        }
+                    }
                     let Some(exit) = exit else {
                         let portal = portal::NetherPortal::find_safe_location(
                             self,
@@ -6658,16 +6667,18 @@ impl World {
         self.run_explosion(&explosion);
     }
 
-    /// Explodes at `position` with `source` as the entity that exploded.
+    /// Explodes at `position` with `source` as the entity that exploded, see
+    /// [`Entity::may_explode`] for the power and the fire.
     pub fn explode_from(
         self: &Arc<Self>,
         source: &dyn EntityBase,
         position: Vector3<f64>,
-        power: f32,
+        (power, fire): (f32, bool),
         interaction: ExplosionInteraction,
     ) {
         let explosion = Explosion::new(power, position, self.get_block_interaction(interaction))
-            .with_source(source);
+            .with_source(source)
+            .with_fire(fire);
         self.run_explosion(&explosion);
     }
 
@@ -8392,7 +8403,17 @@ impl World {
         }
         // Before the event, because it gives a mob the equipment that plugins change.
         entity.init_data_tracker();
-        self.approves_spawn(&entity, reason) && self.add_entity_with(entity, before_spawn)
+        if !self.approves_spawn(&entity, reason)
+            || (crate::entity::vehicle::vehicle::is_vehicle(entity.get_entity().entity_type)
+                && self.cancelled_by_plugin(|| VehicleCreateEvent {
+                    vehicle_id: entity.get_entity().entity_id,
+                    vehicle: Some(entity.clone()),
+                    cancelled: false,
+                }))
+        {
+            return false;
+        }
+        self.add_entity_with(entity, before_spawn)
     }
 
     /// Fires [`EntitySpawnEvent`] and returns whether no plugin cancelled it.
@@ -8528,7 +8549,11 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for passenger in passengers {
-            base_entity.remove_passenger(passenger.get_entity().entity_id);
+            let passenger_id = passenger.get_entity().entity_id;
+            // A plugin may cancel the dismount, but nobody rides what is gone.
+            if !base_entity.remove_passenger(passenger_id) {
+                base_entity.remove_passenger_on_disconnect(passenger_id);
+            }
         }
 
         self.spawn_state_of(base_entity).remove_entity(self, entity);
@@ -9009,22 +9034,44 @@ impl World {
         (result, CHANGES.take().unwrap_or_default())
     }
 
+    /// Adds changes to an outer [`Self::recording_changes`], if there is one.
+    pub(crate) fn record_changes(changes: Vec<ChangedBlock>) {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.blocks.extend(changes);
+            }
+        });
+    }
+
+    /// Lets an outer [`Self::recording_changes`] know that plugins were against a part of it.
+    pub(crate) fn record_refusal() {
+        CHANGES.with_borrow_mut(|outer| {
+            if let Some(outer) = outer {
+                outer.refused = true;
+            }
+        });
+    }
+
     /// Undoes changes, except where there is another block by now, and tells nobody.
     pub(crate) fn take_changes_back(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes.iter().rev() {
             self.set_block_state_if(&change.position, change.old, SILENT_PLACEMENT, |current| {
                 current == change.new
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Does the changes again that [`Self::take_changes_back`] has undone, and tells nobody.
     pub(crate) fn make_changes_again(self: &Arc<Self>, changes: &[ChangedBlock]) {
+        let outer = CHANGES.take();
         for change in changes {
             self.set_block_state_if(&change.position, change.new, SILENT_PLACEMENT, |current| {
                 current == change.old
             });
         }
+        CHANGES.set(outer);
     }
 
     /// Tells the clients that changes are undone.
@@ -10457,13 +10504,6 @@ impl World {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
-    }
-
-    /// Whether the plugins let the block at `position` fade into `new_state`.
-    pub fn may_fade(self: &Arc<Self>, position: &BlockPos, new_state: BlockStateId) -> bool {
-        let block = self.get_block(position);
-        let event = BlockFadeEvent::new(self.clone(), *position, block, new_state);
-        self.fire_block_event(position, block, event).is_some()
     }
 
     fn active_block_entities(

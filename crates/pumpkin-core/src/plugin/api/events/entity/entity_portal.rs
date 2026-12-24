@@ -1,5 +1,7 @@
+use crate::world::World;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
+use std::sync::Arc;
 
 /// An event that occurs when an entity enters a portal to travel between dimensions.
 #[cancellable]
@@ -10,6 +12,9 @@ pub struct EntityPortalEvent {
 
     /// The position of the portal block.
     pub portal_pos: BlockPos,
+
+    /// The world the portal leads to.
+    pub to_world: Option<Arc<World>>,
 }
 
 impl EntityPortalEvent {
@@ -18,6 +23,7 @@ impl EntityPortalEvent {
         Self {
             entity_id,
             portal_pos,
+            to_world: None,
             cancelled: false,
         }
     }
