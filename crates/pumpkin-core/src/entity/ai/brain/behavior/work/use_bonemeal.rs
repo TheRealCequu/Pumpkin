@@ -195,7 +195,7 @@ pub(in super::super) fn use_bonemeal(
     let Some(mut bone_meal) = bone_meal else {
         return false;
     };
-    if !BoneMealItem::grow_crop(&mut bone_meal, world, &pos) {
+    if !BoneMealItem::grow_crop(&mut bone_meal, world, &pos, None) {
         add_to_inventory(&mut lock_inventory(), &mut bone_meal);
         // A listener may have filled the inventory.
         if !bone_meal.is_empty() {

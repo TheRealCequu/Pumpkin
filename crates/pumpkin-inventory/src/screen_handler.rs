@@ -282,7 +282,7 @@ pub trait InventoryPlayer: Send + Sync {
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
     if !player.is_alive() {
-        // The death has emptied the inventory already.
+        // Like vanilla, even if the inventory is kept.
         if !stack.is_empty() {
             player.drop_item(stack, false);
         }
@@ -1547,6 +1547,15 @@ impl ResultState {
         }
         *last = (inputs, settings);
         true
+    }
+
+    /// The next result has to be worked out in any case.
+    pub fn forget_inputs(&self) {
+        self.inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .push_str("taken");
     }
 
     /// Changes whenever the result is worked out again.

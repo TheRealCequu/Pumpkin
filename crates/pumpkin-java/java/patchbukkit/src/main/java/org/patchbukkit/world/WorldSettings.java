@@ -245,7 +245,7 @@ public final class WorldSettings {
         syncBorder(level, level.getWorldBorder());
     }
 
-    /** The end of {@link #attach}, before the server unloads the world. */
+    /** The end of {@link #attach}, when the server has unloaded the world. */
     public static void detach(ServerLevel level) {
         if (!LIVE.contains(level)) return;
         saveValues(level);

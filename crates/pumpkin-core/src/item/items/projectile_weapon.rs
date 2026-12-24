@@ -1,3 +1,4 @@
+use pumpkin_util::Hand;
 use std::sync::Arc;
 
 use crate::enchantment::EnchantmentHelper;
@@ -114,7 +115,8 @@ impl ProjectileWeaponItem {
         copy
     }
 
-    /// Shoots projectiles matching vanilla `ProjectileWeaponItem::shoot`.
+    /// Shoots projectiles matching vanilla `ProjectileWeaponItem::shoot`. A plugin can stop it:
+    /// returns how many of `projectiles` are done. `before_spawn` runs for each of them.
     #[allow(clippy::too_many_arguments)]
     pub fn shoot_projectiles(
         world: &Arc<World>,
@@ -127,9 +129,12 @@ impl ProjectileWeaponItem {
         is_creative: bool,
         shot_rotation: fn(f32, f32, f32) -> (f32, f32),
         adds_shooter_movement: bool,
-    ) {
+        hand: Hand,
+        draw_strength: f32,
+        before_spawn: impl Fn(usize),
+    ) -> usize {
         if projectiles.is_empty() {
-            return;
+            return 0;
         }
 
         let max_angle = EnchantmentHelper::process_projectile_spread(weapon, 0.0);
@@ -152,7 +157,7 @@ impl ProjectileWeaponItem {
             direction = -direction;
             let (shot_pitch, shot_yaw) = shot_rotation(pitch, yaw, angle);
 
-            if projectile.item.id == Item::FIREWORK_ROCKET.id {
+            let shot: Arc<dyn EntityBase> = if projectile.item.id == Item::FIREWORK_ROCKET.id {
                 let shooter_pos = shooter.pos.load();
                 let eye_y = shooter.get_eye_y();
                 let entity = Entity::new(
@@ -173,8 +178,7 @@ impl ProjectileWeaponItem {
                 rocket
                     .entity
                     .set_velocity_from(shot_pitch, shot_yaw, 0.0, power, uncertainty);
-                let rocket_arc: Arc<dyn EntityBase> = Arc::new(rocket);
-                world.spawn_entity(rocket_arc);
+                Arc::new(rocket)
             } else {
                 let arrow = Self::create_projectile(
                     world.clone(),
@@ -188,9 +192,14 @@ impl ProjectileWeaponItem {
                 if adds_shooter_movement {
                     add_shooter_movement(arrow.get_entity(), shooter);
                 }
-                let arrow_arc: Arc<dyn EntityBase> = Arc::new(arrow);
-                world.spawn_entity(arrow_arc);
+                Arc::new(arrow)
+            };
+            if !shooter.may_shoot(weapon, projectile, &shot, hand, draw_strength) {
+                return i;
             }
+            before_spawn(i);
+            world.spawn_entity(shot);
         }
+        projectiles.len()
     }
 }

@@ -60,11 +60,13 @@ pub fn create() -> OneShot {
                 return false;
             };
 
+            // TODO: a door that a plugin keeps closed is remembered until this mob is past it.
+            let mut to_open = Vec::new();
             let mut doors = tick.state.get(types::DOORS_TO_CLOSE).cloned();
             let from_block = tick.world.get_block_and_state_id(&from_pos).0;
             if is_mob_interactable_door(from_block) {
                 if !DoorBlock::is_open(tick.world, &from_pos) {
-                    defer_set_open(tick, from_pos, true);
+                    to_open.push(from_pos);
                 }
                 doors = Some(remember_door_to_close(
                     tick.state, doors, dimension, from_pos,
@@ -74,8 +76,21 @@ pub fn create() -> OneShot {
             let to_pos = next_pos;
             let to_block = tick.world.get_block_and_state_id(&to_pos).0;
             if is_mob_interactable_door(to_block) && !DoorBlock::is_open(tick.world, &to_pos) {
-                defer_set_open(tick, to_pos, true);
+                to_open.push(to_pos);
                 doors = Some(remember_door_to_close(tick.state, doors, dimension, to_pos));
+            }
+
+            if !to_open.is_empty() {
+                let world = tick.world.clone();
+                tick.defer(move |mob| {
+                    let entity_id = mob.get_entity().entity_id;
+                    for pos in to_open {
+                        if !world.entity_may_use_block(entity_id, &pos) {
+                            break;
+                        }
+                        DoorBlock::set_open(&world, &pos, true);
+                    }
+                });
             }
 
             if let Some(door_set) = doors.as_mut() {

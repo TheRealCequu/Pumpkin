@@ -422,6 +422,14 @@ pub fn load_entity(
     entity
 }
 
+/// For an entity with saved data. A mob gets no equipment for its spawn then.
+pub fn init_loaded_data_tracker(entity: &dyn EntityBase) {
+    entity.get_mob().map_or_else(
+        || entity.init_data_tracker(),
+        mob::Mob::mob_init_data_tracker,
+    );
+}
+
 pub fn load_entity_from_nbt(
     nbt: &NbtCompound,
     position: Vector3<f64>,

@@ -37,7 +37,7 @@ pub enum Origin {
     Function,
     /// The output typed it.
     Typed,
-    /// The output clicked on it in the menu of `/phynix`.
+    /// The output clicked on it in the menu of `/phynix`, or `/phynix` runs it for them.
     Menu,
     /// Somebody without any special permission. Only for asking what everybody may do.
     Nobody,
@@ -384,6 +384,16 @@ impl CommandSource {
         self.output.as_player()
     }
 
+    /// The players whom this source may know of. A plugin can hide some from the asking player.
+    #[must_use]
+    pub fn visible_players(&self) -> Vec<Arc<Player>> {
+        let mut players = self.server().get_all_players();
+        if let Some(viewer) = self.as_player() {
+            players.retain(|player| viewer.can_see(&player.gameprofile.id));
+        }
+        players
+    }
+
     /// Gets the player as a result:
     ///
     /// - If this source actually contains a player, it returns that wrapped in an [`Ok`].
@@ -563,6 +573,10 @@ impl pumpkin_command::source::CommandSource for CommandSource {
 
     fn has_permission(&self, permission: &str) -> bool {
         self.has_permission(permission)
+    }
+
+    fn wants_own_commands(&self) -> bool {
+        matches!(self.origin, Origin::Function | Origin::Menu)
     }
 
     fn max_command_forks(&self) -> usize {

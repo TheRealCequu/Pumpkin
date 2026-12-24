@@ -237,7 +237,9 @@ impl BlockBehaviour for SculkShriekerBlock {
     }
 
     fn on_entity_step(&self, args: OnEntityStepArgs<'_>) {
-        if let Some(player) = Self::try_get_player(args.world, args.entity) {
+        if let Some(player) = Self::try_get_player(args.world, args.entity)
+            && args.world.may_trigger_block(player.as_ref(), args.position)
+        {
             Self::try_shriek(args.world, args.position, &player);
         }
     }

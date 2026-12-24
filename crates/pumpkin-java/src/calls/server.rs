@@ -14,11 +14,12 @@ use pumpkin_core::{
     world::{ThreadContext, ThreadOrigin},
 };
 use pumpkin_data::{dimension::Dimension, packet::CURRENT_MC_VERSION};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{GameMode, PermissionLvl};
 use time::OffsetDateTime;
 
 use crate::{
-    calls::{self, message},
+    calls::{self, message, nbt, plugin_data},
     host::{
         access::{Access, claim_world},
         ffi::CallResult,
@@ -70,6 +71,10 @@ pub fn get_server_info(_: common::EmptyRequest) -> CallResult<server::ServerInfo
         generate_structures: true,
         max_world_size: 29_999_984,
         op_permission_level: basic.op_permission_level as i32,
+        player_data_folder: std::path::absolute(server.player_data_storage.data_path())
+            .map_err(|error| error.to_string())?
+            .to_string_lossy()
+            .into_owned(),
     })
 }
 
@@ -341,6 +346,53 @@ pub fn find_profile(request: server::Profile) -> CallResult<server::Profile> {
             name: entry.name,
         }),
     )
+}
+
+/// For `OfflinePlayer`. Also for one who is online, then as of the last save.
+pub fn get_saved_player(id: common::Uuid) -> CallResult<server::SavedPlayer> {
+    let server = crate::server()?;
+    let id = calls::id(Some(&id))?;
+    let Some(mut data) = server
+        .player_data_storage
+        .peek_data(&id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(server::SavedPlayer::default());
+    };
+    // One that a Bukkit server saved has it there already.
+    if let Some(custom) = data.child_tags.remove("data")
+        && let NbtTag::Compound(custom) = custom
+    {
+        let mut values = data
+            .get_compound("BukkitValues")
+            .cloned()
+            .unwrap_or_default();
+        values
+            .child_tags
+            .extend(plugin_data::to_bukkit(&custom).child_tags);
+        data.put_compound("BukkitValues", values);
+    }
+    if let Some(world) = server.world_in(&data) {
+        let (most, least) = world.uuid.as_u64_pair();
+        data.put_long("WorldUUIDMost", most.cast_signed());
+        data.put_long("WorldUUIDLeast", least.cast_signed());
+    }
+    let mut played = data.get_compound("bukkit").cloned().unwrap_or_default();
+    let known = write(&server.data.user_cache).get_by_uuid(id);
+    if let Some(known) = known {
+        played.put_string("lastKnownName", known.name);
+    }
+    if data.get_compound("Paper").is_none()
+        && let Some(last) = played.get_long("lastPlayed")
+    {
+        let mut seen = NbtCompound::new();
+        seen.put_long("LastSeen", last);
+        data.put_compound("Paper", seen);
+    }
+    data.put_compound("bukkit", played);
+    Ok(server::SavedPlayer {
+        nbt: nbt::to_java(data),
+    })
 }
 
 pub fn create_world(request: server::CreateWorldRequest) -> CallResult<common::Uuid> {

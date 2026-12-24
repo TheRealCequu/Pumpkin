@@ -66,7 +66,12 @@ impl BlockBehaviour for ButtonBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
         if !is_stone_button(args.block) {
             let entity_type = args.entity.get_entity().entity_type;
-            if is_abstract_arrow(entity_type) {
+            if is_abstract_arrow(entity_type)
+                && !ButtonLikeProperties::from_state_id(args.state.id).powered
+                && args
+                    .world
+                    .entity_may_use_block(args.entity.get_entity().entity_id, args.position)
+            {
                 Self::press(args.world, args.position);
             }
         }

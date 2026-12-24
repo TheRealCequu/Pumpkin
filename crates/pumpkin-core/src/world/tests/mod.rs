@@ -3,6 +3,10 @@ mod entity_store_bench;
 mod late_peaceful_tests;
 mod listener_lock_tests;
 mod menu_tests;
+mod protection_entity_tests;
+mod protection_tests;
+mod protection_world_tests;
+mod result_slot_tests;
 mod tnt_bench;
 
 #[tokio::test]
@@ -620,6 +624,47 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
     );
     server.tick();
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 2);
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teleported_player_leaves_the_boat_and_a_teleported_boat_keeps_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        command::CommandSender,
+        entity::{EntityBase, ai::test_support, r#type::from_type},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    let position = Vector3::new(8.5, 194.0, 8.5);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Notch")?;
+    player.get_entity().set_pos(position);
+    let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    let run = |command: &str| {
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, command);
+        player.get_entity().has_vehicle()
+    };
+    assert!(run("rotate Notch 90 0"));
+    assert!(run("tp @e[type=oak_boat] 5 194 5"));
+    server.tick();
+    assert!(player.position().x < 6.0, "the player follows the boat");
+    assert!(!run("tp Notch 12 194 12"));
+    server.tick();
+    assert!(player.position().x > 11.0);
 
     server.shutdown().await;
     Ok(())
@@ -4285,6 +4330,15 @@ async fn a_gift_waits_for_the_tick_of_the_player() -> Result<(), Box<dyn std::er
         drop(tick);
     });
     assert_eq!(gold(), 0);
+
+    // No tick comes any more, but the player isn't saved yet.
+    player.end_ticks().await;
+    std::thread::scope(|scope| {
+        scope.spawn(give);
+    });
+    assert_eq!(gold(), 0);
+    player.remove().await;
+    assert_eq!(gold(), 3);
     server.shutdown().await;
     Ok(())
 }
@@ -4433,5 +4487,31 @@ async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dy
         .collect();
     assert_eq!(saved, [chunk]);
     world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::world::portal::nether::NetherPortal;
+    use pumpkin_data::{Block, block_properties::HorizontalAxis, dimension::Dimension};
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::world::BlockFlags;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    for x in 5..=8 {
+        for z in 5..=7 {
+            let floor = BlockPos::new(x, 80, z);
+            world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
+        }
+    }
+    let near = BlockPos::new(8, 90, 8);
+    let place = NetherPortal::find_safe_location(&world, near, HorizontalAxis::X);
+    assert_eq!(place.lower_corner, BlockPos::new(6, 81, 6));
+    assert!(!place.is_fallback);
+    server.shutdown().await;
     Ok(())
 }

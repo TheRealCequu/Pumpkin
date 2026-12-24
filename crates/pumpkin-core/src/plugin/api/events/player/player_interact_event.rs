@@ -102,6 +102,10 @@ pub enum InteractAction {
 
     /// Right-clicking a block
     RightClickBlock,
+
+    /// Stepping on a block or touching it, e.g. a pressure plate. There is no face, and the hand
+    /// means nothing.
+    Physical,
 }
 
 impl InteractAction {

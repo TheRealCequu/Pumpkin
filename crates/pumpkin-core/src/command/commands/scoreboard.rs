@@ -16,12 +16,11 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, default_render_type,
 };
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::RenderType;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
@@ -57,6 +56,11 @@ const INVALID_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
 const FAILED_ENABLE_ERROR: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_ENABLE_FAILED,
+);
+
+const INVALID_CRITERION: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::ARGUMENT_CRITERIA_INVALID,
+    translation::java::ARGUMENT_CRITERIA_INVALID,
 );
 
 const INVALID_DISPLAY_SLOT: CommandErrorType<1> = CommandErrorType::new(
@@ -197,6 +201,10 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let objective_name = StringArgumentType::get(context, ARG_OBJECTIVE)?;
         let criterion = StringArgumentType::get(context, ARG_CRITERION)?;
 
+        let render_type = default_render_type(criterion).ok_or_else(|| {
+            INVALID_CRITERION.create_without_context(TextComponent::text(criterion.to_owned()))
+        })?;
+
         let display_name = if self.has_display_name {
             ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?
         } else {
@@ -223,7 +231,7 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let new_objective = ScoreboardObjective::new(
             &objective_name_owned,
             display_name_clone.clone(),
-            RenderType::Integer,
+            render_type,
             None,
             &criterion_owned,
         );
@@ -892,6 +900,7 @@ mod tests {
         OBJECTIVE_NOT_FOUND_ERROR, OBJECTIVE_READ_ONLY_ERROR,
     };
     use crate::world::scoreboard::NoTarget;
+    use pumpkin_protocol::java::client::play::RenderType;
 
     #[test]
     fn single_holder_does_not_expand_wildcards() {

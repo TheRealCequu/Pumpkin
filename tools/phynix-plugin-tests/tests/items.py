@@ -94,9 +94,10 @@ class Trader:
 
     def swap(self):
         """With the number keys."""
-        if self.bot.open(*self.where, seconds=3) is None:
+        window = self.bot.open(*self.where, seconds=3)
+        if window is None:
             return
-        empty = [n for n, item in enumerate(self.bot.window()["slots"][-9:]) if item is None]
+        empty = [n for n, item in enumerate(window["slots"][-9:]) if item is None]
         if empty:
             self.click(range(CHEST_SLOTS), mode=SWAP, button=empty[0])
         self.bot.close()
@@ -189,8 +190,10 @@ class Traffic:
                 self.t.server.process.send(self.t.server.vanilla(f"tp {second.bot.name} {x + 0.5} {y} {z + 1.5}"))
 
     def watch_regions(self):
+        # EssentialsX has a /tps of its own. The other name is only there with Java plugins.
+        tps = "phynix:tps" if self.t.server.prefix else "tps"
         while not self.t.server.is_paper and not self.stop.wait(1):
-            line = self.t.server.ask("tps", r"Regions: \d+", 5)
+            line = self.t.server.ask(tps, r"Regions: \d+", 5)
             if found := re.search(r"Regions: (\d+)", line):
                 self.regions.append(int(found[1]))
 
@@ -513,6 +516,7 @@ def stop_plugin_data(t):
         node = f"phynix.{how.lower()}"
         if not t.broken_by("nothing is set"):
             t.server.ask(f"lp user {bot.name} permission set {node} true", give)
+        time.sleep(1)  # LuckPerms answers before it has written it down.
         t.need(t.equal("the server stops", True, t.server.stop(how) is not None))
         t.need(t.equal("the server starts again", True, t.server.start()))
         t.rejoin(bot)

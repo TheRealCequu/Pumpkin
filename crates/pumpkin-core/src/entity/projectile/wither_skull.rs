@@ -27,12 +27,15 @@ pub struct WitherSkullEntity {
 
 impl WitherSkullEntity {
     fn explode(&self) {
-        self.get_entity().world.load().explode_from(
-            self,
-            self.get_entity().pos.load(),
-            1.0,
-            ExplosionInteraction::Mob,
-        );
+        let entity = self.get_entity();
+        if let Some(blast) = entity.may_explode(1.0, false) {
+            entity.world.load().explode_from(
+                self,
+                entity.pos.load(),
+                blast,
+                ExplosionInteraction::Mob,
+            );
+        }
     }
 
     #[must_use]

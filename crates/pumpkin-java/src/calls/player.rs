@@ -125,8 +125,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
         experience: Some(Experience {
             level,
             progress: player.experience_progress.load(),
-            total: experience::points_to_level(level)
-                .saturating_add(player.experience_points.load(Relaxed)),
+            total: player.total_experience.load(Relaxed),
         }),
         abilities: Some(abilities),
         sneaking: entity.is_sneaking(),
@@ -166,12 +165,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
 fn respawn_point(player: &Player) -> Option<RespawnPoint> {
     let point = lock(&player.respawn_point).clone()?;
     let server = crate::server().ok()?;
-    let world = server
-        .worlds
-        .load()
-        .iter()
-        .find(|world| world.dimension == point.dimension)?
-        .uuid;
+    let world = server.world_of_respawn_point(&point)?.uuid;
     Some(RespawnPoint {
         location: Some(common::Location {
             world: Some(common::World {
@@ -213,6 +207,7 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
         Change::Experience(change) => {
             let points = experience::points_in_level(change.level) as f32 * change.progress;
             player.set_experience(change.level, change.progress, points.round() as i32);
+            player.total_experience.store(change.total, Relaxed);
             true
         }
         Change::Abilities(change) => {
@@ -303,6 +298,17 @@ pub fn change_player(request: ChangePlayerRequest) -> CallResult<ChangePlayerRes
             player.refresh_profile();
             true
         }
+        Change::Save(_) => {
+            crate::server()?
+                .player_data_storage
+                .extract_data_and_save_player(&player)
+                .map_err(|error| error.to_string())?;
+            true
+        }
+        Change::Respawn(_) => {
+            player.respawn_requested.store(true, Relaxed);
+            true
+        }
         Change::ReloadClient(_) => {
             player.reload_client();
             true
@@ -325,7 +331,7 @@ fn set_respawn_point(player: &Player, point: &RespawnPoint) -> CallResult<bool> 
         .as_ref();
     let world = claim_world(calls::id(world)?, Access::Read)?;
     Ok(player.set_respawn_point(
-        world.dimension.clone(),
+        &world,
         BlockPos::floored(position.x, position.y, position.z),
         place.yaw,
         place.pitch,
@@ -376,7 +382,9 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
     let cause = teleport_cause(&request.cause);
     let (yaw, pitch) = (Some(location.yaw), Some(location.pitch));
     if player.living_entity.health.load() <= 0.0 {
-        return Ok(TeleportPlayerResponse { teleported: false });
+        let teleported =
+            player.teleport_after_respawn(position, yaw, pitch, Arc::clone(&world), cause);
+        return Ok(TeleportPlayerResponse { teleported });
     }
 
     let current = player.world();

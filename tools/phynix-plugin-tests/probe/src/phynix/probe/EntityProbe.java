@@ -221,6 +221,36 @@ record EntityProbe(Probe probe) {
             event.setDroppedExp(call.number(2));
             return "done";
         });
+        // It lives on with the name that it only got here.
+        actions.put("death-save", call -> {
+            EntityDeathEvent event = (EntityDeathEvent) call.event();
+            event.getEntity().customName(Component.text("Saved"));
+            event.setReviveHealth(7);
+            event.setCancelled(true);
+            return event.getDrops().stream().map(drop -> drop.getType().name()).sorted().toList();
+        });
+        // TAG X Y Z: what plugins do with entities that is easy to get wrong
+        actions.put("entity-care", call -> care(call.word(0), call.location(1)));
+        actions.put("entity-gone", call -> gone(tagged(call.word(0))));
+        actions.put("entity-attack", call -> {
+            LivingEntity victim = (LivingEntity) tagged(call.word(1));
+            double before = victim.getHealth();
+            ((LivingEntity) tagged(call.word(0))).attack(victim);
+            var cause = victim.getLastDamageCause();
+            return Map.of("lost", rounded(before - victim.getHealth()), "cause", cause == null ? "none" : cause.getCause().name());
+        });
+        // Another thread reads the data while this one writes.
+        actions.put("entity-data-race", call -> {
+            Entity entity = tagged(call.word(0));
+            var data = entity.getPersistentDataContainer();
+            Thread other = new Thread(() -> {
+                for (int i = 0; i < 200; i++) entity.getPersistentDataContainer().has(Journal.MARK);
+            });
+            other.start();
+            for (int i = 0; i < 100; i++) data.set(new NamespacedKey("probe", "race" + i), PersistentDataType.INTEGER, i);
+            other.join(200);
+            return data.getKeys().size();
+        });
         // Sets a value and reads it back many times, as plugins with many mobs do.
         actions.put("entity-speed", call -> {
             LivingEntity entity = (LivingEntity) tagged(call.word(0));
@@ -302,6 +332,110 @@ record EntityProbe(Probe probe) {
         found.put("rayTraceEntities", ray == null ? "nothing" : entity.equals(ray.getHitEntity()));
         found.put("same object", entity == Bukkit.getEntity(id));
         return found;
+    }
+
+    private static String attempt(java.util.concurrent.Callable<?> work) {
+        try {
+            return String.valueOf(work.call());
+        } catch (Exception error) {
+            return "threw " + error.getClass().getSimpleName();
+        }
+    }
+
+    private static String attempt(Runnable work) {
+        return attempt(() -> {
+            work.run();
+            return "done";
+        });
+    }
+
+    private static Map<String, Object> gone(Entity entity) {
+        LivingEntity living = (LivingEntity) entity;
+        Map<String, Object> said = new LinkedHashMap<>();
+        said.put("remove", attempt(entity::remove));
+        said.put("remove again", attempt(entity::remove));
+        said.put("setVelocity", attempt(() -> entity.setVelocity(new Vector(0, 1, 0))));
+        said.put("setCustomName", attempt(() -> entity.customName(Component.text("Gone"))));
+        said.put("teleport", attempt(() -> entity.teleport(entity.getLocation().add(1, 0, 0))));
+        said.put("data", attempt(() ->
+            entity.getPersistentDataContainer().set(Journal.MARK, PersistentDataType.INTEGER, 1)));
+        said.put("damage", attempt(() -> living.damage(1)));
+        said.put("isDead", attempt(entity::isDead));
+        said.put("isValid", attempt(entity::isValid));
+        return said;
+    }
+
+    private static Map<String, Object> care(String tag, Location at) {
+        World world = at.getWorld();
+        Map<String, Object> said = new LinkedHashMap<>();
+        var kept = new org.bukkit.persistence.PersistentDataContainer[1];
+        world.spawn(at, org.bukkit.entity.Cow.class, cow -> {
+            cow.setAI(false);
+            cow.addScoreboardTag(tag + "cow");
+            kept[0] = cow.getPersistentDataContainer();
+        });
+        kept[0].set(Journal.MARK, PersistentDataType.INTEGER, 41);
+
+        Item many = world.dropItem(at.clone().add(2, 0, 0), new ItemStack(Material.DIAMOND, 250), item -> {
+            item.setPickupDelay(32767);
+            item.setCanMobPickup(false);
+            item.addScoreboardTag(tag + "many");
+        });
+        said.put("dropped", world.getNearbyEntities(many.getLocation(), 1, 1, 1, Item.class::isInstance).stream()
+            .mapToInt(item -> ((Item) item).getItemStack().getAmount()).sum());
+
+        Item one = world.dropItem(at.clone().add(-2, 0, 0), new ItemStack(Material.EMERALD, 30));
+        one.setPickupDelay(32767);
+        one.addScoreboardTag(tag + "one");
+        ItemStack held = one.getItemStack();
+        held.setAmount(20);
+        one.setCustomNameVisible(false);
+        one.getPickupDelay();
+        held.setAmount(4);
+        said.put("item", one.getItemStack().getAmount());
+
+        var cart = world.spawn(at.clone().add(0, 0, 3), org.bukkit.entity.minecart.StorageMinecart.class);
+        cart.addScoreboardTag(tag + "cart");
+        cart.getInventory().addItem(new ItemStack(Material.EMERALD, 5));
+        said.put("cart", cart.getInventory().contains(Material.EMERALD, 5));
+
+        var donkey = world.spawn(at.clone().add(3, 0, 3), org.bukkit.entity.Donkey.class);
+        donkey.addScoreboardTag(tag + "donkey");
+        donkey.setAI(false);
+        donkey.setCarryingChest(true);
+        var bags = donkey.getInventory();
+        bags.setItem(2, new ItemStack(Material.EMERALD, 6));
+        donkey.setTamed(true);
+        donkey.isTamed();
+        bags.setItem(3, new ItemStack(Material.DIAMOND, 7));
+        said.put("bags", bags.contains(Material.EMERALD, 6) && donkey.getInventory().contains(Material.DIAMOND, 7));
+
+        List<Object> speeds = new ArrayList<>();
+        for (Entity entity : List.of(cart, donkey, one)) {
+            entity.customName(Component.text("Fast"));
+            entity.setVelocity(new Vector(0, 0.25, 0));
+            speeds.add(rounded(entity.getVelocity().getY()));
+        }
+        said.put("speeds", speeds);
+        said.put("no value", attempt(() ->
+            donkey.getPersistentDataContainer().set(Journal.MARK, PersistentDataType.INTEGER, null)));
+        donkey.customName(Component.text("Slow"));
+
+        Zombie zombie = world.spawn(at.clone().add(0, 0, -3), Zombie.class);
+        zombie.addScoreboardTag(tag + "zombie");
+        zombie.setAware(false);
+        zombie.setVisualFire(true);
+        zombie.setSilent(true);
+        zombie.getEquipment().setItemInMainHand(new ItemStack(Material.STICK, 9));
+        zombie.getEquipment().getItemInMainHand().setAmount(2);
+        said.put("hand", zombie.getEquipment().getItemInMainHand().getAmount());
+        zombie.setTicksLived(5000);
+        said.put("ticks", zombie.getTicksLived());
+        said.put("high", attempt(() -> zombie.teleport(at.clone().add(0, 600, 0))));
+        said.put("back", attempt(() -> zombie.teleport(at.clone().add(0, 0, -3))));
+        zombie.playHurtAnimation(0);
+        zombie.playEffect(org.bukkit.EntityEffect.HURT);
+        return said;
     }
 
     private static void change(Mob mob) {

@@ -227,8 +227,8 @@ public final class ServerBridge {
                 world.getName()
             );
         }
-        WorldSettings.detach(((CraftWorld) world).getHandle());
         ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
+        WorldSettings.detach(((CraftWorld) world).getHandle());
     }
 
     /** Takes a world out of Java's lists that the server no longer has. */

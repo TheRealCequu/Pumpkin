@@ -2,6 +2,7 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/entity.proto";
 import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
@@ -21,6 +22,12 @@ message BlockAt {
   int32 x = 2;
   int32 y = 3;
   int32 z = 4;
+}
+
+// A block that something will become.
+message NewBlock {
+  BlockAt block = 1;
+  int32 state = 2;
 }
 
 enum ExplosionResult {
@@ -114,13 +121,9 @@ message BlockDispenseEvent {
 }
 
 message BlockDispenseArmorEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  patchbukkit.common.UUID target_uuid = 5;
-  string item_name = 6;
-  int32 item_count = 7;
+  BlockAt block = 1;
+  patchbukkit.itemstack.ItemStack item = 2;
+  patchbukkit.entity.EntityState target = 3;
 }
 
 message BlockDispenseLootEvent {
@@ -179,14 +182,7 @@ message BlockFromToEvent {
 }
 
 message BlockGrowEvent {
-  patchbukkit.common.UUID world_uuid = 1;
-  string old_block = 2;
-  int32 old_state_id = 3;
-  string new_block = 4;
-  int32 new_state_id = 5;
-  int32 block_x = 6;
-  int32 block_y = 7;
-  int32 block_z = 8;
+  NewBlock grown = 1;
 }
 
 message BlockIgniteEvent {
@@ -287,7 +283,7 @@ message CampfireStartEvent {
 
 message CauldronLevelChangeEvent {
   BlockAt block = 1;
-  EntityAt entity = 2;
+  patchbukkit.entity.EntityState entity = 2;
   string reason = 3;
   int32 new_state = 4;
 }
@@ -303,7 +299,7 @@ message CrafterCraftEvent {
 
 message EntityBlockFormEvent {
   BlockAt block = 1;
-  EntityAt entity = 2;
+  patchbukkit.entity.EntityState entity = 2;
   int32 new_state = 3;
 }
 
@@ -327,11 +323,7 @@ message LeavesDecayEvent {
 }
 
 message MoistureChangeEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  int32 new_moisture = 5;
+  NewBlock changed = 1;
 }
 
 message NotePlayEvent {
@@ -360,9 +352,8 @@ message SignChangeEvent {
 }
 
 message SpongeAbsorbEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
+  BlockAt block = 1;
+  repeated BlockAt water = 2;
 }
 
 message TNTPrimeEvent {

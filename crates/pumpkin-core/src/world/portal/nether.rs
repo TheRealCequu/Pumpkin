@@ -8,13 +8,16 @@ use pumpkin_data::{
 use pumpkin_util::math::{
     boundingbox::EntityDimensions, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
-use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
+use pumpkin_world::chunk::ChunkHeightmapType;
 use std::sync::Arc;
 
+use crate::plugin::api::events::world::portal_create::PortalCreateReason;
 use crate::world::World;
 
 const SEARCH_RADIUS_NETHER: i32 = 16;
 const SEARCH_RADIUS_OVERWORLD: i32 = 128;
+/// How far from the calculated place a new exit portal can be.
+pub(super) const CREATE_RADIUS: i32 = 16;
 
 #[derive(Debug, Clone)]
 pub struct PortalSearchResult {
@@ -249,29 +252,39 @@ impl NetherPortal {
         self.height
     }
 
-    pub fn create(&self, world: &Arc<World>) {
+    /// Fills the frame, or leaves it as it is when a plugin is against it.
+    pub fn create(&self, world: &Arc<World>, entity_id: Option<i32>) -> bool {
         let mut props = NetherPortalLikeProperties::default(&Block::NETHER_PORTAL);
         props.axis = self.axis;
         let state = props.to_state_id(&Block::NETHER_PORTAL);
-        let blocks = BlockPos::iterate(
+        // The plugins also get the frame.
+        let at = |right: i32, up: i32| {
+            self.lower_conor
+                .offset_dir(self.negative_direction.to_offset(), right)
+                .offset_dir(BlockDirection::Up.to_offset(), up)
+        };
+        let (width, height) = (self.width as i32, self.height as i32);
+        let frame = (0..width)
+            .map(|right| at(right, -1))
+            .chain((0..height).flat_map(|up| [at(-1, up), at(width, up)]))
+            .chain((0..width).map(|right| at(right, height)));
+        let inside = BlockPos::iterate(
             self.lower_conor,
             self.lower_conor
                 .offset_dir(BlockDirection::Up.to_offset(), self.height as i32 - 1)
                 .offset_dir(self.negative_direction.to_offset(), self.width as i32 - 1),
-        );
-
-        for pos in blocks {
-            world.set_block_state(
-                &pos,
-                state,
-                BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
-            );
-            world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .add_portal(pos);
-        }
+        )
+        .map(|pos| (pos, state));
+        let blocks = frame
+            .map(|pos| (pos, Self::FRAME_BLOCK.default_state.id))
+            .chain(inside)
+            .collect();
+        world.place_portal(
+            self.lower_conor,
+            PortalCreateReason::Fire,
+            entity_id,
+            blocks,
+        )
     }
 
     pub fn get_new_portal(
@@ -582,7 +595,21 @@ impl NetherPortal {
         best.map(|(result, _, _)| result)
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// The columns of vanilla `BlockPos.spiralAround`, east and south first.
+    fn spiral_around(center: BlockPos) -> impl Iterator<Item = (i32, i32)> {
+        const STEPS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        let (mut x, mut z) = (center.0.x, center.0.z);
+        let legs = (0..=4 * CREATE_RADIUS).flat_map(|leg| {
+            std::iter::repeat_n(STEPS[leg as usize % STEPS.len()], leg as usize / 2 + 1)
+        });
+        let columns = std::iter::once((x, z)).chain(legs.map(move |(step_x, step_z)| {
+            x += step_x;
+            z += step_z;
+            (x, z)
+        }));
+        columns.take((2 * CREATE_RADIUS as usize + 1).pow(2))
+    }
+
     pub(crate) fn find_safe_location(
         world: &Arc<World>,
         target_pos: BlockPos,
@@ -612,86 +639,60 @@ impl NetherPortal {
             BlockDirection::South // Fixed: positive Z direction
         };
 
-        let mut ideal_pos: Option<(BlockPos, HorizontalAxis, f64)> = None;
-        let mut acceptable_pos: Option<(BlockPos, HorizontalAxis, f64)> = None;
+        let mut ideal_pos: Option<(BlockPos, i32)> = None;
+        let mut acceptable_pos: Option<(BlockPos, i32)> = None;
 
-        for offset_x in -32..=32 {
-            for offset_z in -32..=32 {
-                let check_x = target_pos.0.x + offset_x;
-                let check_z = target_pos.0.z + offset_z;
+        for (check_x, check_z) in Self::spiral_around(target_pos) {
+            let offset = direction.to_offset();
+            if !worldborder.contains_block(check_x, check_z)
+                || !worldborder.contains_block(check_x + offset.x, check_z + offset.z)
+            {
+                continue;
+            }
+            let is_free = |y| {
+                let state = world.get_block_state(&BlockPos::new(check_x, y, check_z));
+                Self::is_valid_portal_air(state)
+            };
 
-                if !worldborder.contains_block(check_x, check_z) {
+            let top =
+                world.get_heightmap_height(ChunkHeightmapType::MotionBlocking, check_x, check_z);
+            let mut y = (top + 1).min(top_y_limit);
+            while y >= min_y {
+                if !is_free(y) {
+                    y -= 1;
                     continue;
                 }
-
-                let offset_pos = BlockPos(Vector3::new(check_x, 0, check_z))
-                    .offset_dir(direction.to_offset(), 1);
-                if !worldborder.contains_block(offset_pos.0.x, offset_pos.0.z) {
-                    continue;
+                let first_free = y;
+                while y > min_y && is_free(y - 1) {
+                    y -= 1;
                 }
-
-                let heightmap_y = world.get_heightmap_height(
-                    ChunkHeightmapType::MotionBlocking,
-                    check_x,
-                    check_z,
-                );
-                let start_y = heightmap_y.min(top_y_limit);
-
-                let mut y = start_y;
-                while y >= min_y {
-                    let pos = BlockPos(Vector3::new(check_x, y, check_z));
-                    let state = world.get_block_state(&pos);
-
-                    if Self::is_valid_portal_air(state) {
-                        let mut bottom_y = y;
-                        while bottom_y > min_y {
-                            let below = BlockPos(Vector3::new(check_x, bottom_y - 1, check_z));
-                            let below_state = world.get_block_state(&below);
-                            if !Self::is_valid_portal_air(below_state) {
-                                break;
-                            }
-                            bottom_y -= 1;
+                let depth = first_free - y;
+                let floor_pos = BlockPos::new(check_x, y, check_z);
+                // On open ground the search starts right above the floor.
+                if (depth == 0 || depth >= 3)
+                    && y + 4 <= top_y_limit
+                    && Self::is_valid_portal_pos(world, floor_pos, axis, 0)
+                {
+                    let dist = target_pos.0.squared_distance_to(
+                        floor_pos.0.x,
+                        floor_pos.0.y,
+                        floor_pos.0.z,
+                    );
+                    if Self::is_valid_portal_pos(world, floor_pos, axis, -1)
+                        && Self::is_valid_portal_pos(world, floor_pos, axis, 1)
+                    {
+                        if ideal_pos.is_none_or(|(_, best)| dist < best) {
+                            ideal_pos = Some((floor_pos, dist));
                         }
-
-                        let air_height = y - bottom_y;
-                        if air_height >= 3 && bottom_y + 4 <= top_y_limit {
-                            let floor_pos = BlockPos(Vector3::new(check_x, bottom_y, check_z));
-
-                            for check_axis in [HorizontalAxis::X, HorizontalAxis::Z] {
-                                if Self::is_valid_portal_pos(world, floor_pos, check_axis, 0) {
-                                    let dist = f64::from(target_pos.0.squared_distance_to(
-                                        floor_pos.0.x,
-                                        floor_pos.0.y,
-                                        floor_pos.0.z,
-                                    ));
-
-                                    let is_ideal =
-                                        Self::is_valid_portal_pos(world, floor_pos, check_axis, -1)
-                                            && Self::is_valid_portal_pos(
-                                                world, floor_pos, check_axis, 1,
-                                            );
-
-                                    if is_ideal {
-                                        if ideal_pos.as_ref().is_none_or(|p| dist < p.2) {
-                                            ideal_pos = Some((floor_pos, check_axis, dist));
-                                        }
-                                    } else if ideal_pos.is_none()
-                                        && acceptable_pos.as_ref().is_none_or(|p| dist < p.2)
-                                    {
-                                        acceptable_pos = Some((floor_pos, check_axis, dist));
-                                    }
-                                }
-                            }
-                        }
-                        y = bottom_y - 1;
-                    } else {
-                        y -= 1;
+                    } else if acceptable_pos.is_none_or(|(_, best)| dist < best) {
+                        acceptable_pos = Some((floor_pos, dist));
                     }
                 }
+                y -= 1;
             }
         }
 
-        if let Some((lower_corner, axis, _)) = ideal_pos.or(acceptable_pos) {
+        if let Some((lower_corner, _)) = ideal_pos.or(acceptable_pos) {
             return NewPortal {
                 lower_corner,
                 axis,
@@ -785,7 +786,8 @@ impl NewPortal {
     }
 
     /// Call it with [`Self::chunks`] loaded.
-    pub(crate) fn build(&self, world: &Arc<World>) -> PortalSearchResult {
+    /// `None`: a plugin is against it, and nothing is built.
+    pub(crate) fn build(&self, world: &Arc<World>, entity_id: i32) -> Option<PortalSearchResult> {
         let Self {
             lower_corner,
             axis,
@@ -804,6 +806,7 @@ impl NewPortal {
 
         let obsidian_state = Block::OBSIDIAN.default_state.id;
         let air_state = Block::AIR.default_state.id;
+        let mut blocks = Vec::new();
 
         if is_fallback {
             // Clear area around the portal matching vanilla exactly:
@@ -823,7 +826,7 @@ impl NewPortal {
                         } else {
                             air_state
                         };
-                        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+                        blocks.push((pos, state));
                     }
                 }
             }
@@ -835,7 +838,7 @@ impl NewPortal {
                     let pos = lower_corner
                         .offset_dir(direction.to_offset(), portal_dir)
                         .offset_dir(BlockDirection::Up.to_offset(), height);
-                    world.set_block_state(&pos, obsidian_state, BlockFlags::NOTIFY_ALL);
+                    blocks.push((pos, obsidian_state));
                 }
             }
         }
@@ -849,24 +852,22 @@ impl NewPortal {
                 let pos = lower_corner
                     .offset_dir(direction.to_offset(), x)
                     .offset_dir(BlockDirection::Up.to_offset(), y);
-                world.set_block_state(
-                    &pos,
-                    portal_state,
-                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::UPDATE_KNOWN_SHAPE,
-                );
-                world
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .add_portal(pos);
+                blocks.push((pos, portal_state));
             }
         }
-        PortalSearchResult {
-            lower_corner,
-            axis,
-            width: 2,
-            height: 3,
-        }
+        world
+            .place_portal(
+                lower_corner,
+                PortalCreateReason::NetherPair,
+                Some(entity_id),
+                blocks,
+            )
+            .then_some(PortalSearchResult {
+                lower_corner,
+                axis,
+                width: 2,
+                height: 3,
+            })
     }
 }
 
@@ -985,5 +986,14 @@ mod tests {
         // Cross axis -> vanilla turns by +90 either way
         assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::X), 90.0);
         assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::Z), 90.0);
+    }
+
+    #[test]
+    fn a_new_portal_is_searched_for_within_16_blocks() {
+        let columns: Vec<_> = NetherPortal::spiral_around(BlockPos::new(5, 0, -5)).collect();
+        assert_eq!(columns[..5], [(5, -5), (6, -5), (6, -4), (5, -4), (4, -4)]);
+        let far = |(x, z): &(i32, i32)| (x - 5).abs().max((z + 5).abs());
+        assert_eq!(columns.iter().map(far).max(), Some(16));
+        assert!((-16..=16).all(|x| (-16..=16).all(|z| columns.contains(&(5 + x, z - 5)))));
     }
 }

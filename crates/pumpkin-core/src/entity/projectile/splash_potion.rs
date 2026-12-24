@@ -1,5 +1,5 @@
-use crate::entity::projectile::compute_margin;
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::entity::projectile::{ProjectileHit, compute_margin};
 use crate::plugin::api::events::entity::potion_splash::{PotionSplashEvent, SplashHit};
 use pumpkin_data::entity::EntityType;
 use std::sync::atomic::Ordering;
@@ -28,6 +28,63 @@ pub struct SplashPotionEntity {
 }
 
 impl SplashPotionEntity {
+    /// Vanilla `ThrownSplashPotion.onHitAsPotion`: who the potion works on and how strong, `None`
+    /// if the plugins are against it.
+    fn affected(
+        &self,
+        world: &Arc<World>,
+        hit: &ProjectileHit,
+        stack: &ItemStack,
+    ) -> Option<Vec<(Arc<dyn EntityBase>, f64)>> {
+        let hit_pos = hit.hit_pos();
+        let potion = self.get_entity();
+        let potion_box = potion
+            .bounding_box
+            .load()
+            .shift(hit_pos.sub(&potion.pos.load()));
+        let margin = compute_margin(potion);
+        let mut affected: Vec<(Arc<dyn EntityBase>, f64)> = Vec::new();
+        for candidate in world.get_all_at_box(&potion_box.expand(4.0, 2.0, 4.0)) {
+            let base = candidate.get_entity();
+            if candidate.get_living_entity().is_none()
+                || candidate.is_spectator()
+                || base.entity_type == &EntityType::ARMOR_STAND
+            {
+                continue;
+            }
+            let distance =
+                potion_box.squared_distance(&base.bounding_box.load().expand_all(margin));
+            if distance < 16.0 {
+                affected.push((candidate, 1.0 - distance.sqrt() / 4.0));
+            }
+        }
+
+        let event = world.plugin_event(|| {
+            PotionSplashEvent::new(
+                potion.entity_id,
+                BlockPos::floored_v(hit_pos),
+                stack.item.registry_key.to_string(),
+                affected
+                    .iter()
+                    .map(|(entity, _)| entity.get_entity().entity_id)
+                    .collect(),
+                affected.iter().map(|(_, intensity)| *intensity).collect(),
+                Some(SplashHit::from(hit)),
+            )
+        });
+        let Some(event) = event else {
+            return Some(affected);
+        };
+        (!event.cancelled).then(|| {
+            event
+                .affected_entities
+                .iter()
+                .zip(event.intensities)
+                .filter_map(|(id, intensity)| Some((world.get_entity_by_id(*id)?, intensity)))
+                .collect()
+        })
+    }
+
     pub fn new(entity: Entity) -> Self {
         entity.set_velocity(Vector3::new(0.0, 0.1, 0.0));
         let thrown = ThrownItemEntity {
@@ -145,7 +202,7 @@ pub(crate) fn rehydrate_axolotls_around(
 }
 
 /// Extinguishes fire (including soul fire) at the hit position and its four horizontal neighbors.
-fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
+fn extinguish_fire(potion: &Entity, world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
     let air_state_id = Block::AIR.default_state.id;
 
     let neighbors = [
@@ -164,7 +221,9 @@ fn extinguish_fire(world: &Arc<crate::world::World>, hit_pos: Vector3<f64>) {
         ));
         let state_id = world.get_block_state_id(&pos);
         let raw_block_id = state_id.to_block_id();
-        if raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE {
+        if (raw_block_id == BlockId::FIRE || raw_block_id == BlockId::SOUL_FIRE)
+            && world.entity_may_change_block(potion, &pos, air_state_id)
+        {
             world.set_block_state(&pos, air_state_id, BlockFlags::NOTIFY_ALL);
         }
     }
@@ -223,12 +282,13 @@ pub(crate) fn affect_entities_around(
 }
 
 pub(crate) fn extinguish_fire_if_water_potion(
+    potion: &Entity,
     world: &Arc<crate::world::World>,
     hit_pos: Vector3<f64>,
     stack: &ItemStack,
 ) {
     if is_water_potion(stack) {
-        extinguish_fire(world, hit_pos);
+        extinguish_fire(potion, world, hit_pos);
     }
 }
 
@@ -291,7 +351,15 @@ impl EntityBase for SplashPotionEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        extinguish_fire_if_water_potion(&world, hit_pos, &stack);
+        extinguish_fire_if_water_potion(self.get_entity(), &world, hit_pos, &stack);
+
+        let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
+        let Some(affected) = self.affected(&world, &hit, &stack) else {
+            rehydrate_axolotls_around(&world, &stack, &search_box);
+            let owner = self.thrown.owner.get(&world);
+            affect_entities_around(self, &world, &stack, owner.as_deref());
+            return;
+        };
 
         // Send impact entity status (plays break particles)
         world.send_entity_status(
@@ -361,7 +429,6 @@ impl EntityBase for SplashPotionEntity {
         );
         play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
-        let search_box = self.get_entity().bounding_box.load().expand(4.0, 2.0, 4.0);
         rehydrate_axolotls_around(&world, &stack, &search_box);
         let owner = self.thrown.owner.get(&world);
         affect_entities_around(self, &world, &stack, owner.as_deref());
@@ -369,53 +436,6 @@ impl EntityBase for SplashPotionEntity {
         // If no effects, just splash (like water bottles)
         if effects.is_empty() {
             return;
-        }
-
-        // Vanilla `ThrownSplashPotion.onHitAsPotion`
-        let potion = self.get_entity();
-        let potion_box = potion
-            .bounding_box
-            .load()
-            .shift(hit_pos.sub(&potion.pos.load()));
-        let margin = compute_margin(potion);
-        let mut affected: Vec<(Arc<dyn EntityBase>, f64)> = Vec::new();
-        for candidate in world.get_all_at_box(&potion_box.expand(4.0, 2.0, 4.0)) {
-            let base = candidate.get_entity();
-            if candidate.get_living_entity().is_none()
-                || candidate.is_spectator()
-                || base.entity_type == &EntityType::ARMOR_STAND
-            {
-                continue;
-            }
-            let distance =
-                potion_box.squared_distance(&base.bounding_box.load().expand_all(margin));
-            if distance < 16.0 {
-                affected.push((candidate, 1.0 - distance.sqrt() / 4.0));
-            }
-        }
-
-        if let Some(server) = world.server.upgrade() {
-            let event = PotionSplashEvent::new(
-                potion.entity_id,
-                block_pos,
-                stack.item.registry_key.to_string(),
-                affected
-                    .iter()
-                    .map(|(entity, _)| entity.get_entity().entity_id)
-                    .collect(),
-                affected.iter().map(|(_, intensity)| *intensity).collect(),
-                Some(SplashHit::from(&hit)),
-            );
-            let event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-            affected = event
-                .affected_entities
-                .iter()
-                .zip(event.intensities)
-                .filter_map(|(id, intensity)| Some((world.get_entity_by_id(*id)?, intensity)))
-                .collect();
         }
 
         let owner = self.thrown.owner.get(&world);

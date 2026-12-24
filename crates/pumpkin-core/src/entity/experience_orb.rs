@@ -394,6 +394,9 @@ impl EntityBase for ExperienceOrbEntity {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
+            self.entity
+                .last_damage_cancelled
+                .store(true, Ordering::Relaxed);
             return false;
         }
         if !event.damage.is_finite() || event.damage <= 0.0 {

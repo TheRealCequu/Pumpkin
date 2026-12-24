@@ -887,10 +887,15 @@ mod tests {
         campfire.tick(&world);
         note("campfire");
         set(Block::COMPOSTER.default_state.id);
-        ComposterBlock::extract_produce(None, world.get_block_state_id(&pos), &world, &pos);
+        let enderman = from_type(&EntityType::ENDERMAN, center, &world, Uuid::new_v4());
+        ComposterBlock::extract_produce(
+            enderman.as_ref(),
+            world.get_block_state_id(&pos),
+            &world,
+            &pos,
+        );
         note("composter");
 
-        let enderman = from_type(&EntityType::ENDERMAN, center, &world, Uuid::new_v4());
         enderman
             .cast_any()
             .downcast_ref::<EndermanEntity>()
@@ -954,7 +959,9 @@ mod tests {
         note("minecart");
         let cow = from_type(&EntityType::COW, center, &world, Uuid::new_v4());
         cow.get_entity().attach_leash(&boat);
-        assert!(cow.get_entity().drop_leash());
+        assert!(cow.get_entity().drop_leash(
+            crate::plugin::api::events::entity::entity_unleash::UnleashReason::Unknown
+        ));
         note("lead");
         server.command_dispatcher.load().handle_command(
             &CommandSender::Dummy.into_source(&server),

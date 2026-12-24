@@ -76,8 +76,13 @@ trait CropBlockBase: PlantBlockBase {
     }
 
     fn on_entity_collision(&self, args: &OnEntityCollisionArgs<'_>) {
-        if args.entity.get_entity().entity_type == &EntityType::RAVAGER
-            && args.world.level_info.load().game_rules.mob_griefing
+        let entity = args.entity.get_entity();
+        if entity.entity_type == &EntityType::RAVAGER
+            && args.world.entity_may_break_block(
+                entity,
+                args.position,
+                !args.world.level_info.load().game_rules.mob_griefing,
+            )
         {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
@@ -112,7 +117,7 @@ trait CropBlockBase: PlantBlockBase {
         let (block, state) = world.get_block_and_state_id(pos);
         let age = self.get_age(state, block);
         let new_age = (age + self.bonemeal_age_increase()).min(self.max_age());
-        world.set_block_state(
+        world.grow_block(
             pos,
             self.state_with_age(block, state, new_age),
             BlockFlags::NOTIFY_LISTENERS,
@@ -130,18 +135,7 @@ trait CropBlockBase: PlantBlockBase {
             let f = get_available_moisture(world, pos, block);
             if rand::rng().random_range(0..=(25.0 / f).floor() as i64) == 0 {
                 let new_state_id = self.state_with_age(block, state, age + 1);
-                let event = crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
-                    world.clone(),
-                    block,
-                    state,
-                    block,
-                    new_state_id,
-                    *pos,
-                );
-                let Some(event) = world.fire_block_event(pos, block, event) else {
-                    return;
-                };
-                world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
+                world.grow_block(pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
             }
         }
     }

@@ -191,7 +191,7 @@ impl BowAttackGoal {
         let world_full = entity.world.load_full();
 
         let projectile = Self::held_projectile(mob);
-        let bow_item = Self::bow_hand(mob).1;
+        let (hand, bow_item) = Self::bow_hand(mob);
         let arrow_entity = Entity::new(
             world.clone(),
             entity.pos.load(),
@@ -233,18 +233,8 @@ impl BowAttackGoal {
         );
 
         let arrow: Arc<dyn EntityBase> = Arc::new(arrow);
-        let entity_id = entity.entity_id;
-        if let Some(server) = world_full.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
-                    entity_id,
-                    "minecraft:bow".to_string(),
-                    power,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+        if !entity.may_shoot(&bow_item, &projectile, &arrow, hand, power) {
+            return;
         }
         world_full.spawn_entity(arrow);
 

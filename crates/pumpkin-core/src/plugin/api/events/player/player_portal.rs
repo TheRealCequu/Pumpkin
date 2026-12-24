@@ -1,3 +1,5 @@
+use super::player_teleport::TeleportCause;
+use crate::world::World;
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
@@ -17,6 +19,12 @@ pub struct PlayerPortalEvent {
 
     /// The destination position, if known.
     pub to_pos: Option<BlockPos>,
+
+    /// The world the portal leads to.
+    pub to_world: Option<Arc<World>>,
+
+    /// The kind of portal.
+    pub cause: TeleportCause,
 }
 
 impl PlayerEvent for PlayerPortalEvent {
