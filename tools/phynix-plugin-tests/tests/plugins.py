@@ -415,7 +415,7 @@ def worldguard_region(t):
         owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
         member = "" if t.broken_by("the owner isn't in it") else f" {owner.name}"
         t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define test{t.number}{member}", "region"))
-        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|[Ee]rror"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|error|Error"))
     after, texts = everything("b")
     for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt") + (None,) * 6):
         noun = {"break": "breaking", "place": "placing", "open": "opening", "use": "using a lever", "hit": "hitting a player", "attack": "attacking"}.get(name, f"a {name} from outside")
