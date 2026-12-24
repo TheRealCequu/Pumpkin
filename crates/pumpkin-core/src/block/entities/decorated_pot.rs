@@ -170,13 +170,6 @@ impl BlockEntity for DecoratedPotBlockEntity {
             .clone()
     }
 
-    fn has_loot_table(&self) -> bool {
-        self.loot_table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-    }
-
     fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
         let Some((key, seed)) = self.take_loot_table() else {
             return;

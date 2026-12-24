@@ -9262,7 +9262,7 @@ impl World {
     ) {
         let _exempt = ExemptionScope::enter(Exemption::Items);
         entity.pre_remove_side_effects(self, replaced);
-        crate::block::blocks::chests::unpack_loot_table(self, entity, None);
+        crate::block::blocks::chests::unpack_loot_table(self, entity.as_ref(), None);
         entity.clone().on_block_replaced(self, position);
     }
 

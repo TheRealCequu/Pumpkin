@@ -42,6 +42,7 @@ pub struct HopperBlockEntity {
     /// Failed moves in a row, or minus the ticks left to sleep.
     idle: AtomicI32,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::pending_loot::PendingLoot,
 }
 
 #[must_use]
@@ -74,6 +75,7 @@ impl BlockEntity for HopperBlockEntity {
         );
         self.write_inventory_nbt(nbt, true);
         self.metadata.write_nbt(nbt);
+        self.loot.write_nbt(nbt);
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
@@ -92,6 +94,7 @@ impl BlockEntity for HopperBlockEntity {
             ticked_game_time: AtomicI64::new(0),
             idle: AtomicI32::new(0),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::pending_loot::PendingLoot::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -132,6 +135,7 @@ impl BlockEntity for HopperBlockEntity {
             && let Some(entity) = world.get_block_entity(&self.position)
             && let Some(hopper) = entity.as_any().downcast_ref::<Self>()
         {
+            unpack_loot_table(world, entity.as_ref(), None);
             let moved = hopper.try_move_items(properties, world);
             let lazy = world.server.upgrade().is_some_and(|server| {
                 server
@@ -191,6 +195,7 @@ impl BlockEntity for HopperBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -210,6 +215,8 @@ impl BlockEntity for HopperBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
     }
+
+    crate::impl_pending_loot!();
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
         self.metadata.get_lock()
@@ -259,6 +266,7 @@ impl HopperBlockEntity {
             ticked_game_time: AtomicI64::new(0),
             idle: AtomicI32::new(0),
             metadata: super::ContainerMetadata::default(),
+            loot: super::pending_loot::PendingLoot::default(),
         }
     }
 
@@ -326,7 +334,7 @@ impl HopperBlockEntity {
         if ChestLikeProperties::handles_block_id(block.id) {
             chest_container(world, block, pos, state.id, &entity)
         } else {
-            unpack_loot_table(world, &entity, None);
+            unpack_loot_table(world, entity.as_ref(), None);
             entity.get_container()
         }
     }

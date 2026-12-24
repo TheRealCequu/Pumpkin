@@ -94,7 +94,7 @@ impl BlockBehaviour for DecoratedPotBlock {
         let Some(block_entity) = args.world.get_block_entity(args.position) else {
             return BlockActionResult::Pass;
         };
-        unpack_loot_table(args.world, &block_entity, None);
+        unpack_loot_table(args.world, block_entity.as_ref(), None);
         let Ok(pot_entity) = Arc::downcast::<DecoratedPotBlockEntity>(block_entity) else {
             return BlockActionResult::Pass;
         };
@@ -221,7 +221,7 @@ impl BlockBehaviour for DecoratedPotBlock {
                 .as_any()
                 .downcast_ref::<DecoratedPotBlockEntity>()
         {
-            unpack_loot_table(args.world, &block_entity, None);
+            unpack_loot_table(args.world, block_entity.as_ref(), None);
             Some(pot_entity.get_comparator_output())
         } else {
             Some(0)
