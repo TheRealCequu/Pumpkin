@@ -34,11 +34,15 @@ pub enum GameProfileResult {
 
 /// Whom a name means that belongs to nobody who is online or was here lately.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Search {
-    /// Whoever is on a list with it, to take them off.
-    Listed,
+pub enum Search {
     /// Whoever has it now, to put them on a list. It may have had another owner when it was listed.
     Owner,
+    /// Whoever is an operator with it.
+    Operators,
+    /// Whoever is banned with it.
+    Banned,
+    /// Whoever is on the whitelist with it.
+    Whitelisted,
 }
 
 impl GameProfileResult {
@@ -106,8 +110,8 @@ impl GameProfileResult {
         }
 
         let has_account_ids = server.has_account_ids();
-        if (search == Search::Listed || !has_account_ids)
-            && let Some(profile) = Self::resolve_known_profile_by_name(server, name)
+        if (search != Search::Owner || !has_account_ids)
+            && let Some(profile) = Self::resolve_known_profile_by_name(server, name, search)
         {
             return Some(profile);
         }
@@ -138,10 +142,10 @@ impl GameProfileResult {
     }
 
     /// Asks the web service, and the lists if it doesn't know the name.
-    async fn look_up(server: &Server, name: &str) -> Option<GameProfile> {
+    async fn look_up(server: &Server, name: &str, search: Search) -> Option<GameProfile> {
         let auth_config = &server.advanced_config.networking.java.authentication;
         let Ok(Some((uuid, name))) = lookup_profile_by_name(name, auth_config).await else {
-            return Self::resolve_known_profile_by_name(server, name);
+            return Self::resolve_known_profile_by_name(server, name, search);
         };
         let profile = Self::profile_from_uuid_name(uuid, name);
         Self::remember(server, &profile);
@@ -157,42 +161,43 @@ impl GameProfileResult {
             .upsert(profile.id, profile.name.clone());
     }
 
-    fn resolve_known_profile_by_name(server: &Server, name: &str) -> Option<GameProfile> {
-        let ops = server
-            .data
-            .operator_config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(op) = ops.ops.iter().find(|op| op.name.eq_ignore_ascii_case(name)) {
-            return Some(Self::profile_from_uuid_name(op.uuid, op.name.clone()));
-        }
+    /// Looks through the list that `search` names. For [`Search::Owner`] any of them will do.
+    fn resolve_known_profile_by_name(
+        server: &Server,
+        name: &str,
+        search: Search,
+    ) -> Option<GameProfile> {
+        let is_searched = |list| search == list || search == Search::Owner;
+        let is_meant = |entry: &str| entry.eq_ignore_ascii_case(name);
+        let data = &server.data;
 
-        let banned_players = server
-            .data
-            .banned_player_list
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = banned_players
-            .banned_players
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(name))
-        {
-            return Some(Self::profile_from_uuid_name(entry.uuid, entry.name.clone()));
+        if is_searched(Search::Operators) {
+            let ops = data
+                .operator_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(op) = ops.ops.iter().find(|op| is_meant(&op.name)) {
+                return Some(Self::profile_from_uuid_name(op.uuid, op.name.clone()));
+            }
         }
-
-        let whitelist = server
-            .data
-            .whitelist_config
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = whitelist
-            .whitelist
-            .iter()
-            .find(|entry| entry.name.eq_ignore_ascii_case(name))
-        {
-            return Some(Self::profile_from_uuid_name(entry.uuid, entry.name.clone()));
+        if is_searched(Search::Banned) {
+            let bans = data
+                .banned_player_list
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(ban) = bans.banned_players.iter().find(|ban| is_meant(&ban.name)) {
+                return Some(Self::profile_from_uuid_name(ban.uuid, ban.name.clone()));
+            }
         }
-
+        if is_searched(Search::Whitelisted) {
+            let list = data
+                .whitelist_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = list.whitelist.iter().find(|entry| is_meant(&entry.name)) {
+                return Some(Self::profile_from_uuid_name(entry.uuid, entry.name.clone()));
+            }
+        }
         None
     }
 
@@ -250,7 +255,7 @@ pub(crate) async fn profile_by_name(server: &Server, name: &str) -> Option<GameP
     }
     match GameProfileResult::find_by_name(server, name, Search::Owner) {
         Some(profile) => Some(profile),
-        None => GameProfileResult::look_up(server, name).await,
+        None => GameProfileResult::look_up(server, name, Search::Owner).await,
     }
 }
 
@@ -339,24 +344,6 @@ impl GameProfileArgumentType {
     pub fn with_profiles(
         context: &CommandContext<'_>,
         name: &str,
-        run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
-    ) -> CommandExecutorResult {
-        Self::run_with_profiles(context, name, Search::Listed, run)
-    }
-
-    /// Like [`Self::with_profiles`], but for commands that put somebody on a list. A name means the
-    /// player who has it now, not somebody who is on a list with it.
-    pub fn with_profiles_to_list(
-        context: &CommandContext<'_>,
-        name: &str,
-        run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
-    ) -> CommandExecutorResult {
-        Self::run_with_profiles(context, name, Search::Owner, run)
-    }
-
-    fn run_with_profiles(
-        context: &CommandContext<'_>,
-        name: &str,
         search: Search,
         run: impl FnOnce(&CommandSource, &[GameProfile]) -> CommandExecutorResult + Send + 'static,
     ) -> CommandExecutorResult {
@@ -384,7 +371,7 @@ impl GameProfileArgumentType {
             server.spawn_expendable("the lookup of a player", async move {
                 let profiles = match resolved {
                     Ok(profiles) => Ok(profiles),
-                    Err(name) => GameProfileResult::look_up(&server_c, &name)
+                    Err(name) => GameProfileResult::look_up(&server_c, &name, search)
                         .await
                         .map(|profile| vec![profile])
                         .ok_or_else(GameProfileResult::unknown_player_syntax_error),
@@ -410,7 +397,8 @@ mod tests {
         time::Duration,
     };
 
-    use pumpkin_config::whitelist::WhitelistEntry;
+    use pumpkin_config::{op::Op, whitelist::WhitelistEntry};
+    use pumpkin_util::PermissionLvl;
 
     use crate::{command::CommandSender, entity::ai::test_support};
 
@@ -447,6 +435,18 @@ mod tests {
             let list = list.unwrap_or_else(std::sync::PoisonError::into_inner);
             list.whitelist.len()
         };
+        server
+            .data
+            .operator_config
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ops
+            .push(Op::new(
+                uuid::Uuid::from_u128(4),
+                "Alex".into(),
+                PermissionLvl::Four,
+                false,
+            ));
         // The first had the name before the player who has it now.
         for (id, name) in [(2, "Notch"), (3, "Alex")] {
             server

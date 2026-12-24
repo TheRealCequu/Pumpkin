@@ -10,7 +10,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::command::CommandSender;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
-use crate::command::argument_types::game_profile::GameProfileArgumentType;
+use crate::command::argument_types::game_profile::{GameProfileArgumentType, Search};
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -227,9 +227,10 @@ struct AddExecutor;
 
 impl CommandExecutor for AddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        GameProfileArgumentType::with_profiles_to_list(
+        GameProfileArgumentType::with_profiles(
             context,
             "targets",
+            Search::Owner,
             move |source, targets| {
                 let server = source.server();
                 let mut whitelist = server
@@ -308,46 +309,51 @@ struct RemoveExecutor;
 
 impl CommandExecutor for RemoveExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
-            let server = source.server();
-            let mut whitelist = server
-                .data
-                .whitelist_config
-                .write()
-                .ignore_poison()
-                .unwrap();
-            let mut successes: i32 = 0;
-            for player in targets {
-                let i = whitelist
-                    .whitelist
-                    .iter()
-                    .position(|entry| entry.uuid == player.id);
+        GameProfileArgumentType::with_profiles(
+            context,
+            "targets",
+            Search::Whitelisted,
+            move |source, targets| {
+                let server = source.server();
+                let mut whitelist = server
+                    .data
+                    .whitelist_config
+                    .write()
+                    .ignore_poison()
+                    .unwrap();
+                let mut successes: i32 = 0;
+                for player in targets {
+                    let i = whitelist
+                        .whitelist
+                        .iter()
+                        .position(|entry| entry.uuid == player.id);
 
-                if let Some(i) = i {
-                    whitelist.whitelist.remove(i);
-                    source.send_feedback(
-                        pumpkin_macros::translate_cross!(
-                            translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
-                            translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
-                            TextComponent::text(player.name.clone())
-                        ),
-                        true,
-                    );
-                    successes += 1;
+                    if let Some(i) = i {
+                        whitelist.whitelist.remove(i);
+                        source.send_feedback(
+                            pumpkin_macros::translate_cross!(
+                                translation::java::COMMANDS_WHITELIST_REMOVE_SUCCESS,
+                                translation::bedrock::COMMANDS_ALLOWLIST_REMOVE_SUCCESS,
+                                TextComponent::text(player.name.clone())
+                            ),
+                            true,
+                        );
+                        successes += 1;
+                    }
                 }
-            }
 
-            if successes == 0 {
-                Err(ERROR_REMOVE_FAILED.create_without_context())
-            } else {
-                whitelist.save();
-                drop(whitelist);
+                if successes == 0 {
+                    Err(ERROR_REMOVE_FAILED.create_without_context())
+                } else {
+                    whitelist.save();
+                    drop(whitelist);
 
-                kick_non_whitelisted_players(server);
+                    kick_non_whitelisted_players(server);
 
-                Ok(successes)
-            }
-        })
+                    Ok(successes)
+                }
+            },
+        )
     }
 }
 

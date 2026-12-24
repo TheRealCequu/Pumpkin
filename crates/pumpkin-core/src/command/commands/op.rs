@@ -1,5 +1,5 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::game_profile::GameProfileArgumentType;
+use crate::command::argument_types::game_profile::{GameProfileArgumentType, Search};
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
@@ -43,9 +43,10 @@ fn own_level(source: &CommandSource, operators: &OperatorConfig) -> PermissionLv
 
 impl CommandExecutor for OpCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        GameProfileArgumentType::with_profiles_to_list(
+        GameProfileArgumentType::with_profiles(
             context,
             ARG_TARGETS,
+            Search::Owner,
             move |source, profiles| {
                 let server = source.server();
 
