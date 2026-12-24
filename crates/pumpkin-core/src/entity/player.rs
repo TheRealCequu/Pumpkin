@@ -1001,6 +1001,8 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    /// Held from taking a totem out of the hand until the player has the health for it.
+    pub(crate) using_totem: std::sync::Mutex<()>,
     /// Plugins may still save the player, whose client must not hear of the death before.
     pub(crate) death_undecided: AtomicBool,
     /// A plugin wants the dead player back. The next tick does it, the death may still be going on.
@@ -1403,6 +1405,7 @@ impl Player {
             joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            using_totem: std::sync::Mutex::new(()),
             death_undecided: AtomicBool::new(false),
             respawn_requested: AtomicBool::new(false),
             played: std::sync::Mutex::default(),
