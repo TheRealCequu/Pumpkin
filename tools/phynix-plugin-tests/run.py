@@ -103,7 +103,8 @@ class Runner:
             path: text(jars) if callable(text) else text for path, text in settings["files"].items()
         }
         directory = Path(tempfile.mkdtemp(prefix=f"{runs[0].name}-", dir=self.work)) / "server"
-        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"])
+        server = Server(self.options, directory, jars.values(), files, settings["functions"], settings["tty"],
+                        settings["nether"])
         if not server.start():
             server.kill()
             return None, "the server did not start: " + " | ".join(server.said(-5))

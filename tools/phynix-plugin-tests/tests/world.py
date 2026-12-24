@@ -328,7 +328,7 @@ def chunky_pregenerates(t):
     t.equal("but none beside them", False, t.server.probe(f"chunk-generated world {x // 16 + 40} {z // 16}"))
 
 
-@test(alone=True, broken={"the plugin changes the other world": "a rule of one world"})
+@test(alone=True, nether=True, broken={"the plugin changes the other world": "a rule of one world"})
 def rules_per_world(t):
     """Game rules and the difficulty belong to one world, also for commands and after a restart."""
     ask = t.server.probe
@@ -424,7 +424,7 @@ def spawn_and_queries(t):
     t.like("one of them", "is marked for force loading", t.query("forceload query 0 0", "Chunk at.*"))
 
 
-@test(alone=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})
+@test(alone=True, nether=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})
 def folders_of_worlds(t):
     """Where plugins find the files of worlds, and that what they store on worlds lies there."""
     ask, home = t.server.probe, t.server.directory
