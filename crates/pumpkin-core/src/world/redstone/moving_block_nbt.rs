@@ -33,7 +33,7 @@ impl MovingBlockData {
     #[must_use]
     pub fn read(nbt: &NbtCompound) -> Self {
         let moved_state = nbt
-            .get_compound(BLOCK_STATE)
+            .get(BLOCK_STATE)
             .and_then(BlockStateCodec::state_from_nbt)
             .map_or(Block::AIR.default_state, BlockState::from_id);
         let direction = nbt
@@ -51,7 +51,7 @@ impl MovingBlockData {
     }
 
     pub fn write(&self, nbt: &mut NbtCompound) {
-        nbt.put_compound(
+        nbt.put(
             BLOCK_STATE,
             BlockStateCodec::state_to_nbt(self.moved_state.id),
         );
