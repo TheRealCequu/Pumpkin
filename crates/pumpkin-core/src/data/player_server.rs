@@ -2,8 +2,9 @@ use crate::{
     containment::contain,
     entity::{
         NBTStorage,
-        player::{Player, held_calls::HeldCalls},
+        player::{Player, TICK_WAIT, held_calls::HeldCalls},
     },
+    plugin::player::InventoryCloseReason,
     server::Server,
 };
 use crossbeam::atomic::AtomicCell;
@@ -58,7 +59,7 @@ impl ServerPlayerData {
                 .on_closed(player.as_ref());
         });
         let _ = contain(format_args!("closing the menu of {name}"), || {
-            player.on_handled_screen_closed();
+            player.on_screen_closed(InventoryCloseReason::Disconnect);
         });
 
         self.extract_data_and_save_player(player)
@@ -87,12 +88,16 @@ impl ServerPlayerData {
     ) -> tokio::task::JoinHandle<Result<(), PlayerDataError>> {
         self.last_save.store(Instant::now());
         let mut snapshots = Vec::new();
+        let end = Instant::now() + TICK_WAIT;
         if self.storage.is_save_enabled() {
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    // A death that waits for the turn of the player comes before the save.
+                    let _claim =
+                        player.wait_for_tick(end.saturating_duration_since(Instant::now()));
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.clone(), nbt));

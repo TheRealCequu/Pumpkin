@@ -1,5 +1,5 @@
 use crate::entity::player::Player;
-use pumpkin_data::Block;
+use pumpkin_data::{Block, BlockDirection};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
@@ -17,8 +17,11 @@ pub struct BlockDamageEvent {
     /// The position of the block.
     pub block_pos: BlockPos,
 
-    /// Whether the block is instantly broken.
+    /// Whether the block is instantly broken. A listener can only turn it on.
     pub insta_break: bool,
+
+    /// The side of the block that the player hits.
+    pub face: BlockDirection,
 }
 
 impl BlockDamageEvent {
@@ -28,12 +31,14 @@ impl BlockDamageEvent {
         block: &'static Block,
         block_pos: BlockPos,
         insta_break: bool,
+        face: BlockDirection,
     ) -> Self {
         Self {
             player,
             block,
             block_pos,
             insta_break,
+            face,
             cancelled: false,
         }
     }

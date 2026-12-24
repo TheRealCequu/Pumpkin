@@ -34,7 +34,8 @@ use pumpkin_world::{
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
 use super::{
-    FOLDER, PROPERTIES, RECORD, Report, STAGING, failed, names, refuse_broken_link, shown,
+    FOLDER, OLD_SETTINGS, PROPERTIES, RECORD, Report, STAGING, failed, names, refuse_broken_link,
+    shown,
 };
 
 const LEVEL_DAT: &str = "level.dat";
@@ -70,7 +71,8 @@ struct OldFile {
 /// The folder in ours that the world gets.
 pub fn name<'a>(folder: &Path, level_name: &'a str) -> Result<&'a str, String> {
     let is_ours = |name: &str| {
-        [RECORD, STAGING, LOCK_FILE_NAME].contains(&name) || name.starts_with("before-")
+        [RECORD, STAGING, OLD_SETTINGS, LOCK_FILE_NAME].contains(&name)
+            || name.starts_with("before-")
     };
     if folder.join(level_name) == folder.join(FOLDER) {
         return Err(format!(

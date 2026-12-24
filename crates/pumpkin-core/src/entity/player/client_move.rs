@@ -19,6 +19,7 @@ use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
+use crate::plugin::player::player_teleport::TeleportCause;
 use crate::plugin::player::player_toggle_flight_event::PlayerToggleFlightEvent;
 use crate::plugin::player::player_toggle_sneak_event::PlayerToggleSneakEvent;
 use crate::plugin::player::player_toggle_sprint_event::PlayerToggleSprintEvent;
@@ -47,6 +48,7 @@ pub struct MovesThisTick {
 }
 
 impl MovesThisTick {
+    #[must_use]
     pub const fn from(start: Vector3<f64>) -> Self {
         Self {
             start,
@@ -244,7 +246,7 @@ impl Player {
 
         let entity = self.get_entity();
         let last_pos = entity.pos.load();
-        let mut target = requested.position.map(|pos| {
+        let target = requested.position.map(|pos| {
             Vector3::new(
                 Self::clamp_horizontal(pos.x),
                 Self::clamp_vertical(pos.y),
@@ -281,27 +283,42 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
-        let asked = target;
-        if let Some(pos) = target
-            && pos != last_pos
+        if (target.is_some_and(|pos| pos != last_pos) || self.look_changed(requested))
             && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
         {
-            let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+            let world = self.world();
+            let Some(player) = world.get_player_by_uuid(self.gameprofile.id) else {
                 return ClientMoveOutcome::Ignored;
             };
-            let mut cancelled = false;
-            send_cancellable_blocking! {{
-                server;
-                PlayerMoveEvent::new(player, last_pos, pos);
-                'after: {
-                    target = Some(event.to);
-                }
-                'cancelled: {
-                    cancelled = true;
-                }
-            }}
-            if cancelled {
+            let to = target.unwrap_or(last_pos);
+            let from_look = (entity.yaw.load(), entity.pitch.load());
+            let to_look = (
+                requested.yaw.map_or(from_look.0, wrap_degrees),
+                requested
+                    .pitch
+                    .map_or(from_look.1, |pitch| pitch.clamp(-90.0, 90.0)),
+            );
+            let event = server.plugin_manager.fire_blocking(
+                server,
+                PlayerMoveEvent::new(player.clone(), last_pos, to, from_look, to_look),
+            );
+            // A listener may have teleported the player.
+            if entity.pos.load() != last_pos || !Arc::ptr_eq(&self.world(), &world) {
+                return ClientMoveOutcome::Ignored;
+            }
+            if event.cancelled {
                 self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+            if event.to != to || event.to_look != to_look || !Arc::ptr_eq(&event.to_world, &world) {
+                let (yaw, pitch) = event.to_look;
+                player.teleport_with_cause(
+                    event.to,
+                    Some(yaw),
+                    Some(pitch),
+                    event.to_world,
+                    TeleportCause::Plugin,
+                );
                 return ClientMoveOutcome::Rejected;
             }
         }
@@ -398,10 +415,6 @@ impl Player {
         }
         entity.emit_client_movement(self, delta);
         self.progress_motion(delta);
-        if target != asked {
-            // A listener put the player somewhere else, which the client doesn't know.
-            self.send_position_correction();
-        }
 
         ClientMoveOutcome::Applied
     }

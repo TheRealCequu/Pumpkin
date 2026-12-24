@@ -15,7 +15,7 @@ impl JavaClient {
                 let Some(respawning) = player.begin_respawn() else {
                     return;
                 };
-                if player.living_entity.health.load() > 0.0 {
+                if player.living_entity.health.load() > 0.0 || player.is_death_pending() {
                     return;
                 }
                 let player_c = player.clone();
@@ -24,11 +24,7 @@ impl JavaClient {
                 };
                 let hardcore = server.basic_config.hardcore;
                 player.spawn_task(async move {
-                    player_c
-                        .world()
-                        .clone()
-                        .respawn_player(&player_c, false, respawning)
-                        .await;
+                    player_c.respawn_in_world(respawning).await;
                     if hardcore {
                         player_c.set_gamemode(GameMode::Spectator);
                     }

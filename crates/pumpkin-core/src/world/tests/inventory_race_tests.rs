@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+use pumpkin_data::{
+    damage::DamageType, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+};
 use pumpkin_inventory::{Inventory, screen_handler::ScreenHandler};
 use pumpkin_protocol::java::server::play::SlotActionType;
-use pumpkin_util::text::TextComponent;
 
 use super::client_input_tests::{Fixture, TestResult, fixture};
 use crate::entity::EntityBase;
@@ -58,13 +59,21 @@ async fn armor_taken_off_during_a_hit_is_not_doubled() -> TestResult {
 async fn a_player_killed_in_its_own_turn_drops_its_items_after_it() -> TestResult {
     let fixture = fixture().await?;
     let player = &fixture.player;
-    let death = TextComponent::text("death");
     player
         .inventory()
         .set_stack(0, ItemStack::new(16, &Item::SNOWBALL));
     let turn = player.get_entity().claim_tick();
     let held = player.inventory().held_item();
-    std::thread::scope(|scope| scope.spawn(|| player.handle_killed(&death)).join()).unwrap();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                player
+                    .living_entity
+                    .on_death(DamageType::GENERIC, None, None);
+            })
+            .join()
+    })
+    .unwrap();
     // The rest of a throw.
     player.inventory().set_held_item(held.copy_with_count(15));
     let items = || {
@@ -77,7 +86,7 @@ async fn a_player_killed_in_its_own_turn_drops_its_items_after_it() -> TestResul
             .count()
     };
     assert_eq!(items(), 0);
-    player.process_inbound_packets(|_| true);
+    player.run_tick_work();
     drop(turn);
     assert!(player.inventory().is_empty());
     assert_eq!(items(), 1);

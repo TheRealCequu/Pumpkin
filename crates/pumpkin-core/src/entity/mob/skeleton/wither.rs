@@ -21,6 +21,7 @@ use crate::entity::{
     },
     projectile::arrow::ArrowEntity,
 };
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
 use crate::world::World;
 
 const WITHER_SKELETON_HUNTS: &[Hunt] = &[Hunt::new(3, TargetMatch::PIGLIN_LIKE, true)];
@@ -108,6 +109,7 @@ impl Mob for WitherSkeletonEntity {
                     blend: false,
                 },
                 Some(self),
+                EffectCause::Attack,
             );
         }
     }

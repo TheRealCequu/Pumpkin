@@ -131,7 +131,7 @@ mod tests {
     fn copies_of_a_book_share_the_pages() {
         let mut book = ItemStack::new(1, &Item::WRITABLE_BOOK);
         book.set_data_component(WritableBookContentImpl {
-            pages: vec!["page".to_string()].into(),
+            pages: vec!["page".to_string().into()].into(),
         });
         let copy = book.clone();
         let pages = |stack: &ItemStack| {

@@ -28,6 +28,11 @@ impl BedrockClient {
             PlayerChatEvent::new(player.clone(), packet.message.into_owned(), vec![], None);
 
             'after: {
+                if let Some(deliveries) = &event.deliveries {
+                    crate::net::chat::PlayerChatMessage::system(event.message)
+                        .deliver(player, deliveries);
+                    return;
+                }
                 info!("<chat> {}: {}", gameprofile.name, event.message);
 
                 let config = &server.advanced_config;

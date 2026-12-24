@@ -8,14 +8,18 @@ use crate::block::{
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::item::items::bucket::create_filled_result;
+use crate::item::items::bucket::{
+    allow_player_bucket_empty, allow_player_bucket_fill, create_filled_result,
+};
 use crate::item::items::glass_bottle::water_bottle;
 use crate::plugin::block::cauldron_level_change::{CauldronChangeReason, CauldronLevelChangeEvent};
 use crate::world::World;
 use pumpkin_data::block_properties::WaterCauldronLikeProperties;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{BannerPatternsImpl, DyedColorImpl, PotionContentsImpl};
+use pumpkin_data::data_component_impl::{
+    BannerPatternsImpl, DyedColorImpl, EquipmentSlot, PotionContentsImpl,
+};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -25,6 +29,7 @@ use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockId, BlockState, BlockStateId};
+use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
@@ -64,16 +69,31 @@ fn change_cauldron(
         return false;
     }
     // TODO: `new_level` is writable by listeners but ignored; apply it to `new_state_id`.
-    let event =
-        CauldronLevelChangeEvent::new(pos, world.clone(), old_level, new_level, reason, entity);
+    let event = CauldronLevelChangeEvent::new(
+        pos,
+        world.clone(),
+        old_level,
+        new_level,
+        reason,
+        entity,
+        new_state_id,
+    );
     world
         .fire_block_event(&pos, Block::from_state_id(state_id), event)
-        .is_some()
-        && world
-            .set_block_state_if(&pos, new_state_id, BlockFlags::NOTIFY_ALL, |id| {
-                id == state_id
-            })
-            .is_some()
+        .is_some_and(|event| {
+            world
+                .set_block_state_if(&pos, event.new_state_id, BlockFlags::NOTIFY_ALL, |id| {
+                    id == state_id
+                })
+                .is_some()
+        })
+}
+
+const fn hand_of(slot: &EquipmentSlot) -> Hand {
+    match slot {
+        EquipmentSlot::OffHand(_) => Hand::Left,
+        _ => Hand::Right,
+    }
 }
 
 fn cauldron_level(block_id: BlockId, state_id: BlockStateId) -> i32 {
@@ -254,14 +274,30 @@ impl CauldronBlock {
     }
 
     fn try_empty_bucket(
-        world: &Arc<World>,
-        pos: &BlockPos,
-        player: &Arc<Player>,
-        item_stack: &mut ItemStack,
+        args: UseWithItemArgs<'_>,
         state_id: BlockStateId,
         new_state_id: BlockStateId,
         sound: Sound,
     ) -> BlockActionResult {
+        let UseWithItemArgs {
+            world,
+            position: pos,
+            player,
+            item_stack,
+            hit,
+            equipment_slot,
+            ..
+        } = args;
+        if !allow_player_bucket_empty(
+            world,
+            Some((player, hand_of(equipment_slot))),
+            *pos,
+            *pos,
+            *hit.face,
+            item_stack.item,
+        ) {
+            return BlockActionResult::Pass;
+        }
         let entity: Arc<dyn EntityBase> = Arc::clone(player) as Arc<dyn EntityBase>;
         if !change_cauldron(
             world,
@@ -289,13 +325,19 @@ impl CauldronBlock {
     }
 
     fn try_fill_bucket(
-        world: &Arc<World>,
-        pos: &BlockPos,
-        player: &Arc<Player>,
-        item_stack: &mut ItemStack,
+        args: UseWithItemArgs<'_>,
         block_id: BlockId,
         state_id: BlockStateId,
     ) -> BlockActionResult {
+        let UseWithItemArgs {
+            world,
+            position: pos,
+            player,
+            item_stack,
+            hit,
+            equipment_slot,
+            ..
+        } = args;
         let (filled_item, sound) = match block_id {
             BlockId::WATER_CAULDRON
                 if WaterCauldronLikeProperties::from_state_id(state_id).level == 3 =>
@@ -310,6 +352,16 @@ impl CauldronBlock {
             }
             _ => return BlockActionResult::PassToDefaultBlockAction,
         };
+        if !allow_player_bucket_fill(
+            world,
+            player,
+            hand_of(equipment_slot),
+            *pos,
+            *hit.face,
+            filled_item,
+        ) {
+            return BlockActionResult::Pass;
+        }
         let entity: Arc<dyn EntityBase> = Arc::clone(player) as Arc<dyn EntityBase>;
         if !change_cauldron(
             world,
@@ -546,10 +598,7 @@ impl BlockBehaviour for CauldronBlock {
 
         if item_id == Item::WATER_BUCKET.id {
             return Self::try_empty_bucket(
-                args.world,
-                args.position,
-                args.player,
-                args.item_stack,
+                args,
                 state_id,
                 layered_state_id(&Block::WATER_CAULDRON, 3),
                 Sound::ItemBucketEmpty,
@@ -560,10 +609,7 @@ impl BlockBehaviour for CauldronBlock {
                 return BlockActionResult::Consume;
             }
             return Self::try_empty_bucket(
-                args.world,
-                args.position,
-                args.player,
-                args.item_stack,
+                args,
                 state_id,
                 Block::LAVA_CAULDRON.default_state.id,
                 Sound::ItemBucketEmptyLava,
@@ -574,24 +620,14 @@ impl BlockBehaviour for CauldronBlock {
                 return BlockActionResult::Consume;
             }
             return Self::try_empty_bucket(
-                args.world,
-                args.position,
-                args.player,
-                args.item_stack,
+                args,
                 state_id,
                 layered_state_id(&Block::POWDER_SNOW_CAULDRON, 3),
                 Sound::ItemBucketEmptyPowderSnow,
             );
         }
         if item_id == Item::BUCKET.id {
-            return Self::try_fill_bucket(
-                args.world,
-                args.position,
-                args.player,
-                args.item_stack,
-                block_id,
-                state_id,
-            );
+            return Self::try_fill_bucket(args, block_id, state_id);
         }
 
         if block_id == BlockId::CAULDRON {
@@ -672,7 +708,7 @@ impl BlockBehaviour for CauldronBlock {
             BlockId::LAVA_CAULDRON => {
                 base_entity.set_frozen_ticks(0);
                 if !base_entity.is_fire_immune() {
-                    args.entity.set_on_fire_for(15.0);
+                    args.entity.lava_ignite();
                     if args.entity.damage(args.entity, 4.0, DamageType::LAVA) {
                         let pitch = 2.0 + rand::rng().random::<f32>() * 0.4;
                         args.entity

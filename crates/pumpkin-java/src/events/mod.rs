@@ -36,7 +36,7 @@ mod entity;
 mod inventory;
 mod player;
 mod server;
-mod world;
+pub mod world;
 
 /// The thread that plugins get an event on.
 pub enum Lane {
@@ -75,6 +75,9 @@ pub trait JavaEvent: Payload + 'static {
     fn lane(&self) -> Lane {
         Lane::Main
     }
+
+    /// Called when the plugins are done, also if they never saw it.
+    fn finish(&self) {}
 }
 
 struct ToJava;
@@ -92,13 +95,15 @@ impl<E: JavaEvent> EventRwHandler<E> for ToJava {
             let Some(message) = event.to_java() else {
                 return;
             };
+            let answer = fire(bridge, E::get_name_static(), &message, event.lane()).await;
             if let Some(Event {
                 cancelled,
                 data: Some(data),
-            }) = fire(bridge, E::get_name_static(), &message, event.lane()).await
+            }) = answer
             {
                 event.apply(cancelled, data);
             }
+            event.finish();
         })
     }
 }
@@ -197,6 +202,8 @@ impl EventRwHandler<ServerTickStartEvent> for Ticks {
 
 /// Runs the Java part of every server tick from now on, and tells which events are missing.
 pub fn start_ticking(server: &Server) {
+    player::always_listen();
+    inventory::always_listen();
     server
         .plugin_manager
         .register_blocking::<ServerTickStartEvent, _>(

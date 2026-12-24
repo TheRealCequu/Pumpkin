@@ -43,12 +43,12 @@ PACK = {"pack": {"description": "Flat world of the plugin tests", "min_format": 
 PHYNIX_CONFIG = """
 seed = "{seed}"
 default_gamemode = "Survival"
-allow_nether = false
+allow_nether = true
 allow_end = false
 spawn_protection = 0
-max_players = 100
 
 [networking.java]
+max_players = 100
 address = "127.0.0.1:{port}"
 encryption = false
 online_mode = false
@@ -85,6 +85,7 @@ server-port={port}
 simulation-distance={view}
 spawn-protection=0
 view-distance={view}
+white-list=false
 """
 
 # What must never be in the log. The bridge swallows some errors, so a clean log alone proves nothing.
@@ -208,6 +209,8 @@ class Server:
         ready = r"Done \(" if self.is_paper else "Server is now running"
         if not self.process.wait_line(ready, seconds):
             return False
+        # Nobody comes at night to kill the bots, and they can't read how the other server moves mobs.
+        self.process.send("gamerule minecraft:spawn_mobs false")
         self._learn_prefix()
         if self.kind == "bridge" and self.jars:
             loaded = self.process.wait_line("initialization complete|Failed to initialize JVM", seconds)

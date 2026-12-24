@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.Logger;
@@ -15,7 +16,7 @@ class Log4jPipelineTest {
 
     @Test
     void everyWayToLogEndsUpInLog4j() {
-        LogBridge.init();
+        LogBridge.init(Level.INFO);
         List<String> lines = new CopyOnWriteArrayList<>();
         AbstractFilter listener = new AbstractFilter() {
             @Override
@@ -28,9 +29,10 @@ class Log4jPipelineTest {
         ((Logger) LogManager.getRootLogger()).addFilter(listener);
 
         LogManager.getLogger("Log4j").info("one");
-        java.util.logging.Logger.getLogger("Java").info("two");
+        java.util.logging.Logger.getLogger("Java").log(java.util.logging.Level.INFO, "two {0}", 2);
         LoggerFactory.getLogger("Slf4j").info("three");
+        System.out.println("four");
 
-        assertEquals(List.of("Log4j: one", "Java: two", "Slf4j: three"), lines);
+        assertEquals(List.of("Log4j: one", "Java: two 2", "Slf4j: three", ": four"), lines);
     }
 }

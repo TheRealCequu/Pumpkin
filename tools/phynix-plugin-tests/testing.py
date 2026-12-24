@@ -193,6 +193,10 @@ class Test:
         bot = Bot(self.program(), self.name_of(label))
         self.players.append(bot)
         bot.join(join_seconds)
+        # A plugin may get to know the player a moment after the client.
+        deadline = time.monotonic() + 15
+        while "no player" in str(self.server.probe(f"player {bot.name}")) and time.monotonic() < deadline:
+            time.sleep(0.1)
         self.put(bot, at or self.at())
         if op:
             self.console(f"op {bot.name}")

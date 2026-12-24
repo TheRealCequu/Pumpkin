@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::natural_spawner::is_spawn_position_ok;
 
@@ -139,6 +140,6 @@ impl CatSpawner {
             f64::from(spawn_pos.0.z) + 0.5,
         ));
         entity.set_rotation(0.0, 0.0);
-        world.spawn_entity(cat);
+        world.spawn_entity_for(cat, CreatureSpawnReason::Natural);
     }
 }

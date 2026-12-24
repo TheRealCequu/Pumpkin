@@ -19,6 +19,8 @@ use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::passive::abstract_horse::AbstractHorse;
 use crate::entity::passive::skeleton_horse::SkeletonHorseEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::world::lightning_strike::LightningCause;
 use crate::world::World;
 
 const LIGHTNING_INVULNERABLE_TICKS: i32 = 60;
@@ -51,12 +53,12 @@ impl Goal for SkeletonTrapGoal {
         horse.set_trap(false);
         horse.set_tamed(true);
         horse.set_age(0);
-        world.strike_lightning(pos, true);
+        world.strike_lightning_by(pos, true, LightningCause::Trap);
         let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
             return;
         };
         let skeleton = create_skeleton(&world, &difficulty, pos);
-        if !world.spawn_entity(skeleton.clone()) {
+        if !world.spawn_entity_for(skeleton.clone(), CreatureSpawnReason::Trap) {
             return;
         }
         entity.add_passenger(vehicle, skeleton);
@@ -74,7 +76,7 @@ impl Goal for SkeletonTrapGoal {
                 triangle(&mut rng, PUSH_SPREAD),
             );
             other_horse.get_entity().add_velocity(push);
-            world.spawn_entity(other_horse);
+            world.spawn_entity_for(other_horse, CreatureSpawnReason::Jockey);
         }
     }
 

@@ -19,6 +19,7 @@ use crate::block::{
 use crate::entity::EntityBase;
 use crate::entity::passive::turtle::TurtleEntity;
 use crate::entity::r#type::from_type;
+use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -187,6 +188,9 @@ impl BlockBehaviour for TurtleEggBlock {
                 &args.position.to_f64(),
             );
         } else {
+            if !args.world.may_fade(args.position, BlockStateId::AIR) {
+                return;
+            }
             args.world
                 .break_block(args.position, None, BlockFlags::SKIP_DROPS);
 
@@ -212,7 +216,8 @@ impl BlockBehaviour for TurtleEggBlock {
                         turtle.set_home_pos(*args.position);
                     }
                     let _exempt = ExemptionScope::enter(Exemption::All);
-                    args.world.spawn_entity(turtle);
+                    args.world
+                        .spawn_entity_for(turtle, CreatureSpawnReason::Egg);
                 }
             }
         }

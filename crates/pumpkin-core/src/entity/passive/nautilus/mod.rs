@@ -42,6 +42,8 @@ use crate::entity::passive::tamable::{TamableAnimal, TamableData};
 use crate::entity::passive::water_animal;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::entity::entity_potion_effect::EffectCause;
+use crate::plugin::api::events::entity::entity_regain_health::HealReason;
 use crate::world::World;
 
 pub(super) const SMALL_RESTRICTION_RADIUS: i32 = 16;
@@ -134,15 +136,18 @@ pub(super) fn tick_abstract_nautilus(
             .living_entity
             .has_effect(&StatusEffect::BREATH_OF_THE_NAUTILUS);
         if !has_effect || world.world_age_passed(EFFECT_REFRESH_RATE) {
-            player.add_effect(Effect {
-                effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
-                duration: EFFECT_DURATION,
-                amplifier: 0,
-                ambient: true,
-                show_particles: true,
-                show_icon: true,
-                blend: true,
-            });
+            player.add_effect(
+                Effect {
+                    effect_type: &StatusEffect::BREATH_OF_THE_NAUTILUS,
+                    duration: EFFECT_DURATION,
+                    amplifier: 0,
+                    ambient: true,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: true,
+                },
+                EffectCause::Nautilus,
+            );
         }
     }
 
@@ -381,7 +386,7 @@ pub(super) fn interact_abstract_nautilus<M: Animal>(
                 .get_data_component::<pumpkin_data::data_component_impl::FoodImpl>()
                 .map_or(1.0, |food| 2.0 * food.nutrition as f32);
             mob.use_player_item(player, item_stack);
-            mob_entity.living_entity.heal(heal);
+            mob_entity.living_entity.heal(heal, HealReason::Eating);
             mob.play_eating_sound();
             return true;
         }

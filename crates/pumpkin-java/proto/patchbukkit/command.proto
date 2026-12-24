@@ -3,15 +3,22 @@ syntax = "proto3";
 package patchbukkit.command;
 
 import "google/protobuf/empty.proto";
+import "patchbukkit/common/types.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.command";
 
 service CommandCalls {
-  rpc RegisterCommands(RegisterCommandsRequest) returns (google.protobuf.Empty);
+  rpc RegisterCommands(RegisterCommandsRequest) returns (RegisterCommandsResponse);
+  // Runs a command of the server for a plugin.
+  rpc RunCommand(CommandRequest) returns (CommandResult);
+  rpc FinishSuggestions(SuggestionList) returns (google.protobuf.Empty);
+  // Sends a player their commands again.
+  rpc SendCommands(patchbukkit.common.UUID) returns (google.protobuf.Empty);
 }
 
 message RegisterCommandsRequest {
+  // All commands of all plugins.
   repeated PluginCommand commands = 1;
 }
 
@@ -19,4 +26,98 @@ message PluginCommand {
   // Also an alias or a name with the plugin in front, like essentials:eco.
   string name = 1;
   string description = 2;
+}
+
+message RegisterCommandsResponse {
+  // Names that no plugin can have.
+  repeated string refused = 1;
+}
+
+message CommandSender {
+  oneof kind {
+    google.protobuf.Empty console = 1;
+    patchbukkit.common.UUID player = 2;
+    // A command block. The messages for it are in the result.
+    google.protobuf.Empty block = 3;
+    // Somebody of a plugin. The messages for them are in the result.
+    google.protobuf.Empty other = 4;
+    // Nobody, like a function. The messages are lost.
+    google.protobuf.Empty nobody = 5;
+  }
+  // From 0 for a normal player to 4 for the console.
+  int32 permission_level = 6;
+  string name = 7;
+  // Where the command runs.
+  patchbukkit.common.Location location = 8;
+  // The player that the command runs as, if any.
+  patchbukkit.common.UUID executor = 9;
+}
+
+message CommandRequest {
+  CommandSender sender = 1;
+  // Without the slash.
+  string line = 2;
+}
+
+message CommandResult {
+  bool known = 1;
+  bool success = 2;
+  int32 value = 3;
+  // Texts as JSON.
+  repeated string messages = 4;
+}
+
+message SuggestionRequest {
+  uint64 id = 1;
+  CommandRequest command = 2;
+}
+
+message SuggestionList {
+  uint64 id = 1;
+  // The part of the line that a suggestion replaces, in UTF-16 units.
+  int32 start = 2;
+  int32 end = 3;
+  repeated Suggestion suggestions = 4;
+}
+
+message Suggestion {
+  string text = 1;
+  // A text as JSON, or empty.
+  string tooltip = 2;
+}
+
+// The commands of the plugins as one player sees them.
+message CommandTree {
+  // The first one is the root.
+  repeated CommandNode nodes = 1;
+  // Commands of the server that a plugin took out for this player.
+  repeated string hidden = 2;
+}
+
+message CommandNode {
+  string name = 1;
+  // The type of an argument as the protocol of Minecraft writes it. Empty for a literal.
+  bytes parser = 2;
+  bool has_suggestions = 3;
+  bool is_executable = 4;
+  bool is_restricted = 5;
+  // An index in the tree. The root stands for no redirect.
+  optional uint32 redirect = 6;
+  repeated uint32 children = 7;
+}
+
+message PermissionRequest {
+  patchbukkit.common.UUID player = 1;
+  string permission = 2;
+}
+
+message PluginList {
+  repeated Plugin plugins = 1;
+}
+
+message Plugin {
+  string name = 1;
+  string version = 2;
+  repeated string authors = 3;
+  string description = 4;
 }

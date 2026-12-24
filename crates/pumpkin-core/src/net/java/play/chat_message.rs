@@ -52,6 +52,15 @@ impl JavaClient {
             );
 
             'after: {
+                if let Some(deliveries) = &event.deliveries {
+                    let message = if server.basic_config.allow_chat_reports {
+                        World::signed_chat_message(player, &chat_message, None)
+                    } else {
+                        crate::net::chat::PlayerChatMessage::system(event.message)
+                    };
+                    message.deliver(player, deliveries);
+                    return;
+                }
                 info!("<chat> {}: {}", gameprofile.name, event.message);
 
                 let config = &server.advanced_config;

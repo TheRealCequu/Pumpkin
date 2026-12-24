@@ -476,7 +476,7 @@ impl Mob for EndermanEntity {
         self.get_carried_block().is_some()
     }
 
-    fn on_die(&self, _source: Option<&dyn EntityBase>) {
+    fn drop_inventory(&self) {
         let Some(block_state_id) = self.get_carried_block() else {
             return;
         };

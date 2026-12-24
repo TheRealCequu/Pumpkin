@@ -113,7 +113,14 @@ fn paint_line(line: &str) -> Cow<'_, str> {
         };
         return format!("{before}{name}{}\n", text.to_pretty_console()).into();
     }
-    line.into()
+    // Without a colored level the console shall have no colors at all.
+    if ["\x1b[34mDEBUG", "\x1b[35mTRACE"]
+        .iter()
+        .any(|level| line.contains(level))
+    {
+        return line.into();
+    }
+    strip_ansi(line).into()
 }
 
 /// A wrapper for our logger to hold the terminal input while no input is expected in order to
@@ -274,24 +281,39 @@ impl GzipRollingLogger {
     }
 }
 
-/// Removes ANSI colour codes and control characters so a message cannot corrupt the log file or
-/// start a record of its own.
-fn sanitize_log_message(s: &str) -> String {
+/// Removes ANSI colour codes and links.
+fn strip_ansi(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut it = s.chars();
 
     while let Some(c) = it.next() {
-        if c == '\x1b' {
-            for c_seq in it.by_ref() {
-                if c_seq.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else if c.is_control() {
-            result.push(' ');
-        } else {
+        if c != '\x1b' {
             result.push(c);
+            continue;
         }
+        if it.clone().next() == Some(']') {
+            // A link ends with a bell or with an escape and a backslash.
+            let end = it.find(|c| matches!(c, '\x07' | '\x1b'));
+            if end == Some('\x1b') {
+                it.next();
+            }
+        } else {
+            it.find(char::is_ascii_alphabetic);
+        }
+    }
+    result
+}
+
+/// Removes ANSI colour codes and control characters so a message cannot corrupt the log file or
+/// start a record of its own. A line that starts with a tab, as in a stack trace, stays a line.
+fn sanitize_log_message(s: &str) -> String {
+    let text = strip_ansi(s);
+    let mut result = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+
+    while let Some(c) = it.next() {
+        let is_kept = c == '\t' || c == '\n' && it.peek() == Some(&'\t');
+        result.push(if c.is_control() && !is_kept { ' ' } else { c });
     }
     result
 }
@@ -542,10 +564,18 @@ mod tests {
             "waves [INFO] forged record"
         );
         assert_eq!(sanitize_log_message("waves\r\nrecord"), "waves  record");
+        assert_eq!(
+            sanitize_log_message("Error\n\tat A.b\nat"),
+            "Error\n\tat A.b at"
+        );
     }
 
     #[test]
     fn ansi_colour_codes_are_removed() {
         assert_eq!(sanitize_log_message("\x1b[32mgreen\x1b[0m"), "green");
+        assert_eq!(
+            sanitize_log_message("a \x1b]8;id=1;https://a.b\x1b\\link\x1b]8;;\x1b\\ here"),
+            "a link here"
+        );
     }
 }

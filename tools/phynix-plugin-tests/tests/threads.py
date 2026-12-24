@@ -126,6 +126,26 @@ def thread_others_stand_still(t):
     t.at_least("the clock runs again", 5, t.server.probe(look))
 
 
+@test(only="phynix", broken={"no command runs": "nothing else ticks once the command has run"})
+def thread_foreign_command(t):
+    """A listener that runs a command of the server as the console reaches another region, which stands still then."""
+    near, far = t.bot("Near"), t.bot("Far", at=t.far())
+    x, y, z = t.far(3, 3)
+    t.console(
+        f"setblock {x} {y} {z} minecraft:observer[facing=east]",
+        f"setblock {x + 1} {y} {z} minecraft:observer[facing=west]",
+    )
+    gold = t.far(3, 5)
+    look = f"watch-block world {x} {y} {z} 1000"
+    command = "" if t.broken_by("no command runs") else " run minecraft:setblock {} {} {} {}".format(*gold, GOLD)
+    run = t.server.when("BlockBreakEvent", look + command)
+    dig(t, near)
+    t.equal("nothing else ticks once the command has run", 0, t.server.probe_answer(run, 5))
+    t.server.probe(f"stop {run}")
+    t.equal("the other region has the block", GOLD, far.wait_block(*gold, GOLD))
+    t.at_least("the clock runs again", 5, t.server.probe(look))
+
+
 @test(broken={"the listener blocks the main thread": "the others are ticked while the listener sleeps"})
 def thread_slow_login(t):
     """A listener that blocks AsyncPlayerPreLoginEvent stops neither the ticks nor other logins."""
@@ -171,7 +191,8 @@ def thread_commands(t):
     word = "say" if t.broken_by("the command isn't used") else "probe-double"
     t.equal("a Brigadier command answers", "Twice is 42", bot.command(f"{word} 21", "Twice", 5))
     t.server.probe(f"register-command hello{t.number}")
-    t.equal("a command registered at runtime answers", f"Hello {bot.name}", bot.command(f"hello{t.number}", "Hello", 5))
+    t.equal("a command registered at runtime answers", f"Hello {bot.name} from hello{t.number}[]",
+            bot.command(f"hello{t.number}", "Hello", 5))
     t.equal("it completes its words", ["first", "second"], bot.do("complete", text=f"/hello{t.number} "))
     x, y, z = t.at(2, 2)
     said = t.server.probe(f"command minecraft:setblock {x} {y} {z} minecraft:stone")

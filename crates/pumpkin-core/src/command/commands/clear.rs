@@ -16,7 +16,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::player::Player;
+use crate::entity::player::{Player, TICK_WAIT};
 
 const DESCRIPTION: &str = "Clear your inventory or that of target(s).";
 const PERMISSION: &str = "minecraft:command.clear";
@@ -40,6 +40,8 @@ const MAX_NO_UPPER_LIMIT: i32 = -1;
 const MAX_NO_CLEAR_BUT_SIMULATE: i32 = 0;
 
 fn clear_player(target: &Player, item: &ItemPredicate, max: i32) -> i32 {
+    // After what earlier commands gave them.
+    let _claim = target.wait_for_tick(TICK_WAIT);
     let inventory = target.inventory();
     let mut count: i32 = 0;
     let mut max: i32 = max;

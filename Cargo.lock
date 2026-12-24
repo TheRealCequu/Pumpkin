@@ -3512,6 +3512,7 @@ name = "pumpkin-java"
 version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures",
  "hex",
  "jni",
@@ -3521,7 +3522,9 @@ dependencies = [
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
+ "pumpkin-inventory",
  "pumpkin-nbt",
+ "pumpkin-protocol",
  "pumpkin-region",
  "pumpkin-util",
  "pumpkin-world",
@@ -3532,6 +3535,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tracing",
  "uuid",

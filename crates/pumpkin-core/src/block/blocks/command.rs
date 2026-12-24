@@ -4,6 +4,7 @@ use super::redstone::block_receives_redstone_power;
 use crate::block::entities::{BlockEntity, command_block::CommandBlockEntity};
 use crate::command::CommandSender;
 use crate::entity::EntityBase;
+use crate::plugin::server::server_command::ServerCommandEvent;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, CanPlaceAtArgs, NormalUseArgs, OnNeighborUpdateArgs,
@@ -122,10 +123,15 @@ impl CommandBlock {
             entity.set_last_output(None);
             let source =
                 CommandSender::command_block(entity.clone(), world.clone()).into_source(server);
-            server
-                .command_dispatcher
-                .load()
-                .handle_command(&source, command);
+            let mut event = ServerCommandEvent::new(command.to_owned());
+            event.block = Some((world.clone(), entity.position));
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if !event.cancelled {
+                server
+                    .command_dispatcher
+                    .load()
+                    .handle_command(&source, &event.command);
+            }
             source.output.close_command_block_output();
         }
         let last = if entity.update_last_execution.load(Ordering::Relaxed) {
