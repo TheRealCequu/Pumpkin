@@ -43,7 +43,7 @@ PACK = {"pack": {"description": "Flat world of the plugin tests", "min_format": 
 PHYNIX_CONFIG = """
 seed = "{seed}"
 default_gamemode = "Survival"
-allow_nether = true
+allow_nether = {nether}
 allow_end = false
 spawn_protection = 0
 
@@ -118,7 +118,7 @@ def link_tree(source, target):
 class Server:
     """A folder with a world. It can be started again and again."""
 
-    def __init__(self, options, directory, jars, files=None, functions=None, tty=False):
+    def __init__(self, options, directory, jars, files=None, functions=None, tty=False, nether=True):
         self.options = options
         self.kind = options.server
         self.directory = Path(directory)
