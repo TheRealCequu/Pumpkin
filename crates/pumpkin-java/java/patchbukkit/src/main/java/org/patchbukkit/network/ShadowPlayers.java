@@ -176,6 +176,7 @@ public final class ShadowPlayers {
         Screens.leave(player);
         tryStoreData(player);
         ONLINE.remove(id);
+        player.valid = false;
         player.inWorld = false;
         DISCONNECTED.set(player, true);
         DedicatedServer server = HeadlessPaperServer.get();
