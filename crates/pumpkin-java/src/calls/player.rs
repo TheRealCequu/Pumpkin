@@ -390,6 +390,10 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
         return Ok(TeleportPlayerResponse { teleported: false });
     }
 
+    if player.is_leaving() {
+        let teleported = player.teleport_leaving(&world, position, yaw, pitch, cause);
+        return Ok(TeleportPlayerResponse { teleported });
+    }
     let current = player.world();
     // Not joined yet or gone.
     if current

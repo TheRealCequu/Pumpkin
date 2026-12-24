@@ -12,6 +12,7 @@ use pumpkin_core::{
         lightning::LightningBoltEntity,
         living::LivingEntity,
         mob::Mob,
+        player::Player,
         r#type::from_type,
     },
     plugin::{
@@ -717,14 +718,16 @@ pub fn damage_entity(request: entity::DamageEntityRequest) -> CallResult<Success
         .map(|position| finite(Some(position)))
         .transpose()?;
     Ok(Success {
-        success: entity.damage_with_context(
-            entity.as_ref(),
-            request.amount,
-            damage_type,
-            position,
-            direct,
-            causing,
-        ),
+        success: Player::hit_by_plugin(|| {
+            entity.damage_with_context(
+                entity.as_ref(),
+                request.amount,
+                damage_type,
+                position,
+                direct,
+                causing,
+            )
+        }),
     })
 }
 
