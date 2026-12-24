@@ -712,12 +712,16 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
 }
 
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
-    let mut registry = GameRuleRegistry::default();
-
-    let Some(inner) = root.get_compound("data") else {
+    let Some(rules) = root.get_compound("data") else {
         warn!("game_rules.dat missing 'data' compound, using defaults");
-        return registry;
+        return GameRuleRegistry::default();
     };
+    read_rules(rules)
+}
+
+/// The rules themselves, which `level.dat` had before they got a file of their own.
+pub(super) fn read_rules(inner: &NbtCompound) -> GameRuleRegistry {
+    let mut registry = GameRuleRegistry::default();
 
     for rule in GameRule::all() {
         let key = format!("minecraft:{rule}");
