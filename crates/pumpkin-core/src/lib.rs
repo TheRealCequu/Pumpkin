@@ -726,7 +726,10 @@ impl PumpkinServer {
         // A plugin that hangs when it hears of a kick must not keep the worlds from being saved.
         if tokio::time::timeout(PLUGIN_PATIENCE, kicks).await.is_err() {
             error!("A plugin does not let the players go. The server ends their connections");
-            for player in self.server.get_all_players() {
+        }
+        // Nor one that cancels the kicks.
+        for player in self.server.get_all_players() {
+            if !player.client.closed() {
                 player
                     .client
                     .try_kick(DisconnectReason::Shutdown, &kick_message);
