@@ -119,7 +119,14 @@ impl ToFromWasmEvent for EnchantItemEvent {
             option: data.option,
             exp_level_cost: data.cost,
             enchantments_to_add,
+            hint: None,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let returned = Self::from_wasm_event(data, state);
+        self.enchantments_to_add = returned.enchantments_to_add;
+        self.cancelled = returned.cancelled;
     }
 }

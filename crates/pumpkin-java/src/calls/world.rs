@@ -52,7 +52,7 @@ use crate::{
     host::{
         access::{Access, claim_block, claim_chunk, claim_world},
         ffi::CallResult,
-        lock,
+        lock, lock_chunk,
     },
     proto::patchbukkit::{common, world},
 };
@@ -605,7 +605,7 @@ pub fn get_chunk_block_entities(
     let mut positions: BTreeSet<_> = world
         .level
         .read_chunk_sync(&chunk, |chunk| {
-            lock(&chunk.pending_block_entities)
+            lock_chunk(&chunk.pending_block_entities)
                 .iter()
                 .filter(|(_, nbt)| nbt.get_string("id") != Some(BED))
                 .map(|(position, _)| (position.0.x, position.0.y, position.0.z))
@@ -649,7 +649,9 @@ pub fn get_block_entity_nbt(
         world
             .level
             .read_chunk_sync(&position.chunk_position(), |chunk| {
-                lock(&chunk.pending_block_entities).get(&position).cloned()
+                lock_chunk(&chunk.pending_block_entities)
+                    .get(&position)
+                    .cloned()
             })
             .flatten()
     });

@@ -1,4 +1,5 @@
 use crate::entity::player::Player;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::Event;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::Arc;
@@ -15,27 +16,25 @@ pub struct FurnaceExtractEvent {
     /// The registry key of the extracted item.
     pub item_id: String,
 
+    /// The extracted item.
+    pub item: ItemStack,
+
     /// The amount of item extracted.
     pub item_amount: u32,
 
-    /// The experience gained from extracting.
+    /// The experience gained from extracting. Listeners may change it.
     pub exp_gained: f32,
 }
 
 impl FurnaceExtractEvent {
     #[must_use]
-    pub const fn new(
-        player: Arc<Player>,
-        block_pos: BlockPos,
-        item_id: String,
-        item_amount: u32,
-        exp_gained: f32,
-    ) -> Self {
+    pub fn new(player: Arc<Player>, block_pos: BlockPos, item: ItemStack, exp_gained: f32) -> Self {
         Self {
             player,
             block_pos,
-            item_id,
-            item_amount,
+            item_id: item.item.registry_key.to_string(),
+            item_amount: item.item_count.into(),
+            item,
             exp_gained,
         }
     }

@@ -141,7 +141,6 @@ public final class ShadowPlayers {
         if (player == null) player = create(id);
         player.isRealPlayer = true;
         player.joining = false;
-        player.valid = true;
         player.loginTime = System.currentTimeMillis();
 
         DedicatedServer server = HeadlessPaperServer.get();
@@ -176,7 +175,6 @@ public final class ShadowPlayers {
         PlayerList list = server.getPlayerList();
         CraftPlayer bukkit = player.getBukkitEntity();
         bukkit.disconnect();
-        player.valid = false;
         unlist(player);
         list.getPlayers().remove(player);
         ((Map<?, ?>) PLAYERS_BY_NAME.get(list)).remove(nameKey(player), player);

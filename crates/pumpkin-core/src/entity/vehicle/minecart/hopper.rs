@@ -45,21 +45,22 @@ impl HopperMinecart {
         let inventory = &self.inventory;
         let cart_box = entity.bounding_box.load().expand(0.25, 0.0, 0.25);
 
-        if let Some(source) = HopperBlockEntity::get_container_at_coords(
-            &world,
-            &source_pos,
-            pos.x,
-            pos.y + 1.5,
-            pos.z,
-        ) {
-            match HopperBlockEntity::try_take_from_source(inventory.as_ref(), source.as_ref()) {
-                Ok(true) => return,
-                Ok(false) => {}
-                Err(leftover) => {
-                    // A concurrent insert filled the slot, drop the item, never void it.
-                    let drop_pos = source_pos.to_centered_f64();
-                    world.scatter_stack(drop_pos.x, drop_pos.y, drop_pos.z, leftover);
-                }
+        let place = (
+            entity.block_pos.load(),
+            world.get_entity_by_id(entity.entity_id),
+        );
+        let around = pos.add_raw(0.0, 1.5, 0.0);
+        if let Some((source, source_entity)) =
+            HopperBlockEntity::find_container(&world, &source_pos, around)
+        {
+            if HopperBlockEntity::take_from_container(
+                &world,
+                inventory.as_ref(),
+                &place,
+                source.as_ref(),
+                &(source_pos, source_entity),
+            ) {
+                return;
             }
         } else {
             // `Hopper.SUCK_AABB` around the cart; never blocked, the cart isn't grid aligned.
@@ -67,31 +68,14 @@ impl HopperMinecart {
                 Vector3::new(pos.x - 0.5, pos.y + 0.6875, pos.z - 0.5),
                 Vector3::new(pos.x + 0.5, pos.y + 2.0, pos.z + 0.5),
             );
-            if Self::pick_up_item_internal(&world, inventory, &suction_box) {
+            let items = world.get_entities_at_box(&suction_box);
+            if HopperBlockEntity::take_item_entities(&world, inventory.as_ref(), &place, items) {
                 return;
             }
         }
         // Vanilla `MinecartHopper.suckInItems` falls back to its own box either way.
-        Self::pick_up_item_internal(&world, inventory, &cart_box);
-    }
-
-    fn pick_up_item_internal(
-        world: &Arc<crate::world::World>,
-        inventory: &Arc<MinecartInventory>,
-        search_box: &BoundingBox,
-    ) -> bool {
-        for entity in world.get_entities_at_box(search_box) {
-            if !entity.get_entity().is_alive() {
-                continue;
-            }
-            let Some(item) = entity.get_item_entity() else {
-                continue;
-            };
-            if HopperBlockEntity::pickup_item_entity(inventory.as_ref(), item) {
-                return true;
-            }
-        }
-        false
+        let items = world.get_entities_at_box(&cart_box);
+        HopperBlockEntity::take_item_entities(&world, inventory.as_ref(), &place, items);
     }
 
     pub(super) fn interact(&self, entity: &crate::entity::Entity, player: &Arc<Player>) -> bool {

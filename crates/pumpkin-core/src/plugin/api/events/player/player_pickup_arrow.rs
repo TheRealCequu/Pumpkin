@@ -1,5 +1,6 @@
 use super::PlayerEvent;
 use crate::entity::player::Player;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
@@ -11,14 +12,17 @@ pub struct PlayerPickupArrowEvent {
     pub player: Arc<Player>,
     /// Arrow entity ID.
     pub arrow_id: i32,
+    /// What the player gets for it.
+    pub item: ItemStack,
 }
 
 impl PlayerPickupArrowEvent {
     #[must_use]
-    pub const fn new(player: Arc<Player>, arrow_id: i32) -> Self {
+    pub const fn new(player: Arc<Player>, arrow_id: i32, item: ItemStack) -> Self {
         Self {
             player,
             arrow_id,
+            item,
             cancelled: false,
         }
     }

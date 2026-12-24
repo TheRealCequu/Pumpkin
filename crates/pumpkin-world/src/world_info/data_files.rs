@@ -1487,7 +1487,6 @@ pub fn write_saved_data(
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
-
     write_whole(&path, root)
 }
 

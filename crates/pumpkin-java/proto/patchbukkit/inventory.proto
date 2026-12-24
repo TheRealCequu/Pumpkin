@@ -125,6 +125,8 @@ service InventoryCalls {
   rpc Exchange(ExchangeRequest) returns (ExchangeResponse);
   rpc Forget(ForgetRequest) returns (google.protobuf.Empty);
   rpc UpdateInventory(patchbukkit.common.UUID) returns (google.protobuf.Empty);
+  // After a plugin has changed the open screen: the plugins hear what comes out of it now.
+  rpc AskAboutResult(patchbukkit.common.UUID) returns (google.protobuf.Empty);
   // Fires the events of the server, for all plugins.
   rpc OpenScreen(OpenScreenRequest) returns (OpenScreenResponse);
   rpc CloseScreen(CloseScreenRequest) returns (google.protobuf.Empty);
