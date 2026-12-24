@@ -2375,6 +2375,16 @@ impl Server {
         players
     }
 
+    /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
+    pub(crate) fn has_account_ids(&self) -> bool {
+        let networking = &self.advanced_config.networking;
+        if networking.proxy.forwards_players() {
+            networking.proxy.online_mode
+        } else {
+            networking.java.online_mode
+        }
+    }
+
     /// Returns all players from all worlds, also those watching the end credits.
     pub fn get_all_players(&self) -> Vec<Arc<Player>> {
         let mut players = Vec::<Arc<Player>>::new();

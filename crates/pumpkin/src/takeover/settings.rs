@@ -312,6 +312,7 @@ fn proxy(
         proxy.enabled = true;
         proxy.velocity.enabled = true;
         proxy.velocity.secret = secret;
+        proxy.online_mode = flag(&velocity["online-mode"], "online-mode")?.unwrap_or(true);
         report
             .taken
             .push("The forwarding of Velocity with its secret".to_owned());
@@ -334,6 +335,8 @@ fn proxy(
         proxy.enabled = true;
         proxy.bungeecord.enabled = true;
         token.clone_into(&mut proxy.bungeecord.secret);
+        proxy.online_mode =
+            flag(&proxies["bungee-cord"]["online-mode"], "online-mode")?.unwrap_or(true);
         report
             .taken
             .push("The forwarding of BungeeCord with its token".to_owned());
