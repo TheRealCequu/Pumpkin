@@ -179,6 +179,15 @@ fn refuses_what_would_open_the_server() {
 }
 
 #[test]
+fn says_that_the_program_is_in_the_way() {
+    let folder = old_server("online-mode=true");
+    write(folder.path(), "phynix", "program");
+    let error = run(folder.path(), false).err().unwrap();
+    assert!(error.contains("rename it"), "{error}");
+    assert_eq!(read(folder.path(), "phynix"), "program");
+}
+
+#[test]
 fn takes_over_forwarding_with_its_secret() {
     let folder = old_server("online-mode=false");
     write(
