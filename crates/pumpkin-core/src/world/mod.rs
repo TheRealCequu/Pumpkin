@@ -7066,6 +7066,7 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        player.reset_sent_info();
         match player.after_death.take() {
             Some(after) if !after.keep_level => {
                 player.set_experience(after.level, 0.0, 0);
