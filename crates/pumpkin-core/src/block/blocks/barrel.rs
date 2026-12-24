@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use crate::block::blocks::chests::open_container;
 use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs};
 use crate::block::{
     registry::BlockActionResult,
@@ -84,7 +85,7 @@ impl BlockBehaviour for BarrelBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
+        let block_entity = open_container(&args)?;
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(BarrelScreenFactory(inventory)))
     }

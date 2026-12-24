@@ -27,6 +27,7 @@ pub struct CrafterBlockEntity {
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
     pub metadata: super::ContainerMetadata,
+    pub loot: super::pending_loot::PendingLoot,
 }
 
 impl BlockEntity for CrafterBlockEntity {
@@ -56,6 +57,7 @@ impl BlockEntity for CrafterBlockEntity {
             .collect();
         nbt.put("disabled_slots", NbtTag::IntArray(disabled_vec));
         self.metadata.write_nbt(nbt);
+        self.loot.write_nbt(nbt);
     }
 
     fn from_nbt(nbt: &pumpkin_nbt::compound::NbtCompound, position: BlockPos) -> Self
@@ -76,6 +78,7 @@ impl BlockEntity for CrafterBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             metadata: super::ContainerMetadata::from_nbt(nbt),
+            loot: super::pending_loot::PendingLoot::from_nbt(nbt),
         };
 
         sync_read_items_from_nbt(
@@ -209,6 +212,7 @@ impl BlockEntity for CrafterBlockEntity {
 
     fn apply_item_components(&self, stack: &ItemStack) {
         self.metadata.apply_item_components(stack);
+        self.loot.apply_item_components(stack);
         let mut items = self
             .items
             .write()
@@ -223,6 +227,17 @@ impl BlockEntity for CrafterBlockEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         super::collect_container_items_from_slice(&*items, stack);
+    }
+
+    fn unpack_loot_table_with(&self, generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {
+        if self.loot.unpack(&self.items, generate) {
+            self.enable_filled_slots();
+            self.mark_dirty();
+        }
+    }
+
+    fn loot_table_key(&self) -> Option<String> {
+        self.loot.key()
     }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -253,6 +268,7 @@ impl CrafterBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             metadata: super::ContainerMetadata::default(),
+            loot: super::pending_loot::PendingLoot::default(),
         }
     }
 
@@ -275,6 +291,17 @@ impl CrafterBlockEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             disabled[slot] = !enabled;
             self.mark_dirty();
+        }
+    }
+
+    /// What [`Inventory::set_stack`] does for its slot.
+    fn enable_filled_slots(&self) {
+        for slot in 0..Self::INVENTORY_SIZE {
+            if !self.slot_can_be_disabled(slot) {
+                self.disabled_slots
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = false;
+            }
         }
     }
 

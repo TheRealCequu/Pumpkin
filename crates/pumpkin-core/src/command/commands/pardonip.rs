@@ -33,7 +33,8 @@ impl CommandExecutor for PardonIpExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let target = StringArgumentType::get(context, "target")?;
         let ip = IpAddr::from_str(target)
-            .map_err(|_| ERROR_PARDONIP_INVALID.create_without_context())?;
+            .map_err(|_| ERROR_PARDONIP_INVALID.create_without_context())?
+            .to_canonical();
 
         let server = context.source.server();
         let mut lock = server

@@ -30,8 +30,9 @@ pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
 /// Per-chunk frame header: `u32` uncompressed byte length + `u64` `XXH64` checksum.
 const CHUNK_FRAME_HEADER_BYTES: usize = 12;
 
-/// Upper bound on a single decompressed chunk payload (64 MiB) to guard against corrupt headers.
-const MAX_DECOMPRESSED_CHUNK_BYTES: usize = 64 * 1024 * 1024;
+/// Largest uncompressed chunk, for the writer and the reader: players can fill a chunk with a lot
+/// of data, and what was written has to be readable.
+const MAX_CHUNK_BYTES: usize = i32::MAX as usize;
 
 /// Sector alignment in bytes. 256-byte sectors keep 32-bit sector offsets able to address up to
 /// 1 TiB per region file while wasting 16x less tail padding than Anvil's 4 KiB sectors.
@@ -41,6 +42,25 @@ const SECTOR_BYTES: usize = 256;
 /// entries (8192 bytes).
 const HEADER_SECTORS: u32 = 33;
 const HEADER_BYTES: usize = HEADER_SECTORS as usize * SECTOR_BYTES;
+
+pub(super) fn check_chunk_size(chunk: &[u8]) -> Result<(), ChunkWritingError> {
+    if chunk.len() > MAX_CHUNK_BYTES {
+        return Err(ChunkWritingError::IoError(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "chunk payload too large",
+        )));
+    }
+    Ok(())
+}
+
+/// The sectors of all chunks as `(offset, count)`.
+fn entries(offsets: &[u32], lengths: &[u32]) -> impl Iterator<Item = (u32, u32)> {
+    offsets
+        .iter()
+        .zip(lengths)
+        .filter(|(offset, _)| **offset != 0)
+        .map(|(offset, len)| (*offset, sector_count(*len)))
+}
 
 const fn sector_count(byte_len: u32) -> u32 {
     byte_len.div_ceil(SECTOR_BYTES as u32)
@@ -153,7 +173,8 @@ impl PumpFile {
             return Err(err);
         }
         // The sync above also covered the header before this one.
-        self.held.release(&mut used_sectors);
+        let kept = entries(&self.offsets, &self.lengths).chain(freed.iter().copied());
+        self.held.release(&mut used_sectors, kept);
         self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
@@ -171,7 +192,10 @@ impl PumpFile {
 
     /// Frees what the header on the disk no longer points at. Only called after a sync.
     fn release_held(&mut self) {
-        self.held.release(&mut self.used_sectors);
+        self.held.release(
+            &mut self.used_sectors,
+            entries(&self.offsets, &self.lengths),
+        );
         self.truncate_unused_tail();
     }
 
@@ -375,7 +399,7 @@ impl RegionFile for PumpFile {
         let mut header = &raw[..CHUNK_FRAME_HEADER_BYTES];
         let uncompressed_len = header.get_u32() as usize;
         let expected_checksum = header.get_u64();
-        if uncompressed_len > MAX_DECOMPRESSED_CHUNK_BYTES {
+        if uncompressed_len > MAX_CHUNK_BYTES {
             return Err(ChunkReadingError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("pump chunk uncompressed length {uncompressed_len} exceeds limit"),
@@ -400,15 +424,10 @@ impl RegionFile for PumpFile {
     }
 
     fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
-        let uncompressed_len = u32::try_from(nbt.len()).map_err(|_| {
-            ChunkWritingError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "chunk payload too large",
-            ))
-        })?;
+        check_chunk_size(&nbt)?;
         let checksum = xxh64(&nbt, 0);
         let mut out = Vec::with_capacity(CHUNK_FRAME_HEADER_BYTES);
-        out.put_u32(uncompressed_len);
+        out.put_u32(nbt.len() as u32);
         out.put_u64(checksum);
         zstd::compress_append(&nbt, &mut out)
             .map_err(|e| ChunkWritingError::IoError(std::io::Error::other(e)))?;
@@ -494,6 +513,13 @@ mod tests {
         let raw = read_file.read_chunk(0).unwrap().unwrap();
         assert_eq!(PumpFile::decode_chunk(raw).unwrap(), nbt);
         assert!(read_file.read_chunk(1).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_chunk_full_of_books_is_readable() {
+        let chunk = Bytes::from(vec![7; 70 << 20]);
+        let saved = PumpFile::encode_chunk(chunk.clone(), &()).unwrap();
+        assert!(PumpFile::decode_chunk(saved).unwrap() == chunk);
     }
 
     #[test]

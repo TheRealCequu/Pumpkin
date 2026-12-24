@@ -13,7 +13,7 @@ use toml_spanner::{Arena, Array, Formatting, Item, Key, Table, TableStyle};
 use super::describe::{Describe, Node, Shape};
 use super::tree;
 use super::value::escape;
-use crate::PumpkinConfig;
+use crate::{LoadConfiguration, PumpkinConfig};
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
@@ -476,7 +476,9 @@ pub fn fill_in(source: &str, config: &PumpkinConfig) -> Result<Option<String>, S
         return Ok(None);
     }
     let text = edit(source, &missing)?;
-    let read = tree::of_config(&read(&text)?).map_err(|error| error.to_string())?;
+    let mut read = read(&text)?;
+    read.correct();
+    let read = tree::of_config(&read).map_err(|error| error.to_string())?;
     if tree::differences(config, &read).is_empty() {
         Ok(Some(text))
     } else {

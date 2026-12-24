@@ -20,6 +20,7 @@ pub(crate) use client_move::FLOATING_MIN_RISE;
 pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
@@ -324,9 +325,7 @@ use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{
-    Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
-};
+use pumpkin_data::{Block, BlockState, BlockStateId, screen::WindowType, tag, translation};
 use pumpkin_inventory::anvil::AnvilScreenHandler;
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::enchanting::enchanting_screen_handler::{
@@ -823,6 +822,12 @@ impl Drop for Respawning {
 
 /// In [`Player::hits`]: the player leaves, and nothing hits them any more.
 const LEAVING: u32 = 1 << 31;
+/// Plugins hear that the player leaves, and may still deal hits, see [`Player::hit_by_plugin`].
+const LEAVE_EVENT: u32 = 1 << 30;
+
+thread_local! {
+    static PLUGIN_HITS: Cell<bool> = const { Cell::new(false) };
+}
 
 struct RespawnMoves<'a>(&'a Player);
 
@@ -1988,7 +1993,7 @@ impl Player {
         }
     }
 
-    fn is_leaving(&self) -> bool {
+    pub fn is_leaving(&self) -> bool {
         self.hits.load(Ordering::Acquire) & LEAVING != 0
     }
 
@@ -2001,7 +2006,42 @@ impl Player {
     pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
         let hits = self.hits.fetch_add(1, Ordering::AcqRel);
         let hit = Hit(&self.hits);
-        (hits & LEAVING == 0).then_some(hit)
+        (hits & LEAVING == 0 || (hits & LEAVE_EVENT != 0 && PLUGIN_HITS.get())).then_some(hit)
+    }
+
+    /// The hits that `hit` deals also reach a player whose leave event runs. Others do not: the
+    /// plugins may have put the inventory in order already.
+    pub fn hit_by_plugin<T>(hit: impl FnOnce() -> T) -> T {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PLUGIN_HITS.set(self.0);
+            }
+        }
+        let _restore = Restore(PLUGIN_HITS.replace(true));
+        hit()
+    }
+
+    /// Lets plugins kill the player in the event that tells them of the end of the connection.
+    /// Everything that hits do is over when this returns.
+    pub(crate) async fn during_leave_event<T>(&self, event: impl Future<Output = T>) -> T {
+        self.hits.fetch_or(LEAVE_EVENT, Ordering::AcqRel);
+        let result = event.await;
+        self.hits.fetch_and(!LEAVE_EVENT, Ordering::AcqRel);
+        let hits_end = async {
+            while self.hits.load(Ordering::Acquire) & !LEAVING != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if timeout(LAST_TICK_WAIT, hits_end).await.is_err() {
+            warn!(
+                "Saving {} while something still hits them: it takes too long",
+                self.gameprofile.name
+            );
+        }
+        // A death waits for the turn of the player, and no other tick comes for it.
+        self.run_tick_work();
+        result
     }
 
     /// Like [`Self::begin_hit`], but also for the end of a hit that began before the player left.
@@ -3040,36 +3080,58 @@ impl Player {
         true
     }
 
-    /// Resolves the personal spawn, consuming an anchor charge only on death.
-    pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
+    /// Resolves the personal spawn, consuming an anchor charge only on death. An error if its chunks
+    /// can't load right now, so nobody knows whether the block is still there.
+    pub async fn calculate_respawn_point(
+        &self,
+        consume: bool,
+    ) -> Result<Option<CalculatedRespawnPoint>, RespawnChunkUnavailable> {
+        let point = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let server = self.world().server.upgrade();
+        let Some((point, server)) = point.zip(server) else {
+            return Ok(None);
+        };
+        let Some(world) = server.world_of_respawn_point(&point) else {
+            return Ok(None);
+        };
+        let pos = &point.position;
+        // Held until the end, or they could unload again before they are read.
+        let mut held = Vec::new();
+        let mut is_complete = true;
+        // The places to stand up next to a bed can be in the next chunks.
+        for x in (pos.0.x - 2) >> 4..=(pos.0.x + 2) >> 4 {
+            for z in (pos.0.z - 2) >> 4..=(pos.0.z + 2) >> 4 {
+                let chunk = Vector2::new(x, z);
+                if let Some(hold) = world.level.hold_chunk(chunk).await {
+                    held.push(hold);
+                } else if chunk == pos.chunk_position() {
+                    return Err(RespawnChunkUnavailable);
+                } else {
+                    is_complete = false;
+                }
+            }
+        }
+        let place = Self::find_respawn_place(world, &point, consume);
+        drop(held);
+        if place.is_none() && !is_complete {
+            return Err(RespawnChunkUnavailable);
+        }
+        Ok(place)
+    }
+
+    fn find_respawn_place(
+        world: Arc<World>,
+        respawn_point: &RespawnPoint,
+        consume: bool,
+    ) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
-        let respawn_point = {
-            let respawn_guard = self
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            respawn_guard.clone()?
-        };
-        let server = self.world().server.upgrade()?;
-        let world = server.world_of_respawn_point(&respawn_point)?;
         let pos = &respawn_point.position;
-
-        // Ensure chunks around the spawn position are fetched
-        let min_chunk_x = (pos.0.x - 2) >> 4;
-        let max_chunk_x = (pos.0.x + 2) >> 4;
-        let min_chunk_z = (pos.0.z - 2) >> 4;
-        let max_chunk_z = (pos.0.z + 2) >> 4;
-        for cx in min_chunk_x..=max_chunk_x {
-            for cz in min_chunk_z..=max_chunk_z {
-                world
-                    .level
-                    .get_or_fetch_chunk(Vector2::new(cx, cz), |_| ())
-                    .await;
-            }
-        }
-
         let (block, state_id) = world.get_block_and_state_id(pos);
 
         let (position, yaw, pitch, place) = if block == &Block::RESPAWN_ANCHOR
@@ -4605,7 +4667,7 @@ impl Player {
             && self.respawn_requested.swap(false, Ordering::Relaxed)
             && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
-            player.respawn_after_death();
+            player.respawn_after_death(false);
         }
         self.tick_recorded_scores();
         self.tick_raid_omen();
@@ -6660,16 +6722,6 @@ impl Player {
                 player.get_entity().set_rotation(yaw, pitch);
                 player.get_entity().last_pos.store(position);
 
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
-                }
-
                 let last_death_location = self
                     .last_death_location
                     .lock()
@@ -6760,6 +6812,13 @@ impl Player {
                 }
 
                 drop(moving);
+                let entered = if new_world.dimension == Dimension::THE_NETHER {
+                    Some("the_nether")
+                } else if new_world.dimension == Dimension::THE_END {
+                    Some("the_end")
+                } else {
+                    None
+                };
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
@@ -6767,6 +6826,13 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                // Plugins hear of the advancement and may send the player on to another world, so
+                // `moving` has to be free.
+                if let Some(dimension) = entered {
+                    self.trigger_advancement(advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: dimension.to_string(),
+                    });
+                }
                 return true;
             }
         }}
@@ -6913,7 +6979,13 @@ impl Player {
         let world = self.world();
         if let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
-            && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
+            && let Some(player_arc) = world
+                .get_online_player_by_uuid(self.gameprofile.id)
+                // Teleported to a world already that they do not enter any more.
+                .or_else(|| {
+                    self.is_leaving()
+                        .then(|| server.get_player_by_uuid(self.gameprofile.id))?
+                })
         {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
@@ -6945,6 +7017,34 @@ impl Player {
             ));
         }
         Some((to_world.clone(), position, yaw, pitch))
+    }
+
+    /// Decides where a player comes back while plugins hear that they leave. Returns false if a plugin cancelled it.
+    pub fn teleport_leaving(
+        &self,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> bool {
+        let Some((world, position, yaw, pitch)) =
+            self.fire_teleport_event(world, position, yaw, pitch, cause)
+        else {
+            return false;
+        };
+        let entity = self.get_entity();
+        entity.set_pos(position);
+        if !Arc::ptr_eq(&world, &self.world()) {
+            entity.set_world(world);
+        }
+        entity.set_rotation(
+            yaw.unwrap_or_else(|| entity.yaw.load()),
+            pitch.unwrap_or_else(|| entity.pitch.load()),
+        );
+        // The vehicle stays where it is.
+        self.root_vehicle_uuid.store(None);
+        true
     }
 
     /// Takes the player to the world that a plugin chose in the event of a teleport.
@@ -7312,19 +7412,8 @@ impl Player {
         {
             return None;
         }
-        // GameMasterBlock
-        // TODO: Extractor game_master flag, replace this list
-        let game_master = matches!(
-            block.id,
-            BlockId::COMMAND_BLOCK
-                | BlockId::CHAIN_COMMAND_BLOCK
-                | BlockId::REPEATING_COMMAND_BLOCK
-                | BlockId::STRUCTURE_BLOCK
-                | BlockId::JIGSAW
-                | BlockId::TEST_BLOCK
-                | BlockId::TEST_INSTANCE_BLOCK
-        );
-        if (game_master && !self.can_use_game_master_blocks())
+        if (crate::block::placement::is_game_master_block(block)
+            && !self.can_use_game_master_blocks())
             || self.block_action_restricted(block)
         {
             return None;
@@ -7636,6 +7725,13 @@ impl Player {
         if !self.has_client_loaded() {
             return;
         }
+        // Plugins or a totem may still save the player.
+        if self.death_undecided.load(Ordering::Relaxed)
+            && self.after_death.load().is_none()
+            && self.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
 
         let max_health = self.living_entity.get_max_health();
         let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
@@ -7694,19 +7790,21 @@ impl Player {
         }
     }
 
-    /// Brings a dead player back, as the button on the death screen does.
-    pub fn respawn_after_death(self: &Arc<Self>) {
+    /// Brings a dead player back. Only who clicked on the death screen of a hardcore world becomes a
+    /// spectator: a plugin that does it decides itself what the death costs.
+    pub fn respawn_after_death(self: &Arc<Self>, clicked: bool) {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
-        if self.living_entity.health.load() > 0.0 {
+        // A plugin may have healed the dead player.
+        if !self.living_entity.is_dead_or_dying() {
             return;
         }
         let player = self.clone();
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
-        let hardcore = server.basic_config.hardcore;
+        let hardcore = clicked && server.basic_config.hardcore;
         self.spawn_task(async move {
             player.respawn_in_world(respawning).await;
             if hardcore {
@@ -7954,8 +8052,12 @@ impl Player {
     /// Whether another player just hit this one to death, but the items didn't fall yet. A respawn
     /// would clear them. No client asks for one before it hears of the death.
     pub(crate) fn is_death_pending(&self) -> bool {
-        self.after_death.load().is_none()
-            && (self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty())
+        self.after_death.load().is_none() && self.may_be_dying()
+    }
+
+    /// Whether a death may wait or run. Also true for other hits and other work.
+    fn may_be_dying(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty()
     }
 
     /// Tells the client of the health again, unless the death still waits for the player's turn:
@@ -8089,6 +8191,16 @@ impl Player {
             });
         })
         .is_some()
+    }
+
+    /// [`Self::respawn`] for a plugin, which may ask for it in an event of the death or before that.
+    /// The rest of the death would hit the respawned player, so the next tick does it then.
+    pub async fn respawn_by_plugin(self: &Arc<Self>) {
+        if self.living_entity.is_dead_or_dying() && self.may_be_dying() {
+            self.respawn_requested.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.respawn().await;
     }
 
     pub async fn respawn(self: &Arc<Self>) {
@@ -8344,6 +8456,16 @@ impl Player {
         now.collect()
     }
 
+    /// Drops what is on the cursor and in the grid of the player's own menu, even if the inventory is
+    /// kept. Vanilla does it when the body goes away.
+    fn empty_own_menu_of_dead(&self) {
+        let _held = HeldCalls::start(self);
+        self.player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+    }
+
     pub fn handle_killed(&self, death: PlayerDeathEvent) {
         self.release_shoulders();
         self.trigger_advancement(
@@ -8396,6 +8518,7 @@ impl Player {
                 self.world().drop_stack(&block_pos, stack);
             }
         }
+        self.empty_own_menu_of_dead();
 
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);
@@ -8405,8 +8528,9 @@ impl Player {
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
-        // A client that is not loaded gets no health.
-        self.send_health();
+        // Also for the others, who see a dead player by the health. A client that is not loaded gets
+        // none.
+        self.set_health(0.0);
         if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
             self.set_client_loaded(false);
         }
@@ -11566,6 +11690,7 @@ impl EntityBase for Player {
                 .store(false, Ordering::Relaxed);
         }
 
+        self.get_entity().adopt_bukkit_values();
         self.has_played_before.store(
             nbt.get_bool("HasPlayedBefore").unwrap_or(false),
             Ordering::Relaxed,
@@ -11812,6 +11937,10 @@ pub struct RespawnPoint {
 
 /// The world, the position, yaw and pitch.
 type TeleportTarget = (Arc<World>, Vector3<f64>, Option<f32>, Option<f32>);
+
+/// The chunk of a bed or a respawn anchor can't load right now.
+#[derive(Debug)]
+pub struct RespawnChunkUnavailable;
 
 pub struct CalculatedRespawnPoint {
     /// The exact position to spawn at (centered in block).
