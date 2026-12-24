@@ -13,7 +13,9 @@ use xxhash_rust::xxh64::xxh64;
 use crate::chunk::{
     ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
-        anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
+        anvil::{
+            CHUNK_COUNT, HeldSectors, MAX_HELD_BYTES, SectorBitmap, SingleChunkDataSerializer,
+        },
         zstd,
     },
     io::{RegionFile, read_exact_at, write_all_at},
@@ -48,8 +50,10 @@ const fn sector_count(byte_len: u32) -> u32 {
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
 /// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
-/// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
-/// or its new version.
+/// is updated at offset 0, so a server killed at any point leaves every chunk readable in either
+/// its old or its new version. The disk may write the header before the data, so after a power
+/// loss that only holds for what was synced. The chunks as of the last sync stay where they are
+/// until the next one.
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -58,6 +62,7 @@ pub struct PumpFile {
     offsets: Box<[u32]>,
     lengths: Box<[u32]>,
     used_sectors: SectorBitmap,
+    held: HeldSectors,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
     lost_chunks: usize,
@@ -76,9 +81,11 @@ impl PumpFile {
             {
                 sync_file(file)?;
                 self.unsynced = false;
+                self.release_held();
             }
             return Ok(());
         }
+        let sync = sync || self.held.bytes(SECTOR_BYTES) > MAX_HELD_BYTES;
 
         let mut used_sectors = self.used_sectors.clone();
         let mut free_runs = self.used_sectors.free_runs();
@@ -135,6 +142,10 @@ impl PumpFile {
         if !run.is_empty() {
             write_all_at(file, &run, run_start)?;
         }
+        if sync {
+            // The new header must not reach the disk before the data it points at.
+            sync_file(file)?;
+        }
 
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
@@ -145,19 +156,23 @@ impl PumpFile {
             self.lengths = old_lengths;
             return Err(err);
         }
-        for (offset, count) in freed {
-            used_sectors.set(offset, count, false);
-        }
+        self.held.extend(freed);
         self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
         self.used_sectors = used_sectors;
         self.unsynced = true;
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
+            self.release_held();
         }
-        self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
+    }
+
+    /// Frees what the header on the disk no longer points at. Only called after a sync.
+    fn release_held(&mut self) {
+        self.held.release(&mut self.used_sectors);
+        self.truncate_unused_tail();
     }
 
     fn truncate_unused_tail(&mut self) {
@@ -229,6 +244,7 @@ impl RegionFile for PumpFile {
             offsets: vec![0; CHUNK_COUNT].into_boxed_slice(),
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
+            held: HeldSectors::default(),
             staged: FxHashMap::default(),
             unsynced: false,
             lost_chunks: 0,
@@ -309,8 +325,7 @@ impl RegionFile for PumpFile {
                 self.lengths[index] = len;
                 return Err(err);
             }
-            self.used_sectors.set(offset, sector_count(len), false);
-            self.truncate_unused_tail();
+            self.held.extend([(offset, sector_count(len))]);
             self.unsynced = true;
         } else {
             self.used_sectors.set(offset, sector_count(len), false);
@@ -521,11 +536,22 @@ mod tests {
         let expected = Bytes::from(vec![2; 64]);
         region.stage_chunk(0, PumpFile::encode_chunk(expected.clone(), &()).unwrap());
 
-        assert!(
-            region
-                .flush_with_sync(true, |_| Err(std::io::Error::other("sync failed")))
-                .is_err()
-        );
+        let written = std::fs::read(&path).unwrap()[..HEADER_BYTES].to_vec();
+        let headers = std::cell::RefCell::new(vec![written]);
+        let sync = |file: &File| {
+            let mut header = vec![0; HEADER_BYTES];
+            read_exact_at(file, &mut header, 0)?;
+            headers.borrow_mut().push(header);
+            if headers.borrow().len() == 3 {
+                return Err(std::io::Error::other("sync failed"));
+            }
+            Ok(())
+        };
+        assert!(region.flush_with_sync(true, sync).is_err());
+        // The data is synced before the new header is written.
+        let headers = headers.into_inner();
+        assert_eq!(headers[0], headers[1]);
+        assert_ne!(headers[1], headers[2]);
         assert!(region.has_staged());
         region.flush(false).unwrap();
         region.stage_chunk(
@@ -556,7 +582,7 @@ mod tests {
                 region.stage_chunk(index, PumpFile::encode_chunk(nbt.clone(), &()).unwrap());
                 expected[index] = Some(nbt);
             }
-            region.flush(false).unwrap();
+            region.flush(true).unwrap();
             assert_no_overlap(&region);
         }
         let file_len = std::fs::metadata(&path).unwrap().len();
