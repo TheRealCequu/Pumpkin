@@ -21,7 +21,8 @@ pub(super) struct Shoulders {
 
 impl Shoulders {
     fn take_for_release(&mut self, now: i64) -> [Option<NbtCompound>; 2] {
-        if self.mounted_at + SHOULDER_RELEASE_DELAY >= now {
+        // A time in the future is from another world.
+        if (0..=SHOULDER_RELEASE_DELAY).contains(&(now - self.mounted_at)) {
             return [None, None];
         }
         // A cancelled spawn keeps its NBT and waits another release delay before retrying.

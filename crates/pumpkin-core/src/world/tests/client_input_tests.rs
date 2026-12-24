@@ -664,9 +664,10 @@ async fn only_a_respawn_changes_the_health() -> TestResult {
     let fixture = fixture().await?;
     let player = &fixture.player;
     let living = &player.living_entity;
-    let nether = fixture
-        .server
-        .get_world_from_dimension(&pumpkin_data::dimension::Dimension::THE_NETHER);
+    let nether = fixture.server.create_world(
+        "Nether".into(),
+        pumpkin_data::dimension::Dimension::THE_NETHER,
+    )?;
     for x in -1..=1 {
         for z in -1..=1 {
             let empty = ChunkData::empty_sync(x, z);
@@ -689,6 +690,7 @@ async fn only_a_respawn_changes_the_health() -> TestResult {
             .clone()
             .teleport_world(world.clone(), place, None, None);
         assert!(change.await);
+        assert!(Arc::ptr_eq(&player.world(), world));
         healths.push(living.health.load());
     }
     assert_eq!(healths, [5.0, 5.0, 40.0, 40.0, 0.0, 0.0]);

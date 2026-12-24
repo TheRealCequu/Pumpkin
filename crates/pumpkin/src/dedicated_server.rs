@@ -386,6 +386,9 @@ fn refuse(message: &str) -> ! {
 
 fn fail(message: String) -> ! {
     console_output::stop_using_printer();
+    if !tracing::enabled!(tracing::Level::ERROR) {
+        refuse(&message);
+    }
     tracing::error!(
         "{}",
         TextComponent::text(message).embers().to_pretty_console()

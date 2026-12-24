@@ -72,7 +72,7 @@ impl NbtCompound {
         reader: &mut R,
         depth: usize,
     ) -> Result<(), Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth > reader.max_depth() {
             return Err(Error::MaxDepthExceeded);
         }
 
@@ -94,7 +94,7 @@ impl NbtCompound {
             reader.skip_string()?;
 
             // Skip Value
-            NbtTag::skip_data_depth(reader, tag_id, depth + 1)?;
+            NbtTag::skip_data_depth(reader, tag_id, depth)?;
         }
 
         Ok(())
@@ -110,7 +110,7 @@ impl NbtCompound {
         reader: &mut R,
         depth: usize,
     ) -> Result<Self, Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth > reader.max_depth() {
             return Err(Error::MaxDepthExceeded);
         }
 
@@ -134,7 +134,7 @@ impl NbtCompound {
 
             let name = reader.get_string()?;
             reader.account(64 + 2 * name.len())?;
-            let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1)?;
+            let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth)?;
 
             compound.child_tags.insert(name.into(), tag);
         }
@@ -552,6 +552,36 @@ mod tests {
         };
         assert!(read(false).is_err());
         assert!(read(true).is_err());
+    }
+
+    #[test]
+    fn files_are_read_deeper_than_packets() {
+        let read = |levels: usize| {
+            let mut tag = NbtCompound::new();
+            for _ in 0..levels {
+                let mut outer = NbtCompound::new();
+                outer.put_compound("a", tag);
+                tag = outer;
+            }
+            let bytes = crate::Nbt::new(String::new(), tag).write();
+            let bytes = &bytes[..];
+            [
+                crate::Nbt::read(&mut NbtReadHelperJava::from_network(Cursor::new(bytes))),
+                crate::Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes))),
+            ]
+            .map(|result| result.is_ok())
+        };
+        // Vanilla allows 512 levels. Without optimizations they need more stack than tests have.
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                assert_eq!(read(511), [true, true]);
+                assert_eq!(read(513), [false, true]);
+                assert_eq!(read(1025), [false, false]);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

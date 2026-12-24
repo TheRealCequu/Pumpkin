@@ -132,6 +132,10 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for LeNbtReadHelper<D> {
         &mut self.reader
     }
 
+    fn max_depth(&self) -> usize {
+        pumpkin_nbt::MAX_FILE_DEPTH
+    }
+
     /// The blobs come from our own assets, so they need no limit.
     fn account(&mut self, _bytes: usize) -> pumpkin_nbt::deserializer::Result<()> {
         Ok(())

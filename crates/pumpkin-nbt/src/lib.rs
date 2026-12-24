@@ -64,8 +64,10 @@ pub const INT_ARRAY_ID: u8 = 0x0B;
 /// Numeric identifier for a long-array tag.
 pub const LONG_ARRAY_ID: u8 = 0x0C;
 
-/// Maximum nesting depth allowed when decoding NBT compound or list tags.
+/// Maximum nesting depth of compounds and lists in one document, like in vanilla.
 pub const MAX_NBT_DEPTH: usize = 512;
+/// The same for files. They hold documents of clients and plugins inside of their own tags.
+pub const MAX_FILE_DEPTH: usize = 2 * MAX_NBT_DEPTH;
 /// Bytes that one document from a client may take in memory, counted like vanilla does.
 pub const NETWORK_QUOTA: usize = 2 << 20;
 

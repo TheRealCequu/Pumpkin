@@ -4147,18 +4147,24 @@ impl LivingEntity {
             updated_stack.decrement(1);
 
             if let Some(player) = caller.get_player() {
+                let using = player
+                    .using_totem
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.health.load() > 0.0 {
+                    // Another hit in this moment used one up.
+                    return true;
+                }
                 if !player.inventory.replace_stack_in_hand(
                     hand,
                     &protection_item,
                     updated_stack.clone(),
                 ) {
-                    if self.health.load() > 0.0 {
-                        // Another hit in this moment used it up.
-                        return true;
-                    }
                     // The player moved it away in this moment.
                     continue;
                 }
+                self.health.store(1.0);
+                drop(using);
                 player.set_health(1.0);
                 let slot_index = match hand {
                     Hand::Right => player.inventory.get_selected_slot() as usize,
@@ -4206,7 +4212,14 @@ impl LivingEntity {
             return true;
         }
 
-        false
+        // The same if none is left.
+        caller.get_player().is_some_and(|player| {
+            let _using = player
+                .using_totem
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.health.load() > 0.0
+        })
     }
 
     /// What the entity blocks with, and the angle of the hit to where it looks. `None` if the
@@ -4601,7 +4614,8 @@ impl LivingEntity {
             .last_damage_type
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.entity.world.load().get_world_age() - stamp > 40 {
+        // A time in the future is from another world.
+        if !(0..=40).contains(&(self.entity.world.load().get_world_age() - stamp)) {
             *last = None;
         }
         last.map(|damage_type| (damage_type, self.last_damage_attacker.load(Relaxed)))

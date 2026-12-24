@@ -99,7 +99,7 @@ final class ServerEvents {
 
     private static Fired fullCheck(patchbukkit.events.PlayerServerFullCheckEvent data, boolean isFull) {
         PlayerServerFullCheckEvent event = new PlayerServerFullCheckEvent(
-            new CraftPlayerProfile(BridgeUtils.convertUuid(data.getPlayerUuid()), data.getPlayerName()),
+            new CraftPlayerProfile(new GameProfile(BridgeUtils.convertUuid(data.getPlayerUuid()), data.getPlayerName())),
             Convert.text(data.getKickMessage()),
             isFull
         );

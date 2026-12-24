@@ -92,7 +92,8 @@ const STYLES: [&str; 5] = [
 ];
 
 /// `BossEvent.BossBarColor` by its name.
-fn parse_color(name: &str) -> Option<BossbarColor> {
+#[must_use]
+pub fn parse_color(name: &str) -> Option<BossbarColor> {
     Some(match name {
         "blue" => BossbarColor::Blue,
         "green" => BossbarColor::Green,
@@ -106,7 +107,8 @@ fn parse_color(name: &str) -> Option<BossbarColor> {
 }
 
 /// `BossEvent.BossBarOverlay` by its name.
-fn parse_style(name: &str) -> Option<BossbarDivisions> {
+#[must_use]
+pub fn parse_style(name: &str) -> Option<BossbarDivisions> {
     Some(match name {
         "notched_10" => BossbarDivisions::Notches10,
         "notched_12" => BossbarDivisions::Notches12,
@@ -115,6 +117,18 @@ fn parse_style(name: &str) -> Option<BossbarDivisions> {
         "progress" => BossbarDivisions::NoDivision,
         _ => return None,
     })
+}
+
+#[must_use]
+pub fn color_name(color: BossbarColor) -> &'static str {
+    let named = COLORS.iter().find(|name| parse_color(name) == Some(color));
+    named.copied().unwrap_or("white")
+}
+
+#[must_use]
+pub fn style_name(style: BossbarDivisions) -> &'static str {
+    let named = STYLES.iter().find(|name| parse_style(name) == Some(style));
+    named.copied().unwrap_or("progress")
 }
 
 fn bossbar_prefix(title: TextComponent, namespace: String) -> TextComponent {

@@ -100,10 +100,10 @@ public final class ShadowPlayers {
     private static final VarHandle PLAYED_BEFORE = field(CraftPlayer.class, "hasPlayedBefore", boolean.class);
     private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
     private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
-    /** Without the hook of its getter, which asks the server for everything that is saved. */
     /** Plugins can read the fields of Minecraft's players, which nobody notices. */
     private static final int FULL_COPY_TICKS = 20;
     private static int ticks;
+    /** Without the hook of its getter, which asks the server for everything that is saved. */
     private static final VarHandle PERSISTENT_DATA =
         field(CraftEntity.class, "persistentDataContainer", CraftPersistentDataContainer.class);
 
@@ -263,7 +263,8 @@ public final class ShadowPlayers {
 
     /** Another thread has put an older state into the object. */
     public static void forget(ServerPlayer player) {
-        if (player.connection != null && player.connection.connection.channel instanceof PatchBukkitVirtualChannel channel) {
+        if (player.connection != null && player.connection.connection instanceof ShadowConnection connection) {
+            PatchBukkitVirtualChannel channel = connection.own;
             channel.forgotten.incrementAndGet();
             channel.version = -1;
         }
@@ -339,7 +340,18 @@ public final class ShadowPlayers {
     }
 
     private static PatchBukkitVirtualChannel channel(ServerPlayer player) {
-        return (PatchBukkitVirtualChannel) player.connection.connection.channel;
+        return ((ShadowConnection) player.connection.connection).own;
+    }
+
+    /** Packet libraries put a channel of their own into the field of the connection. */
+    private static final class ShadowConnection extends Connection {
+        private final PatchBukkitVirtualChannel own;
+
+        ShadowConnection(PatchBukkitVirtualChannel channel) {
+            super(PacketFlow.SERVERBOUND);
+            own = channel;
+            this.channel = channel;
+        }
     }
 
     private static ServerPlayer create(UUID id) {
@@ -367,8 +379,7 @@ public final class ShadowPlayers {
             GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(server.registryAccess()))));
         VirtualChannelManager.getInstance().add(channel);
 
-        Connection connection = new Connection(PacketFlow.SERVERBOUND);
-        connection.channel = channel;
+        Connection connection = new ShadowConnection(channel);
         connection.address = address;
         connection.preparing = false;
         connection.protocolVersion = profile.getProtocolVersion();
@@ -550,7 +561,9 @@ public final class ShadowPlayers {
     private static ServerPlayer.RespawnConfig respawnConfig(PlayerState state) {
         var location = state.getRespawnPoint().getLocation();
         var position = location.getPosition();
-        ServerLevel level = ((CraftWorld) Convert.world(location.getWorld().getUuid())).getHandle();
+        // The player may stand in a world that Java knows and sleep in one that it does not.
+        if (!(Bukkit.getWorld(BridgeUtils.convertUuid(location.getWorld().getUuid())) instanceof CraftWorld world)) return null;
+        ServerLevel level = world.getHandle();
         return new ServerPlayer.RespawnConfig(
             RespawnData.of(
                 level.dimension(),

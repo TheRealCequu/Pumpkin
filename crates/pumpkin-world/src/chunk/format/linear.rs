@@ -317,8 +317,8 @@ pub struct LinearV2File {
     /// The file was written without a sync since the last sync.
     unsynced: bool,
 
-    /// At most this many chunks were in buckets that are damaged.
-    lost_chunks: usize,
+    /// Buckets that can't be read. Their bytes are kept until one of their chunks is saved.
+    damaged_buckets: Vec<usize>,
 }
 
 impl LinearV2File {
@@ -333,7 +333,7 @@ impl LinearV2File {
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
             unsynced: false,
-            lost_chunks: 0,
+            damaged_buckets: Vec::new(),
         }
     }
 
@@ -452,7 +452,7 @@ impl LinearV2File {
         let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
         let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
         let mut buckets = vec![None; bucket_count];
-        let mut lost_chunks = 0;
+        let mut damaged_buckets = Vec::new();
 
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
             let compressed_size = entry.size as usize;
@@ -477,7 +477,7 @@ impl LinearV2File {
                 // Skip the corrupted bucket rather than aborting the whole
                 // file — the remaining buckets may be intact.
                 buf.advance(compressed_size);
-                lost_chunks += Self::chunks_per_bucket(grid_size);
+                damaged_buckets.push(bucket_idx);
                 continue;
             }
 
@@ -487,7 +487,7 @@ impl LinearV2File {
                 Ok(records) => records,
                 Err(err) => {
                     error!("Linear v2: can't read bucket {bucket_idx}: {err}");
-                    lost_chunks += Self::chunks_per_bucket(grid_size);
+                    damaged_buckets.push(bucket_idx);
                     continue;
                 }
             };
@@ -509,7 +509,7 @@ impl LinearV2File {
             buckets,
             staged: false,
             unsynced: false,
-            lost_chunks,
+            damaged_buckets,
         })
     }
 }
@@ -538,7 +538,12 @@ impl RegionFile for LinearV2File {
     }
 
     fn lost_chunks(&self) -> usize {
-        self.lost_chunks
+        self.damaged_buckets.len() * Self::chunks_per_bucket(self.grid_size)
+    }
+
+    fn removes_lost_chunks(&self, index: usize) -> bool {
+        self.damaged_buckets
+            .contains(&Self::chunk_bucket_index(index, self.grid_size))
     }
 
     fn has_chunk(&self, index: usize) -> bool {
@@ -573,7 +578,9 @@ impl RegionFile for LinearV2File {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         self.chunks_data[index] = Some(chunk);
-        self.buckets[Self::chunk_bucket_index(index, self.grid_size)] = None;
+        let bucket = Self::chunk_bucket_index(index, self.grid_size);
+        self.buckets[bucket] = None;
+        self.damaged_buckets.retain(|damaged| *damaged != bucket);
         self.staged = true;
     }
 

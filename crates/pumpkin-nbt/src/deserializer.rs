@@ -328,6 +328,9 @@ pub trait NbtReadHelper<'a> {
     /// Counts what a tag takes in memory, and fails above the quota of this reader.
     fn account(&mut self, bytes: usize) -> Result<()>;
 
+    /// How deep compounds and lists may be nested for this reader.
+    fn max_depth(&self) -> usize;
+
     /// Advances by `count` bytes.
     fn skip_bytes(&mut self, count: i64) -> Result<()> {
         self.reader().seek_relative(count)
@@ -404,6 +407,7 @@ pub struct NbtReadHelperJava<D> {
     reader: D,
     /// Bytes that the tags read from here may still take.
     quota: usize,
+    max_depth: usize,
 }
 
 impl<D> NbtReadHelperJava<D> {
@@ -412,6 +416,7 @@ impl<D> NbtReadHelperJava<D> {
         Self {
             reader: r,
             quota: usize::MAX,
+            max_depth: crate::MAX_FILE_DEPTH,
         }
     }
 
@@ -420,6 +425,7 @@ impl<D> NbtReadHelperJava<D> {
         Self {
             reader: r,
             quota: crate::NETWORK_QUOTA,
+            max_depth: crate::MAX_NBT_DEPTH,
         }
     }
 }
@@ -429,6 +435,7 @@ pub struct NbtReadHelperBedrock<D> {
     reader: D,
     /// Bytes that the tags read from here may still take.
     quota: usize,
+    max_depth: usize,
 }
 
 impl<D> NbtReadHelperBedrock<D> {
@@ -437,6 +444,7 @@ impl<D> NbtReadHelperBedrock<D> {
         Self {
             reader: r,
             quota: usize::MAX,
+            max_depth: crate::MAX_FILE_DEPTH,
         }
     }
 
@@ -445,6 +453,7 @@ impl<D> NbtReadHelperBedrock<D> {
         Self {
             reader: r,
             quota: crate::NETWORK_QUOTA,
+            max_depth: crate::MAX_NBT_DEPTH,
         }
     }
 }
@@ -467,6 +476,10 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperJava<D> {
     fn account(&mut self, bytes: usize) -> Result<()> {
         self.quota = self.quota.checked_sub(bytes).ok_or(Error::QuotaExceeded)?;
         Ok(())
+    }
+
+    fn max_depth(&self) -> usize {
+        self.max_depth
     }
 
     fn skip_string(&mut self) -> Result<()> {
@@ -600,6 +613,10 @@ impl<'a, D: NbtDataSource<'a>> NbtReadHelper<'a> for NbtReadHelperBedrock<D> {
     fn account(&mut self, bytes: usize) -> Result<()> {
         self.quota = self.quota.checked_sub(bytes).ok_or(Error::QuotaExceeded)?;
         Ok(())
+    }
+
+    fn max_depth(&self) -> usize {
+        self.max_depth
     }
 
     fn skip_string(&mut self) -> Result<()> {

@@ -5,7 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use pumpkin_config::PumpkinConfig;
+use pumpkin_config::{
+    PumpkinConfig,
+    chunk::{AnvilChunkConfig, ChunkConfig},
+};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_datafix::file_fixes::{WORLD_LAYOUT_MIGRATION_VERSION, upgrade_world_layout};
 use pumpkin_nbt::{
@@ -201,6 +204,16 @@ fn container(folder: &Path) -> Result<PathBuf, String> {
 impl OldWorld {
     /// What the server reads from its settings, but the old one had in its world.
     pub fn apply(&self, config: &mut PumpkinConfig) {
+        // Map and backup programs go on reading the files until the owner wants another format.
+        let has = |format: &str| {
+            let mut files = self.files.iter();
+            files.any(|file| file.to.extension().is_some_and(|end| end == format))
+        };
+        config.advanced.world.chunk = if has("linear") && !has("mca") {
+            ChunkConfig::Linear
+        } else {
+            ChunkConfig::Anvil(AnvilChunkConfig::of_vanilla())
+        };
         let basic = &mut config.basic;
         if let Some(seed) = self
             .level
@@ -299,6 +312,16 @@ impl OldWorld {
                 ],
             ),
         )?;
+        if let Some(bars) = level.get_compound("CustomBossEvents") {
+            write_data(&data.join("custom_boss_events.dat"), version, bars.clone())?;
+        }
+        if let Some(events) = level.get_list("ScheduledEvents") {
+            let events = events.iter().filter_map(NbtTag::extract_compound);
+            let events = events.map(|event| NbtTag::Compound(scheduled_event(event)));
+            let mut scheduled = NbtCompound::new();
+            scheduled.put_list("events", events.collect());
+            write_data(&data.join("scheduled_events.dat"), version, scheduled)?;
+        }
         if let Some(fight) = self
             .end_level
             .as_ref()
@@ -380,6 +403,22 @@ fn renamed(tag: &NbtCompound, names: &[(&str, &str)]) -> NbtCompound {
         }
     }
     tag
+}
+
+fn scheduled_event(event: &NbtCompound) -> NbtCompound {
+    let mut event = renamed(
+        event,
+        &[
+            ("Name", "id"),
+            ("TriggerTime", "trigger_time"),
+            ("Callback", "callback"),
+        ],
+    );
+    if let Some(callback) = event.get_compound("callback") {
+        let callback = renamed(callback, &[("Type", "type"), ("Name", "id")]);
+        event.put_compound("callback", callback);
+    }
+    event
 }
 
 fn picked(tag: &NbtCompound, names: &[(&str, &str)]) -> NbtCompound {

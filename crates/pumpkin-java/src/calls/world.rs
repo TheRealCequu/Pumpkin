@@ -127,7 +127,7 @@ pub fn get_world_info(
         spawn_z: info.spawn_z,
         spawn_angle: info.spawn_yaw,
         spawn_pitch: info.spawn_pitch,
-        auto_save: world.level.save_enabled.load(Ordering::Relaxed),
+        auto_save: world.level.has_autosave(),
         view_distance: world.view_distances().0.get().into(),
         simulation_distance: world.simulation_distance().get().into(),
         has_spawn: info.spawn_dimension == dimension.minecraft_name,
@@ -260,7 +260,12 @@ pub fn set_world_limits(request: world::SetWorldLimitsRequest) -> CallResult<()>
             .ok_or_else(|| format!("{chunks} is no distance"))
     };
     if let Some(enabled) = request.auto_save {
-        world.level.save_enabled.store(enabled, Ordering::Relaxed);
+        if enabled {
+            world.level.set_autosave(true);
+        } else {
+            // Unloads still write: a plugin may leave it off for good.
+            world.level.save_enabled.store(false, Ordering::Relaxed);
+        }
     }
     if let Some(chunks) = request.view_distance {
         world.set_view_distance(distance(chunks)?);

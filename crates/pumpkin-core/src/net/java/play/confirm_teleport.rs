@@ -108,12 +108,14 @@ mod view_tests {
 
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::effect::StatusEffect;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_data::potion::Effect;
     use pumpkin_protocol::java::client::play::{
         CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
-        CPlayerPosition, CRemovePlayerInfo, CRespawn, GameEvent, InitChat, PlayerAction,
-        PlayerInfoFlags,
+        CPlayerPosition, CRemovePlayerInfo, CRespawn, CUpdateMobEffect, GameEvent, InitChat,
+        PlayerAction, PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
     use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
@@ -146,7 +148,7 @@ mod view_tests {
             api::events::world::chunk_send::ChunkSend,
             api::events::{
                 EventPriority,
-                entity::entity_portal::EntityPortalEvent,
+                entity::{entity_portal::EntityPortalEvent, entity_potion_effect::EffectCause},
                 player::{
                     player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
                     player_respawn::PlayerRespawnEvent,
@@ -454,12 +456,16 @@ mod view_tests {
         player.set_respawn_point(&world, anchor, 45.0, 0.0, false);
         for consume in [false, true] {
             let exit = player
-                .calculate_respawn_point(consume)
+                .calculate_respawn_point()
                 .await
                 .map_err(|_| "no chunk")?
                 .ok_or("missing anchor exit")?;
             assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
             assert_eq!(exit.yaw, 0.0);
+            let charged = exit.anchor.ok_or("a free respawn")?;
+            if consume {
+                charged.use_charge();
+            }
             let state = Anchor::from_state_id(world.get_block_state_id(&anchor));
             assert_eq!(state.charges, u8::from(!consume));
         }
@@ -587,6 +593,49 @@ mod view_tests {
         packets.extend(received_packets(&player, &mut decoder).await?);
         assert_eq!(win_game(&packets), 0);
         assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    /// The client forgets both with every respawn packet.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn effects_and_a_kept_level_are_sent_again() -> TestResult<()> {
+        let (_directory, server, nether, player, peer) =
+            java_player_in(&Dimension::THE_NETHER).await?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let overworld = load_spawn_chunk(&server);
+        nether
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let endless = Effect {
+            effect_type: &StatusEffect::NIGHT_VISION,
+            duration: -1,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        };
+        assert!(player.add_effect(endless, EffectCause::Unknown));
+        let target = Vector3::new(0.5, 64.0, 0.5);
+        received_packets(&player, &mut decoder).await?;
+        let change = player.teleport_world(overworld.clone(), target, None, None);
+        assert!(change.await);
+        let packets = received_packets(&player, &mut decoder).await?;
+        let place = |id: i32| packets.iter().position(|(packet, _)| *packet == id);
+        let respawn = place(CRespawn::to_id(CURRENT_MC_VERSION)).ok_or("no respawn")?;
+        let effect = place(CUpdateMobEffect::to_id(CURRENT_MC_VERSION)).ok_or("no effect")?;
+        assert!(respawn < effect);
+
+        for world in [&nether, &overworld] {
+            world.set_game_rule(&GameRule::KeepInventory, GameRuleValue::Bool(true));
+        }
+        player.set_experience(30, 0.0, 0);
+        player.last_sent_xp.store(30, Ordering::Relaxed);
+        player.living_entity.health.store(0.0);
+        player.respawn().await;
+        assert_eq!(player.experience_level.load(Ordering::Relaxed), 30);
+        assert_ne!(player.last_sent_xp.load(Ordering::Relaxed), 30);
         Ok(())
     }
 

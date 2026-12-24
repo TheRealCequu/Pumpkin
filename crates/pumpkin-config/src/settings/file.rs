@@ -170,6 +170,14 @@ pub fn lacks(source: &str, name: &str) -> bool {
         .contains_key(name)
 }
 
+/// Whether the file has a value at `path`.
+pub fn has(source: &str, path: &[&str]) -> bool {
+    let arena = Arena::new();
+    let document = toml_spanner::parse_recoverable(source, &arena);
+    let path: Vec<_> = path.iter().map(ToString::to_string).collect();
+    find(document.table(), &path).is_some()
+}
+
 /// The mistake in half a sentence, without any secret.
 fn explain(source: &str, error: &toml_spanner::Error) -> String {
     let offset = source.floor_char_boundary(error.span().range().start.min(source.len()));

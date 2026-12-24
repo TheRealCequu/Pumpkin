@@ -73,7 +73,9 @@ Docker kills a server that is still saving.
   `loopback_only` and `[plugins.overrides]` do nothing for them: a Java plugin can do everything the server can. To turn
   one off, take its file out of the folder `plugins` and restart.
 - A plugin can't unload a world without saving it yet. An arena that should be reset that way keeps its damage.
-- Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
+- Plugins that read or change the packets of the server don't work fully yet: they only see the packets that plugins
+  send. These are packet libraries, protocol translators and some plugins against cheats, for scoreboards and holograms.
+  The log says so once. Plugins that need classes of a certain Minecraft version may not start.
 - Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet. With both in `plugins`,
   the server does not start.
 - For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you
@@ -88,8 +90,14 @@ Docker kills a server that is still saving.
 
 ## World format
 
-Phynix saves the chunks in its own format `pump`, also those of a world it has taken over. If a map or backup plugin can't
-read it, stop the server, make a backup, and change `[world.chunk]` in `phynix.toml` to this:
+`[world.chunk]` in `phynix.toml` says in which format all worlds are saved. A new server gets `pump`, the format of Phynix.
+A world it has taken over keeps its `.mca` files, which map and backup plugins can read. If the file doesn't say which
+format to use, the world keeps the one it has.
+
+An extra world also gets the format in `phynix.toml` when it is loaded, and its old files are deleted. So keep a copy of a
+map before you load it.
+
+If a map or backup plugin can't read `pump`, stop the server, make a backup, and change `[world.chunk]` to this:
 
 ```toml
 [world.chunk]

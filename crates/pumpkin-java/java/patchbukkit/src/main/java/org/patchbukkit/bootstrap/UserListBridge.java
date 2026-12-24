@@ -2,6 +2,7 @@ package org.patchbukkit.bootstrap;
 
 import com.google.common.net.InetAddresses;
 import com.google.protobuf.ByteString;
+import io.papermc.paper.configuration.GlobalConfiguration;
 import java.io.File;
 import java.util.Date;
 import java.util.EnumMap;
@@ -68,6 +69,9 @@ public final class UserListBridge {
         BridgePatcher.register(CachedUserNameToIdResolver.class, "UserListBridge", builder -> builder
             .visit(Advice.to(Find.class).on(named("get").and(isPublic()).and(returns(Optional.class))))
             .visit(Advice.to(FindCached.class).on(named("getIfCached")))
+        );
+        BridgePatcher.register(GlobalConfiguration.Proxies.class, "UserListBridge", builder -> builder
+            .visit(Advice.to(HasAccountIds.class).on(named("isProxyOnlineMode")))
         );
         BridgePatcher.register(PlayerDataStorage.class, "UserListBridge", builder -> builder
             .visit(Advice.to(LoadPlayer.class).on(named("load").and(takesArguments(NameAndId.class))))
@@ -299,6 +303,14 @@ public final class UserListBridge {
             @Advice.Return(readOnly = false) Optional<NameAndId> answer
         ) {
             if (found != null) answer = Optional.of(found);
+        }
+    }
+
+    /** The settings of a proxy are in the server's own file. */
+    public static final class HasAccountIds {
+        @Advice.OnMethodExit
+        public static void onExit(@Advice.Return(readOnly = false) boolean answer) {
+            answer = ServerBridge.info().getHasAccountIds();
         }
     }
 

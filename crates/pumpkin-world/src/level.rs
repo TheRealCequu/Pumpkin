@@ -1,4 +1,6 @@
-use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::chunk_system::{
+    ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel, REFUSED_RETRY_DELAY,
+};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
@@ -22,7 +24,7 @@ use crate::{
 };
 use arc_swap::ArcSwap;
 use crossbeam::queue::SegQueue;
-use dashmap::{DashMap, Entry};
+use dashmap::{DashMap, DashSet, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
 use pumpkin_data::dimension::Dimension;
@@ -106,6 +108,8 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    /// Chunks whose last loading failed, until one succeeds.
+    pub failed_chunks: Arc<DashSet<Vector2<i32>, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
@@ -597,6 +601,7 @@ impl Level {
             tick_clock: AtomicI64::new(0),
             region_clock: OnceLock::new(),
             loaded_chunks: Arc::default(),
+            failed_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
@@ -864,6 +869,18 @@ impl Level {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ticket
             .contains_key(&chunk)
+    }
+
+    /// Turns the autosave on or off like `/save-on` and `/save-off`, and returns whether that
+    /// changed anything. While it is off, unloads don't write either, so the files can be copied.
+    pub fn set_autosave(&self, enabled: bool) -> bool {
+        let was_enabled = self.save_enabled.swap(enabled, Ordering::Relaxed);
+        let was_held = self.writes_held.swap(!enabled, Ordering::Relaxed);
+        was_enabled != enabled || was_held == enabled
+    }
+
+    pub fn has_autosave(&self) -> bool {
+        self.save_enabled.load(Ordering::Relaxed) && !self.writes_held.load(Ordering::Relaxed)
     }
 
     pub fn clean_entity_chunks(
@@ -1436,6 +1453,9 @@ impl Level {
                                     pos.x,
                                     pos.y
                                 );
+                                if !err.is_unsupported_version() {
+                                    level.retry_entity_chunk(pos, sender.clone());
+                                }
                             }
                             data @ (LoadedData::Missing(pos) | LoadedData::Error((pos, _))) => {
                                 let is_damaged = matches!(data, LoadedData::Error(_));
@@ -1473,6 +1493,31 @@ impl Level {
         });
 
         receiver
+    }
+
+    /// Reads a refused entity chunk again every minute, like its terrain, while somebody sees it.
+    fn retry_entity_chunk(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        sender: mpsc::Sender<(Weak<ChunkEntityData>, bool)>,
+    ) {
+        let level = self.clone();
+        self.spawn_task(async move {
+            loop {
+                select! {
+                    () = level.cancel_token.cancelled() => return,
+                    () = sender.closed() => return,
+                    () = tokio::time::sleep(REFUSED_RETRY_DELAY) => {}
+                }
+                if !level.is_chunk_watched(&pos) {
+                    return;
+                }
+                if let Some(chunk) = level.load_entity_chunk(pos).await {
+                    let _ = sender.send((Arc::downgrade(&chunk), true)).await;
+                    return;
+                }
+            }
+        });
     }
 
     pub async fn get_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncEntityChunk {
@@ -1672,6 +1717,19 @@ impl Level {
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
+    }
+
+    /// Whether the chunk is not loaded, but a ticket has it loaded completely and nothing failed.
+    pub fn is_chunk_on_its_way(&self, pos: &Vector2<i32>) -> bool {
+        !self.is_chunk_loaded(pos)
+            && !self.failed_chunks.contains(pos)
+            && self
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pos_level
+                .get(pos)
+                .is_some_and(|level| *level <= ChunkLoading::FULL_CHUNK_LEVEL)
     }
 
     /// Reserve before checking identity. The scheduler checks this set and

@@ -1,5 +1,6 @@
 """Joining, leaving, chatting, messages and teleports: what the clients see of it and what plugins find."""
 
+import json
 import time
 
 from bots import Bot, BotError
@@ -667,3 +668,59 @@ def asked_by_packet_plugins(t):
     """A plugin asks the player something for every packet, while threads send and the main thread changes the player."""
     bot = t.bot("Asked")
     t.equal("nobody waits for ever", "through", t.server.probe(f"packet-plugin {bot.name}", seconds=40))
+
+
+@test(alone=True, files={"Probe/channel-listener": ""})
+def packet_library_installed(t):
+    """The server starts with a plugin that wants every connection, and players are known."""
+    bot = t.bot("Known")
+    t.equal("plugins know the player", bot.name, t.server.probe(f"gone-player {bot.name}")["name"])
+
+
+@test(alone=True, broken={"nobody protects": "the block of the hooked player stays"})
+def protected_next_to_hooked_players(t):
+    """A plugin hooks into the connection of one player. Protection still counts for that one and those who join later."""
+    first = t.bot("Hooked")
+    t.equal("the hook", "hooked", t.server.probe(f"hook-packets {first.name}"))
+    if not t.broken_by("nobody protects"):
+        t.server.when("BlockBreakEvent", "cancel")
+    later = t.bot("Later", at=t.at(4), game_mode="creative")
+    t.console(f"gamemode creative {first.name}")
+    for who, bot, place in ("the hooked player", first, t.at(0, 2)), ("who joined later", later, t.at(4, 2)):
+        t.console("setblock {} {} {} minecraft:stone".format(*place))
+        bot.wait_block(*place, "minecraft:stone")
+        bot.do("dig", at=list(place), ticks=1)
+        bot.sync()
+        time.sleep(0.5)
+        t.equal(f"the block of {who} stays", True, t.server_block(place, "minecraft:stone"))
+    online = lambda: t.server.probe(f"gone-player {first.name}")["online"]
+    first.leave()
+    time.sleep(1)
+    t.equal("the hooked player is gone", False, online())
+    t.rejoin(first)
+    t.equal("and back", True, online())
+
+
+@test(alone=True, broken={"nobody is refused": "a plugin refuses a name with an umlaut"})
+def strange_names(t):
+    """Without accounts the server allows more names than Bukkit. A plugin can still refuse them."""
+    if not t.broken_by("nobody is refused"):
+        t.server.when("AsyncPlayerPreLoginEvent", "refuse-login")
+    t.like("a plugin refuses a name with an umlaut", "Refused", try_to_join(stranger(t, "Jürgen")))
+
+
+@test(alone=True, only="phynix", broken={"no proxy": "a plugin finds the account behind a proxy"})
+def names_behind_a_proxy(t):
+    """The proxy checks the accounts, so a name stands for the account and not for an id made of the name."""
+    account = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    t.server.stop()
+    folder = t.server.directory
+    if not t.broken_by("no proxy"):
+        config = folder / "phynix.toml"
+        settings = config.read_text().replace("[networking.proxy]\nenabled = false", "[networking.proxy]\nenabled = true")
+        config.write_text(settings.replace('[networking.proxy.velocity]\nenabled = false\nsecret = ""',
+                                           '[networking.proxy.velocity]\nenabled = true\nsecret = "of-the-test"'))
+    (folder / "data/usercache.json").write_text(json.dumps(
+        [{"name": "Somebody", "uuid": account, "expiresOn": "2099-01-01T00:00:00Z"}]))
+    t.server.start()
+    t.equal("a plugin finds the account behind a proxy", account, t.server.probe("offline-id Somebody"))

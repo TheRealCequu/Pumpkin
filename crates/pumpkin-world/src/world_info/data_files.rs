@@ -90,12 +90,14 @@ impl WorldGenSettingsData {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct DimensionClock {
     pub total_ticks: i64,
+    /// What else the file has, such as `paused` and `rate`. Nothing here uses it yet.
+    pub other: NbtCompound,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct WorldClocksData {
     pub clocks: std::collections::HashMap<String, DimensionClock>,
     pub data_version: i32,
@@ -372,7 +374,7 @@ pub fn write_forced_chunks(
     let file = File::create(&temporary)?;
     let mut writer = BufWriter::new(file);
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        .map_err(WorldInfoError::from_write)?;
     writer.flush()?;
     writer.get_ref().sync_all()?;
     drop(writer);
@@ -614,7 +616,7 @@ fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound
 fn write_whole(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
     let mut bytes = Vec::new();
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut bytes)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        .map_err(WorldInfoError::from_write)?;
     write_file_atomically(path, &bytes, true)?;
     Ok(())
 }
@@ -642,7 +644,6 @@ pub fn write_world_gen_settings(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
     let mut inner = NbtCompound::new();
-    inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
     inner.put_bool("generate_structures", true);
     inner.put_bool("bonus_chest", false);
@@ -687,6 +688,7 @@ pub fn write_world_gen_settings(
     inner.put_compound("dimensions", dims_comp);
 
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
     write_whole(&path, root)
 }
@@ -704,9 +706,9 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
             GameRuleValue::Int(i) => inner.put(&key, NbtTag::Int(*i as i32)),
         }
     }
-    inner.put_int("DataVersion", data_version);
 
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", data_version);
     root.put_compound("data", inner);
     root
 }
@@ -889,17 +891,21 @@ fn world_clocks_from_nbt(root: &NbtCompound) -> WorldClocksData {
         return result;
     };
 
-    result.data_version = inner.get_int("DataVersion").unwrap_or(0);
+    result.data_version = root
+        .get_int("DataVersion")
+        .or_else(|| inner.get_int("DataVersion"))
+        .unwrap_or(0);
 
     for (key, tag) in &inner.child_tags {
         if key.as_ref() == "DataVersion" {
             continue;
         }
         if let NbtTag::Compound(dim_compound) = tag {
-            let total_ticks = dim_compound.get_long("total_ticks").unwrap_or(0);
-            result
-                .clocks
-                .insert(key.to_string(), DimensionClock { total_ticks });
+            let clock = DimensionClock {
+                total_ticks: dim_compound.get_long("total_ticks").unwrap_or(0),
+                other: dim_compound.clone(),
+            };
+            result.clocks.insert(key.to_string(), clock);
         }
     }
 
@@ -915,13 +921,13 @@ pub fn write_world_clocks(
 
     let mut inner = NbtCompound::new();
     for (dim_name, clock) in &clocks.clocks {
-        let mut dim_compound = NbtCompound::new();
+        let mut dim_compound = clock.other.clone();
         dim_compound.put_long("total_ticks", clock.total_ticks);
         inner.put_compound(dim_name, dim_compound);
     }
-    inner.put_int("DataVersion", clocks.data_version);
 
     let mut root = NbtCompound::new();
+    root.put_int("DataVersion", clocks.data_version);
     root.put_compound("data", inner);
 
     write_whole(&path, root)
@@ -999,13 +1005,13 @@ pub fn write_custom_boss_events_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 /// Creates an empty root scheduled-events file only when neither supported layout has one.
 ///
-/// Preserves imported events without loading or executing them. A path inspection error
-/// also prevents stub creation so potentially existing events are not shadowed.
+/// A path inspection error also prevents stub creation so potentially existing events are not
+/// shadowed.
 ///
 /// # Errors
 /// Returns an error if directory creation, file creation, or NBT serialization fails.
@@ -1013,7 +1019,7 @@ pub fn write_scheduled_events_stub(
     level_folder: &Path,
     data_version: i32,
 ) -> Result<(), WorldInfoError> {
-    // Until events can be loaded, do not shadow imported events with an empty root file.
+    // Do not shadow imported events with an empty root file.
     if find_overworld_data_file(level_folder, "scheduled_events.dat").is_some() {
         return Ok(());
     }
@@ -1028,7 +1034,7 @@ pub fn write_scheduled_events_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_random_sequences_stub(
@@ -1050,7 +1056,7 @@ pub fn write_random_sequences_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
@@ -1066,7 +1072,7 @@ pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 pub fn write_stopwatches_stub(
@@ -1087,7 +1093,7 @@ pub fn write_stopwatches_stub(
 
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+        .map_err(WorldInfoError::from_write)
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -82,6 +82,7 @@ public final class VirtualChannelManager {
     }
 
     private static volatile boolean lastInterceptionState = false;
+    private static final java.util.concurrent.atomic.AtomicBoolean WARNED = new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
      * Updates Rust-side {@code PACKET_INTERCEPTION_ENABLED} flag based on whether any active
@@ -99,8 +100,15 @@ public final class VirtualChannelManager {
         }
         // The server starts without it.
         if (needed == lastInterceptionState) return;
-        org.patchbukkit.bridge.NativeFastPathFfi.setPacketInterception(needed);
         lastInterceptionState = needed;
+        try {
+            org.patchbukkit.bridge.NativeFastPathFfi.setPacketInterception(needed);
+        } catch (org.patchbukkit.bridge.NativeCallException e) {
+            // Whoever calls this makes a player or starts the server, and other plugins need both.
+            if (needed && WARNED.compareAndSet(false, true)) {
+                LOGGER.warning("A plugin wants to read or change the packets of the server. Phynix does not support this yet: the plugin only sees the packets that plugins send.");
+            }
+        }
     }
 
     /**

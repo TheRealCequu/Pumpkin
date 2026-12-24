@@ -33,7 +33,7 @@ impl MovingBlockData {
     #[must_use]
     pub fn read(nbt: &NbtCompound) -> Self {
         let moved_state = nbt
-            .get_compound(BLOCK_STATE)
+            .get(BLOCK_STATE)
             .and_then(BlockStateCodec::state_from_nbt)
             .map_or(Block::AIR.default_state, BlockState::from_id);
         let direction = nbt
@@ -51,7 +51,7 @@ impl MovingBlockData {
     }
 
     pub fn write(&self, nbt: &mut NbtCompound) {
-        nbt.put_compound(
+        nbt.put(
             BLOCK_STATE,
             BlockStateCodec::state_to_nbt(self.moved_state.id),
         );
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     fn moved_state_survives_a_save() {
         let mut props = StickyPistonLikeProperties::default(&Block::STICKY_PISTON);
-        props.extended = false;
+        props.extended = true;
         let moved_state = BlockState::from_id(props.to_state_id(&Block::STICKY_PISTON));
         let data = MovingBlockData {
             moved_state,
@@ -85,10 +85,10 @@ mod tests {
         let mut nbt = NbtCompound::new();
         data.write(&mut nbt);
 
-        // Vanilla `BlockState.CODEC` layout: {Name, Properties}.
+        // Vanilla `BlockState.CODEC` layout: {id, properties}.
         assert_eq!(
             nbt.get_compound("blockState")
-                .and_then(|block_state| block_state.get_string("Name")),
+                .and_then(|block_state| block_state.get_string("id")),
             Some("minecraft:sticky_piston")
         );
 

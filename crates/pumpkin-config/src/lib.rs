@@ -166,6 +166,18 @@ impl LoadConfiguration for PumpkinConfig {
         settings::find_unknown(source)
     }
 
+    fn adopt(&mut self, source: &str, config_dir: &Path) -> Option<String> {
+        if settings::has(source, &["world", "chunk", "type"]) {
+            return None;
+        }
+        let world = config_dir.join(self.basic.get_world_path());
+        let (used, name) = ChunkConfig::of_world(&world)?;
+        self.advanced.world.chunk = used;
+        Some(format!(
+            "world.chunk.type is not set. The world keeps its format, which is {name}."
+        ))
+    }
+
     fn out_of_range(&self) -> Vec<String> {
         settings::out_of_range(self)
     }
@@ -550,6 +562,7 @@ pub trait LoadConfiguration {
                     path.display()
                 )
             })?;
+            let adopted = merged_config.adopt(&file_content, config_dir);
             let corrections = merged_config.correct();
             merged_config
                 .validate()
@@ -559,6 +572,9 @@ pub trait LoadConfiguration {
             }
             for unknown in Self::find_unknown(&file_content) {
                 eprintln!("{}, {unknown}", path.display());
+            }
+            if let Some(adopted) = adopted {
+                println!("{adopted}");
             }
             for correction in &corrections {
                 eprintln!("{}: {correction}", path.display());
@@ -606,7 +622,10 @@ pub trait LoadConfiguration {
 
             merged_config
         } else {
-            let content = Self::default();
+            let mut content = Self::default();
+            if let Some(adopted) = content.adopt("", config_dir) {
+                println!("{adopted}");
+            }
             match toml::to_string(&content) {
                 Ok(toml_str) => {
                     if let Err(err) = fs::write(&path, toml_str) {
@@ -674,6 +693,12 @@ pub trait LoadConfiguration {
         Vec::new()
     }
 
+    /// Takes what is not set in `source` from the files of the server where the default would change
+    /// them. Returns a sentence about it.
+    fn adopt(&mut self, _source: &str, _config_dir: &Path) -> Option<String> {
+        None
+    }
+
     /// A sentence about each value that is used although its setting doesn't take it.
     #[must_use]
     fn out_of_range(&self) -> Vec<String> {
@@ -730,8 +755,12 @@ where
         let is_guard = error.path().is_some_and(|path| {
             let path = path.to_string();
             GUARDS.iter().any(|guard| {
-                path.strip_prefix(guard)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                let is_in = |outer: &str, inner: &str| {
+                    let rest = inner.strip_prefix(outer);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                };
+                // A mistake in the table around it takes the setting along.
+                is_in(guard, &path) || is_in(&path, guard)
             })
         });
         // Every other mistake in the text can take the lines after it along.
@@ -1292,6 +1321,8 @@ default_level_name = "my-precious-world"
             ("default_level_name = 5\n", "line 1"),
             ("[networking.java]\naddress = 25565\n", "line 2"),
             ("[world.chunk]\ntype = \"zip\"\n", "line 2"),
+            ("[world.chunk]\ntyp = \"anvil\"\n", "type"),
+            ("[world]\nchunk = \"anvil\"\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
@@ -1321,6 +1352,41 @@ default_level_name = "my-precious-world"
         fs::write(&path, secret).unwrap();
         let error = PumpkinConfig::load(dir.path()).err().unwrap();
         assert!(!error.contains("xyzzy"), "{error}");
+    }
+
+    #[test]
+    fn a_world_keeps_its_format_until_one_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        let regions = dir
+            .path()
+            .join("world/dimensions/minecraft/overworld/region");
+        fs::create_dir_all(&regions).unwrap();
+        fs::write(regions.join("r.0.-1.mca"), "").unwrap();
+        let uses_anvil = || {
+            let chunk = PumpkinConfig::load(dir.path())
+                .unwrap()
+                .advanced
+                .world
+                .chunk;
+            matches!(chunk, ChunkConfig::Anvil(_))
+        };
+        // Without a file, with a file that says nothing about it and after it was filled in.
+        assert!(uses_anvil() && uses_anvil());
+        for source in ["tps = 20.0\n", "[world.chunks]\ntype = \"pump\"\n"] {
+            fs::write(&path, source).unwrap();
+            assert!(uses_anvil() && uses_anvil(), "{source}");
+            assert!(
+                fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("type = \"anvil\"")
+            );
+        }
+        fs::write(&path, "[world.chunk]\ntype = \"pump\"\n").unwrap();
+        assert!(!uses_anvil());
+        fs::write(&path, "").unwrap();
+        fs::remove_dir_all(dir.path().join("world")).unwrap();
+        assert!(!uses_anvil());
     }
 
     #[test]

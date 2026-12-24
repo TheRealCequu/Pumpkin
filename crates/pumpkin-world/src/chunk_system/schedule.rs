@@ -8,10 +8,10 @@ use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
-use crate::chunk::io::Dirtiable;
+use crate::chunk::io::{Dirtiable, write_failed};
 use crate::level::{Level, LoadedChunkChange, SaveRequest, SyncChunk};
 use crate::thread_priority::give_way_to_ticks;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::FxBuildHasher;
@@ -69,7 +69,7 @@ enum BlockedStage {
 }
 
 /// How long a chunk stays refused after an error that may pass.
-const REFUSED_RETRY_DELAY: Duration = Duration::from_mins(1);
+pub const REFUSED_RETRY_DELAY: Duration = Duration::from_mins(1);
 
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
@@ -80,6 +80,7 @@ pub struct GenerationSchedule {
     send_level: Arc<LevelChannel>,
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    failed_chunks: Arc<DashSet<Vector2<i32>, FxBuildHasher>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
@@ -114,6 +115,7 @@ pub struct GenerationSchedule {
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk, new: bool) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
+        self.failed_chunks.remove(&pos);
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded { pos, new });
@@ -186,6 +188,7 @@ impl GenerationSchedule {
                     last_high_priority: Vec::new(),
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
+                    failed_chunks: level_sched.failed_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
@@ -1119,6 +1122,7 @@ impl GenerationSchedule {
         reason: BlockedStage,
         chunk: Option<Chunk>,
     ) {
+        self.failed_chunks.insert(pos);
         if let Some(holder) = self.chunk_map.get_mut(&pos) {
             holder.chunk = chunk;
             let task = holder.tasks[stage as usize];
@@ -1184,6 +1188,13 @@ impl GenerationSchedule {
                 edge = next.next;
             }
         }
+        // One that is still being read from the disk can be complete and needs no neighbour then.
+        blocked.retain(|pos| {
+            self.chunk_map.get(pos).is_none_or(|holder| {
+                let read = holder.tasks[StagedChunkEnum::Empty as usize];
+                read.is_null() || self.blocked_stages.contains_key(&read)
+            })
+        });
         self.listener.cancel_blocked(&blocked);
     }
 
@@ -1432,6 +1443,7 @@ impl GenerationSchedule {
                     "Received generation failure notification for chunk {:?} at stage {:?}: {}",
                     fail_pos, stage, error
                 );
+                self.failed_chunks.insert(pos);
 
                 if let Some(mut holder) = self.chunk_map.remove(&pos) {
                     let target_stage = holder.target_stage;
@@ -1499,6 +1511,7 @@ impl GenerationSchedule {
                     "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
                     fail_pos, error
                 );
+                self.failed_chunks.insert(pos);
                 self.listener.fail_single_chunk_listeners(fail_pos, &error);
                 self.park_stage(
                     pos,
@@ -1958,6 +1971,7 @@ impl GenerationSchedule {
             "schedule: waiting for {} generation tasks to finish",
             self.running_task_count
         );
+        let has_borrowed_chunks = self.running_task_count > 0;
         let mut wait_iterations = 0;
         let max_wait_iterations = 100; // 5 seconds max wait
         while self.running_task_count > 0 && wait_iterations < max_wait_iterations {
@@ -1978,10 +1992,10 @@ impl GenerationSchedule {
         }
 
         if self.running_task_count > 0 {
-            warn!(
-                "Cancelling {} in-flight generation tasks",
+            write_failed(format_args!(
+                "Cancelling {} generation tasks that don't end. Their chunks are not saved",
                 self.running_task_count
-            );
+            ));
             let mut nodes_to_drop = Vec::new();
 
             for holder in self.chunk_map.values_mut() {
@@ -2014,6 +2028,10 @@ impl GenerationSchedule {
             self.running_gen_count = 0;
         }
 
+        if has_borrowed_chunks {
+            // The tasks held them during the save above.
+            self.save_all_chunk(true, level);
+        }
         drop(self.io_write);
 
         let unreleased_count = self.graph.nodes.len();

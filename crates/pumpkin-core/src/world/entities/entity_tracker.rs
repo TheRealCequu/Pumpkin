@@ -1824,7 +1824,20 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        World::broadcast_java_players(packet, seen_by.values().map(|viewer| &viewer.player));
+        Self::collect_for_viewers(packet, &seen_by);
+    }
+
+    fn collect_for_viewers<P: ClientPacket>(
+        packet: &P,
+        viewers: &FxHashMap<Uuid, Arc<TrackingViewer>>,
+    ) {
+        World::send_to_java_clients(
+            packet,
+            viewers
+                .values()
+                .filter_map(|viewer| viewer.player.client.java()),
+            |client, data| client.collect_packet(data),
+        );
     }
 
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(
@@ -1945,7 +1958,7 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        World::broadcast_java_players(je_packet, seen_by.values().map(|viewer| &viewer.player));
+        Self::collect_for_viewers(je_packet, &seen_by);
         if self.has_bedrock_watchers() {
             World::broadcast_bedrock_grouped(
                 be_packet,

@@ -97,7 +97,8 @@ If another server ran in the folder, the first start takes over its operators, w
 settings in `server.properties`, the forwarding of a proxy with its secret, and the world with the
 Nether, the End and the data of the players. The takeover only reads the old files. The world is copied
 to `phynix/`, so there has to be room for a second one. `phynix/taken-over.txt` says what was taken over
-and what was not. From then on the lists in `data/` count, and a change to the old `whitelist.json` does
+and what was not. The world keeps its `.mca` files. [More about the format](docs/java-plugins.md#world-format).
+From then on the lists in `data/` count, and a change to the old `whitelist.json` does
 nothing.
 
 What stays behind:

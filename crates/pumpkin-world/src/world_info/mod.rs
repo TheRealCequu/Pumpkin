@@ -749,6 +749,16 @@ pub enum WorldInfoError {
     UnsupportedLevelVersion(i32),
 }
 
+impl WorldInfoError {
+    /// Why a file could not be written, in the words of the disk if it was the disk.
+    fn from_write(error: pumpkin_nbt::Error) -> Self {
+        match error {
+            pumpkin_nbt::Error::Incomplete(error) => Self::IoError(error),
+            error => Self::SerializationError(error.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

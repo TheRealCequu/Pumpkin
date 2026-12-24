@@ -89,7 +89,7 @@ impl ArrowFlight {
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("life", self.life.load(Ordering::Relaxed) as i16);
         if let Some(state) = self.last_state.load() {
-            nbt.put_compound("inBlockState", BlockStateCodec::state_to_nbt(state));
+            nbt.put("inBlockState", BlockStateCodec::state_to_nbt(state));
         }
         nbt.put_byte("shake", self.shake_time.load(Ordering::Relaxed) as i8);
         nbt.put_bool("inGround", self.is_in_ground());
@@ -103,7 +103,7 @@ impl ArrowFlight {
             Ordering::Relaxed,
         );
         self.last_state.store(
-            nbt.get_compound("inBlockState")
+            nbt.get("inBlockState")
                 .and_then(BlockStateCodec::state_from_nbt),
         );
         self.shake_time.store(

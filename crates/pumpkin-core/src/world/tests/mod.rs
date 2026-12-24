@@ -149,8 +149,9 @@ use pumpkin_world::chunk::io::Dirtiable;
 use uuid::Uuid;
 
 use super::{
-    NaturalSpawnChunkCache, TickArea, bedrock_block_breaking_rate, bedrock_chest_block_actor,
-    merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
+    EntityChunkRequests, NaturalSpawnChunkCache, REFUSED_RETRY_DELAY, TickArea,
+    bedrock_block_breaking_rate, bedrock_chest_block_actor, merge_entity_records,
+    natural_spawn_chunk_count, spawn_list_for_tick,
 };
 
 use crate::{
@@ -2275,6 +2276,81 @@ async fn reloaded_heart_retry_runs_without_another_neighbor_update()
         assert_eq!(state.creaking_heart_state, CreakingHeartState::Dormant);
         world.level.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn leaves_at_a_border_wait_for_the_chunk_next_to_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::load_entities;
+    use pumpkin_data::block_properties::OakLeavesLikeProperties;
+    use pumpkin_world::chunk_system::ChunkLoading;
+    use pumpkin_world::{chunk::ChunkData, tick::TickPriority, world::BlockFlags};
+
+    let folder = tempfile::tempdir()?;
+    let world = crate::entity::ai::test_support::world(&folder);
+    let pos = BlockPos::new(15, 64, 8);
+    let chunk_pos = pos.chunk_position();
+    let mut leaves = OakLeavesLikeProperties::default(&Block::OAK_LEAVES);
+    leaves.distance = 3;
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(15, 64, 8, leaves.to_state_id(&Block::OAK_LEAVES));
+    world.level.loaded_chunks.insert(chunk_pos, chunk);
+    world
+        .forced_chunks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(chunk_pos);
+    world.update_active_chunks();
+    load_entities(&world, chunk_pos);
+
+    let distance_later = || {
+        for _ in 0..10 {
+            world.tick_chunks();
+        }
+        OakLeavesLikeProperties::from_state_id(world.get_block_state_id(&pos)).distance
+    };
+    let ticket = |add: bool| {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        // Not sent, so nothing loads the chunk yet.
+        let change = if add {
+            ChunkLoading::add_ticket
+        } else {
+            ChunkLoading::remove_ticket
+        };
+        let neighbor = pos.east().chunk_position();
+        change(&mut loading, neighbor, ChunkLoading::FULL_CHUNK_LEVEL);
+    };
+    ticket(true);
+    world.schedule_block_tick(&Block::OAK_LEAVES, pos, 1, TickPriority::Normal);
+    assert_eq!(distance_later(), 3);
+
+    let again = || {
+        let leaves = leaves.to_state_id(&Block::OAK_LEAVES);
+        world.set_block_state(&pos, leaves, BlockFlags::empty());
+        world.schedule_block_tick(&Block::OAK_LEAVES, pos, 1, TickPriority::Normal);
+    };
+    // A forced chunk goes on without neighbors.
+    ticket(false);
+    assert_eq!(distance_later(), 7);
+    ticket(true);
+    again();
+    assert_eq!(distance_later(), 3);
+    let failed = &world.level.failed_chunks;
+    failed.insert(pos.east().chunk_position());
+    assert_eq!(distance_later(), 7);
+    failed.clear();
+    again();
+    assert_eq!(distance_later(), 3);
+
+    let neighbor = ChunkData::empty_sync(1, 0);
+    neighbor.set_block_absolute_y(0, 64, 8, Block::OAK_LOG.default_state.id);
+    world
+        .level
+        .loaded_chunks
+        .insert(pos.east().chunk_position(), neighbor);
+    assert_eq!(distance_later(), 1);
+    world.level.shutdown().await;
     Ok(())
 }
 
@@ -4580,4 +4656,21 @@ async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::
     assert!(!place.is_fallback);
     server.shutdown().await;
     Ok(())
+}
+
+#[test]
+fn a_refused_entity_chunk_is_not_read_every_tick() {
+    let mut requests = EntityChunkRequests::default();
+    let pos = Vector2::new(1, 2);
+    assert!(requests.start(pos));
+    assert!(!requests.start(pos));
+    requests.finish(pos, false);
+    assert!(!requests.start(pos));
+    let long_ago = std::time::Instant::now()
+        .checked_sub(REFUSED_RETRY_DELAY)
+        .unwrap();
+    requests.0.insert(pos, Some(long_ago));
+    assert!(requests.start(pos));
+    requests.finish(pos, true);
+    assert!(requests.start(pos));
 }
