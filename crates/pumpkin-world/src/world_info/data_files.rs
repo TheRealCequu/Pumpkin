@@ -446,6 +446,24 @@ pub fn has_world_gen_settings(level_folder: &Path) -> bool {
 }
 
 #[must_use]
+/// Whether something of a world is there, so that a new one would damage it.
+pub fn holds_a_world(folder: &Path) -> bool {
+    let files_in = |folder: PathBuf| match fs::read_dir(folder) {
+        Ok(files) => files.flatten().map(|file| file.path()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let dimensions = files_in(folder.join("dimensions"))
+        .into_iter()
+        .flat_map(files_in);
+    has_world_gen_settings(folder)
+        || ["", "DIM-1", "DIM1"]
+            .map(|dimension| folder.join(dimension))
+            .into_iter()
+            .chain(dimensions)
+            .any(|dimension| !files_in(dimension.join("region")).is_empty())
+}
+
+#[must_use]
 pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
     // Support world generation settings locations used by 26.x worlds.
     let paths = [

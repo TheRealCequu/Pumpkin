@@ -41,7 +41,7 @@ use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
 use pumpkin_world::world_info::data_files::{
-    adopt_dimension_rules, has_world_gen_settings, read_world_gen_settings,
+    adopt_dimension_rules, has_world_gen_settings, holds_a_world, read_world_gen_settings,
 };
 use tracing::{debug, error, info, warn};
 
@@ -395,7 +395,7 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) if !has_world_gen_settings(&world_path) => {
+            Err(WorldInfoError::InfoNotFound) if !holds_a_world(&world_path) => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -3104,17 +3104,29 @@ mod worldgen_tests {
     }
 
     #[tokio::test]
-    async fn a_damaged_seed_is_not_replaced() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let seed = folder.path().join("data/minecraft/world_gen_settings.dat");
-        std::fs::create_dir_all(seed.parent().ok_or("no folder")?)?;
-        std::fs::write(&seed, b"cut off")?;
-        assert!(
-            crate::entity::ai::test_support::server(&folder)
-                .await
-                .is_err()
-        );
-        assert_eq!(std::fs::read(&seed)?, b"cut off");
+    async fn a_new_world_never_starts_over_the_rest_of_another()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (file, is_world) in [
+            ("data/minecraft/world_gen_settings.dat", true),
+            ("region/r.0.0.mca", true),
+            ("DIM-1/region/r.0.0.mca", true),
+            ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
+            ("datapacks/pack/pack.mcmeta", false),
+        ] {
+            let folder = tempfile::tempdir()?;
+            let path = folder.path().join(file);
+            std::fs::create_dir_all(folder.path().join("region"))?;
+            std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+            std::fs::write(&path, b"cut off")?;
+            let server = crate::entity::ai::test_support::server(&folder).await;
+            assert_eq!(server.is_err(), is_world, "{file}");
+            assert_eq!(std::fs::read(&path)?, b"cut off");
+            let has_level = folder.path().join("level.dat").exists();
+            assert_eq!(has_level, !is_world, "{file}");
+            if let Ok(server) = server {
+                server.shutdown().await;
+            }
+        }
         Ok(())
     }
 
