@@ -4,15 +4,17 @@ use std::{
     panic::AssertUnwindSafe,
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use futures::FutureExt;
+use tokio::time::Instant;
 use tracing::{error, warn};
 
 use super::{
     BoxFuture, Context, DynEventHandler, HANDLER_DRAIN_POLL, HANDLER_DRAIN_TIMEOUT,
     INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, Plugin, PluginId, PluginManager,
-    PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS, keep_library,
+    PluginMetadata, PluginState, PluginStatus, UNLOAD_PATIENCE, UNLOADING_PLUGINS, keep_library,
     loader::{LoaderError, PluginLoader},
 };
 
@@ -132,9 +134,12 @@ impl Drop for UnloadGuard<'_> {
 }
 
 impl PluginManager {
-    /// Unload all loaded plugins
+    /// Unload all loaded plugins. One that hangs must not keep the server from saving the worlds,
+    /// so this goes on without it after a while.
     pub async fn unload_all_plugins(self: &Arc<Self>) -> Result<(), ManagerError> {
-        self.unload_active_plugins(false, |_| true).await.1
+        self.unload_active_plugins(false, Some(UNLOAD_PATIENCE), |_| true)
+            .await
+            .1
     }
 
     /// The active plugins matching `filter` with their files, dependents before what they depend on
@@ -194,9 +199,11 @@ impl PluginManager {
     /// Unload the active plugins matching `filter`, reporting the first failure and the
     /// plugins whose unload completed.
     /// `keep_resident`: leave one running that became resident since `filter` ran.
+    /// `patience`: how long to wait for one, and for all that come after the first that hangs.
     pub(super) async fn unload_active_plugins(
         self: &Arc<Self>,
         keep_resident: bool,
+        patience: Option<Duration>,
         filter: impl Fn(&LoadedPlugin) -> bool,
     ) -> (HashSet<String>, Result<(), ManagerError>) {
         let plugin_names = self.unload_order(filter).into_iter().map(|(name, _)| name);
@@ -205,8 +212,21 @@ impl PluginManager {
         // like `reload_all_plugins` does not rescan while a plugin's resources are still resident
         let mut unloaded = HashSet::new();
         let mut first_error = None;
+        let mut last_end = None;
         for name in plugin_names {
-            match self.unload(&name, None, keep_resident).await {
+            let unload = self.unload(&name, None, keep_resident);
+            let result = if let Some(patience) = patience {
+                let end = last_end.unwrap_or_else(|| Instant::now() + patience);
+                // The unload runs on in its own task.
+                let ended = tokio::time::timeout_at(end, unload).await;
+                ended.unwrap_or_else(|_| {
+                    last_end.get_or_insert_with(|| Instant::now() + patience);
+                    Err(LoaderError::RuntimeError("it does not end".to_string()).into())
+                })
+            } else {
+                unload.await
+            };
+            match result {
                 Ok(()) => {
                     unloaded.insert(name);
                 }

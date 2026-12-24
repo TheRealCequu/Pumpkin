@@ -1300,3 +1300,32 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugins_that_hang_do_not_keep_the_server_from_stopping() {
+    let world = tempfile::tempdir().unwrap();
+    let loader = Arc::new(TestLoader::default());
+    let hangs = || hook(|_| std::future::pending());
+    let mut paths = vec![loader.add("c", ok(), ok())];
+    // Unloaded before what they depend on.
+    for (name, on) in [("b", "c"), ("a", "b")] {
+        let path = loader.add(name, ok(), hangs());
+        loader.depend(&path, on);
+        paths.push(path);
+    }
+    let server = test_server(&world, Arc::clone(&loader)).await;
+    let manager = &server.plugin_manager;
+    for path in &paths {
+        manager.try_load_plugin(&server, path).await.unwrap();
+    }
+
+    let patience = Some(HANDLER_DRAIN_TIMEOUT / 5);
+    let unload = manager.unload_active_plugins(false, patience, |_| true);
+    let (unloaded, result) = tokio::time::timeout(HANDLER_DRAIN_TIMEOUT * 2, unload)
+        .await
+        .expect("the unload ends");
+    assert!(result.is_err());
+    // It comes after both, and its time is up.
+    eventually(|| loader.unloaded() == 1).await;
+    assert!(!unloaded.contains("a") && !unloaded.contains("b"));
+}
