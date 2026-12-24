@@ -804,6 +804,8 @@ mod test {
             root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
             root.put_compound("data", data);
             write_gzip_compound_tag(root, File::create(overworld_data.join(name))?)?;
+        }
+        for name in ["game_rules.dat", "wandering_trader.dat"] {
             fs::remove_file(minecraft_data_dir(directory.path()).join(name))?;
         }
         Ok(directory)
