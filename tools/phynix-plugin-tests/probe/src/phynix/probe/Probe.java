@@ -79,6 +79,7 @@ public final class Probe extends JavaPlugin {
         new PlayerProbe(this).register(actions);
         new ItemProbe(this).register(actions);
         new MenuProbe(this).register(actions);
+        new StationProbe(this).register(actions);
         new CommandProbe(this).register(actions);
         new ServerProbe().register(actions);
         new ThreadProbe(this).register(actions);
@@ -204,6 +205,10 @@ public final class Probe extends JavaPlugin {
         } else {
             line.addProperty("error", error.toString());
             line.addProperty("where", String.valueOf(Arrays.stream(error.getStackTrace()).limit(6).toList()));
+            if (error.getCause() != null) {
+                line.addProperty("cause", error.getCause() + " "
+                    + Arrays.stream(error.getCause().getStackTrace()).limit(6).toList());
+            }
         }
         journal.write(line);
     }

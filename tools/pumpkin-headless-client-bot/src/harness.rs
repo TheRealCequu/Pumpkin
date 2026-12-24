@@ -54,7 +54,7 @@ pub async fn create_test_server(temp_dir: &tempfile::TempDir) -> Result<Arc<Serv
 /// generation, which can outlast the bot packet timeout on a slow runner.
 pub async fn prepare_spawn_chunk(server: &Server) {
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let info = world.level_info.load();
+    let info = world.folder_info.load();
     let spawn_chunk = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
     world.level.get_or_fetch_chunk(spawn_chunk, |_| ()).await;
 }

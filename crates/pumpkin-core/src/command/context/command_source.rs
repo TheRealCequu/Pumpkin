@@ -37,7 +37,7 @@ pub enum Origin {
     Function,
     /// The output typed it.
     Typed,
-    /// The output clicked on it in the menu of `/phynix`.
+    /// The output clicked on it in the menu of `/phynix`, or `/phynix` runs it for them.
     Menu,
     /// Somebody without any special permission. Only for asking what everybody may do.
     Nobody,
@@ -427,7 +427,13 @@ impl CommandSource {
         let Some(server) = &self.server else {
             return;
         };
-        if server.level_info.load().game_rules.send_command_feedback {
+        if self
+            .world()
+            .level_info
+            .load()
+            .game_rules
+            .send_command_feedback
+        {
             let output_player = match &self.output {
                 CommandSender::Player(sender) => Some(sender),
                 _ => None,
@@ -567,6 +573,10 @@ impl pumpkin_command::source::CommandSource for CommandSource {
 
     fn has_permission(&self, permission: &str) -> bool {
         self.has_permission(permission)
+    }
+
+    fn wants_own_commands(&self) -> bool {
+        matches!(self.origin, Origin::Function | Origin::Menu)
     }
 
     fn max_command_forks(&self) -> usize {

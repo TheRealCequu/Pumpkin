@@ -9,7 +9,7 @@ use pumpkin_nbt::{
     Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
     nbt_compress::read_gzip_compound_tag, tag::NbtTag,
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::{Difficulty, math::vector2::Vector2};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -719,6 +719,80 @@ pub fn read_game_rules(level_folder: &Path) -> GameRuleRegistry {
     }
 }
 
+/// The rules a dimension keeps in its own folder.
+pub(super) fn read_dimension_game_rules(dimension_folder: &Path) -> Option<GameRuleRegistry> {
+    minecraft_data_dir(dimension_folder)
+        .join("game_rules.dat")
+        .exists()
+        .then(|| read_game_rules(dimension_folder))
+}
+
+const DIFFICULTY_FILE: &str = "../pumpkin/difficulty.dat";
+/// Where other servers keep the difficulty of a dimension.
+const FOREIGN_DIFFICULTY_FILE: &str = "../paper/level_overrides.dat";
+
+pub(super) fn read_difficulty(dimension_folder: &Path) -> Option<(Difficulty, bool)> {
+    read_difficulty_file(dimension_folder, DIFFICULTY_FILE)
+}
+
+pub(super) fn read_foreign_difficulty(dimension_folder: &Path) -> Option<(Difficulty, bool)> {
+    read_difficulty_file(dimension_folder, FOREIGN_DIFFICULTY_FILE)
+}
+
+fn read_difficulty_file(dimension_folder: &Path, name: &str) -> Option<(Difficulty, bool)> {
+    let data = read_saved_data(dimension_folder, name)
+        .inspect_err(|error| {
+            warn!(
+                "Failed to read the difficulty in {}: {error}",
+                dimension_folder.display()
+            );
+        })
+        .ok()??;
+    super::anvil::difficulty_settings_from_nbt(data.get_compound("difficulty_settings")?)
+}
+
+pub(super) fn write_difficulty(
+    dimension_folder: &Path,
+    difficulty: Difficulty,
+    locked: bool,
+) -> Result<(), WorldInfoError> {
+    let mut data = NbtCompound::new();
+    data.put_compound(
+        "difficulty_settings",
+        super::anvil::difficulty_settings_to_nbt(difficulty, locked),
+    );
+    write_saved_data(dimension_folder, DIFFICULTY_FILE, data)
+}
+
+/// Gives the dimensions of a folder of another server the mark that they have their own rules.
+/// Without it they would get those of the overworld as soon as this server has saved the folder.
+pub fn adopt_dimension_rules(level_folder: &Path, level: &LevelData) -> Result<(), WorldInfoError> {
+    let folders = |parent: &Path| -> std::io::Result<Vec<std::path::PathBuf>> {
+        if !parent.is_dir() {
+            return Ok(Vec::new());
+        }
+        let entries = fs::read_dir(parent)?.map(|entry| entry.map(|entry| entry.path()));
+        entries
+            .filter(|path| path.as_ref().map_or(true, |path| path.is_dir()))
+            .collect()
+    };
+    for namespace in folders(&level_folder.join("dimensions"))? {
+        for dimension in folders(&namespace)? {
+            let foreign = read_foreign_difficulty(&dimension);
+            let has_rules = minecraft_data_dir(&dimension)
+                .join("game_rules.dat")
+                .exists();
+            if read_difficulty(&dimension).is_some() || (foreign.is_none() && !has_rules) {
+                continue;
+            }
+            let (difficulty, locked) =
+                foreign.unwrap_or((level.difficulty, level.difficulty_locked));
+            write_difficulty(&dimension, difficulty, locked)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn write_game_rules(
     level_folder: &Path,
     level: &LevelData,
@@ -1410,27 +1484,11 @@ pub fn write_saved_data(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = directory.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
 
-    let write_result = (|| -> Result<(), WorldInfoError> {
-        let file = File::create(&temporary)?;
-        let mut writer = BufWriter::new(file);
-        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result
+    write_whole(&path, root)
 }
 
 #[cfg(test)]
