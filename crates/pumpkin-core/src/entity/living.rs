@@ -107,6 +107,8 @@ pub struct LivingEntity {
     pub entity: Entity,
     /// Tracks the remaining time until the entity can regenerate health.
     pub hurt_cooldown: AtomicI32,
+    /// How long `hurt_cooldown` lasts after a full hit, vanilla's `invulnerableDuration`.
+    pub hurt_cooldown_duration: AtomicI32,
     /// Arrows sticking out of the entity, synced so the client renders them.
     arrow_count: AtomicI32,
     remove_arrow_time: AtomicI32,
@@ -549,6 +551,7 @@ impl LivingEntity {
             health: AtomicCell::new(max_health), // Initial health value from attributes
             entity,
             hurt_cooldown: AtomicI32::new(0),
+            hurt_cooldown_duration: AtomicI32::new(HURT_COOLDOWN_DURATION),
             arrow_count: AtomicI32::new(0),
             remove_arrow_time: AtomicI32::new(0),
             stinger_count: AtomicI32::new(0),
@@ -4500,7 +4503,13 @@ impl LivingEntity {
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.entity.is_alive() && self.health.load() > 0.0
+        self.entity.is_alive() && !self.is_dead_or_dying()
+    }
+
+    /// Whether only the part of a hit above the last one lands.
+    fn is_covered(&self, damage_type: &DamageType) -> bool {
+        self.hurt_cooldown.load(Relaxed) * 2 > self.hurt_cooldown_duration.load(Relaxed)
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
     }
 
     pub fn can_attack(&self, target: &dyn EntityBase) -> bool {
@@ -4948,9 +4957,7 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.hurt_cooldown.load(Relaxed) <= 10
-            || damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
-        {
+        if !self.is_covered(damage_type) {
             return false;
         }
         // Blocking and a helmet only make it less.
@@ -4991,9 +4998,7 @@ impl LivingEntity {
             defense.freezing_factor = FREEZE_EXTRA_DAMAGE_FACTOR;
         }
         defense.blocking = self.item_blocking(damage_type, position, source);
-        if self.hurt_cooldown.load(Relaxed) > 10
-            && !has(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
-        {
+        if self.is_covered(damage_type) {
             defense.last_damage = self.last_damage_taken.load();
         }
         if !has(&tag::DamageType::MINECRAFT_BYPASSES_ARMOR) {
@@ -5165,7 +5170,11 @@ impl LivingEntity {
             return false;
         }
 
-        // Paper's place for the event: a hit that the last one still covers is none.
+        // Before the event, in which a plugin may hurt it as well.
+        let last_damage = self
+            .is_covered(&damage_type)
+            .then(|| self.last_damage_taken.load());
+        // The place of the event: a hit that the last one still covers is none.
         let mut amount = if self.is_covered_by_last_hit(&damage_type, amount, position, source) {
             amount
         } else {
@@ -5243,16 +5252,14 @@ impl LivingEntity {
 
         // Vanilla `hurtServer` damage cooldown, on the damage before armor: within it only
         // the part above the last hit lands
-        let last_damage = self.last_damage_taken.load();
-        let (incoming, took_full_damage) = if self.hurt_cooldown.load(Relaxed) > 10
-            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
-        {
+        let (incoming, took_full_damage) = if let Some(last_damage) = last_damage {
             if amount <= last_damage {
                 return false;
             }
             (amount - last_damage, false)
         } else {
-            self.hurt_cooldown.store(20, Relaxed);
+            self.hurt_cooldown
+                .store(self.hurt_cooldown_duration.load(Relaxed), Relaxed);
             (amount, true)
         };
         self.last_damage_taken.store(amount);
@@ -5751,7 +5758,8 @@ impl EntityBase for LivingEntity {
 
         self.refresh_dirty_attributes(caller);
 
-        if self.health.load() <= 0.0 && caller.get_mob().is_none_or(Mob::uses_default_death_timer) {
+        // One that has died stays dead, even if a plugin gives it health again.
+        if self.is_dead_or_dying() && caller.get_mob().is_none_or(Mob::uses_default_death_timer) {
             let time = self
                 .death_time
                 .fetch_update(Relaxed, Relaxed, |time| Some(time.saturating_add(1)))
@@ -5809,6 +5817,9 @@ impl EntityBase for LivingEntity {
 const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
+
+/// Vanilla `LivingEntity.INVULNERABLE_DURATION`.
+const HURT_COOLDOWN_DURATION: i32 = 20;
 
 const FREEZE_EXTRA_DAMAGE_FACTOR: f32 = 5.0;
 
