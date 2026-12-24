@@ -302,14 +302,12 @@ impl BedrockClient {
             return false;
         }
 
-        if server.has_checked_name(false) {
-            server
-                .data
-                .user_cache
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .upsert(profile.id, profile.name.clone());
-        }
+        server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upsert_bedrock(profile.id, profile.name.clone());
         true
     }
 }
@@ -317,7 +315,10 @@ impl BedrockClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::bedrock::nethernet::{test_client, test_server};
+    use crate::{
+        command::argument_types::game_profile::{known_profile, profile_by_name},
+        net::bedrock::nethernet::{test_client, test_server},
+    };
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use pumpkin_config::AdvancedConfiguration;
     use std::sync::atomic::Ordering;
@@ -343,7 +344,7 @@ mod tests {
         assert_eq!(id, id_of(operator).await?);
         assert_ne!(id, id_of(other).await?);
 
-        // Nor may a later `/op` for the name mean them.
+        // Nor may a later `/op` for the name mean them, or the owner of the name in Java Edition.
         let client = test_client(&server).await?;
         client.start_outgoing_packet_task();
         let profile = GameProfile {
@@ -353,12 +354,9 @@ mod tests {
             profile_actions: None,
         };
         assert!(client.can_complete_login(&profile, &server).await);
-        let mut users = server
-            .data
-            .user_cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(users.get_by_uuid(id).is_none());
+        let refusal = profile_by_name(&server, "Thief").await.err();
+        assert!(refusal.is_some_and(|text| text.contains(&id.to_string())));
+        assert_eq!(known_profile(&server, id).map(|known| known.id), Some(id));
         Ok(())
     }
 

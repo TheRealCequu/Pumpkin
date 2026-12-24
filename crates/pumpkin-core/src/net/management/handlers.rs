@@ -122,10 +122,9 @@ async fn complete_players(
             let text = "A player needs an id or a name".to_owned();
             return Err(RpcError::invalid_params(Some(text)));
         };
-        let Some(profile) = profile_by_name(server, &name).await else {
-            let text = format!("There is no player {name}");
-            return Err(RpcError::invalid_params(Some(text)));
-        };
+        let profile = profile_by_name(server, &name)
+            .await
+            .map_err(|text| RpcError::invalid_params(Some(text)))?;
         player.id = Some(profile.id);
         player.name = Some(profile.name);
     }

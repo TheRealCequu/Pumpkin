@@ -11,11 +11,13 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::{CommandExecutorResult, dispatcher::CommandDispatcher};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::data::usercache::UserCacheEntry;
 use crate::net::authentication::lookup_profile_by_name;
 use crate::net::{GameProfile, is_valid_player_name, offline_uuid};
 use crate::server::Server;
 use arc_swap::ArcSwap;
 use pumpkin_data::translation;
+use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -32,10 +34,10 @@ pub enum GameProfileResult {
     Uuid(Uuid),
 }
 
-/// Whom a name means that belongs to nobody who is online or was here lately.
+/// Whom a name means.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Search {
-    /// Whoever has it now, to put them on a list. It may have had another owner when it was listed.
+    /// Whoever has it now, to put them on a list. Somebody else can be listed with it.
     Owner,
     /// Whoever is an operator with it.
     Operators,
@@ -80,7 +82,14 @@ impl GameProfileResult {
                 players.iter().map(|p| p.gameprofile.clone()).collect()
             }
             Self::Name(name) => {
-                return Ok(Self::find_by_name(source.server(), name, search)
+                let found = Self::find_by_name(source.server(), name, search);
+                let found = found.map_err(|refusal| {
+                    CommandSyntaxError::create_without_context(
+                        &UNKNOWN_PLAYER_ERROR_TYPE,
+                        TextComponent::text(refusal),
+                    )
+                })?;
+                return Ok(found
                     .map(|profile| vec![profile])
                     .ok_or_else(|| name.clone()));
             }
@@ -93,35 +102,58 @@ impl GameProfileResult {
         Ok(Ok(profiles))
     }
 
-    /// `None` if only a web service can know the name.
-    fn find_by_name(server: &Server, name: &str, search: Search) -> Option<GameProfile> {
-        if let Some(player) = server.get_player_by_name(name) {
-            return Some(player.gameprofile.clone());
-        }
-
+    /// `None` if only a web service can know the name. An error tells why nobody can.
+    fn find_by_name(
+        server: &Server,
+        name: &str,
+        search: Search,
+    ) -> Result<Option<GameProfile>, String> {
+        let online = server.get_player_by_name(name);
         let cached_entry = server
             .data
             .user_cache
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_by_name(name);
-        if let Some(entry) = cached_entry {
-            return Some(Self::profile_from_uuid_name(entry.uuid, entry.name));
+        let has_account_ids = server.has_account_ids();
+        let can_be_java = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let (cached, unclear) = match cached_entry {
+            Some(entry) if entry.is_bedrock && has_account_ids && name.chars().all(can_be_java) => {
+                (None, Some(entry))
+            }
+            entry => (entry, None),
+        };
+        let known = online
+            .map(|player| player.gameprofile.clone())
+            .or_else(|| cached.map(|entry| Self::profile_from_uuid_name(entry.uuid, entry.name)));
+        // Whoever has the name now may not be the one on the list.
+        if let Some(known) = &known
+            && (search == Search::Owner || Self::is_listed(server, known.id, search))
+        {
+            return Ok(Some(known.clone()));
         }
 
-        let has_account_ids = server.has_account_ids();
         if (search != Search::Owner || !has_account_ids)
             && let Some(profile) = Self::resolve_known_profile_by_name(server, name, search)
         {
-            return Some(profile);
+            return Ok(Some(profile));
         }
 
+        if known.is_some() {
+            return Ok(known);
+        }
+        if let Some(UserCacheEntry { uuid, name, .. }) = unclear {
+            return Err(format!(
+                "{name} was here through Bedrock, but the name can belong to somebody else in Java \
+                 Edition. Use the id {uuid} to mean the Bedrock player"
+            ));
+        }
         if has_account_ids {
-            return None;
+            return Ok(None);
         }
         let profile = Self::profile_from_uuid_name(offline_uuid(name), name.to_owned());
         Self::remember(server, &profile);
-        Some(profile)
+        Ok(Some(profile))
     }
 
     fn find_by_uuid(server: &Server, uuid: Uuid) -> Option<GameProfile> {
@@ -161,6 +193,33 @@ impl GameProfileResult {
             .upsert(profile.id, profile.name.clone());
     }
 
+    fn is_listed(server: &Server, id: Uuid, search: Search) -> bool {
+        let data = &server.data;
+        match search {
+            Search::Owner => false,
+            Search::Operators => data
+                .operator_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_entry(&id)
+                .is_some(),
+            Search::Banned => data
+                .banned_player_list
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .banned_players
+                .iter()
+                .any(|entry| entry.uuid == id),
+            Search::Whitelisted => data
+                .whitelist_config
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .whitelist
+                .iter()
+                .any(|entry| entry.uuid == id),
+        }
+    }
+
     /// Looks through the list that `search` names. For [`Search::Owner`] any of them will do.
     fn resolve_known_profile_by_name(
         server: &Server,
@@ -168,7 +227,11 @@ impl GameProfileResult {
         search: Search,
     ) -> Option<GameProfile> {
         let is_searched = |list| search == list || search == Search::Owner;
-        let is_meant = |entry: &str| entry.eq_ignore_ascii_case(name);
+        // Behind a proxy, older versions listed ids made from the names, which nobody has.
+        let accounts_only = search == Search::Owner && server.has_account_ids();
+        let is_meant = |entry: &str, id: Uuid| {
+            entry.eq_ignore_ascii_case(name) && !(accounts_only && id == offline_uuid(entry))
+        };
         let data = &server.data;
 
         if is_searched(Search::Operators) {
@@ -176,7 +239,7 @@ impl GameProfileResult {
                 .operator_config
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(op) = ops.ops.iter().find(|op| is_meant(&op.name)) {
+            if let Some(op) = ops.ops.iter().find(|op| is_meant(&op.name, op.uuid)) {
                 return Some(Self::profile_from_uuid_name(op.uuid, op.name.clone()));
             }
         }
@@ -185,7 +248,11 @@ impl GameProfileResult {
                 .banned_player_list
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(ban) = bans.banned_players.iter().find(|ban| is_meant(&ban.name)) {
+            if let Some(ban) = bans
+                .banned_players
+                .iter()
+                .find(|ban| is_meant(&ban.name, ban.uuid))
+            {
                 return Some(Self::profile_from_uuid_name(ban.uuid, ban.name.clone()));
             }
         }
@@ -194,7 +261,11 @@ impl GameProfileResult {
                 .whitelist_config
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(entry) = list.whitelist.iter().find(|entry| is_meant(&entry.name)) {
+            if let Some(entry) = list
+                .whitelist
+                .iter()
+                .find(|entry| is_meant(&entry.name, entry.uuid))
+            {
                 return Some(Self::profile_from_uuid_name(entry.uuid, entry.name.clone()));
             }
         }
@@ -249,13 +320,16 @@ impl GameProfileResult {
 
 /// The player with this name, found the way the commands find whom to list. The warning of
 /// [`GameProfileArgumentType::with_profiles`] counts here too.
-pub(crate) async fn profile_by_name(server: &Server, name: &str) -> Option<GameProfile> {
+pub(crate) async fn profile_by_name(server: &Server, name: &str) -> Result<GameProfile, String> {
+    let nobody = || format!("There is no player {name}");
     if name.is_empty() || !is_valid_player_name(name) {
-        return None;
+        return Err(nobody());
     }
-    match GameProfileResult::find_by_name(server, name, Search::Owner) {
-        Some(profile) => Some(profile),
-        None => GameProfileResult::look_up(server, name, Search::Owner).await,
+    match GameProfileResult::find_by_name(server, name, Search::Owner)? {
+        Some(profile) => Ok(profile),
+        None => GameProfileResult::look_up(server, name, Search::Owner)
+            .await
+            .ok_or_else(nobody),
     }
 }
 
@@ -435,18 +509,21 @@ mod tests {
             let list = list.unwrap_or_else(std::sync::PoisonError::into_inner);
             list.whitelist.len()
         };
-        server
-            .data
-            .operator_config
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ops
-            .push(Op::new(
-                uuid::Uuid::from_u128(4),
-                "Alex".into(),
-                PermissionLvl::Four,
-                false,
-            ));
+        let operators = || {
+            let list = server.data.operator_config.read();
+            let list = list.unwrap_or_else(std::sync::PoisonError::into_inner);
+            list.ops.len()
+        };
+        for (id, name) in [(4, "Alex"), (5, "Notch")] {
+            let id = uuid::Uuid::from_u128(id);
+            server
+                .data
+                .operator_config
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ops
+                .push(Op::new(id, name.into(), PermissionLvl::Four, false));
+        }
         // The first had the name before the player who has it now.
         for (id, name) in [(2, "Notch"), (3, "Alex")] {
             server
@@ -483,6 +560,15 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(10), bans).await?;
         assert_eq!(banned(), ["Notch", "Steve"]);
+
+        // Now the owner of the name is known, but the one on the list is another.
+        dispatcher.handle_command(&source, "deop notch");
+        let deop = async {
+            while operators() > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), deop).await?;
         server.shutdown().await;
         Ok(())
     }
