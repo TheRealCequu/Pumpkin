@@ -1829,7 +1829,7 @@ impl World {
     }
 
     /// The name that `Server::create_world` takes, if this is not a dimension of the main world.
-    pub(crate) fn extra_world_name(&self) -> Option<String> {
+    pub fn extra_world_name(&self) -> Option<String> {
         let main = self.server.upgrade()?.basic_config.get_world_path();
         let folder = &self.level.level_folder.root_folder;
         let name = folder

@@ -7,6 +7,8 @@ use pumpkin_core::plugin::world::{
     spawn_change::SpawnChangeEvent,
     time_skip::{TimeSkipEvent, TimeSkipReason},
     weather_change::{ThunderChangeEvent, WeatherCause, WeatherChangeEvent},
+    world_init::WorldInitEvent,
+    world_load::WorldUnloadEvent,
     world_save::WorldSaveEvent,
 };
 
@@ -47,7 +49,43 @@ pub const EVENTS: &[Connection] = &[
         "org.bukkit.event.world.SpawnChangeEvent",
         listen::<SpawnChangeEvent>,
     ),
+    (
+        "org.bukkit.event.world.WorldUnloadEvent",
+        listen::<WorldUnloadEvent>,
+    ),
 ];
+
+/// Java has to know every world, whether plugins ask or not.
+pub fn always_listen() {
+    listen::<WorldInitEvent>();
+    listen::<WorldUnloadEvent>();
+}
+
+impl JavaEvent for WorldInitEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: false,
+            data: Some(Data::WorldInit(events::WorldInitEvent {
+                world_uuid: Some(self.world.uuid.into()),
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, _data: Data) {}
+}
+
+impl JavaEvent for WorldUnloadEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: false,
+            data: Some(Data::WorldUnload(events::WorldUnloadEvent {
+                world_uuid: Some(self.world.uuid.into()),
+            })),
+        })
+    }
+
+    fn apply(&mut self, _cancelled: bool, _data: Data) {}
+}
 
 impl JavaEvent for ChunkLoad {
     fn to_java(&self) -> Option<Event> {

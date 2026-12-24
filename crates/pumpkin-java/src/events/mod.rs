@@ -216,6 +216,7 @@ impl EventRwHandler<ServerTickStartEvent> for Ticks {
 pub fn start_ticking(server: &Server) {
     player::always_listen();
     inventory::always_listen();
+    world::always_listen();
     server
         .plugin_manager
         .register_blocking::<ServerTickStartEvent, _>(

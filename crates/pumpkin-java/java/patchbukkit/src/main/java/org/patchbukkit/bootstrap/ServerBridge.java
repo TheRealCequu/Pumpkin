@@ -215,6 +215,9 @@ public final class ServerBridge {
         ));
     }
 
+    /** Only the main thread unloads worlds. */
+    private static volatile World unloading;
+
     public static boolean canUnload(World world) {
         return world != null && ServerCalls.canUnloadWorld(BridgeUtils.convertUuid(world.getUID())).getCanUnload();
     }
@@ -227,8 +230,18 @@ public final class ServerBridge {
                 world.getName()
             );
         }
-        ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
+        unloading = world;
+        try {
+            ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
+        } finally {
+            unloading = null;
+        }
         WorldSettings.detach(((CraftWorld) world).getHandle());
+    }
+
+    /** Whether a plugin is unloading it, so that Bukkit has called its event. */
+    public static boolean isUnloading(World world) {
+        return world.equals(unloading);
     }
 
     /** Takes a world out of Java's lists that the server no longer has. */
