@@ -677,23 +677,36 @@ def packet_library_installed(t):
     t.equal("plugins know the player", bot.name, t.server.probe(f"gone-player {bot.name}")["name"])
 
 
-@test(alone=True, broken={"nobody protects": "the block of who joined later stays"})
+@test(alone=True, broken={"nobody protects": "the block of the hooked player stays"})
 def protected_next_to_hooked_players(t):
-    """A plugin hooks into the connection of one player. Protection still counts for those who join after that."""
+    """A plugin hooks into the connection of one player. Protection still counts for that one and those who join later."""
     first = t.bot("Hooked")
     t.equal("the hook", "hooked", t.server.probe(f"hook-packets {first.name}"))
     if not t.broken_by("nobody protects"):
         t.server.when("BlockBreakEvent", "cancel")
     later = t.bot("Later", at=t.at(4), game_mode="creative")
-    x, y, z = t.at(4, 2)
-    t.console(f"setblock {x} {y} {z} minecraft:stone")
-    later.wait_block(x, y, z, "minecraft:stone")
-    later.do("dig", at=[x, y, z], ticks=1)
-    later.sync()
-    time.sleep(0.5)
-    t.equal("the block of who joined later stays", True, t.server_block((x, y, z), "minecraft:stone"))
+    t.console(f"gamemode creative {first.name}")
+    for who, bot, place in ("the hooked player", first, t.at(0, 2)), ("who joined later", later, t.at(4, 2)):
+        t.console("setblock {} {} {} minecraft:stone".format(*place))
+        bot.wait_block(*place, "minecraft:stone")
+        bot.do("dig", at=list(place), ticks=1)
+        bot.sync()
+        time.sleep(0.5)
+        t.equal(f"the block of {who} stays", True, t.server_block(place, "minecraft:stone"))
+    online = lambda: t.server.probe(f"gone-player {first.name}")["online"]
     first.leave()
-    t.equal("and the one who left is gone", False, t.server.probe(f"gone-player {first.name}")["online"])
+    time.sleep(1)
+    t.equal("the hooked player is gone", False, online())
+    t.rejoin(first)
+    t.equal("and back", True, online())
+
+
+@test(alone=True, broken={"nobody is refused": "a plugin refuses a name with an umlaut"})
+def strange_names(t):
+    """Without accounts the server allows more names than Bukkit. A plugin can still refuse them."""
+    if not t.broken_by("nobody is refused"):
+        t.server.when("AsyncPlayerPreLoginEvent", "refuse-login")
+    t.like("a plugin refuses a name with an umlaut", "Refused", try_to_join(stranger(t, "Jürgen")))
 
 
 @test(alone=True, only="phynix", broken={"no proxy": "a plugin finds the account behind a proxy"})
