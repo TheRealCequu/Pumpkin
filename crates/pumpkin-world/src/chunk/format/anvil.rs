@@ -942,7 +942,8 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
 mod tests {
     use super::{
         AnvilChunkData, AnvilRegion, CHUNK_COUNT, Compression, CompressionError, File,
-        HEADER_BYTES, SECTOR_BYTES, SectorBitmap, read_exact_at, sector_count, sector_offset,
+        HEADER_BYTES, SECTOR_BYTES, SectorBitmap, lz4_blocks_fit, read_exact_at, sector_count,
+        sector_offset,
     };
     use crate::chunk::io::RegionFile;
     use bytes::{BufMut, Bytes, BytesMut};

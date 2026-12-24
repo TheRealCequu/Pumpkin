@@ -72,8 +72,14 @@ Docker kills a server that is still saving.
 
 ## World format
 
-Phynix saves the chunks of a new world in its own format `pump`. A world it has taken over keeps its `.mca` files. If a
-map or backup plugin can't read `pump`, stop the server, make a backup, and change `[world.chunk]` in `phynix.toml` to this:
+`[world.chunk]` in `phynix.toml` says in which format all worlds are saved. A new server gets `pump`, the format of Phynix.
+A world it has taken over keeps its `.mca` files, which map and backup plugins can read. If the file doesn't say which
+format to use, the world keeps the one it has.
+
+An extra world also gets the format in `phynix.toml` when it is loaded, and its old files are deleted. So keep a copy of a
+map before you load it.
+
+If a map or backup plugin can't read `pump`, stop the server, make a backup, and change `[world.chunk]` to this:
 
 ```toml
 [world.chunk]
