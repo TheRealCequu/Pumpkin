@@ -338,6 +338,7 @@ def worldguard_region(t):
         t.console("setblock {} {} {} {}".format(*t.at(3, 2), lever.format("false")))
         act("use", lambda: guest.do("use_on", at=t.at(3, 2), face=1), lambda: t.server_block(t.at(3, 2), lever.format("true")))
         t.put(owner, t.at(1, 3))
+        time.sleep(4)  # EssentialsX protects who was teleported.
         t.console("gamerule minecraft:natural_health_regeneration false")
 
         def owner_health():
