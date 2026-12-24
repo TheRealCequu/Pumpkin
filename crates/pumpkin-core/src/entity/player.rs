@@ -2989,7 +2989,14 @@ impl Player {
             return;
         }
 
-        if Block::from_state_id(state.id).hardness <= 0.0 {
+        let block = Block::from_state_id(state.id);
+        // Vanilla `ShearsItem.mineBlock`.
+        let counts = if tool.item == &Item::SHEARS {
+            !block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FIRE)
+        } else {
+            block.hardness > 0.0
+        };
+        if !counts {
             return;
         }
 
@@ -5635,8 +5642,12 @@ impl Player {
             PermissionLvl::Three => EntityStatus::PermissionLevelAdmins,
             PermissionLvl::Four => EntityStatus::PermissionLevelOwners,
         };
+        self.send_own_status(status);
+    }
+
+    /// Sends a status that only means something to this client.
+    pub(crate) fn send_own_status(&self, status: EntityStatus) {
         // The player may not have a tracking entry yet after changing dimensions.
-        // Permission levels belong to this connection, not to tracking clients.
         if let ClientPlatform::Java(java) = self.client.as_ref() {
             let packet = pumpkin_protocol::java::client::play::CEntityStatus::new(
                 self.living_entity.entity.entity_id,
@@ -8682,11 +8693,7 @@ impl Player {
         else {
             return false;
         };
-        // Completes the block (other door half...) even if an event moved the player.
         let (block, state) = BlockState::from_id_with_block(broken_state_id);
-        server
-            .block_registry
-            .broken(world, block, self, position, &server, state);
         if !creative && Arc::ptr_eq(&self.world(), world) {
             let used_item = held
                 .get_data_component::<ToolImpl>()

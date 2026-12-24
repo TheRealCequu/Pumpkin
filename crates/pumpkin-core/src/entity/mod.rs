@@ -4873,7 +4873,14 @@ impl Entity {
             return false;
         };
 
-        if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
+        // Vanilla `ServerLevel.isAllowedToEnterPortal`, by the rule of the level it leaves.
+        let nether_is_open = server.basic_config.allow_nether
+            && world
+                .level_info
+                .load()
+                .game_rules
+                .allow_entering_nether_using_portals;
+        if (portal_world.dimension == Dimension::THE_NETHER && !nether_is_open)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
         {
             return false;

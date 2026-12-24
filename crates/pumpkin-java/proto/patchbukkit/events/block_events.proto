@@ -138,9 +138,10 @@ message BlockDropItemEvent {
   BlockAt block = 1;
   int32 broken_state = 2;
   patchbukkit.common.UUID player_uuid = 3;
-  // An item without anything in it does not appear. More of them than positions are new ones.
-  repeated patchbukkit.itemstack.ItemStack items = 4;
-  repeated patchbukkit.common.Vec3 positions = 5;
+  // They are not in the world yet.
+  repeated patchbukkit.entity.EntityState items = 4;
+  // The answer: which of them don't appear.
+  repeated int32 refused = 5;
   // Of the block entity of the broken block.
   optional bytes broken_entity = 6;
 }

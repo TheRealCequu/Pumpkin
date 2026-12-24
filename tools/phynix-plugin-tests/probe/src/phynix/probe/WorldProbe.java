@@ -49,8 +49,9 @@ record WorldProbe(Probe probe, List<String> arrived) {
         return data;
     }
 
-    private static final List<GameRule<?>> RULES =
-        List.of(GameRule.DO_DAYLIGHT_CYCLE, GameRule.KEEP_INVENTORY, GameRule.RANDOM_TICK_SPEED);
+    private static final List<GameRule<?>> RULES = List.of(
+        GameRule.DO_DAYLIGHT_CYCLE, GameRule.KEEP_INVENTORY, GameRule.RANDOM_TICK_SPEED,
+        GameRule.DO_WEATHER_CYCLE, GameRule.DO_IMMEDIATE_RESPAWN);
 
     WorldProbe(Probe probe) {
         this(probe, new CopyOnWriteArrayList<>());
@@ -362,6 +363,25 @@ record WorldProbe(Probe probe, List<String> arrived) {
             items.removeIf(item -> item.getItemStack().getType() == Material.matchMaterial(call.word(0)));
             for (Item item : items) item.setItemStack(item.getItemStack().asQuantity(2 * item.getItemStack().getAmount()));
             return names;
+        });
+        // A plugin that goes on with a dropped item when it lies there.
+        List<Item> kept = new CopyOnWriteArrayList<>();
+        NamespacedKey mark = new NamespacedKey("probe", "kept");
+        actions.put("event-keep-drops", call -> {
+            for (Item item : ((BlockDropItemEvent) call.event()).getItems()) {
+                item.setPickupDelay(1000);
+                item.getPersistentDataContainer().set(mark, PersistentDataType.STRING, "yes");
+                if (call.has(0)) item.getItemStack().setAmount(call.number(0));
+                kept.add(item);
+            }
+            return kept.size();
+        });
+        actions.put("take-kept-drops", call -> {
+            List<String> found = kept.stream().map(item -> item.isValid() + " " + (item.getPickupDelay() > 500) + " "
+                + item.getPersistentDataContainer().get(mark, PersistentDataType.STRING) + " " + item.getItemStack().getAmount() + " " + item.getItemStack().getType()).toList();
+            kept.forEach(Item::remove);
+            kept.clear();
+            return found;
         });
         actions.put("event-line", call -> {
             ((SignChangeEvent) call.event()).line(call.number(0), Component.text(call.rest(1), NamedTextColor.RED));

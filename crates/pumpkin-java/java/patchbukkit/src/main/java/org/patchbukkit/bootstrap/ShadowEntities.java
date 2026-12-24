@@ -678,6 +678,10 @@ public final class ShadowEntities {
             entity.valid = false;
             entity.generation = true;
             ProblemReporter.Collector problems = new ProblemReporter.Collector();
+            CompoundTag stack = entity instanceof ItemEntity ? tag.getCompoundOrEmpty("Item") : new CompoundTag();
+            int count = stack.getIntOr("count", 1);
+            // The loader takes no more.
+            if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.putInt("count", Item.ABSOLUTE_MAX_STACK_SIZE);
             try {
                 TagValueInput input = (TagValueInput) TagValueInput.create(problems, entity.registryAccess(), tag);
                 if (entity instanceof ServerPlayer player) {
@@ -685,6 +689,7 @@ public final class ShadowEntities {
                 } else {
                     Mirrors.withoutItems(entity, () -> entity.load(input));
                 }
+                if (count > Item.ABSOLUTE_MAX_STACK_SIZE) ((ItemEntity) entity).getItem().setCount(count);
                 if (entity instanceof LivingEntity living) loadAttributes(living, data.getAttributesList());
             } finally {
                 entity.generation = generation;
@@ -913,6 +918,7 @@ public final class ShadowEntities {
         CompoundTag now = loading(() -> save(entity, problems));
         if (problems.hasAnyProblems()) throw new IllegalArgumentException(problems.getReport());
         ChangeEntityRequest.Builder request = request(entity);
+        if (entity instanceof ItemEntity item) request.setItemCount(item.getItem().getCount());
         CompoundTag items = new CompoundTag();
         for (String key : keys) {
             if (now.contains(key)) {
@@ -1026,6 +1032,7 @@ public final class ShadowEntities {
                 attributes.put(name, attribute(living.getAttribute(holder), name));
             }
         }
+        if (entity instanceof ItemEntity item) state.setItemCount(item.getItem().getCount());
         if (entity instanceof Mob mob) {
             LivingEntity target = (LivingEntity) TARGET.get(mob);
             state.setTarget(target == null
@@ -1038,7 +1045,15 @@ public final class ShadowEntities {
 
     private static CompoundTag save(Entity entity, ProblemReporter problems) {
         TagValueOutput output = TagValueOutput.createWithContext(problems, entity.registryAccess());
-        Mirrors.withoutItems(entity, () -> entity.saveWithoutId(output, true, true, true));
+        ItemStack stack = entity instanceof ItemEntity item ? item.getItem() : ItemStack.EMPTY;
+        int count = stack.getCount();
+        // A saved stack has no more, the request has the real count.
+        if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.setCount(Item.ABSOLUTE_MAX_STACK_SIZE);
+        try {
+            Mirrors.withoutItems(entity, () -> entity.saveWithoutId(output, true, true, true));
+        } finally {
+            if (count > Item.ABSOLUTE_MAX_STACK_SIZE) stack.setCount(count);
+        }
         CompoundTag tag = output.buildResult();
         for (String key : List.copyOf(tag.keySet())) {
             boolean ours = entity instanceof ServerPlayer

@@ -1,6 +1,11 @@
 use crate::world::World;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
+use pumpkin_world::level::LevelFolder;
+use pumpkin_world::world_info::data_files::{read_weather, take_saved_data};
 use rand::RngExt;
+
+pub const SAVE_FILE: &str = "weather.dat";
 
 // Weather timing constants
 const RAIN_DELAY_MIN: i32 = 12_000;
@@ -50,6 +55,60 @@ impl Weather {
             old_thunder_level: 0.0,
             weather_cycle_enabled: true,
         }
+    }
+
+    /// The saved weather of a dimension. Older worlds have the one of the Overworld in their
+    /// main folder.
+    #[must_use]
+    pub fn load(folder: &LevelFolder, is_overworld: bool) -> Self {
+        take_saved_data(&folder.dim_folder, SAVE_FILE, Self::from_nbt).unwrap_or_else(|| {
+            if !is_overworld {
+                return Self::new();
+            }
+            let saved = read_weather(&folder.root_folder);
+            Self::saved(
+                saved.clear_weather_time,
+                (saved.raining, saved.rain_time),
+                (saved.thundering, saved.thunder_time),
+            )
+        })
+    }
+
+    fn from_nbt(data: &NbtCompound) -> Option<Self> {
+        Some(Self::saved(
+            data.get_int("clear_weather_time")?,
+            (data.get_bool("raining")?, data.get_int("rain_time")?),
+            (data.get_bool("thundering")?, data.get_int("thunder_time")?),
+        ))
+    }
+
+    /// Vanilla `prepareWeather`: the sky doesn't darken again after a start.
+    fn saved(clear_weather_time: i32, rain: (bool, i32), thunder: (bool, i32)) -> Self {
+        let level = |on: bool| if on { 1.0 } else { 0.0 };
+        let (rain_level, thunder_level) = (level(rain.0), level(rain.0 && thunder.0));
+        Self {
+            clear_weather_time,
+            raining: rain.0,
+            rain_time: rain.1,
+            thundering: thunder.0,
+            thunder_time: thunder.1,
+            rain_level,
+            old_rain_level: rain_level,
+            thunder_level,
+            old_thunder_level: thunder_level,
+            ..Self::new()
+        }
+    }
+
+    #[must_use]
+    pub fn to_nbt(&self) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        data.put_int("clear_weather_time", self.clear_weather_time);
+        data.put_int("rain_time", self.rain_time);
+        data.put_int("thunder_time", self.thunder_time);
+        data.put_bool("raining", self.raining);
+        data.put_bool("thundering", self.thundering);
+        data
     }
 
     pub fn set_weather_parameters(

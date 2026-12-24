@@ -1,5 +1,6 @@
 use crate::block::blocks::beehive::BeehiveBlock;
 use crate::block::blocks::infested::InfestedBlock;
+use crate::block::blocks::redstone::tripwire::TripwireBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
@@ -635,6 +636,8 @@ struct MinedDrops<'a> {
     outer: Option<HeldDrops>,
     /// What the block had of its own.
     entity: Option<NbtCompound>,
+    /// Nothing of it appears.
+    is_refused: bool,
 }
 
 impl<'a> MinedDrops<'a> {
@@ -648,6 +651,7 @@ impl<'a> MinedDrops<'a> {
         Self {
             world,
             entity,
+            is_refused: false,
             outer: MINED_DROPS.replace(Some(HeldDrops {
                 world: world.uuid,
                 items: Vec::new(),
@@ -679,10 +683,7 @@ impl<'a> MinedDrops<'a> {
             BlockDropItemEvent::new(*position, self.world.clone(), Some(player.clone()), stacks);
         event.broken_state = Some(state);
         event.broken_entity = self.entity.take();
-        event.positions = drops
-            .iter()
-            .map(|drop| drop.item.get_entity().pos.load())
-            .collect();
+        event.entities = drops.iter().map(|drop| drop.item.clone()).collect();
         let event = server.plugin_manager.fire_blocking(&server, event);
         let mut items = if event.cancelled {
             Vec::new()
@@ -697,7 +698,7 @@ impl<'a> MinedDrops<'a> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone();
             }
-            item.is_some()
+            item.is_some() && !drop.item.get_entity().is_removed()
         });
         MINED_DROPS.set(Some(HeldDrops {
             world: self.world.uuid,
@@ -714,6 +715,9 @@ impl<'a> MinedDrops<'a> {
 impl Drop for MinedDrops<'_> {
     fn drop(&mut self) {
         let drops = MINED_DROPS.replace(self.outer.take());
+        if self.is_refused {
+            return;
+        }
         for MinedDrop {
             item,
             mut exemptions,
@@ -906,6 +910,7 @@ impl World {
                     let level = folder_info.load();
                     Worldborder::of_level((dimension == Dimension::OVERWORLD).then_some(&level))
                 });
+        let weather = Weather::load(folder, dimension == Dimension::OVERWORLD);
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -936,7 +941,7 @@ impl World {
             worldborder: std::sync::Mutex::new(worldborder),
             level_time: std::sync::Mutex::new(level_time),
             dimension,
-            weather: std::sync::Mutex::new(Weather::new()),
+            weather: std::sync::Mutex::new(weather),
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level,
@@ -1827,7 +1832,7 @@ impl World {
     }
 
     /// The name that `Server::create_world` takes, if this is not a dimension of the main world.
-    pub(crate) fn extra_world_name(&self) -> Option<String> {
+    pub fn extra_world_name(&self) -> Option<String> {
         let main = self.server.upgrade()?.basic_config.get_world_path();
         let folder = &self.level.level_folder.root_folder;
         let name = folder
@@ -2751,6 +2756,9 @@ impl World {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             level_time.send_time(self);
+        }
+        for player in self.players.load().iter() {
+            self.send_client_rule(player, rule);
         }
         true
     }
@@ -5616,7 +5624,7 @@ impl World {
     }
 
     /// The age of the world as the root region counts it.
-    fn shared_world_age(&self) -> i64 {
+    pub(crate) fn shared_world_age(&self) -> i64 {
         self.level_time
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5625,19 +5633,19 @@ impl World {
 
     /// Vanilla `MinecraftServer.forceGameTimeSynchronization`.
     ///
-    /// Broadcasts current overworld `getGameTime()` with an empty clock map.
+    /// Sends every player the `getGameTime()` of this world with an empty clock map.
     /// Must run before [`crate::world::time::LevelTime::tick`]: the client
     /// already advanced to this number in `ClientLevel.tickTime()`. Sending the
     /// post-increment value, or a clock snapshot, makes `getGameTime()` hold
     /// for two client ticks, so `Entity.limitPistonMovement` does not reset
     /// `pistonDeltas` and clips the second honey/piston step at ±0.51.
-    pub fn force_game_time_synchronization(&self, server: &Server) {
+    pub fn force_game_time_synchronization(&self) {
         let level_time = self
             .level_time
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        level_time.send_game_time_sync(server);
+        level_time.send_game_time_sync(self);
     }
 
     pub fn get_time_of_day(&self) -> i64 {
@@ -5734,12 +5742,11 @@ impl World {
         true
     }
 
-    pub fn set_raining(&self, raining: bool) {
+    pub fn set_raining(self: &Arc<Self>, raining: bool) {
         if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
             let mut event =
                 crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
-                    world_arc,
+                    self.clone(),
                     raining,
                     WeatherCause::Plugin,
                 );
@@ -5766,7 +5773,7 @@ impl World {
     }
 
     /// Counts the weather down and changes it when its time has come.
-    fn advance_weather(&self) {
+    fn advance_weather(self: &Arc<Self>) {
         let wanted = {
             let mut weather = self
                 .weather
@@ -5782,13 +5789,13 @@ impl World {
     }
 
     /// Lets it rain or stops the rain. Returns `false` if a plugin is against it.
-    pub fn change_rain(&self, raining: bool, cause: WeatherCause) -> bool {
+    pub fn change_rain(self: &Arc<Self>, raining: bool, cause: WeatherCause) -> bool {
         if self.is_raining() == raining {
             return true;
         }
         if let Some(server) = self.server.upgrade() {
             let event = crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
-                server.get_world_from_dimension(&self.dimension),
+                self.clone(),
                 raining,
                 cause,
             );
@@ -5808,13 +5815,13 @@ impl World {
     }
 
     /// Lets it thunder or stops that. Returns `false` if a plugin is against it.
-    pub fn change_thunder(&self, thundering: bool, cause: WeatherCause) -> bool {
+    pub fn change_thunder(self: &Arc<Self>, thundering: bool, cause: WeatherCause) -> bool {
         if self.is_thundering() == thundering {
             return true;
         }
         if let Some(server) = self.server.upgrade() {
             let event = crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
-                server.get_world_from_dimension(&self.dimension),
+                self.clone(),
                 thundering,
                 cause,
             );
@@ -5835,7 +5842,7 @@ impl World {
 
     /// Vanilla `MinecraftServer.setWeatherParameters`.
     pub fn set_weather(
-        &self,
+        self: &Arc<Self>,
         clear_time: i32,
         weather_time: i32,
         raining: bool,
@@ -5865,12 +5872,11 @@ impl World {
         self.can_have_weather() && self.is_raining() && self.is_thundering()
     }
 
-    pub fn set_thundering(&self, thundering: bool) {
+    pub fn set_thundering(self: &Arc<Self>, thundering: bool) {
         if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
             let mut event =
                 crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
-                    world_arc,
+                    self.clone(),
                     thundering,
                     WeatherCause::Plugin,
                 );
@@ -6453,6 +6459,7 @@ impl World {
         // The settings can change at any time, `chunker::follow_settings` tells the client then.
         let distances = (self.view_distances().0, self.simulation_distance());
         player.known_distances.store(Some(distances));
+        let rules = self.level_info.load().game_rules.clone();
         // Send the login packet for our new player
         client
             .enqueue_client_packet(&CLogin::new(
@@ -6462,9 +6469,9 @@ impl World {
                 server.max_players().try_into().unwrap_or(u16::MAX.into()),
                 distances.0.get().into(),
                 distances.1.get().into(),
-                false,
-                true,
-                false,
+                rules.reduced_debug_info,
+                !rules.immediate_respawn,
+                rules.limited_crafting,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
                     biome::hash_seed(self.level.seed.0), // seed
@@ -6711,32 +6718,9 @@ impl World {
             ))
             .await;
 
-        // Send initial weather state
-        let (is_raining, rain_level, thunder_level) = {
-            let weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                weather.raining,
-                weather.rain_level.clamp(0.0, 1.0),
-                weather.thunder_level.clamp(0.0, 1.0),
-            )
-        };
-        if is_raining {
-            client
-                .enqueue_client_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0))
-                .await;
-
-            client
-                .enqueue_client_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level))
-                .await;
-            client
-                .enqueue_client_packet(&CGameEvent::new(
-                    GameEvent::ThunderLevelChange,
-                    thunder_level,
-                ))
-                .await;
+        // A new client has no rain.
+        if self.is_raining() {
+            self.send_weather(player);
         }
 
         let player_bossbars = server
@@ -6822,6 +6806,52 @@ impl World {
         self.send_to_tracking_players_bedrock(from.get_entity(), &be_armor_equipment);
     }
 
+    fn send_weather(&self, player: &Player) {
+        let (raining, rain_level, thunder_level) = if self.can_have_weather() {
+            let weather = self
+                .weather
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (weather.raining, weather.rain_level, weather.thunder_level)
+        } else {
+            (false, 0.0, 0.0)
+        };
+        let change = if raining {
+            GameEvent::BeginRaining
+        } else {
+            GameEvent::EndRaining
+        };
+        // The client sets a level of its own for the first one, so the levels come after it.
+        player.try_send_client_packet(&CGameEvent::new(change, 0.0));
+        player.try_send_client_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level));
+        player.try_send_client_packet(&CGameEvent::new(
+            GameEvent::ThunderLevelChange,
+            thunder_level,
+        ));
+    }
+
+    /// Tells the client one of the game rules that it follows itself.
+    fn send_client_rule(&self, player: &Player, rule: &GameRule) {
+        let rules = &self.level_info.load().game_rules;
+        let (event, on) = match rule {
+            GameRule::ReducedDebugInfo => {
+                player.send_own_status(if rules.reduced_debug_info {
+                    EntityStatus::ReducedDebugInfo
+                } else {
+                    EntityStatus::FullDebugInfo
+                });
+                return;
+            }
+            GameRule::ImmediateRespawn => {
+                (GameEvent::EnabledRespawnScreen, rules.immediate_respawn)
+            }
+            GameRule::LimitedCrafting => (GameEvent::LimitedCrafting, rules.limited_crafting),
+            _ => return,
+        };
+        player.try_send_client_packet(&CGameEvent::new(event, f32::from(u8::from(on))));
+    }
+
+    /// Everything about a world that a client doesn't take along from another one.
     pub fn send_world_info(&self, player: &Arc<Player>) {
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             self.worldborder
@@ -6831,6 +6861,16 @@ impl World {
         }
 
         // TODO: World spawn (compass stuff)
+
+        player.send_time(self);
+        self.send_weather(player);
+        for rule in [
+            GameRule::ReducedDebugInfo,
+            GameRule::ImmediateRespawn,
+            GameRule::LimitedCrafting,
+        ] {
+            self.send_client_rule(player, &rule);
+        }
 
         if let ClientPlatform::Java(client) = player.client.as_ref()
             && client.version.load() >= JavaMinecraftVersion::V_1_20_2
@@ -9548,6 +9588,11 @@ impl World {
                 broken_block_state,
                 cause,
             );
+        let broken_block_state = cause
+            .filter(|_| mining)
+            .map_or(broken_block_state, |player| {
+                TripwireBlock::player_will_destroy(self, position, broken_block_state, player)
+            });
 
         // Block.playerWillDestroy runs after the break veto and before removal.
         if let Some(player) = cause.filter(|_| mining) {
@@ -9595,7 +9640,7 @@ impl World {
         };
         let state_id = broken_block_state.id;
         let had_drops = !flags.contains(BlockFlags::SKIP_DROPS);
-        let experience = self.fire_block_break_event(
+        let (experience, is_empty) = self.fire_block_break_event(
             position,
             broken_block,
             state_id,
@@ -9604,8 +9649,13 @@ impl World {
             &mut flags,
         )?;
         let is_forbidden = had_drops && flags.contains(BlockFlags::SKIP_DROPS);
+        let refused_drops = is_empty.then(|| {
+            let mut drops = MinedDrops::hold(self, position);
+            drops.is_refused = true;
+            drops
+        });
         let mined_drops = cause
-            .filter(|_| mining_tool.is_some() && !is_forbidden)
+            .filter(|_| mining_tool.is_some() && !is_forbidden && !is_empty)
             .filter(|_| self.asks_about_mined_drops())
             .map(|player| (MinedDrops::hold(self, position), player));
         let state = self.player_will_destroy(
@@ -9694,13 +9744,6 @@ impl World {
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
-        if let Some((drops, player)) = mined_drops {
-            drops.ask(player, position, state_id);
-        }
-        // The heart drops its experience itself.
-        if broken_block != &Block::CREAKING_HEART {
-            crate::block::drop_experience(self, position, experience, true);
-        }
         if release {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
             InfestedBlock::spawn_after_break(self, position, spawn_tool);
@@ -9711,6 +9754,23 @@ impl World {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.notify_block_broken(position, broken_state_id, new_state_id, cause);
+        if let Some(player) = cause.filter(|_| mining_tool.is_some())
+            && let Some(server) = self.server.upgrade()
+        {
+            // Completes the block (other door half...) even if an event moved the player.
+            let (block, state) = BlockState::from_id_with_block(broken_state_id);
+            self.block_registry
+                .broken(self, block, player, position, &server, state);
+        }
+        // What a plugin puts in the place of the block stays, so nothing else comes after it.
+        drop(refused_drops);
+        if let Some((drops, player)) = mined_drops {
+            drops.ask(player, position, state_id);
+        }
+        // The heart drops its experience itself.
+        if broken_block != &Block::CREAKING_HEART {
+            crate::block::drop_experience(self, position, experience, true);
+        }
         Some(broken_state_id)
     }
 
@@ -9814,6 +9874,7 @@ impl World {
         Some((previous, replacement))
     }
 
+    /// The experience, and whether nothing at all may drop. `None`: the block stays.
     fn fire_block_break_event(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -9822,7 +9883,7 @@ impl World {
         cause: Option<&Arc<Player>>,
         mining_tool: Option<&ItemStack>,
         flags: &mut BlockFlags,
-    ) -> Option<u32> {
+    ) -> Option<(u32, bool)> {
         // The flag says that the player has the wrong tool or is creative.
         let mined = mining_tool.filter(|_| !flags.contains(BlockFlags::SKIP_DROPS));
         if flags.contains(BlockFlags::SKIP_DROPS)
@@ -9867,7 +9928,7 @@ impl World {
         } else {
             flags.insert(BlockFlags::SKIP_DROPS);
         }
-        Some(event.exp)
+        Some((event.exp, !event.drop_contents))
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {
@@ -12154,6 +12215,11 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .to_nbt();
+        let weather = self
+            .weather
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
         let snapshot = self.snapshot_dragon_fight().await;
         self.level.save_entity_chunks().await;
         let folder = self.level.level_folder.dim_folder.clone();
@@ -12166,6 +12232,12 @@ impl World {
                 worldborder,
             )
             .map_err(|err| format!("Failed to save the world border: {err}"));
+            let weather = pumpkin_world::world_info::data_files::write_saved_data(
+                &folder,
+                weather::SAVE_FILE,
+                weather,
+            )
+            .map_err(|err| format!("Failed to save the weather: {err}"));
             if let Some(data) = snapshot? {
                 pumpkin_world::world_info::data_files::write_saved_data(
                     &folder,
@@ -12174,7 +12246,7 @@ impl World {
                 )
                 .map_err(|err| format!("Failed to save dragon fight: {err}"))?;
             }
-            raids.and(border)
+            raids.and(border).and(weather)
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?

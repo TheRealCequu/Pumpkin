@@ -1,10 +1,13 @@
 //! Events of blocks, and of what players and explosions do with them. `BlockEvents.java` is the
 //! other half.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{Arc, MutexGuard},
+};
 
 use pumpkin_core::{
-    entity::EntityBase,
+    entity::{EntityBase, item::ItemEntity},
     plugin::{
         block::{
             block_break::BlockBreakEvent,
@@ -43,11 +46,14 @@ use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
-use tracing::warn;
 
 use super::{Connection, JavaEvent, listen};
 use crate::{
     calls::{entity::state, itemstack, message, world},
+    host::{
+        access::{finish_spawning, start_spawning},
+        lock,
+    },
     proto::patchbukkit::{
         common,
         events::{self, BlockAt, EntityAt, Event, ExplosionResult, event::Data},
@@ -276,6 +282,7 @@ impl JavaEvent for BlockBreakEvent {
         if let Data::BlockBreak(data) = data {
             self.exp = data.exp;
             self.drop &= data.drop;
+            self.drop_contents &= data.drop;
         }
     }
 }
@@ -380,18 +387,35 @@ impl JavaEvent for BlockDispenseArmorEvent {
     }
 }
 
+/// The stack of a dropped item.
+fn stack(item: &Arc<dyn EntityBase>) -> Option<MutexGuard<'_, ItemStack>> {
+    let item = item.cast_any().downcast_ref::<ItemEntity>()?;
+    Some(lock(item.get_item_stack()))
+}
+
 impl JavaEvent for BlockDropItemEvent {
     fn to_java(&self) -> Option<Event> {
         // In Bukkit it is about what players get out of blocks.
         let player = self.player.as_ref()?;
+        let broken_state = self.broken_state?.as_u16().into();
+        for (entity, item) in self.entities.iter().zip(&self.items) {
+            if let Some(mut stack) = stack(entity) {
+                *stack = item.clone();
+            }
+            start_spawning(Arc::clone(entity));
+        }
         Some(Event {
             cancelled: self.cancelled,
             data: Some(Data::BlockDropItem(events::BlockDropItemEvent {
                 block: Some(at(&self.world, self.block_pos)),
-                broken_state: self.broken_state?.as_u16().into(),
+                broken_state,
                 player_uuid: Some(player.gameprofile.id.into()),
-                items: self.items.iter().map(itemstack::to_java).collect(),
-                positions: self.positions.iter().copied().map(vec3).collect(),
+                items: self
+                    .entities
+                    .iter()
+                    .map(|item| state(item.as_ref()))
+                    .collect(),
+                refused: Vec::new(),
                 broken_entity: self.broken_entity.clone().map(world::block_entity_to_java),
             })),
         })
@@ -399,17 +423,21 @@ impl JavaEvent for BlockDropItemEvent {
 
     fn apply(&mut self, cancelled: bool, data: Data) {
         self.cancelled = cancelled;
-        if let Data::BlockDropItem(data) = data {
-            self.items = data
-                .items
-                .iter()
-                .map(|item| {
-                    itemstack::from_java(item).unwrap_or_else(|error| {
-                        warn!("A drop is lost: {error}");
-                        ItemStack::EMPTY.clone()
-                    })
-                })
-                .collect();
+        let Data::BlockDropItem(data) = data else {
+            return;
+        };
+        for (index, (entity, item)) in (0..).zip(self.entities.iter().zip(&mut self.items)) {
+            if data.refused.contains(&index) {
+                *item = ItemStack::EMPTY.clone();
+            } else if let Some(stack) = stack(entity) {
+                *item = stack.clone();
+            }
+        }
+    }
+
+    fn finish(&self) {
+        for item in &self.entities {
+            finish_spawning(item.as_ref());
         }
     }
 }

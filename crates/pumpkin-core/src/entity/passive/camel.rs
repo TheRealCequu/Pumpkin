@@ -498,7 +498,13 @@ impl Mob for CamelEntity {
                 .set_default_dimensions(self.dimensions_for(true));
             self.get_entity().load_pose(EntityPose::Sitting);
         }
-        self.reset_last_pose_change_tick(pose_tick);
+        // A world that started again at 0 would leave the camel changing its pose for ages.
+        let now = self.get_entity().world.load().get_world_age();
+        if pose_tick > now {
+            self.reset_last_pose_change_tick_to_full_stand(now);
+        } else {
+            self.reset_last_pose_change_tick(pose_tick.max(-now));
+        }
     }
 
     fn mob_init_data_tracker(&self) {
@@ -634,5 +640,36 @@ impl Mob for CamelEntity {
         self.is_baby()
             && item_stack.item == &Item::GOLDEN_DANDELION
             && self.animal_interact(player, item_stack)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    use super::CamelEntity;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::r#type::from_type;
+
+    #[tokio::test]
+    async fn a_camel_from_the_future_can_move() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world.level_time.lock().map_err(|_| "poisoned")?.world_age = 100;
+        let position = Vector3::new(0.5, 64.0, 0.5);
+        for (tick, sits) in [(1_000_000, false), (-1_000_000, true)] {
+            let camel = from_type(&EntityType::CAMEL, position, &world, Uuid::new_v4());
+            let mut nbt = NbtCompound::new();
+            nbt.put_long("LastPoseTick", tick);
+            camel.read_nbt_non_mut(&nbt);
+            let camel = camel.cast_any().downcast_ref::<CamelEntity>();
+            let camel = camel.ok_or("not a camel")?;
+            assert_eq!(camel.is_camel_sitting(), sits);
+            assert_eq!(camel.refuse_to_move(), sits);
+        }
+        Ok(())
     }
 }

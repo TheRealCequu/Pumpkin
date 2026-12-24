@@ -796,6 +796,13 @@ impl TrialSpawnerStateData {
         data
     }
 
+    /// The world may have started again at 0 since these times were saved.
+    fn forget_the_future(&mut self, game_time: i64, longest_wait: i64) {
+        let latest = game_time + longest_wait;
+        self.cooldown_ends_at = self.cooldown_ends_at.min(latest);
+        self.next_mob_spawns_at = self.next_mob_spawns_at.min(latest);
+    }
+
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let write_uuid_list = |set: &FxHashSet<Uuid>| -> Vec<NbtTag> {
             set.iter()
@@ -1462,6 +1469,14 @@ impl TrialSpawner {
         spawned
     }
 
+    /// No time that the spawner notes lies further away.
+    fn longest_wait(&self) -> i64 {
+        self.config
+            .target_cooldown_length
+            .max(i64::from(self.active_config().ticks_between_spawn))
+            .max(TrialSpawnerConfig::TICKS_BETWEEN_ITEM_SPAWNERS)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn tick_and_get_next(
         &mut self,
@@ -1471,6 +1486,7 @@ impl TrialSpawner {
         spawned: &mut Option<TrialSpawnerSpawn>,
     ) -> TrialSpawnerState {
         let game_time = world.get_world_age();
+        self.data.forget_the_future(game_time, self.longest_wait());
         let can_spawn = self.can_spawn_in_level(world);
         let has_mob = self.data.has_mob_to_spawn(self.active_config());
 

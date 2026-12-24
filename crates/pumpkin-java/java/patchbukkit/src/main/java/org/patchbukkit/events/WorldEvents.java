@@ -3,6 +3,7 @@ package org.patchbukkit.events;
 import io.papermc.paper.world.PaperWorldClock;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LightningBolt;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -18,7 +19,13 @@ import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.SpawnChangeEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.world.WorldSaveEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
+import org.patchbukkit.bootstrap.HeadlessPaperServer;
+import org.patchbukkit.bootstrap.PumpkinDedicatedServer;
+import org.patchbukkit.bootstrap.ServerBridge;
+import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.world.WorldSettings;
 import patchbukkit.events.ChunkLoad;
 import patchbukkit.events.Event;
 
@@ -42,9 +49,24 @@ final class WorldEvents {
                 Convert.world(event.getWeatherChange().getWorldUuid()),
                 event.getWeatherChange().getToWeatherState(),
                 WeatherChangeEvent.Cause.valueOf(event.getWeatherChange().getCause())));
+            case WORLD_INIT -> {
+                // It calls the events of Bukkit.
+                PumpkinDedicatedServer.addWorld(HeadlessPaperServer.get(), event.getWorldInit().getWorldUuid());
+                yield Fired.NOT_FOR_PLUGINS;
+            }
+            case WORLD_UNLOAD -> unload(Bukkit.getWorld(BridgeUtils.convertUuid(event.getWorldUnload().getWorldUuid())));
             case WORLD_SAVE -> new Fired(new WorldSaveEvent(Convert.world(event.getWorldSave().getWorldUuid())));
             default -> null;
         };
+    }
+
+    /** The server unloads it whatever the plugins say. */
+    private static Fired unload(World world) {
+        if (world == null || ServerBridge.isUnloading(world)) return Fired.NOT_FOR_PLUGINS;
+        return new Fired(new WorldUnloadEvent(world), answer -> {
+            WorldSettings.detach(((CraftWorld) world).getHandle());
+            ServerBridge.remove(world);
+        });
     }
 
     /** The lightning is not in the world yet, and never comes there if a plugin is against it. */
