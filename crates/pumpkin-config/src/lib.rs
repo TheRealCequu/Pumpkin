@@ -665,6 +665,7 @@ pub trait LoadConfiguration {
     }
 
     /// A sentence about each value that is used although its setting doesn't take it.
+    #[must_use]
     fn out_of_range(&self) -> Vec<String> {
         Vec::new()
     }
