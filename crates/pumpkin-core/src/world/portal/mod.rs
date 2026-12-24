@@ -180,7 +180,9 @@ impl PortalType {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if point.is_some_and(|point| server.world_of_respawn_point(&point).is_some()) {
-                if let Some(respawn) = player.calculate_respawn_point(false).await {
+                let respawn = player.calculate_respawn_point(false).await;
+                missing_respawn_block = matches!(respawn, Ok(None));
+                if let Ok(Some(respawn)) = respawn {
                     return Some(TeleportTransition {
                         new_world: respawn.world,
                         position: respawn.position,
@@ -190,7 +192,6 @@ impl PortalType {
                         missing_respawn_block: false,
                     });
                 }
-                missing_respawn_block = true;
             }
         }
 
