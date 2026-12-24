@@ -26,6 +26,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::TextComponent;
 use rustc_hash::{FxHashMap, FxHashSet};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::entity::item::ItemEntity;
