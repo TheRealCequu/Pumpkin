@@ -19,7 +19,7 @@ class Broken:
 
 
 def test(
-    plugins=(), broken=None, files=None, functions=None, alone=False, tty=False, only=None,
+    plugins=(), broken=None, files=None, functions=None, alone=False, tty=False, nether=True, only=None,
     slow=False
 ):
     """
