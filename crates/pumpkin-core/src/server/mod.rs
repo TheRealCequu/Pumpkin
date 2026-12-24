@@ -218,6 +218,9 @@ pub struct Server {
     pub advanced_config: Live<AdvancedConfiguration>,
     pub telemetry_config: Live<TelemetryConfig>,
     settings_file: std::sync::OnceLock<SettingsFile>,
+    /// What [`Self::keep_setting`] still has to write.
+    settings_to_keep: std::sync::Mutex<Vec<(&'static str, String)>>,
+    settings_writer: std::sync::Mutex<()>,
     /// Tracks active and completed player session durations for anonymous telemetry.
     pub telemetry_sessions: crate::telemetry::TelemetrySessionTracker,
 
@@ -524,6 +527,8 @@ impl Server {
             advanced_config: advanced_config.into(),
             telemetry_config: telemetry_config.into(),
             settings_file: std::sync::OnceLock::new(),
+            settings_to_keep: std::sync::Mutex::default(),
+            settings_writer: std::sync::Mutex::default(),
             telemetry_sessions: crate::telemetry::TelemetrySessionTracker::default(),
             data: vanilla_data,
             plugin_manager: Arc::new(PluginManager::new(plugin_loaders)),
@@ -2580,6 +2585,16 @@ impl Server {
         (configured > 0 || max_players > 0).then_some(max_players)
     }
 
+    /// All active plugins, also those of another runtime. That one can let the caller wait.
+    #[must_use]
+    pub fn active_plugins(&self) -> Vec<crate::plugin::PluginMetadata> {
+        let mut plugins = self.plugin_manager.active_plugins();
+        if let Some(runtime) = self.plugin_runtime.get() {
+            plugins.extend(runtime.plugins());
+        }
+        plugins
+    }
+
     /// Changes the maximum number of players until the next start.
     pub fn set_max_players(&self, max_players: u32) {
         let settings = &self.management_hub.settings;
@@ -3185,6 +3200,7 @@ mod worldgen_tests {
             ("region/r.0.0.mca", true),
             ("DIM-1/region/r.0.0.mca", true),
             ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
+            ("dimensions/pack/deep/world/region/r.0.0.mca", true),
             ("datapacks/pack/pack.mcmeta", false),
         ] {
             let folder = tempfile::tempdir()?;
@@ -3201,6 +3217,18 @@ mod worldgen_tests {
                 server.shutdown().await;
             }
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_world_waits_for_the_disk_with_the_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/not/there", folder.path().join("region"))?;
+        let server = crate::entity::ai::test_support::server(&folder).await;
+        assert!(server.is_err());
+        assert!(!folder.path().join("level.dat").exists());
         Ok(())
     }
 

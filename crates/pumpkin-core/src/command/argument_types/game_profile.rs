@@ -12,7 +12,7 @@ use crate::command::node::{CommandExecutorResult, dispatcher::CommandDispatcher}
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::net::authentication::lookup_profile_by_name;
-use crate::net::{GameProfile, offline_uuid};
+use crate::net::{GameProfile, is_valid_player_name, offline_uuid};
 use crate::server::Server;
 use arc_swap::ArcSwap;
 use pumpkin_data::translation;
@@ -66,61 +66,71 @@ impl GameProfileResult {
                 players.iter().map(|p| p.gameprofile.clone()).collect()
             }
             Self::Name(name) => {
-                let server = source.server();
-                if let Some(player) = server.get_player_by_name(name) {
-                    return Ok(Ok(vec![player.gameprofile.clone()]));
-                }
-
-                let cached_entry = server
-                    .data
-                    .user_cache
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_by_name(name);
-                if let Some(entry) = cached_entry {
-                    return Ok(Ok(vec![Self::profile_from_uuid_name(
-                        entry.uuid, entry.name,
-                    )]));
-                }
-
-                if let Some(profile) = Self::resolve_known_profile_by_name(server, name) {
-                    return Ok(Ok(vec![profile]));
-                }
-
-                if server.advanced_config.networking.java.online_mode {
-                    return Ok(Err(name.clone()));
-                }
-                let profile = Self::profile_from_uuid_name(offline_uuid(name), name.clone());
-                Self::remember(server, &profile);
-                vec![profile]
+                return Ok(Self::find_by_name(source.server(), name)
+                    .map(|profile| vec![profile])
+                    .ok_or_else(|| name.clone()));
             }
             Self::Uuid(uuid) => {
-                let server = source.server();
-
-                if let Some(player) = server.get_player_by_uuid(*uuid) {
-                    return Ok(Ok(vec![player.gameprofile.clone()]));
-                }
-
-                let cached_entry = server
-                    .data
-                    .user_cache
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_by_uuid(*uuid);
-                if let Some(entry) = cached_entry {
-                    return Ok(Ok(vec![Self::profile_from_uuid_name(
-                        entry.uuid, entry.name,
-                    )]));
-                }
-
-                if let Some(profile) = Self::resolve_known_profile_by_uuid(server, *uuid) {
-                    return Ok(Ok(vec![profile]));
-                }
-
-                return Err(Self::unknown_player_syntax_error());
+                let profile = Self::find_by_uuid(source.server(), *uuid)
+                    .ok_or_else(Self::unknown_player_syntax_error)?;
+                vec![profile]
             }
         };
         Ok(Ok(profiles))
+    }
+
+    /// `None` if only a web service can know the name.
+    fn find_by_name(server: &Server, name: &str) -> Option<GameProfile> {
+        if let Some(player) = server.get_player_by_name(name) {
+            return Some(player.gameprofile.clone());
+        }
+
+        let cached_entry = server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_by_name(name);
+        if let Some(entry) = cached_entry {
+            return Some(Self::profile_from_uuid_name(entry.uuid, entry.name));
+        }
+
+        if let Some(profile) = Self::resolve_known_profile_by_name(server, name) {
+            return Some(profile);
+        }
+
+        if server.advanced_config.networking.java.online_mode {
+            return None;
+        }
+        let profile = Self::profile_from_uuid_name(offline_uuid(name), name.to_owned());
+        Self::remember(server, &profile);
+        Some(profile)
+    }
+
+    fn find_by_uuid(server: &Server, uuid: Uuid) -> Option<GameProfile> {
+        if let Some(player) = server.get_player_by_uuid(uuid) {
+            return Some(player.gameprofile.clone());
+        }
+
+        let cached_entry = server
+            .data
+            .user_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_by_uuid(uuid);
+        cached_entry.map_or_else(
+            || Self::resolve_known_profile_by_uuid(server, uuid),
+            |entry| Some(Self::profile_from_uuid_name(entry.uuid, entry.name)),
+        )
+    }
+
+    /// Asks the web service.
+    async fn look_up(server: &Server, name: &str) -> Option<GameProfile> {
+        let auth_config = &server.advanced_config.networking.java.authentication;
+        let (uuid, name) = lookup_profile_by_name(name, auth_config).await.ok()??;
+        let profile = Self::profile_from_uuid_name(uuid, name);
+        Self::remember(server, &profile);
+        Some(profile)
     }
 
     fn remember(server: &Server, profile: &GameProfile) {
@@ -215,6 +225,24 @@ impl GameProfileResult {
             profile_actions: None,
         }
     }
+}
+
+/// The player with this name, found the way the commands find them. The warning of
+/// [`GameProfileArgumentType::with_profiles`] counts here too.
+pub(crate) async fn profile_by_name(server: &Server, name: &str) -> Option<GameProfile> {
+    if name.is_empty() || !is_valid_player_name(name) {
+        return None;
+    }
+    match GameProfileResult::find_by_name(server, name) {
+        Some(profile) => Some(profile),
+        None => GameProfileResult::look_up(server, name).await,
+    }
+}
+
+/// The player with this id, if they are known here. The warning of
+/// [`GameProfileArgumentType::with_profiles`] counts here too.
+pub(crate) fn known_profile(server: &Server, uuid: Uuid) -> Option<GameProfile> {
+    GameProfileResult::find_by_uuid(server, uuid)
 }
 
 /// An argument type to parse one or more [`GameProfile`]s.
@@ -319,17 +347,12 @@ impl GameProfileArgumentType {
         let input = context.input.clone();
         let server_c = server.clone();
         *last = Some(server.spawn_task(async move {
-            let auth_config = &server_c.advanced_config.networking.java.authentication;
             let profiles = match resolved {
                 Ok(profiles) => Ok(profiles),
-                Err(name) => match lookup_profile_by_name(&name, auth_config).await {
-                    Ok(Some((uuid, name))) => {
-                        let profile = GameProfileResult::profile_from_uuid_name(uuid, name);
-                        GameProfileResult::remember(&server_c, &profile);
-                        Ok(vec![profile])
-                    }
-                    _ => Err(GameProfileResult::unknown_player_syntax_error()),
-                },
+                Err(name) => GameProfileResult::look_up(&server_c, &name)
+                    .await
+                    .map(|profile| vec![profile])
+                    .ok_or_else(GameProfileResult::unknown_player_syntax_error),
             };
             if let Some(before) = before {
                 let _ = before.await;

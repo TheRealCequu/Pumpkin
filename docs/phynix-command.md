@@ -9,7 +9,7 @@
 Only the console and operators. Normal players don't see it, and to them it answers like a command that doesn't exist.
 
 - Every operator can look. Only operators with level 4 can change something, that is what `/op` gives.
-- No permission opens it to a player, also none from a plugin. A permission can only take something away: deny `pumpkin:command.phynix` to an operator, or just a part of it, like `pumpkin:command.phynix.config`.
+- No permission opens it to a player, also none from a plugin. A permission can only take something away: deny `pumpkin:command.phynix` to an operator, or just a part of it, like `pumpkin:command.phynix.config`. In a permission plugin for Java they are called `phynix.command.phynix` and `phynix.command.phynix.config`.
 - Command blocks, functions and plugins can't use it, and `/execute as` lets nobody else in. The exception is a plugin that translates the packets of older Minecraft versions: it could also type a command for an operator, so only install one you trust.
 - If a book, a sign or a message in the chat wants you to run `/phynix`, the game asks you first. Say no if you don't know why it asks.
 

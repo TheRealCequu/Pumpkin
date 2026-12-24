@@ -664,7 +664,7 @@ pub enum EncryptionError {
     SignatureMismatch,
 }
 
-fn is_valid_player_name(name: &str) -> bool {
+pub(crate) fn is_valid_player_name(name: &str) -> bool {
     if name.len() > 16 {
         return false;
     }

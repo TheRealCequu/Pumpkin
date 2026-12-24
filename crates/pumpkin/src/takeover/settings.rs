@@ -17,11 +17,9 @@ const TOKEN_CONFIG: &str = "plugins/BungeeGuard/config.yml";
 const FAVICON: &str = "server-icon.png";
 
 /// Settings that Phynix has no counterpart for, with the value that changes nothing.
-const WITHOUT_COUNTERPART: [(&str, &str); 30] = [
+const WITHOUT_COUNTERPART: [(&str, &str); 27] = [
     ("allowed-connection-ids", ""),
     ("bug-report-link", ""),
-    ("chat-spam-threshold-seconds", "10"),
-    ("command-spam-threshold-seconds", "10"),
     ("debug", "false"),
     ("enable-code-of-conduct", "false"),
     ("enable-jmx-monitoring", "false"),
@@ -43,7 +41,6 @@ const WITHOUT_COUNTERPART: [(&str, &str); 30] = [
     ("rate-limit", "0"),
     ("region-file-compression", "deflate"),
     ("resource-pack-id", ""),
-    ("status-heartbeat-interval", "0"),
     ("sync-chunk-writes", "true"),
     ("text-filtering-config", ""),
     ("text-filtering-version", "0"),
@@ -162,6 +159,15 @@ fn basic(folder: &Path, properties: &Properties, config: &mut PumpkinConfig) {
     }
     config.advanced.commands.broadcast_console_to_ops =
         properties.flag("broadcast-console-to-ops", true);
+    // Vanilla has no limit at 0.
+    let threshold = |key| match properties.number(key, 10) {
+        ..=0 => Some(u32::MAX),
+        10 => None,
+        seconds => Some(clamped(seconds)),
+    };
+    let anti_spam = &mut config.advanced.chat.anti_spam;
+    anti_spam.chat_spam_threshold_seconds = threshold("chat-spam-threshold-seconds");
+    anti_spam.command_spam_threshold_seconds = threshold("command-spam-threshold-seconds");
     config.advanced.pvp.enabled = properties.flag("pvp", true);
 }
 
@@ -187,6 +193,9 @@ fn network(properties: &Properties, networking: &mut NetworkingConfig) -> Result
     networking.query.address = SocketAddr::new(ip, query_port);
     networking.query.enabled = properties.flag("enable-query", false);
     // It would be a second door that nobody asked for, past the proxy and the bans.
+
+    networking.management.status_heartbeat_interval =
+        clamped(properties.number("status-heartbeat-interval", 0));
 
     let java = &mut networking.java;
     java.view_distance = distance(properties.number("view-distance", 10));
