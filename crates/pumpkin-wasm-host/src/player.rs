@@ -3691,7 +3691,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
         let runtime = tokio::runtime::Handle::current();
-        let level_info = world.level_info.load();
+        let level_info = world.folder_info.load();
         let yaw = yaw.unwrap_or(level_info.spawn_yaw);
         let pitch = pitch.unwrap_or(level_info.spawn_pitch);
         drop(level_info);

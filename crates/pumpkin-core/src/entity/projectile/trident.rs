@@ -392,20 +392,17 @@ impl TridentEntity {
         }
     }
 
-    fn try_pickup(&self, player: &Player) -> bool {
+    fn try_pickup(&self, player: &Player, item: &ItemStack) -> bool {
         let owned = self.owner.matches(player.get_entity());
         let allowed = match self.pickup.load() {
             ArrowPickup::Disallowed => false,
             ArrowPickup::CreativeOnly => player.is_creative(),
-            ArrowPickup::Allowed => {
-                let mut stack = self.item();
-                player.inventory.insert_stack_anywhere(&mut stack)
-            }
+            ArrowPickup::Allowed => player.inventory.insert_stack_anywhere(&mut item.clone()),
         };
         allowed
             || (self.entity.no_physics.load(Ordering::Relaxed)
                 && owned
-                && player.inventory.insert_stack_anywhere(&mut self.item()))
+                && player.inventory.insert_stack_anywhere(&mut item.clone()))
     }
 }
 
@@ -676,19 +673,21 @@ impl EntityBase for TridentEntity {
         {
             return;
         }
+        let mut stack = self.item();
         if let Some(server) = world.server.upgrade() {
             let mut event =
                 crate::plugin::api::events::player::player_pickup_arrow::PlayerPickupArrowEvent::new(
                     player.clone(),
                     self.entity.entity_id,
+                    stack,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if event.cancelled || self.entity.is_removed() {
                 return;
             }
+            stack = event.item;
         }
-        if self.try_pickup(player) {
-            let stack = self.item();
+        if self.try_pickup(player, &stack) {
             player.increment_stat(StatisticCategory::PickedUp, i32::from(stack.item.id), 1);
             player.living_entity.pickup(&self.entity, 1);
             player.sync_inventory_to_client();

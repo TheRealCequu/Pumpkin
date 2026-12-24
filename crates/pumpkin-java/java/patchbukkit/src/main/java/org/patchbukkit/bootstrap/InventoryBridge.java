@@ -22,13 +22,17 @@ import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.SmithingMenu;
 import net.minecraft.world.inventory.StonecutterMenu;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
+import org.bukkit.craftbukkit.entity.CraftLivingEntity;
 import org.bukkit.craftbukkit.inventory.CraftInventoryPlayer;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.inventory.Screens;
+import patchbukkit.events.EventsCalls;
+import patchbukkit.events.RegisterEventRequest;
 
 /** Inventories. Where the items come from is in {@link Mirrors}. */
 public final class InventoryBridge {
@@ -52,7 +56,23 @@ public final class InventoryBridge {
             .visit(Advice.to(SetItemAdvice.class).on(
                 ElementMatchers.named("setItem").and(ElementMatchers.takesArguments(int.class, ItemStack.class))
             )));
+        BridgePatcher.register(CraftLivingEntity.class, "InventoryBridge", builder -> builder
+            .visit(Advice.to(ForbidPickupAdvice.class).on(ElementMatchers.named("setCanPickupItems"))));
         patchScreens();
+    }
+
+    /** Only the event of a pickup asks whether a player may pick up, so the server has to send it now. */
+    public static final class ForbidPickupAdvice {
+        @Advice.OnMethodExit
+        public static void onExit(@Advice.This CraftLivingEntity entity, @Advice.Argument(0) boolean allowed) {
+            if (!allowed && entity instanceof CraftHumanEntity) InventoryBridge.wantPickups();
+        }
+    }
+
+    public static void wantPickups() {
+        EventsCalls.registerEvent(RegisterEventRequest.newBuilder()
+            .setEventType(EntityPickupItemEvent.class.getName())
+            .build());
     }
 
     private static void patchScreens() {

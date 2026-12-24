@@ -25,7 +25,7 @@ use super::recipes::{RecipeFinderScreenHandler, RecipeInputInventory};
 use crate::crafting::crafting_inventory::CraftingInventory;
 use crate::player::player_inventory::PlayerInventory;
 use crate::screen_handler::{
-    InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
+    InventoryPlayer, ResultState, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
 };
 use crate::slot::{NormalSlot, Slot};
 
@@ -58,6 +58,7 @@ pub struct ResultSlot {
     pub result: Arc<Mutex<ItemStack>>,
     /// Provider for dynamic recipes.
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
+    state: Arc<ResultState>,
 }
 
 pub struct RecipeResult {
@@ -1114,6 +1115,7 @@ impl ResultSlot {
             id: AtomicU8::new(0),
             result: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
             recipe_provider: provider,
+            state: Arc::default(),
         }
     }
 
@@ -1122,6 +1124,12 @@ impl ResultSlot {
     }
 
     fn refill_output(&self) -> ItemStack {
+        let grid = (0..self.inventory.size())
+            .map(|slot| self.inventory.get_stack(slot))
+            .collect();
+        if !self.state.is_outdated(grid, String::new()) {
+            return self.get_stack();
+        }
         let result = self.match_recipe().map_or_else(
             || ItemStack::EMPTY.clone(),
             |matched| matched.to_item_stack(),
@@ -1216,12 +1224,12 @@ impl Slot for ResultSlot {
     }
     /// The output is not in the inventory.
     fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        let mut stack = self.get_stack();
-        let changed = update(&mut stack);
-        if changed {
-            self.set_stack(stack);
-        }
-        changed
+        update(
+            &mut self
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
     fn mark_dirty(&self) {
         self.inventory.mark_dirty();
@@ -1271,6 +1279,7 @@ pub trait CraftingScreenHandler<I: RecipeInputInventory>:
         provider: Option<Arc<dyn RecipeProvider>>,
     ) {
         let result_slot = Arc::new(ResultSlot::new(crafing_inventory.clone(), provider));
+        self.get_behaviour_mut().result = result_slot.state.clone();
         self.add_slot(result_slot.clone());
         let width = crafing_inventory.get_width();
         let height = crafing_inventory.get_height();
@@ -1326,6 +1335,9 @@ impl ScreenHandler for CraftingTableScreenHandler {
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
         self.drop_inventory(player, self.crafting_inventory.clone());
+    }
+    fn result_slot(&self) -> Option<usize> {
+        Some(0)
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();

@@ -133,39 +133,25 @@ impl PlayerInventory {
     }
 
     /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
-    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: &ItemStack) -> bool {
-        self.update_locked_slot(slot, &mut |current| {
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
+        if let Some(slot) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_unchanged = equipment.get(slot).are_equal(expected);
+            if is_unchanged {
+                equipment.put(slot, stack);
+            }
+            return is_unchanged;
+        }
+        update_locked_stack(&self.main_inventory, slot, &mut |current| {
             let is_unchanged = current.are_equal(expected);
             if is_unchanged {
                 *current = stack.clone();
             }
             is_unchanged
         })
-    }
-
-    /// Like [`Inventory::update_stack`], but nobody else changes the slot meanwhile. `update` must
-    /// not reach into this inventory.
-    pub fn update_locked_slot(
-        &self,
-        slot: usize,
-        update: &mut dyn FnMut(&mut ItemStack) -> bool,
-    ) -> bool {
-        if slot < Self::MAIN_SIZE {
-            return update_locked_stack(&self.main_inventory, slot, update);
-        }
-        let Some(slot) = self.equipment_slots.get(&slot) else {
-            return false;
-        };
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stack = equipment.get(slot);
-        let changed = update(&mut stack);
-        if changed {
-            equipment.put(slot, stack);
-        }
-        changed
     }
 
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
@@ -393,6 +379,25 @@ impl PlayerInventory {
         self.get_occupied_slot_with_room_for_stack(stack) != -1 || self.get_empty_slot() != -1
     }
 
+    /// How many items of `stack` find a place.
+    pub fn room_for(&self, stack: &ItemStack) -> u8 {
+        if self.get_empty_slot() != -1 {
+            return stack.item_count;
+        }
+        let inv = self
+            .main_inventory
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let off_hand = self.off_hand_item();
+        inv.iter()
+            .chain([&off_hand])
+            .filter(|item| Self::can_stack_add_more(item, stack))
+            .fold(0, |room: u8, item| {
+                room.saturating_add(item.get_max_stack_size() - item.item_count)
+            })
+            .min(stack.item_count)
+    }
+
     /// Inserts a stack into any available slot.
     ///
     /// # Arguments
@@ -542,6 +547,31 @@ impl PlayerInventory {
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
+    }
+
+    /// Like [`Inventory::update_stack`], but nobody else can change the slot meanwhile. `update` must
+    /// not reach into this inventory.
+    pub fn update_locked(
+        &self,
+        slot: usize,
+        update: &mut dyn FnMut(&mut ItemStack) -> bool,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            return crate::update_locked_stack(&self.main_inventory, slot, update);
+        }
+        let Some(slot) = self.equipment_slots.get(&slot) else {
+            return false;
+        };
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(slot);
+        let changed = update(&mut stack);
+        if changed {
+            equipment.put(slot, stack);
+        }
+        changed
     }
 
     /// Gives a stack to the player, optionally notifying the client.

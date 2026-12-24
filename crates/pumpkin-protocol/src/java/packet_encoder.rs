@@ -1,4 +1,6 @@
 use aes::cipher::KeyIvInit;
+use std::sync::OnceLock;
+
 use bytes::Bytes;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -11,6 +13,20 @@ use crate::{
 };
 
 // raw -> compress -> encrypt
+
+type Framed = ((CompressionThreshold, CompressionLevel), Box<[u8]>);
+
+/// The compressed frame of a packet that goes to many clients, before encryption.
+#[derive(Default)]
+pub struct SharedFrame(OnceLock<Option<Framed>>);
+
+impl SharedFrame {
+    /// Whether the compression is done.
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
 
 /// Encoder: Server -> Client
 /// Supports `ZLib` endecoding/compression
@@ -268,6 +284,31 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         out.extend_from_slice(payload_to_write);
 
         Ok(())
+    }
+
+    /// [`Self::frame_packet`] for data many clients get: the first one compresses it for all that
+    /// use the same compression.
+    pub fn frame_shared_packet(
+        &mut self,
+        packet_data: &Bytes,
+        shared: &SharedFrame,
+        out: &mut Vec<u8>,
+    ) -> Result<(), PacketEncodeError> {
+        if !self.is_compressing_packet(packet_data) {
+            return self.frame_packet(packet_data, out);
+        }
+        let framed = shared.0.get_or_init(|| {
+            let mut frame = Vec::new();
+            self.frame_packet(packet_data, &mut frame).ok()?;
+            Some((self.compression?, frame.into_boxed_slice()))
+        });
+        match framed {
+            Some((compression, frame)) if Some(*compression) == self.compression => {
+                out.extend_from_slice(frame);
+                Ok(())
+            }
+            _ => self.frame_packet(packet_data, out),
+        }
     }
 
     pub async fn flush(&mut self) -> Result<(), PacketEncodeError> {
@@ -839,5 +880,32 @@ mod tests {
         let mut frame = vec![1, 2, 3];
         let result = encoder.write_frame(&mut frame).await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn clients_share_a_frame_only_with_the_same_compression() {
+        let data = Bytes::from_iter((0..4000).map(|i| (i % 50) as u8));
+        let shared = SharedFrame::default();
+        for compression in [
+            Some((256, 1)),
+            Some((256, 1)),
+            Some((256, 9)),
+            Some((5000, 1)),
+            None,
+        ] {
+            let mut encoder = TCPNetworkEncoder::new(Vec::new());
+            if let Some(compression) = compression {
+                encoder.set_compression(compression);
+            }
+            let mut own = Vec::new();
+            encoder.frame_packet(&data, &mut own).unwrap();
+            let mut frame = Vec::new();
+            encoder
+                .frame_shared_packet(&data, &shared, &mut frame)
+                .unwrap();
+            assert_eq!(frame, own, "{compression:?}");
+        }
+        let kept = shared.0.get().and_then(Option::as_ref).unwrap();
+        assert_eq!(kept.0, (256, 1));
     }
 }
