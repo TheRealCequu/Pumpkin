@@ -2531,6 +2531,42 @@ async fn a_border_that_makes_no_sense_is_not_overwritten() -> Result<(), Box<dyn
 }
 
 #[tokio::test]
+async fn plugin_data_is_there_after_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support::{world, world_in_dimension};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
+
+    let folder = tempfile::tempdir()?;
+    // The file that all dimensions used to share.
+    let shared = folder.path().join("pumpkin_custom_data.nbt");
+    let mut values = NbtCompound::new();
+    values.put_int("home", 1);
+    let mut data = NbtCompound::new();
+    data.put_compound("plugin", values);
+    std::fs::write(&shared, Nbt::from(data).write())?;
+
+    let mut expected = [Some(1), None];
+    for stored in [2, 3] {
+        let worlds = [
+            world(&folder),
+            world_in_dimension(&folder, Dimension::THE_NETHER),
+        ];
+        for (index, world) in worlds.iter().enumerate() {
+            let home = world.get_custom_data("plugin", "home");
+            assert_eq!(home, expected[index].map(NbtTag::Int));
+            let value = stored * 10 + index as i32;
+            world.set_custom_data("plugin", "home", NbtTag::Int(value));
+            expected[index] = Some(value);
+        }
+        for world in worlds {
+            world.shutdown().await?;
+        }
+        assert!(!shared.exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_copied_world_gets_an_id_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support::world;
 
