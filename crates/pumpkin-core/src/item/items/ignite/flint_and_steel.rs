@@ -62,7 +62,6 @@ impl ItemBehaviour for FlintAndSteelItem {
             location,
             location.offset(face.to_offset()),
             block,
-            location,
             IgniteCause::FlintAndSteel,
             |target| {
                 if target == location {

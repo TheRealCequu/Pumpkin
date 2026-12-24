@@ -1349,7 +1349,8 @@ mod tests {
             [
                 (false, Block::AIR.id, 0, None),
                 (false, Block::AIR.id, 0, None),
-                (false, Block::DIRT.id, 0, None),
+                // Cancelled: the old block comes back, whatever the listener has put there.
+                (false, Block::AIR.id, 0, None),
                 (
                     true,
                     Block::STONE.id,

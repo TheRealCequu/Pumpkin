@@ -807,6 +807,7 @@ async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     server.tick();
     assert_eq!(ran.try_recv(), Err(TryRecvError::Closed));
     assert_eq!(watch.broadcasts.load(Ordering::SeqCst), 3);
+    let ticks = watch.probe.ticks();
     drop(hang);
     wait_until("the end of the tick", || watch.probe.ticks() > ticks + 1)?;
     server.tick();

@@ -50,6 +50,8 @@ public final class Mirrors {
     private static final Map<Place, WeakReference<Mirror>> ALL = new ConcurrentHashMap<>();
     /** What the plugins of this job have read or changed. */
     private static final Queue<Mirror> USED = new ConcurrentLinkedQueue<>();
+    /** The players whose open screen a plugin has changed. */
+    private static final Queue<patchbukkit.common.UUID> CHANGED_SCREENS = new ConcurrentLinkedQueue<>();
     private static volatile boolean slotSet;
     /** Only the main thread counts here. An event of a plugin is a job inside of another one. */
     private static int jobs;
@@ -75,8 +77,16 @@ public final class Mirrors {
     }
 
     /** The slots of one inventory can be in another one too, so all have to look again. */
-    static void wrote() {
+    static void wrote(Place place) {
         EPOCH.incrementAndGet();
+        if (place.hasScreen()) CHANGED_SCREENS.add(place.getScreen().getPlayer());
+    }
+
+    /** Fires events, so it comes after all mirrors have told the server what is new. */
+    private static void askAboutResults() {
+        for (patchbukkit.common.UUID player; (player = CHANGED_SCREENS.poll()) != null; ) {
+            InventoryCalls.askAboutResult(player);
+        }
     }
 
     static void gone(Mirror mirror, Place place) {
@@ -90,6 +100,7 @@ public final class Mirrors {
         for (Mirror mirror : USED) {
             mirror.flush();
         }
+        askAboutResults();
     }
 
     /** Like {@link #flush}, but only if a plugin has set a slot. For calls that come in thousands. */
@@ -125,6 +136,7 @@ public final class Mirrors {
             Mirror mirror = kept.get();
             if (mirror != null) mirror.flush();
         }
+        askAboutResults();
         List<Long> forgotten = new ArrayList<>();
         for (Long id; (id = FORGOTTEN.poll()) != null; ) {
             forgotten.add(id);
