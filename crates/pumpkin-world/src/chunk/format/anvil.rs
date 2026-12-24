@@ -710,6 +710,11 @@ impl RegionFile for AnvilRegion {
         self.lost_chunks
     }
 
+    fn external_file(&self, index: usize) -> Option<PathBuf> {
+        let path = self.external_path(index);
+        path.exists().then_some(path)
+    }
+
     fn has_chunk(&self, index: usize) -> bool {
         self.staged.contains_key(&index) || self.locations[index] != 0
     }

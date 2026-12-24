@@ -356,7 +356,12 @@ impl RegionFile for PumpFile {
 
         let decompressed =
             zrip::decompress_with_limit(&raw[CHUNK_FRAME_HEADER_BYTES..], uncompressed_len)
-                .map_err(|e| ChunkReadingError::IoError(std::io::Error::other(e)))?;
+                .map_err(|e| {
+                    ChunkReadingError::IoError(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        e,
+                    ))
+                })?;
         if decompressed.len() != uncompressed_len || xxh64(&decompressed, 0) != expected_checksum {
             return Err(ChunkReadingError::IoError(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,

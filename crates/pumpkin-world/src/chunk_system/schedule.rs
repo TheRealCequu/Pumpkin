@@ -651,8 +651,10 @@ impl GenerationSchedule {
                         self.chunk_map.insert(pos, holder);
                     }
                 } else {
-                    self.listener
-                        .fail_single_chunk_listeners(pos, "Chunk has an unsupported DataVersion");
+                    self.listener.fail_single_chunk_listeners(
+                        pos,
+                        "Chunk can't be read and was left as it is",
+                    );
                     self.chunk_map.insert(pos, holder);
                 }
                 continue;
@@ -1490,7 +1492,7 @@ impl GenerationSchedule {
                     error!("Failed to find holder for failed chunk {:?}", pos);
                 }
             }
-            RecvChunk::UnsupportedVersion {
+            RecvChunk::Refused {
                 pos: fail_pos,
                 error,
             } => {

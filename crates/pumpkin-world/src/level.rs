@@ -1338,7 +1338,10 @@ impl Level {
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
             Some(LoadedData::Error((_, err))) => Err(err),
-            _ => Err(ChunkReadingError::ChunkNotExist),
+            Some(LoadedData::Missing(_)) => Err(ChunkReadingError::ChunkNotExist),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                "the region file was not read",
+            ))),
         }
     }
 
@@ -1388,14 +1391,15 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
+                            LoadedData::Error((pos, err)) if !err.is_damage() => {
                                 tracing::error!(
                                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                                     pos.x,
                                     pos.y
                                 );
                             }
-                            LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                            data @ (LoadedData::Missing(pos) | LoadedData::Error((pos, _))) => {
+                                let is_damaged = matches!(data, LoadedData::Error(_));
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
                                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -1409,6 +1413,10 @@ impl Level {
                                 let sender_clone = sender.clone();
                                 level.spawn_task(async move {
                                     if let Ok(chunk) = rx.await {
+                                        // The next save replaces the damaged one.
+                                        if is_damaged {
+                                            chunk.mark_dirty(true);
+                                        }
                                         let _ =
                                             sender_clone.send((Arc::downgrade(&chunk), true)).await;
                                     }
@@ -1449,7 +1457,7 @@ impl Level {
 
         let chunk = match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) if err.is_unsupported_version() => {
+            Err(err) if !err.is_damage() => {
                 error!(
                     "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
                     pos.x, pos.y
@@ -1457,9 +1465,7 @@ impl Level {
                 return None;
             }
             Err(err) => {
-                if !matches!(err, ChunkReadingError::ChunkNotExist) {
-                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
-                }
+                let is_damaged = !matches!(err, ChunkReadingError::ChunkNotExist);
                 let (tx, rx) = oneshot::channel();
                 match self.pending_entity_generations.entry(pos) {
                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -1470,7 +1476,7 @@ impl Level {
                         self.spawn_entity_generation(pos);
                     }
                 }
-                rx.await.unwrap_or_else(|_| {
+                let chunk = rx.await.unwrap_or_else(|_| {
                     self.cache_entity_chunk(
                         pos,
                         Arc::new(ChunkEntityData {
@@ -1481,7 +1487,12 @@ impl Level {
                             dirty: AtomicBool::new(false),
                         }),
                     )
-                })
+                });
+                // The next save replaces the damaged one.
+                if is_damaged {
+                    chunk.mark_dirty(true);
+                }
+                chunk
             }
         };
         Some(chunk)
@@ -2080,6 +2091,84 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    /// Everything in `folder` whose name contains `part`.
+    fn files_with(folder: &std::path::Path, part: &str) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(folder).unwrap();
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(part))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_chunk_is_copied_and_an_unread_one_stays() {
+        use crate::chunk::{format::pump::PumpFile, io::RegionFile};
+
+        let folder = TempDir::new().unwrap();
+        let open = || {
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+            )
+            .unwrap()
+        };
+        let level = open();
+        let [region, entities] = [
+            level.level_folder.region_folder.clone(),
+            level.level_folder.entities_folder.clone(),
+        ];
+        let origin = Vector2::new(0, 0);
+        for folder in [&region, &entities] {
+            std::fs::create_dir_all(folder).unwrap();
+            let mut file = PumpFile::open(&folder.join("r.0.0.pump"), origin).unwrap();
+            let chunk = bytes::Bytes::from_static(b"chunk");
+            file.stage_chunk(0, PumpFile::encode_chunk(chunk, &()).unwrap());
+            file.flush(true).unwrap();
+            // Something that can't be opened as a file, like after a passing error.
+            std::fs::create_dir(folder.join("r.1.0.pump")).unwrap();
+        }
+        let damaged = std::fs::read(region.join("r.0.0.pump")).unwrap();
+
+        // Instead of the world generation.
+        let new_chunk = |pos: Vector2<i32>| {
+            let chunk = ChunkData::empty_sync(pos.x, pos.y);
+            chunk.mark_dirty(true);
+            Some(chunk)
+        };
+        assert!(level.chunk_source.set(Box::new(new_chunk)).is_ok());
+
+        let fetch = |x| {
+            let level = level.clone();
+            async move {
+                timeout(
+                    Duration::from_secs(20),
+                    level.fetch_chunk(Vector2::new(x, 0)),
+                )
+                .await
+            }
+        };
+        assert!(fetch(0).await.unwrap().is_some());
+        assert!(fetch(32).await.unwrap().is_none());
+        assert!(level.load_entity_chunk(origin).await.is_some());
+        assert!(level.load_entity_chunk(Vector2::new(32, 0)).await.is_none());
+        level.shutdown().await;
+
+        for folder in [&region, &entities] {
+            let kept = files_with(folder, "damaged");
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(std::fs::read(&kept[0]).unwrap(), damaged);
+            assert!(folder.join("r.1.0.pump").is_dir());
+        }
+        // Both are replaced, so nothing is damaged any more.
+        for folder in [region, entities] {
+            let file = PumpFile::open(&folder.join("r.0.0.pump"), origin).unwrap();
+            let chunk = PumpFile::decode_chunk(file.read_chunk(0).unwrap().unwrap());
+            assert_ne!(chunk.unwrap(), b"chunk"[..]);
+        }
     }
 
     #[tokio::test]
