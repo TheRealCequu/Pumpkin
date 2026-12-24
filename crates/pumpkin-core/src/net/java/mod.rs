@@ -1900,11 +1900,23 @@ mod tests {
         server
             .plugin_manager
             .register_blocking(handler.clone(), EventPriority::Normal, None);
-        player.tick(&server);
 
         let deadline = Duration::from_secs(3);
+        // The packets are made between the ticks.
+        timeout(deadline, async {
+            loop {
+                player.tick(&server);
+                let entered = handler.entered.notified();
+                if timeout(Duration::from_millis(20), entered).await.is_ok() {
+                    break;
+                }
+            }
+        })
+        .await?;
         for pos in [center, next] {
-            timeout(deadline, handler.entered.notified()).await?;
+            if pos == next {
+                timeout(deadline, handler.entered.notified()).await?;
+            }
             let ready = timeout(deadline, async {
                 while !player.chunk_sender.lock().unwrap().is_chunk_ready(&pos) {
                     tokio::time::sleep(Duration::from_millis(1)).await;

@@ -4164,7 +4164,28 @@ impl Player {
                 .ignore_poison()
                 .ok()
                 .and_then(|mut sender| {
-                    sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
+                    let level = &world.level;
+                    let seed = level.biome_zoom_seed();
+                    let has_skylight = level.world_gen.load().dimension().has_skylight;
+                    let is_java = self.client.java().is_some();
+                    sender.prepare_batch(
+                        level,
+                        player_chunk,
+                        view_distance,
+                        epoch,
+                        version,
+                        |chunk, waited| {
+                            !is_java
+                                || server.chunk_cache.is_ready(
+                                    &chunk.chunk,
+                                    &level.loaded_chunks,
+                                    seed,
+                                    has_skylight,
+                                    waited,
+                                    &server.compute_pool,
+                                )
+                        },
+                    )
                 })
         };
 

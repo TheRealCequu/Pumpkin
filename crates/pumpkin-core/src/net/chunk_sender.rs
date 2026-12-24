@@ -23,6 +23,10 @@ const MAX_CONCURRENT_BATCHES: u16 = 10;
 const MAX_ENCODE_ATTEMPTS: u8 = 3;
 /// Ticks a chunk cancelled by `ChunkSend` waits before it is offered again.
 const CANCELLED_RETRY_TICKS: u64 = 20;
+/// How many ticks a chunk waits for its packet to be made in the background.
+const MAX_WAITS: u8 = 20;
+/// Most chunks of one tick that waited longer.
+const MAX_OVERDUE_CHUNKS: usize = 2;
 
 pub struct PreparedChunk {
     pub position: Vector2<i32>,
@@ -139,6 +143,8 @@ pub struct ChunkSender {
     /// Chunks cancelled by `ChunkSend`, by the tick they become pending again.
     /// Kept out of `pending_chunks` so they take no batch slots meanwhile.
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
+    /// How many times a chunk that is due had to wait for its packet.
+    waited: FxHashMap<Vector2<i32>, u8>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
     park_queue: VecDeque<(u64, Vector2<i32>)>,
     /// Counts `prepare_batch` calls.
@@ -162,6 +168,7 @@ impl ChunkSender {
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
+            waited: FxHashMap::default(),
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
@@ -179,6 +186,7 @@ impl ChunkSender {
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
+        self.waited.clear();
         self.park_queue.clear();
         self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
@@ -384,8 +392,8 @@ impl ChunkSender {
         level: &Level,
         center: Vector2<i32>,
         view_distance: NonZero<u8>,
+        quota_limit: usize,
     ) -> Vec<PreparedChunk> {
-        let quota_limit = self.send_quota.floor() as usize;
         let mut ready = Vec::with_capacity(quota_limit);
 
         // If pending_chunks is small, sorting it directly avoids scanning offsets.
@@ -454,6 +462,7 @@ impl ChunkSender {
         view_distance: NonZero<u8>,
         epoch: u32,
         version: JavaMinecraftVersion,
+        mut is_ready: impl FnMut(&PreparedChunk, u8) -> bool,
     ) -> Option<PreparedBatch> {
         self.batch_tick += 1;
         self.release_parked();
@@ -470,7 +479,27 @@ impl ChunkSender {
             return None;
         }
 
-        let candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        let quota = self.send_quota.floor() as usize;
+        // The second half gets ready for the next batch meanwhile.
+        let mut candidates =
+            self.collect_sorted_candidates(level, player_chunk, view_distance, 2 * quota);
+        let mut overdue = 0;
+        candidates.retain(|chunk| {
+            let waited = self.waited.entry(chunk.position).or_default();
+            let ready = is_ready(chunk, *waited);
+            *waited = waited.saturating_add(1);
+            // Out of patience: the tick makes a few packets itself.
+            ready
+                || *waited > MAX_WAITS && overdue < MAX_OVERDUE_CHUNKS && {
+                    overdue += 1;
+                    true
+                }
+        });
+        candidates.truncate(quota);
+        if self.waited.len() > 2 * self.pending_chunks.len() {
+            let pending = &self.pending_chunks;
+            self.waited.retain(|pos, _| pending.contains(pos));
+        }
         if candidates.is_empty() {
             return None;
         }
@@ -534,6 +563,7 @@ impl ChunkSender {
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
             }
+            self.waited.remove(&chunk.position);
 
             let enqueued = match client {
                 ClientPlatform::Java(java_client) => {
