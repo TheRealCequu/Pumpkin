@@ -52,13 +52,13 @@ A setting that your hosting panel passes as a start option wins over the file. T
 | `/phynix worlds` | The worlds and how fast they run |
 | `/phynix worlds load <name>` | Loads a world whose folder is next to the main world's or in it, now and at every start |
 | `/phynix worlds create <name>` | Makes a new world and loads it at every start. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
-| `/phynix worlds unload <name>` | Saves a world and takes it off the server until the next start. `forget` keeps it off after that too. Its files stay |
+| `/phynix worlds unload <name>` | Saves a world and takes it off the server until the next start. `forget` keeps it off after that too. Its files stay. Nobody may be in it, and the Overworld of the main world can't be unloaded |
 | `/phynix worlds save <name>` | Saves a world |
 | `/phynix worlds teleport <name>` | Takes you to its spawn |
 | `/phynix worlds whole <name>` | Runs it [in one piece](regions.md#whole-worlds) after a restart. `split` is the way back |
 | `/phynix worlds spawn <name>` | New players start there, and dead ones without a bed |
 | `/phynix regions` | The regions, the busiest first. [What a region is](regions.md) |
-| `/phynix regions teleport <number>` | Takes you to one |
+| `/phynix regions teleport <number>` | Takes you to one. If several worlds have a region with this number, add the name of the world, like `7 arena` |
 | `/phynix plugins` | The plugins. `load`, `unload` and `hotreload on` or `off` work as in `/plugin` |
 | `/phynix performance` | What the server is busy with, which entities there are, and which limits are on |
 | `/phynix performance clear items` | Removes dropped items. `experience`, `arrows` and `tnt` work as well |
