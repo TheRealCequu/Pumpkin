@@ -26,6 +26,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{
     biome::Biome,
+    dimension::Dimension,
     entity::MobCategory,
     game_rules::{GameRule, GameRuleValue},
 };
@@ -41,7 +42,7 @@ use pumpkin_util::{
 use pumpkin_world::{
     chunk::io::Dirtiable,
     generation::generator::biome_finder::find_closest_biome_3d,
-    level::UnloadHoldArea,
+    level::{Level, UnloadHoldArea},
 };
 use tracing::error;
 
@@ -77,9 +78,11 @@ pub fn get_worlds(_: common::EmptyRequest) -> CallResult<world::GetWorldsRespons
     })
 }
 
-/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one.
-fn bukkit_name(level: &str, dimension: &str) -> String {
+/// Bukkit knows worlds by their names, but here all dimensions of a level have the same one. Only
+/// a world that is alone in its folder is called like it, whatever its dimension is.
+fn bukkit_name(level: &str, dimension: &str, is_alone: bool) -> String {
     match dimension {
+        _ if is_alone => level.to_owned(),
         "minecraft:overworld" => level.to_owned(),
         "minecraft:the_nether" => format!("{level}_nether"),
         "minecraft:the_end" => format!("{level}_the_end"),
@@ -95,12 +98,21 @@ pub fn get_world_info(
     let info = world.folder_info.load();
     let clock = lock(&world.level_time).clone();
     let weather = lock(&world.weather);
+    let folder = &world.level.level_folder;
+    let has_overworld =
+        Level::dimension_folder(&folder.root_folder, &Dimension::OVERWORLD).exists();
     Ok(world::GetWorldInfoResponse {
         min_height: world.min_y,
         max_height: world.min_y + dimension.height,
         height: dimension.height,
         seed: world.level.seed.0.cast_signed(),
-        name: bukkit_name(world.get_world_name(), dimension.minecraft_name),
+        name: bukkit_name(
+            world.get_world_name(),
+            dimension.minecraft_name,
+            !world.is_in_main_folder() && !has_overworld,
+        ),
+        folder: folder.dim_folder.display().to_string(),
+        level_folder: folder.root_folder.display().to_string(),
         dimension: dimension.minecraft_name.to_owned(),
         sea_level: world.sea_level,
         logical_height: dimension.logical_height,

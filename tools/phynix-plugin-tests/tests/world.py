@@ -421,3 +421,39 @@ def spawn_and_queries(t):
     t.like("all forced chunks", r"2 force loaded chunks were found in minecraft:overworld at: \[0, 0\], \[-1, 2\]",
            t.query("forceload query", ".*force loaded chunk.*"))
     t.like("one of them", "is marked for force loading", t.query("forceload query 0 0", "Chunk at.*"))
+
+
+@test(alone=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})
+def folders_of_worlds(t):
+    """Where plugins find the files of worlds, and that what they store on worlds lies there."""
+    ask, home = t.server.probe, t.server.directory
+    is_paper = t.server.is_paper
+    folders = {name: ask(f"world-folder {name}") for name in ("world", "world_nether")}
+    for name, dimension in {"world": "overworld", "world_nether": "the_nether"}.items():
+        t.equal(f"the folder of {name}", (home / "world/dimensions/minecraft" / dimension).resolve(), (home / folders[name]).resolve())
+    t.equal("the folder of the server's world and where it is", [(home / "world").resolve(), home.resolve()],
+            [(home / folder).resolve() for folder in ask("level-folders")])
+
+    count = len(ask("worlds"))
+    t.equal("a world of its own is called as it is created", {"name": "Hell", "listed": True}, ask("create-world Hell NETHER", seconds=60))
+    t.equal("and is there only once", [{"name": "Hell", "listed": True}, count + 1], [ask("create-world Hell NETHER"), len(ask("worlds"))])
+    folder = home / ask("world-folder Hell")
+    t.equal("its folder is there", True, folder.is_dir())
+
+    ask("world-data-set world_nether shop owner Alex")
+    ask("world-data-set Hell shop owner Sam")
+    if not t.broken_by("nobody writes"):
+        ask("chunk-data-at-the-end world 1000 1000 shop owner Alex")
+    t.server.stop()
+    data = "data/paper/persistent_data_container.dat"
+    t.equal("what plugins store on a world is with the world", True, (home / folders["world_nether"] / data).exists())
+    if not is_paper:
+        t.equal("a further world has all its files in its folder", [True, True], [(folder / part).exists() for part in ("level.dat", "dimensions")])
+        old = home / "cache/java/worlds"
+        t.equal("and not in the cache", [], [str(path.relative_to(old)) for path in old.rglob("persistent_data_container.dat")])
+    t.need(t.equal("the server starts again", True, t.server.start()))
+    t.equal("the world has it again", {"shop:owner": "Alex"}, ask("world-data world_nether"))
+    t.equal("the other one has none", {}, ask("world-data world"))
+    t.equal("what a plugin writes on a chunk while it is disabled", {"shop:owner": "Alex"}, ask("chunk-data world 1000 1000"))
+    t.equal("the further world comes back with its data", [{"name": "Hell", "listed": True}, {"shop:owner": "Sam"}],
+            [ask("create-world Hell NETHER", seconds=60), ask("world-data Hell")])

@@ -119,6 +119,10 @@ message GetWorldInfoResponse {
   bool auto_save = 45;
   int32 view_distance = 46;
   int32 simulation_distance = 47;
+  // What belongs to this world alone.
+  string folder = 48;
+  // Where its level.dat is. Dimensions can share it.
+  string level_folder = 49;
 }
 
 message SetWorldTimeRequest {

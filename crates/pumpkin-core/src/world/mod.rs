@@ -1750,7 +1750,7 @@ impl World {
     }
 
     /// Whether this is a dimension of the main world and not one that a plugin created.
-    pub(crate) fn is_in_main_folder(&self) -> bool {
+    pub fn is_in_main_folder(&self) -> bool {
         self.server
             .upgrade()
             .is_some_and(|server| Arc::ptr_eq(&self.folder_info, &server.level_info))
