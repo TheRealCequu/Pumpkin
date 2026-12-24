@@ -4081,56 +4081,64 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     Ok(())
 }
 
-/// The dimensions used to share one file, and stopping didn't write it.
+/// The dimensions used to share one file, and closing a world didn't write it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn data_of_plugins_stays_with_its_world_over_a_stop() -> Result<(), Box<dyn std::error::Error>>
-{
+async fn data_of_plugins_stays_with_its_world() -> Result<(), Box<dyn std::error::Error>> {
     use crate::entity::ai::test_support;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
 
     let folder = tempfile::tempdir()?;
-    let start = || test_support::server(&folder);
-    let values = |server: &Arc<Server>| {
-        [Dimension::OVERWORLD, Dimension::THE_NETHER].map(|dimension| {
-            server
-                .get_world_from_dimension(&dimension)
-                .get_custom_data("shop", "owner")
-        })
+    let server = test_support::server(&folder).await?;
+    let open = || -> Result<_, Box<dyn std::error::Error>> {
+        Ok([
+            server.create_world("arena".into(), Dimension::OVERWORLD)?,
+            server.create_world("arena".into(), Dimension::THE_NETHER)?,
+        ])
     };
-    let server = start().await?;
-    let root = server
-        .get_world_from_dimension(&Dimension::OVERWORLD)
-        .level
-        .level_folder
-        .root_folder
-        .clone();
-    drop(server);
+    let close = async || {
+        server.unload_world("arena").await?;
+        server.unload_world("arena").await
+    };
+    let owners = |worlds: &[Arc<crate::world::World>; 2]| {
+        worlds
+            .each_ref()
+            .map(|world| world.get_custom_data("shop", "owner"))
+    };
+    let [_, nether] = open()?;
+    let [root, of_nether] = [
+        &nether.level.level_folder.root_folder,
+        &nether.level.level_folder.dim_folder,
+    ]
+    .map(|folder| folder.join("pumpkin_custom_data.nbt"));
+    drop(nether);
+    close().await?;
 
     let mut shop = NbtCompound::new();
     shop.put_int("owner", 1);
     let mut data = NbtCompound::new();
     data.put_compound("shop", shop);
-    std::fs::write(
-        root.join("pumpkin_custom_data.nbt"),
-        Nbt::from(data).write(),
-    )?;
-    let server = start().await?;
-    assert_eq!(values(&server), [Some(NbtTag::Int(1)), None]);
-    for (dimension, owner) in [(Dimension::OVERWORLD, 2), (Dimension::THE_NETHER, 3)] {
-        let world = server.get_world_from_dimension(&dimension);
+    std::fs::write(root, Nbt::from(data).write())?;
+    let worlds = open()?;
+    assert_eq!(owners(&worlds), [Some(NbtTag::Int(1)), None]);
+    for (world, owner) in worlds.iter().zip([2, 3]) {
         world.set_custom_data("shop", "owner", NbtTag::Int(owner));
     }
-    for world in server.worlds.load().iter() {
-        world.shutdown().await?;
-    }
-    drop(server);
+    drop(worlds);
+    close().await?;
 
-    let server = start().await?;
-    assert_eq!(
-        values(&server),
-        [Some(NbtTag::Int(2)), Some(NbtTag::Int(3))]
-    );
+    let worlds = open()?;
+    let expected = [Some(NbtTag::Int(2)), Some(NbtTag::Int(3))];
+    assert_eq!(owners(&worlds), expected);
+    drop(worlds);
+    close().await?;
+
+    std::fs::write(&of_nether, b"\x0a\x03cut")?;
+    drop(open()?);
+    close().await?;
+    let kept = std::fs::read(of_nether.with_extension("nbt.damaged"))?;
+    assert_eq!(kept, b"\x0a\x03cut");
+    server.shutdown().await;
     Ok(())
 }
 

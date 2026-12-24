@@ -387,20 +387,30 @@ fn shared_custom_data(
 /// Pumpkin's own world data, empty when missing or unreadable.
 fn read_custom_data(level: &Level, dimension: &Dimension) -> NbtCompound {
     let folder = &level.level_folder;
-    let bytes = std::fs::read(folder.dim_folder.join(CUSTOM_DATA_FILE)).or_else(|error| {
-        shared_custom_data(folder, dimension)
-            .filter(|_| error.kind() == std::io::ErrorKind::NotFound)
-            .map_or(Err(error), std::fs::read)
+    let own = folder.dim_folder.join(CUSTOM_DATA_FILE);
+    let file = shared_custom_data(folder, dimension)
+        .filter(|_| !own.exists())
+        .unwrap_or(own);
+    let read = std::fs::read(&file).map_err(|error| (error.kind(), error.to_string()));
+    let read = read.and_then(|bytes| {
+        pumpkin_nbt::Nbt::read(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+            &mut std::io::Cursor::new(bytes),
+        ))
+        .map_err(|error| (std::io::ErrorKind::InvalidData, error.to_string()))
     });
-    if let Ok(bytes) = bytes
-        && let Ok(nbt) =
-            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                &mut std::io::Cursor::new(bytes),
-            ))
-    {
-        nbt.root_tag
-    } else {
-        NbtCompound::new()
+    match read {
+        Ok(nbt) => nbt.root_tag,
+        Err((std::io::ErrorKind::NotFound, _)) => NbtCompound::new(),
+        Err((_, error)) => {
+            // The next save would write over it.
+            let kept = file.with_extension("nbt.damaged");
+            let kept = std::fs::rename(&file, &kept).map_or(file, |()| kept);
+            tracing::error!(
+                "Can't read what plugins stored on a world, it is kept in {}: {error}",
+                kept.display()
+            );
+            NbtCompound::new()
+        }
     }
 }
 
