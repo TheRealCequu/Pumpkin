@@ -798,7 +798,6 @@ async fn no_region_ticks_while_the_server_tick_runs_commands() -> TestResult {
     // One that was past the gate already still ends.
     tokio::time::sleep(Duration::from_millis(100)).await;
     wait_until("a tick", || watch.probe.running.load(Ordering::SeqCst))?;
-    let ticks = watch.probe.ticks();
     let id = "test:say".to_owned();
     server
         .scheduled_functions

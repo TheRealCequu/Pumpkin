@@ -48,7 +48,7 @@ use crate::{
         entity::{potion_effect, spawns_for_java, state, vector},
         itemstack,
     },
-    host::access::{finish_spawning, start_spawning},
+    host::access::{find_spawning_by_id, finish_spawning, start_spawning},
     proto::patchbukkit::{
         common,
         entity::EntityState,
@@ -71,6 +71,8 @@ pub const EVENTS: &[Connection] = &[
     ),
     ("org.bukkit.event.entity.EntityDeathEvent", || {
         listen::<EntityDeathEvent>();
+        // Its listeners ask for `getLastDamageCause`.
+        listen::<EntityDamageEvent>();
         listen::<PlayerDeathEvent>();
     }),
     (
@@ -212,7 +214,10 @@ fn find(world: Option<&World>, id: i32) -> Option<Arc<dyn EntityBase>> {
         return world.get_entity_by_id(id);
     }
     let worlds = crate::server().ok()?.worlds.load();
-    worlds.iter().find_map(|world| world.get_entity_by_id(id))
+    worlds
+        .iter()
+        .find_map(|world| world.get_entity_by_id(id))
+        .or_else(|| find_spawning_by_id(id))
 }
 
 /// How far a block that hurts by touch may be away.

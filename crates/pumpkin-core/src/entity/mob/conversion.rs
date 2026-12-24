@@ -58,9 +58,9 @@ pub fn convert_to(
     after_conversion(to);
     let leash_holder = from_entity.get_leash_holder();
     let exempt = ExemptionScope::enter(Exemption::All);
-    world.spawn_entity_for(converted.clone(), params.reason);
+    let spawned = world.spawn_entity_for(converted.clone(), params.reason);
     drop(exempt);
-    if let Some(holder) = leash_holder {
+    if spawned && let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }
     from_entity.remove();
