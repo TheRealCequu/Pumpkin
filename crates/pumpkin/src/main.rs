@@ -11,10 +11,7 @@ use std::{
     io,
     panic::PanicHookInfo,
     process::exit,
-    sync::{
-        OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{OnceLock, atomic::Ordering},
     thread::{self, ThreadId},
 };
 #[cfg(not(any(unix, windows)))]
@@ -27,7 +24,7 @@ use tokio::signal::windows;
 use pumpkin_core::{
     CRASH_REPORT, SERVER_IS_STOPPING, SHOULD_STOP, containment,
     crash::{CrashReport, FullBacktrace},
-    stop_or_exit_server, stop_server,
+    interrupt_server, stop_server,
 };
 
 use pumpkin::{StartupCommand, benchmark, parse_startup_command};
@@ -53,7 +50,6 @@ std::arch::global_asm!(
 );
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 #[expect(
     clippy::print_stderr,
@@ -134,32 +130,11 @@ enum SignalAction {
 }
 
 fn handle_signal(action: SignalAction) {
-    let already_stopping =
-        SHOULD_STOP.load(Ordering::Acquire) || SERVER_IS_STOPPING.load(Ordering::Acquire);
-
     match action {
-        SignalAction::Interrupt => {
-            // Ctrl+C reaches the starter of `server.jar` too, which passes it on as SIGTERM. So only
-            // a second interrupt means that somebody doesn't want to wait for the save.
-            let again = INTERRUPTED.swap(true, Ordering::AcqRel);
-            let message = match (again, already_stopping) {
-                (true, _) => "Received another interrupt signal; forcing exit...",
-                (false, true) => "The server is already stopping. Interrupt again to exit unsaved.",
-                (false, false) => "Received interrupt signal; stopping server...",
-            };
-            warn!(
-                "{}",
-                TextComponent::text(message).embers().to_pretty_console()
-            );
-            if again {
-                stop_or_exit_server();
-            } else {
-                stop_server();
-            }
-        }
+        SignalAction::Interrupt => interrupt_server(),
         #[cfg(any(unix, windows))]
         SignalAction::Shutdown => {
-            if already_stopping {
+            if SHOULD_STOP.load(Ordering::Acquire) || SERVER_IS_STOPPING.load(Ordering::Acquire) {
                 return;
             }
             warn!(

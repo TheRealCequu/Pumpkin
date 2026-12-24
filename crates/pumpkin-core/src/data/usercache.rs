@@ -3,10 +3,13 @@ use std::cmp::Reverse;
 use std::{env, fs};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tracing::warn;
 use uuid::Uuid;
+
+use crate::net::offline_uuid;
 
 const USER_CACHE_PATH: &str = "usercache.json";
 const USER_CACHE_MRU_LIMIT: usize = 1000;
@@ -15,6 +18,8 @@ const USER_CACHE_MRU_LIMIT: usize = 1000;
 pub struct UserCacheEntry {
     pub uuid: Uuid,
     pub name: String,
+    /// Joined through Bedrock, so the name can belong to somebody else in Java Edition.
+    pub is_bedrock: bool,
     expiration_date: OffsetDateTime,
     last_access: u64,
 }
@@ -25,6 +30,8 @@ struct UserCacheEntryDisk {
     uuid: Uuid,
     name: String,
     expires_on: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    bedrock: bool,
 }
 
 #[derive(Default)]
@@ -45,7 +52,10 @@ impl UserCache {
     #[must_use]
     pub fn load() -> Self {
         let mut cache = Self::default();
-        let mut loaded = Self::load_entries();
+        let Ok(raw) = fs::read_to_string(Self::path()) else {
+            return cache;
+        };
+        let mut loaded = Self::read_entries(&raw);
         loaded.reverse();
         for entry in loaded {
             cache.safe_add(entry);
@@ -69,6 +79,7 @@ impl UserCache {
                 uuid: entry.uuid,
                 name: entry.name,
                 expires_on: format_cache_date(entry.expiration_date),
+                bedrock: entry.is_bedrock,
             })
             .collect();
 
@@ -82,7 +93,20 @@ impl UserCache {
     }
 
     pub fn upsert(&mut self, uuid: Uuid, name: String) {
-        self.add_internal(uuid, name);
+        self.add_internal(uuid, name, false);
+    }
+
+    /// Remembers a Bedrock player. They don't take the name away from a Java player.
+    pub fn upsert_bedrock(&mut self, uuid: Uuid, name: String) {
+        self.add_internal(uuid, name, true);
+    }
+
+    /// Forgets the ids that were made from names. No player has such an id where accounts are
+    /// checked, but a server that didn't know this before may have written them.
+    pub fn forget_offline_ids(&mut self) {
+        let is_account = |entry: &UserCacheEntry| entry.uuid != offline_uuid(&entry.name);
+        self.profiles_by_name.retain(|_, entry| is_account(entry));
+        self.profiles_by_uuid.retain(|_, entry| is_account(entry));
     }
 
     pub fn get_by_name(&mut self, name: &str) -> Option<UserCacheEntry> {
@@ -118,17 +142,27 @@ impl UserCache {
     pub fn get_by_uuid(&mut self, uuid: Uuid) -> Option<UserCacheEntry> {
         let mut entry = self.profiles_by_uuid.get(&uuid).cloned()?;
         entry.last_access = self.next_operation();
-        self.profiles_by_name
-            .insert(entry.name.to_ascii_lowercase(), entry.clone());
+        self.add_name(&entry);
         self.profiles_by_uuid.insert(entry.uuid, entry.clone());
         Some(entry)
     }
 
-    fn add_internal(&mut self, uuid: Uuid, name: String) -> UserCacheEntry {
+    fn add_name(&mut self, entry: &UserCacheEntry) {
+        let name = entry.name.to_ascii_lowercase();
+        let has_java_owner = self.profiles_by_name.get(&name).is_some_and(|owner| {
+            !owner.is_bedrock && owner.uuid != entry.uuid && !is_expired(owner.expiration_date)
+        });
+        if !(entry.is_bedrock && has_java_owner) {
+            self.profiles_by_name.insert(name, entry.clone());
+        }
+    }
+
+    fn add_internal(&mut self, uuid: Uuid, name: String, is_bedrock: bool) -> UserCacheEntry {
         let expiration_date = one_month_from_now();
         let entry = UserCacheEntry {
             uuid,
             name,
+            is_bedrock,
             expiration_date,
             last_access: 0,
         };
@@ -140,8 +174,7 @@ impl UserCache {
 
     fn safe_add(&mut self, mut entry: UserCacheEntry) {
         entry.last_access = self.next_operation();
-        self.profiles_by_name
-            .insert(entry.name.to_ascii_lowercase(), entry.clone());
+        self.add_name(&entry);
         self.profiles_by_uuid.insert(entry.uuid, entry);
     }
 
@@ -158,13 +191,8 @@ impl UserCache {
         entries
     }
 
-    fn load_entries() -> Vec<UserCacheEntry> {
-        let path = Self::path();
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Vec::new();
-        };
-
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    fn read_entries(raw: &str) -> Vec<UserCacheEntry> {
+        let Ok(json) = serde_json::from_str::<Value>(raw) else {
             return Vec::new();
         };
 
@@ -178,14 +206,13 @@ impl UserCache {
                 continue;
             };
 
-            let Some(name) = object.get("name").and_then(serde_json::Value::as_str) else {
+            let Some(name) = object.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(uuid_raw) = object.get("uuid").and_then(serde_json::Value::as_str) else {
+            let Some(uuid_raw) = object.get("uuid").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(expires_on) = object.get("expiresOn").and_then(serde_json::Value::as_str)
-            else {
+            let Some(expires_on) = object.get("expiresOn").and_then(Value::as_str) else {
                 continue;
             };
 
@@ -200,6 +227,7 @@ impl UserCache {
             entries.push(UserCacheEntry {
                 uuid,
                 name: name.to_string(),
+                is_bedrock: object.get("bedrock").and_then(Value::as_bool) == Some(true),
                 expiration_date,
                 last_access: 0,
             });
@@ -219,4 +247,59 @@ fn is_expired(expiration_date: OffsetDateTime) -> bool {
 
 fn one_month_from_now() -> OffsetDateTime {
     OffsetDateTime::now_utc() + Duration::days(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bedrock_player_does_not_take_the_name_of_a_java_player() {
+        let (java, bedrock) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let entries = |last: Uuid| {
+            // The file starts with the one who was used last.
+            let mut lines = [(java, ""), (bedrock, r#","bedrock":true"#)];
+            lines.sort_by_key(|(id, _)| *id != last);
+            let lines = lines.map(|(id, mark)| {
+                format!(
+                    r#"{{"uuid":"{id}","name":"Steve","expiresOn":"2999-01-01T00:00:00Z"{mark}}}"#
+                )
+            });
+            format!("[{}]", lines.join(","))
+        };
+        for last in [java, bedrock] {
+            let mut cache = UserCache::default();
+            for entry in UserCache::read_entries(&entries(last)).into_iter().rev() {
+                cache.safe_add(entry);
+            }
+            // Finds them, and must not give them the name.
+            assert!(
+                cache
+                    .get_by_uuid(bedrock)
+                    .is_some_and(|entry| entry.is_bedrock)
+            );
+            assert_eq!(
+                cache.get_by_name("steve").map(|entry| entry.uuid),
+                Some(java)
+            );
+        }
+    }
+
+    #[test]
+    fn ids_made_from_names_are_forgotten() {
+        let made = offline_uuid("Bob");
+        let raw = format!(
+            r#"[{{"uuid":"{made}","name":"Bob","expiresOn":"2999-01-01T00:00:00Z"}},
+                {{"uuid":"{}","name":"Alex","expiresOn":"2999-01-01T00:00:00Z"}}]"#,
+            Uuid::from_u128(1)
+        );
+        let mut cache = UserCache::default();
+        for entry in UserCache::read_entries(&raw) {
+            cache.safe_add(entry);
+        }
+        cache.forget_offline_ids();
+        assert!(cache.get_by_name("Bob").is_none());
+        assert!(cache.get_by_uuid(made).is_none());
+        assert!(cache.get_by_name("Alex").is_some());
+    }
 }

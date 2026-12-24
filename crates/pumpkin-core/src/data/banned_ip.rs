@@ -3,7 +3,10 @@ use std::{net::IpAddr, path::Path};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use super::{LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::BannedIpEntry};
+use super::{
+    LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::BannedIpEntry,
+    keep_last_of_each,
+};
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(transparent)]
@@ -38,8 +41,8 @@ impl LoadJSONConfiguration for BannedIpList {
     fn get_path() -> &'static Path {
         Path::new("banned-ips.json")
     }
-    fn validate(&self) {
-        // TODO: Validate the list
+    fn validate(&mut self) {
+        keep_last_of_each(&mut self.banned_ips, |entry| entry.ip);
     }
 }
 

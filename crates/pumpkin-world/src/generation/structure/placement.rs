@@ -138,6 +138,15 @@ fn ring_pool() -> Option<Arc<ThreadPool>> {
     Some(pool)
 }
 
+/// Runs one search after the other. A thread of the pool that waits for a part of its search takes
+/// whatever else the pool has to do, and the searches of many worlds on top of each other are too
+/// much for its stack.
+fn search_in_pool<T: Send>(pool: &ThreadPool, search: impl FnOnce() -> T + Send) -> T {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    pool.install(search)
+}
+
 struct StrongholdJob {
     seed: i64,
     placement: &'static ConcentricRingsStructurePlacement,
@@ -215,7 +224,7 @@ impl GlobalStructureCache {
                                     seed, placement, &router,
                                 ))
                             },
-                            |pool| pool.install(compute),
+                            |pool| search_in_pool(&pool, compute),
                         )
                     }));
                     let result = match result {
@@ -792,13 +801,37 @@ mod tests {
 
     use crate::generation::structure::placement::{
         GlobalStructureCache, apply_frequency_reduction, get_start_chunk_random_spread,
-        is_start_chunk, ring_pool, should_generate_structure,
+        is_start_chunk, ring_pool, search_in_pool, should_generate_structure,
     };
 
     #[test]
     fn all_worlds_share_the_threads_of_the_ring_search() {
         let first = ring_pool().unwrap();
         assert!(std::sync::Arc::ptr_eq(&first, &ring_pool().unwrap()));
+    }
+
+    #[test]
+    fn no_thread_begins_a_search_inside_of_another() {
+        use rayon::prelude::*;
+        use std::cell::Cell;
+
+        thread_local!(static SEARCHES: Cell<usize> = const { Cell::new(0) });
+        let pool = ring_pool().unwrap();
+        let search = || {
+            let around = SEARCHES.replace(SEARCHES.get() + 1);
+            (0..64).into_par_iter().for_each(|_| {
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            });
+            SEARCHES.set(around);
+            around
+        };
+        let around: usize = std::thread::scope(|scope| {
+            let worlds: Vec<_> = (0..32)
+                .map(|_| scope.spawn(|| search_in_pool(&pool, search)))
+                .collect();
+            worlds.into_iter().map(|world| world.join().unwrap()).sum()
+        });
+        assert_eq!(around, 0);
     }
 
     #[test]

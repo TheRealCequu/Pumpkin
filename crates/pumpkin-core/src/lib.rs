@@ -220,12 +220,29 @@ pub fn stop_server() {
     STOP_INTERRUPT.cancel();
 }
 
-pub fn stop_or_exit_server() {
-    if SHOULD_STOP.swap(true, Ordering::AcqRel) || SERVER_IS_STOPPING.load(Ordering::Acquire) {
-        // Server is already stopping, so we forcefully exit.
+/// Ctrl-C, from the console or as a signal.
+///
+/// It reaches the starter of `server.jar` too, which passes it on as SIGTERM. So only a second one
+/// means that somebody doesn't want to wait for the save.
+pub fn interrupt_server() {
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+    let again = INTERRUPTED.swap(true, Ordering::AcqRel);
+    let already_stopping =
+        SHOULD_STOP.load(Ordering::Acquire) || SERVER_IS_STOPPING.load(Ordering::Acquire);
+    let message = match (again, already_stopping) {
+        (true, _) => "Received another interrupt signal; forcing exit...",
+        (false, true) => "The server is already stopping. Interrupt again to exit unsaved.",
+        (false, false) => "Received interrupt signal; stopping server...",
+    };
+    warn!(
+        "{}",
+        TextComponent::text(message).embers().to_pretty_console()
+    );
+    if again {
         exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
     }
-    STOP_INTERRUPT.cancel();
+    stop_server();
 }
 
 /// Runs one Java connection from handshake to disconnect: login, configuration, play, and the
@@ -332,8 +349,8 @@ pub enum ServerSetupError {
     TickerSpawn(std::io::Error),
 }
 
-/// How long a server that stops waits for the plugins that hear of its kicks.
-const KICK_PATIENCE: Duration = Duration::from_secs(10);
+/// How long a server that stops waits for plugins that load or hear of its kicks.
+const PLUGIN_PATIENCE: Duration = Duration::from_secs(10);
 
 pub struct PumpkinServer {
     pub server: Arc<Server>,
@@ -558,9 +575,11 @@ impl PumpkinServer {
             return std::time::Duration::ZERO;
         }
 
-        let duration = match self.server.plugin_manager.load_plugins(&self.server).await {
-            Ok(duration) => duration,
-            Err(err) => {
+        let loading = self.server.plugin_manager.load_plugins(&self.server);
+        let duration = match self.unless_stopped(loading).await {
+            None => return Duration::ZERO,
+            Some(Ok(duration)) => duration,
+            Some(Err(err)) => {
                 error!("{err}");
                 std::time::Duration::ZERO
             }
@@ -575,6 +594,22 @@ impl PumpkinServer {
         }
 
         duration
+    }
+
+    /// `None` if the server stops and the plugins don't get done. Whoever stops it while it starts
+    /// doesn't want to wait for a plugin that hangs.
+    async fn unless_stopped<T>(&self, plugins: impl Future<Output = T>) -> Option<T> {
+        let stopped = async {
+            self.server.stop_token.cancelled().await;
+            tokio::time::sleep(PLUGIN_PATIENCE).await;
+        };
+        select! {
+            done = plugins => Some(done),
+            () = stopped => {
+                error!("A plugin hangs while it loads. The server stops without it");
+                None
+            }
+        }
     }
 
     pub async fn unload_plugins(&self) {
@@ -601,10 +636,12 @@ impl PumpkinServer {
         let tasks = Arc::new(TaskTracker::new());
         let mut master_client_id: u64 = 0;
 
-        self.server
-            .plugin_manager
-            .fire(&self.server, ServerLoadEvent::new(LoadType::Startup))
-            .await;
+        let server = self.server.clone();
+        let told = on_own_thread(async move {
+            let event = ServerLoadEvent::new(LoadType::Startup);
+            server.plugin_manager.fire(&server, event).await;
+        });
+        let _ = self.unless_stopped(told).await;
 
         self.server.start_telemetry();
         self.server.start_update_checker();
@@ -693,9 +730,12 @@ impl PumpkinServer {
             }
         });
         // A plugin that hangs when it hears of a kick must not keep the worlds from being saved.
-        if tokio::time::timeout(KICK_PATIENCE, kicks).await.is_err() {
+        if tokio::time::timeout(PLUGIN_PATIENCE, kicks).await.is_err() {
             error!("A plugin does not let the players go. The server ends their connections");
-            for player in self.server.get_all_players() {
+        }
+        // Nor one that cancels the kicks.
+        for player in self.server.get_all_players() {
+            if !player.client.closed() {
                 player
                     .client
                     .try_kick(DisconnectReason::Shutdown, &kick_message);

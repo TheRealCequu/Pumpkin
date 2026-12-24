@@ -58,8 +58,13 @@ fn apply_structure_block_settings(
 }
 
 impl JavaClient {
-    pub fn handle_set_structure_block(&self, player: &Player, packet: &SSetStructureBlock<'_>) {
-        if !player.is_creative() || player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_set_structure_block(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        packet: &SSetStructureBlock<'_>,
+    ) {
+        if !player.can_use_game_master_blocks() || !Self::may_use_command(server, player, "place") {
             return;
         }
 

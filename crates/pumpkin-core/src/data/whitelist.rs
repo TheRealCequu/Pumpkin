@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::net::GameProfile;
 
-use super::{LoadJSONConfiguration, SaveJSONConfiguration};
+use super::{LoadJSONConfiguration, SaveJSONConfiguration, keep_last_of_each};
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(transparent)]
@@ -24,8 +24,8 @@ impl LoadJSONConfiguration for WhitelistConfig {
     fn get_path() -> &'static Path {
         Path::new("whitelist.json")
     }
-    fn validate(&self) {
-        // TODO: Validate the whitelist configuration
+    fn validate(&mut self) {
+        keep_last_of_each(&mut self.whitelist, |entry| entry.uuid);
     }
 }
 

@@ -185,7 +185,8 @@ pub struct BedrockConfig {
     #[setting(live, multiline)]
     pub motd: String,
     /// Prefix prepended to Bedrock Edition player names, so they cannot collide with
-    /// Java Edition account names on a cross-play server. Empty means no prefix.
+    /// Java Edition account names on a cross-play server. Empty means no prefix. Then `/op`, `/ban`
+    /// and `/whitelist` may need the id of a Bedrock player who is not online.
     #[toml(default = Self::default().username_prefix)]
     pub username_prefix: String,
     /// Whether spaces in Bedrock Edition player names are replaced with underscores.
@@ -218,7 +219,7 @@ impl Default for BedrockConfig {
             simulation_distance,
             compression: CompressionConfig::default(),
             motd: "A blazingly fast Phynix server!".to_string(),
-            username_prefix: String::new(),
+            username_prefix: ".".to_string(),
             replace_username_spaces: true,
             authentication: BedrockAuthenticationConfig::default(),
             nethernet: NetherNetConfig::default(),

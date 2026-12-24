@@ -376,7 +376,7 @@ impl Server {
         basic_config: BasicConfiguration,
         advanced_config: AdvancedConfiguration,
         telemetry_config: TelemetryConfig,
-        vanilla_data: VanillaData,
+        mut vanilla_data: VanillaData,
         plugin_loaders: Vec<Arc<dyn PluginLoader>>,
     ) -> Result<Arc<Self>, WorldInfoError> {
         let permission_manager = Arc::new(PermissionManager::new());
@@ -528,6 +528,14 @@ impl Server {
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
+
+        if advanced_config.networking.has_account_ids() {
+            vanilla_data
+                .user_cache
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget_offline_ids();
+        }
 
         let server = Self {
             basic_config: basic_config.into(),
@@ -2009,15 +2017,18 @@ impl Server {
                     player.client.try_kick(DisconnectReason::Kicked, &reason);
                 }
                 Some({
-                    if player.client.should_persist_player_data()
-                        && self.has_checked_name(player.client.java().is_some())
-                    {
+                    if player.client.should_persist_player_data() {
                         let mut user_cache = self
                             .data
                             .user_cache
                             .write()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        user_cache.upsert(player.gameprofile.id, player.gameprofile.name.clone());
+                        let (id, name) = (player.gameprofile.id, player.gameprofile.name.clone());
+                        if player.client.java().is_some() {
+                            user_cache.upsert(id, name);
+                        } else {
+                            user_cache.upsert_bedrock(id, name);
+                        }
                     }
 
                     // TODO: Config if we want increase online
@@ -2562,22 +2573,9 @@ impl Server {
         players
     }
 
-    /// Whether commands may later take the name of this player for the one of an account. Without a
-    /// check of its account a Bedrock client could join with the name of an operator, and `/op` for
-    /// that name would mean it.
-    pub(crate) fn has_checked_name(&self, is_java: bool) -> bool {
-        let bedrock = &self.advanced_config.networking.bedrock;
-        is_java || bedrock.online_mode && bedrock.authentication.enabled || !self.has_account_ids()
-    }
-
     /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
     pub fn has_account_ids(&self) -> bool {
-        let networking = &self.advanced_config.networking;
-        if networking.proxy.forwards_players() {
-            networking.proxy.online_mode
-        } else {
-            networking.java.online_mode
-        }
+        self.advanced_config.networking.has_account_ids()
     }
 
     /// Returns all players from all worlds, also those watching the end credits.

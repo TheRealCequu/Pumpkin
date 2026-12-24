@@ -12,7 +12,7 @@ use pumpkin_data::{
     Block, BlockStateId, data_component::DataComponent, dimension::Dimension, entity::EntityType,
     item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION,
 };
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Inventory, screen_handler::ScreenHandler};
 use pumpkin_protocol::{
     RawPacket, codec::var_int::VarInt, java::server::play::*, packet::MultiVersionJavaPacket,
     ser::NetworkWriteExt,
@@ -1219,5 +1219,222 @@ async fn random_connections_do_no_harm() -> TestResult {
         assert_eq!(server.get_all_players().len(), 0);
         server.stop();
     }
+    Ok(())
+}
+
+/// Items that nobody can craft, or craft something of, without a crafting table.
+const COUNTED: [&Item; 8] = [
+    &Item::DIAMOND_HELMET,
+    &Item::DIAMOND_CHESTPLATE,
+    &Item::DIAMOND_LEGGINGS,
+    &Item::DIAMOND_BOOTS,
+    &Item::DIAMOND_SWORD,
+    &Item::SHIELD,
+    &Item::NETHER_STAR,
+    &Item::HEART_OF_THE_SEA,
+];
+
+/// How many of each item in [`COUNTED`] there are, in menus, on cursors and on the ground.
+fn count_items(world: &World, players: &[Arc<Player>]) -> [u32; COUNTED.len()] {
+    let mut counts = [0; COUNTED.len()];
+    let mut count = |stack: &ItemStack| {
+        if let Some(index) = COUNTED.iter().position(|item| *item == stack.item) {
+            counts[index] += u32::from(stack.item_count);
+        }
+    };
+    for player in players {
+        let menu = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let behaviour = menu.get_behaviour();
+        // The first slot is only the result of what lies in the others.
+        for slot in &behaviour.slots[1..] {
+            count(&slot.get_cloned_stack());
+        }
+        count(
+            &behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+    for entity in world.entities.load().iter() {
+        if let Some(item) = entity.get_item_entity()
+            && entity.get_entity().is_alive()
+        {
+            count(
+                &item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
+    counts
+}
+
+/// What a player can do with items and a sword, without anything that a server kicks for.
+fn fight_packet(input: &mut Input) -> RawPacket {
+    let mut payload = Vec::new();
+    let id = match input.random.random_range(0..8) {
+        0..4 => {
+            // Mostly the armor, which the hits of the others wear off.
+            let slot = if input.chance(60) {
+                input.random.random_range(5..9i16)
+            } else {
+                input.random.random_range(0..46)
+            };
+            // No container, no revision.
+            payload.extend_from_slice(&[0, 0]);
+            payload.extend_from_slice(&slot.to_be_bytes());
+            let (button, mode) = input.pick(&[
+                (0, 0),
+                (1, 0),
+                (0, 1),
+                (0, 2),
+                (1, 2),
+                (40, 2),
+                (0, 4),
+                (1, 4),
+                (0, 6),
+            ]);
+            // Nothing changed, and nothing on the cursor.
+            payload.extend_from_slice(&[button, mode, 0, 0]);
+            SClickSlot::to_id(CURRENT_MC_VERSION)
+        }
+        4..6 => {
+            let target = input.entities.clone();
+            Input::var_int(&mut payload, input.pick(&target));
+            SAttack::to_id(CURRENT_MC_VERSION)
+        }
+        6 => {
+            // Drops the stack or one of it, or swaps the hands.
+            payload.push(input.pick(&[3, 4, 6]));
+            payload.extend_from_slice(&[0; 10]);
+            SPlayerAction::to_id(CURRENT_MC_VERSION)
+        }
+        _ => {
+            payload.extend_from_slice(&[0, input.random.random_range(0..9)]);
+            SSetHeldItem::to_id(CURRENT_MC_VERSION)
+        }
+    };
+    RawPacket {
+        id,
+        payload: payload.into(),
+    }
+}
+
+/// Gives each player the counted items and puts them next to each other.
+fn equip_fighters(players: &[Arc<Player>]) {
+    for (index, player) in players.iter().enumerate() {
+        let mut menu = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for slot in &menu.get_behaviour().slots {
+            slot.set_stack(ItemStack::EMPTY.clone());
+        }
+        *menu
+            .get_behaviour_mut()
+            .cursor_stack
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = ItemStack::EMPTY.clone();
+        for (slot, item) in COUNTED.iter().enumerate() {
+            // Armor to its place, the rest to the hotbar.
+            let slot = if slot < 4 { 5 + slot } else { 32 + slot };
+            let count = if slot >= 38 { 16 } else { 1 };
+            menu.get_behaviour().slots[slot].set_stack(ItemStack::new(count, item));
+        }
+        drop(menu);
+        let x = 0.5 + index as f64 * 0.5;
+        player.get_entity().set_pos(Vector3::new(x, 64.0, 0.5));
+    }
+}
+
+/// The players of a region tick at the same time, and every hit writes into the armor of another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn players_who_fight_while_they_click_double_nothing() -> TestResult {
+    const PLAYERS: usize = 4;
+    const TICKS_PER_FIGHT: usize = 100;
+
+    watch_panics();
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (duration, mut input) = random_input();
+    furnish(&world, &mut input, 0);
+    for x in -6..=6 {
+        for z in -6..=6 {
+            for y in 64..67 {
+                let air = Block::AIR.default_state.id;
+                world.set_block_state(&BlockPos::new(x, y, z), air, BlockFlags::empty());
+            }
+        }
+    }
+    let mut players = Vec::new();
+    for _ in 0..PLAYERS {
+        let player = random_player(&server, &world, &mut input)?;
+        player.set_gamemode(GameMode::Survival);
+        players.push(player);
+    }
+    let start = Instant::now();
+    let (mut ticks, mut hits, mut moved) = (0, 0, 0);
+    let mut before = [0; COUNTED.len()];
+    let mut armor_worn = false;
+    while ticks < 2 * TICKS_PER_FIGHT || start.elapsed() < duration {
+        if ticks % TICKS_PER_FIGHT == 0 {
+            for entity in world.entities.load().iter() {
+                entity.get_entity().remove();
+            }
+            equip_fighters(&players);
+            tokio::task::block_in_place(|| server.tick());
+            before = count_items(&world, &players);
+        }
+        let ids: Vec<_> = players.iter().map(|player| player.entity_id()).collect();
+        let mut sent = Vec::new();
+        for player in &players {
+            player.set_health(20.0);
+            assert!(
+                !player.client.closed(),
+                "a player was kicked after {sent:?}"
+            );
+            input.entities.clone_from(&ids);
+            input.entities.retain(|id| *id != player.entity_id());
+            for _ in 0..12 {
+                let packet = fight_packet(&mut input);
+                sent.push(describe(&packet));
+                assert!(player.queue_inbound(packet));
+            }
+        }
+        let health = |player: &Arc<Player>| player.living_entity.health.load();
+        tokio::task::block_in_place(|| server.tick());
+        ticks += 1;
+        hits += players
+            .iter()
+            .filter(|player| health(player) < 20.0)
+            .count();
+        let after = count_items(&world, &players);
+        moved += usize::from(after != before);
+        for (index, item) in COUNTED.iter().enumerate() {
+            assert!(
+                after[index] <= before[index],
+                "{} of {} became {} in tick {ticks} after {sent:#?}",
+                before[index],
+                item.registry_key,
+                after[index]
+            );
+        }
+        before = after;
+        armor_worn |= players
+            .iter()
+            .any(|player| (36..40).any(|slot| player.inventory().get_stack(slot).get_damage() > 0));
+    }
+    report(&format!(
+        "{ticks} ticks, {hits} hits, {moved} times fewer items"
+    ));
+    assert!(hits > 5, "only {hits} hits");
+    assert!(armor_worn, "no hit reached the armor");
+    server.stop();
     Ok(())
 }

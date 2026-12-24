@@ -1,5 +1,5 @@
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::game_profile::GameProfileArgumentType;
+use crate::command::argument_types::game_profile::{GameProfileArgumentType, Search};
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
@@ -43,64 +43,70 @@ fn own_level(source: &CommandSource, operators: &OperatorConfig) -> PermissionLv
 
 impl CommandExecutor for OpCommandExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        GameProfileArgumentType::with_profiles(context, ARG_TARGETS, move |source, profiles| {
-            let server = source.server();
+        GameProfileArgumentType::with_profiles(
+            context,
+            ARG_TARGETS,
+            Search::Owner,
+            move |source, profiles| {
+                let server = source.server();
 
-            let mut config = server.data.operator_config.write().ignore_poison().unwrap();
-            let mut opped = Vec::new();
-            // Nobody makes somebody more powerful than they are.
-            let new_level = server
-                .basic_config
-                .op_permission_level
-                .min(own_level(source, &config));
-            if new_level == PermissionLvl::Zero {
-                return Err(NO_OPERATOR.create_without_context());
-            }
+                let mut config = server.data.operator_config.write().ignore_poison().unwrap();
+                let mut opped = Vec::new();
+                // Nobody makes somebody more powerful than they are.
+                let new_level = server
+                    .basic_config
+                    .op_permission_level
+                    .min(own_level(source, &config));
+                if new_level == PermissionLvl::Zero {
+                    return Err(NO_OPERATOR.create_without_context());
+                }
 
-            for profile in profiles {
-                let maybe_existing_entry = config.ops.iter_mut().find(|o| o.uuid == profile.id);
+                for profile in profiles {
+                    let maybe_existing_entry = config.ops.iter_mut().find(|o| o.uuid == profile.id);
 
-                if let Some(op) = maybe_existing_entry {
-                    if op.level >= new_level && new_level < server.basic_config.op_permission_level
-                        || op.level == new_level
-                    {
-                        continue;
+                    if let Some(op) = maybe_existing_entry {
+                        if op.level >= new_level
+                            && new_level < server.basic_config.op_permission_level
+                            || op.level == new_level
+                        {
+                            continue;
+                        }
+
+                        op.level = new_level;
+                        op.name.clone_from(&profile.name);
+                    } else {
+                        let op_entry = Op::new(profile.id, profile.name.clone(), new_level, false);
+                        config.ops.push(op_entry);
+                    }
+                    opped.push(profile);
+                }
+
+                if opped.is_empty() {
+                    return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
+                }
+                config.save();
+                // The new level fires events, and a listener may ask for the operators.
+                drop(config);
+
+                for profile in &opped {
+                    if let Some(player) = server.get_player_by_uuid(profile.id) {
+                        let command_dispatcher = server.command_dispatcher.load();
+                        player.set_permission_lvl(server, new_level, &command_dispatcher);
                     }
 
-                    op.level = new_level;
-                    op.name.clone_from(&profile.name);
-                } else {
-                    let op_entry = Op::new(profile.id, profile.name.clone(), new_level, false);
-                    config.ops.push(op_entry);
-                }
-                opped.push(profile);
-            }
-
-            if opped.is_empty() {
-                return Err(ALREADY_OP_ERROR_TYPE.create_without_context());
-            }
-            config.save();
-            // The new level fires events, and a listener may ask for the operators.
-            drop(config);
-
-            for profile in &opped {
-                if let Some(player) = server.get_player_by_uuid(profile.id) {
-                    let command_dispatcher = server.command_dispatcher.load();
-                    player.set_permission_lvl(server, new_level, &command_dispatcher);
+                    source.send_feedback(
+                        TextComponent::translate_cross(
+                            translation::java::COMMANDS_OP_SUCCESS,
+                            translation::bedrock::COMMANDS_OP_SUCCESS,
+                            [TextComponent::text(profile.name.clone())],
+                        ),
+                        true,
+                    );
                 }
 
-                source.send_feedback(
-                    TextComponent::translate_cross(
-                        translation::java::COMMANDS_OP_SUCCESS,
-                        translation::bedrock::COMMANDS_OP_SUCCESS,
-                        [TextComponent::text(profile.name.clone())],
-                    ),
-                    true,
-                );
-            }
-
-            Ok(opped.len() as i32)
-        })
+                Ok(opped.len() as i32)
+            },
+        )
     }
 }
 

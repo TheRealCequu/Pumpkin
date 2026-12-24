@@ -2,11 +2,13 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_jigsaw_generate(&self, player: &Arc<Player>, generate: &SJigsawGenerate) {
-        if !player.is_creative() {
-            return;
-        }
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_jigsaw_generate(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        generate: &SJigsawGenerate,
+    ) {
+        if !player.can_use_game_master_blocks() || !Self::may_use_command(server, player, "place") {
             return;
         }
         let pos = generate.pos;

@@ -7,7 +7,7 @@ use pumpkin_util::text::TextComponent;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
-use crate::command::argument_types::game_profile::GameProfileArgumentType;
+use crate::command::argument_types::game_profile::{GameProfileArgumentType, Search};
 use crate::command::context::{command_context::CommandContext, command_source::CommandSource};
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -93,20 +93,25 @@ impl CommandExecutor for BanExecutor {
             None
         };
 
-        GameProfileArgumentType::with_profiles(context, "targets", move |source, targets| {
-            let mut count: usize = 0;
-            for target in targets {
-                if ban_profile(source, target, reason.clone()) {
-                    count += 1;
+        GameProfileArgumentType::with_profiles(
+            context,
+            "targets",
+            Search::Owner,
+            move |source, targets| {
+                let mut count: usize = 0;
+                for target in targets {
+                    if ban_profile(source, target, reason.clone()) {
+                        count += 1;
+                    }
                 }
-            }
 
-            if count == 0 {
-                Err(ERROR_BAN_FAILED.create_without_context())
-            } else {
-                Ok(count as i32)
-            }
-        })
+                if count == 0 {
+                    Err(ERROR_BAN_FAILED.create_without_context())
+                } else {
+                    Ok(count as i32)
+                }
+            },
+        )
     }
 }
 

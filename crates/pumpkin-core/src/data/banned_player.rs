@@ -5,7 +5,10 @@ use time::OffsetDateTime;
 
 use crate::net::GameProfile;
 
-use super::{LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::BannedPlayerEntry};
+use super::{
+    LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::BannedPlayerEntry,
+    keep_last_of_each,
+};
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(transparent)]
@@ -41,8 +44,8 @@ impl LoadJSONConfiguration for BannedPlayerList {
     fn get_path() -> &'static Path {
         Path::new("banned-players.json")
     }
-    fn validate(&self) {
-        // TODO: Validate the list
+    fn validate(&mut self) {
+        keep_last_of_each(&mut self.banned_players, |entry| entry.uuid);
     }
 }
 

@@ -65,7 +65,7 @@ use crate::{
             player_kick::PlayerKickEvent, player_login::PlayerLoginEvent,
             player_tab_complete::PlayerTabCompleteEvent,
         },
-        server::packet::PacketReceivedEvent,
+        server::{packet::PacketReceivedEvent, server_load::ServerLoadEvent},
     },
     serve_java_connection,
     server::Server,
@@ -625,8 +625,21 @@ impl EventRwHandler<PlayerKickEvent> for HangOnKick {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() -> TestResult {
+struct CancelKick;
+
+impl EventRwHandler<PlayerKickEvent> for CancelKick {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerKickEvent,
+    ) -> BoxFuture<'a, ()> {
+        event.cancelled = true;
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// The player is gone after a stop, whatever the plugin does when it hears of the kick.
+async fn stops_with(plugin: impl EventRwHandler<PlayerKickEvent> + 'static) -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server_with(&folder, |config| {
         config.networking.java.encryption = false;
@@ -636,7 +649,7 @@ async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() 
     end_of_join(&player).await?;
     server
         .plugin_manager
-        .register_blocking(Arc::new(HangOnKick), EventPriority::Normal, None);
+        .register_blocking(Arc::new(plugin), EventPriority::Normal, None);
     let stopping = PumpkinServer {
         server,
         tcp_listener: None,
@@ -646,6 +659,47 @@ async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() 
     };
     tokio::time::timeout(LIMIT, stopping.shutdown(&TaskTracker::new())).await?;
     assert!(player.client.closed());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() -> TestResult {
+    stops_with(HangOnKick).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_that_cancels_a_kick_does_not_keep_the_server_from_stopping() -> TestResult {
+    stops_with(CancelKick).await
+}
+
+struct HangOnLoad;
+
+impl EventRwHandler<ServerLoadEvent> for HangOnLoad {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut ServerLoadEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_can_be_stopped_while_a_plugin_hangs_in_its_start() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(HangOnLoad), EventPriority::Normal, None);
+    let starting = PumpkinServer {
+        server: server.clone(),
+        tcp_listener: None,
+        nethernet_listener: None,
+        ice_socket: None,
+        standalone: false,
+    };
+    server.stop();
+    tokio::time::timeout(LIMIT, starting.start()).await?;
     Ok(())
 }
 

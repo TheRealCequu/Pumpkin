@@ -61,3 +61,15 @@ pub struct NetworkingConfig {
     #[toml(default = Self::default().bedrock)]
     pub bedrock: BedrockConfig,
 }
+
+impl NetworkingConfig {
+    /// Whether the players have the ids of their Mojang accounts, not ones made from their names.
+    #[must_use]
+    pub const fn has_account_ids(&self) -> bool {
+        if self.proxy.forwards_players() {
+            self.proxy.online_mode
+        } else {
+            self.java.online_mode
+        }
+    }
+}
