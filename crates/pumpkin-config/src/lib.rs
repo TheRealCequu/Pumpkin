@@ -696,8 +696,12 @@ where
         let is_guard = error.path().is_some_and(|path| {
             let path = path.to_string();
             GUARDS.iter().any(|guard| {
-                path.strip_prefix(guard)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                let is_in = |outer: &str, inner: &str| {
+                    let rest = inner.strip_prefix(outer);
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                };
+                // A mistake in the table around it takes the setting along.
+                is_in(guard, &path) || is_in(&path, guard)
             })
         });
         // Every other mistake in the text can take the lines after it along.
@@ -1223,6 +1227,8 @@ default_level_name = "my-precious-world"
             ("default_level_name = 5\n", "line 1"),
             ("[networking.java]\naddress = 25565\n", "line 2"),
             ("[world.chunk]\ntype = \"zip\"\n", "line 2"),
+            ("[world.chunk]\ntyp = \"anvil\"\n", "type"),
+            ("[world]\nchunk = \"anvil\"\n", "line 2"),
         ] {
             fs::write(&path, source).unwrap();
             let error = PumpkinConfig::load(dir.path()).err().unwrap();
