@@ -310,18 +310,33 @@ impl ExemptTypes {
             let id = id.trim();
             id.strip_prefix("minecraft:").unwrap_or(id).to_string()
         };
+        let unknown = |list: &str, id: &String| {
+            warn!("performance.entities.limits.{list}: there is nothing called {id:?}");
+        };
         Self {
             limits: std::ptr::from_ref(limits).addr(),
             entities: limits
                 .exempt_entity_types
                 .iter()
-                .filter_map(|id| EntityType::from_name(&name(id)))
+                .filter_map(|id| {
+                    let entity_type = EntityType::from_name(&name(id));
+                    if entity_type.is_none() {
+                        unknown("exempt_entity_types", id);
+                    }
+                    entity_type
+                })
                 .map(|entity_type| entity_type.id)
                 .collect(),
             items: limits
                 .exempt_items
                 .iter()
-                .filter_map(|id| Item::from_registry_key(&name(id)))
+                .filter_map(|id| {
+                    let item = Item::from_registry_key(&name(id));
+                    if item.is_none() {
+                        unknown("exempt_items", id);
+                    }
+                    item
+                })
                 .map(|item| item.id)
                 .collect(),
         }

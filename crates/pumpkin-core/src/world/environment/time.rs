@@ -107,9 +107,12 @@ impl LevelTime {
     #[must_use]
     pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
         let mut level_time = Self::new();
-        if *dimension == Dimension::OVERWORLD {
-            level_time.load_from(level_data.day_time, 0);
-        }
+        let day_time = if *dimension == Dimension::OVERWORLD {
+            level_data.day_time
+        } else {
+            0
+        };
+        level_time.load_from(day_time, level_data.game_time);
         level_time
     }
 
@@ -144,29 +147,23 @@ impl LevelTime {
         );
     }
 
-    /// Vanilla `ClientboundSetTimePacket(overworld.getGameTime(), Map.of())`.
+    /// Vanilla `ClientboundSetTimePacket(level.getGameTime(), Map.of())` for every level.
     /// Clock entries would rewind `clockManager` and can freeze client
     /// `getGameTime()` across two piston animation ticks.
     ///
-    /// Vanilla `PlayerList.broadcastAll`: every player, not only this world's.
-    /// Per-player serialize is intentional; version grouping is world-scoped
-    /// `broadcast_editioned`.
-    /// `CUpdateTime.game_time` is global, Bedrock's `CSetTime` is a day time:
-    /// the overworld's would snap a Nether or End client back to it. Runs before
-    /// any world ticks, so every `time_of_day` read here is this tick's.
+    /// The client moves its clock by what the game time jumps, so it only gets the one of its
+    /// own world. Bedrock's `CSetTime` is a day time, which can differ for each player. Runs
+    /// before any world ticks, so this is the time of this tick.
     // TODO: multiversion plugin: < 26.1 reads day time from this packet; fill it from the
     // client's last clock update instead of the empty list's day 0.
-    pub fn send_game_time_sync(&self, server: &crate::server::Server) {
+    pub fn send_game_time_sync(&self, world: &World) {
         let java = CUpdateTime {
             game_time: self.world_age,
             clock_updates: Vec::new(),
         };
-        for world in server.worlds.load().iter() {
-            let time_of_day = world.get_time_of_day();
-            for player in world.players.load().iter() {
-                let bedrock = CSetTime::new(player.client_time_of_day(time_of_day) as _);
-                player.client.try_enqueue_packet_editioned(&java, &bedrock);
-            }
+        for player in world.players.load().iter() {
+            let bedrock = CSetTime::new(player.client_time_of_day(self.time_of_day) as _);
+            player.client.try_enqueue_packet_editioned(&java, &bedrock);
         }
     }
 

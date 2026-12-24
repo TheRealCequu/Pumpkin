@@ -27,8 +27,8 @@ def test(
     broken     name -> step that has to fail, or Broken(...). The test asks `t.broken_by(name)`
     files      path in the plugin folder -> text, or a function of the jars that returns it
     functions  data pack functions of the namespace `probe`, `#tick` is the list of those that run each tick
-    alone      the test stops the server or may freeze it, so nobody shares it
     nether     the server has a nether
+    alone      the test stops the server or may freeze it, so nobody shares it
     only       the servers it makes sense on, "phynix" or "paper"
     slow       only runs when it is asked for by name
     """

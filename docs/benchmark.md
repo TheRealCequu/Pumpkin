@@ -20,7 +20,8 @@ All numbers and how they were measured: logs/benchmark-2026-12-23_14-52-01.json
   changed. Everything happens in the folder `phynix-benchmark-tmp`, which is deleted at the end. If
   the benchmark was killed, the next start of the server deletes it.
 - **Your settings count.** View distance, regions, entity limits and compression come from your
-  `phynix.toml`.
+  `phynix.toml`. The players see at most 12 chunks, like a Minecraft client that nobody has changed.
+  If yours see more, add `--view-distance 16`.
 - **Stop it** with Ctrl+C or by typing `stop`.
 - **Best with the server stopped.** Players who are online feel heavy lag meanwhile, and the
   result is lower than it could be.
@@ -48,7 +49,7 @@ Your server and the benchmark share the memory, so both have to fit.
 | `--spread groups,together,alone` | Groups of five, everybody in one place, everybody alone |
 | `--regions off` | Compares with regions turned off (`off`) or with the world in one piece (`whole`) |
 | `--threads 6` | Region threads |
-| `--view-distance 8` | Chunks the players see, at most what your settings allow |
+| `--view-distance 8` | Chunks the players see, otherwise 12, at most what your settings allow |
 | `--scenario walk` | Players only walk (`walk`) or stand (`stand`) instead of playing |
 | `--time 30` | Seconds of every measurement |
 

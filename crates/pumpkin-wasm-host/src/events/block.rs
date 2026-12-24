@@ -151,8 +151,15 @@ impl ToFromWasmEvent for BlockBreakEvent {
             block_position: from_wasm_block_position(data.block_pos),
             exp: data.exp,
             drop: data.should_drop,
+            drop_contents: true,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        let drop_contents = self.drop_contents;
+        *self = Self::from_wasm_event(data, state);
+        self.drop_contents = drop_contents;
     }
 }
 

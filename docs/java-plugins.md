@@ -45,8 +45,9 @@ download = true                       # whether the server may download Paper
 The server looks for Java in `PHYNIX_JAVA_HOME`, in `JAVA_HOME`, on the command line and in the usual folders, in this
 order. If it finds none that fits, it lists where it looked.
 
-**No internet?** Start a server once on another machine with the same version of Phynix, copy its folder
-`cache/java/paper`, and set `download = false`. An update of Phynix can need a new copy.
+**No internet?** Take another machine with internet and Java 25. Start the same version of Phynix there once, with at
+least one Java plugin in `plugins` and with `eula=true` in your `eula.txt`. Without a plugin nothing is downloaded. Then
+copy its folder `cache/java/paper` and set `download = false`. An update of Phynix can need a new copy.
 
 **Docker:** the image that you build with our `Dockerfile` has Java 25. `cache` and `plugins` are in the folder of the
 server, which has to be writable. If you use `docker stop` without our `docker-compose.yml`, add `-t 90`. After 10 seconds
@@ -59,7 +60,18 @@ Docker kills a server that is still saving.
 - Map and backup plugins find the folders of your worlds. Those that read the region files themselves need another
   [world format](#world-format).
 - Plugins can't make flat or empty worlds, worlds without structures or worlds with a generator of their own yet. The log
-  says so, and the plugin gets no world. So most plugins for skyblock, plots and empty lobbies don't work.
+  says so, and the plugin gets no world. So most plugins for skyblock, plots and empty lobbies don't work. A map in the
+  void that you already have stays empty if you name it in `world.void_worlds`, see
+  [Whole worlds](regions.md#whole-worlds).
+- Recipes that a plugin adds or takes away have no effect yet, and the log doesn't say so. Recipes for the crafting
+  table, the stonecutter, the smithing table and the brewing stand can come from a data pack instead. Furnaces and
+  campfires only know the recipes of Minecraft.
+- Teams and scoreboards of plugins are only shown to the players. The server doesn't know them: team mates can hurt each
+  other even if the plugin has turned friendly fire off, `/team` and `/scoreboard` don't list them, and what a plugin
+  stores in them is gone after a restart. Teams made with `/team` work, but plugins don't see them.
+- Of the section `[plugins]` in `phynix.toml` only `enabled` and `[plugins.java]` count for Java plugins. Permissions,
+  `loopback_only` and `[plugins.overrides]` do nothing for them: a Java plugin can do everything the server can. To turn
+  one off, take its file out of the folder `plugins` and restart.
 - A plugin can't unload a world without saving it yet. An arena that should be reset that way keeps its damage.
 - Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
 - Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet. With both in `plugins`,

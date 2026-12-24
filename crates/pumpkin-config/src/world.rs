@@ -13,7 +13,8 @@ pub struct LevelConfig {
     #[toml(default = Self::default().chunk)]
     pub chunk: ChunkConfig,
     /// How light is calculated: default like in vanilla, full makes everything bright, dark makes
-    /// everything dark.
+    /// everything dark. full and dark overwrite the saved light of every chunk that is loaded, and
+    /// default doesn't bring it back. Make a backup of the world before you try them.
     #[serde(default)]
     #[toml(default = Self::default().lighting)]
     #[setting(restart)]
@@ -52,6 +53,13 @@ pub struct LevelConfig {
     #[toml(default = Self::default().spawn_world)]
     #[setting(live)]
     pub spawn_world: String,
+    /// Worlds that stay empty where nobody has built, like `"Spawn"` for a map in the void. Without
+    /// it the server makes normal terrain around such a map. It counts for a world the next time
+    /// that one is loaded. What was made before stays.
+    #[serde(default)]
+    #[toml(default = Self::default().void_worlds)]
+    #[setting(live)]
+    pub void_worlds: Vec<String>,
     // TODO: More options
 }
 
@@ -125,6 +133,7 @@ impl Default for LevelConfig {
             allow_tnt_duplication: false,
             extra_worlds: Vec::new(),
             spawn_world: String::new(),
+            void_worlds: Vec::new(),
         }
     }
 }

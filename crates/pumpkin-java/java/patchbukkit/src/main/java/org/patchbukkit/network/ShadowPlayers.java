@@ -263,7 +263,10 @@ public final class ShadowPlayers {
 
     /** Another thread has put an older state into the object. */
     public static void forget(ServerPlayer player) {
-        if (player.connection != null && player.connection.connection.channel instanceof PatchBukkitVirtualChannel channel) channel.version = -1;
+        if (player.connection != null && player.connection.connection.channel instanceof PatchBukkitVirtualChannel channel) {
+            channel.forgotten.incrementAndGet();
+            channel.version = -1;
+        }
     }
 
     /** Before something reads the players themselves and not Bukkit's side of them. */
@@ -416,6 +419,10 @@ public final class ShadowPlayers {
      */
     public static void lock(ServerPlayer player) {
         PatchBukkitVirtualChannel channel = channel(player);
+        // The change goes to the server as a whole. What happens there in between would be undone.
+        if (Bukkit.isPrimaryThread() && channel.version != NativeCall.version() && ONLINE.get(player.getUUID()) == player) {
+            PlayerCalls.holdPlayer(BridgeUtils.convertUuid(player.getUUID()));
+        }
         channel.state.lock();
         try {
             channel.version = -1;
@@ -460,11 +467,13 @@ public final class ShadowPlayers {
         boolean operatorChanged;
         channel.state.lock();
         try {
+            int forgotten = channel.forgotten.get();
             PlayerState state = PlayerCalls.getPlayerState(BridgeUtils.convertUuid(id));
             if (!state.getOnline()) return false;
             operatorChanged = ShadowEntities.loading(() -> apply(player, state));
             // Otherwise its region goes on, and a plugin would write back what is out of date.
             channel.version = known && state.getHeld() ? version : -1;
+            if (channel.forgotten.get() != forgotten) channel.version = -1;
         } finally {
             unlock(player);
         }

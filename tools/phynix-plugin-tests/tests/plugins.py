@@ -5,6 +5,7 @@ import time
 
 from bots import SHIFT_CLICK
 from testing import Broken, from_jar, test
+from tests.blocks import slot
 
 ESSENTIALS = ("EssentialsX", "EssentialsXChat", "EssentialsXSpawn")
 ESSENTIALS_FILES = {
@@ -187,7 +188,8 @@ def essentials_condition(t):
     bot = t.bot("Patient", op=True)
     # EssentialsX protects who is new for a moment.
     time.sleep(5)
-    plugin = (lambda command: None) if t.broken_by("the plugin does nothing") else t.server.run
+    # WorldGuard has a /heal and a /god too.
+    plugin = lambda command: t.broken_by("the plugin does nothing") or t.server.run(f"essentials:{command}")
     value = lambda name: float(t.query(f"data get entity {bot.name} {name}", r"entity data: ([\d.]+)").rsplit(" ", 1)[1].rstrip("f"))
     t.console(f"clear {bot.name}", "gamerule minecraft:natural_health_regeneration false")
     hurt, healed = [], []
@@ -452,9 +454,36 @@ def worldguard_region(t):
         x, y, z = t.at(9, -1)
         act("tnt", lambda: (t.console(f"summon minecraft:tnt {x}.0 {y} {z}.5 {{fuse:1}}"), time.sleep(1)),
             lambda: t.server_block(t.at(7, -1), "minecraft:air"))
+
+        # What a tool makes of a block is no other block that somebody places.
+        log = t.at(3, 3, -1)
+        t.console("setblock {} {} {} minecraft:oak_log".format(*log))
+        slot(t, guest, "iron_axe")
+        act("strip", lambda: guest.do("use_on", at=log, face=1), lambda: t.server_block(log, "minecraft:stripped_oak_log"))
+        # What a dispenser shoots has no owner but the block.
+        pot, (x, y, z) = t.at(6, 4), t.at(8, 4)
+        t.console("setblock {} {} {} minecraft:decorated_pot".format(*pot),
+                  f'setblock {x} {y} {z} minecraft:dispenser[facing=west]{{Items:[{{Slot:0b,id:"minecraft:arrow",count:1}}]}}')
+        act("shot", lambda: (t.console(f"setblock {x + 1} {y} {z} minecraft:redstone_block"), time.sleep(1)),
+            lambda: not t.server_block(pot, "minecraft:decorated_pot"))
+        t.console(f"fill {x - 2} {y} {z} {x + 1} {y} {z} minecraft:air")
+        # Sand that starts outside, and an item that a rod takes away.
+        x, y, z = t.at(8, -4)
+        sand = f"fill {x - 6} {y} {z - 1} {x} {y + 1} {z + 1} minecraft:air replace minecraft:sand"
+        block = f'{{BlockState:{{Name:"minecraft:sand"}},Time:1,Motion:[-0.35,0.3,0.0]}}'
+        act("sand", lambda: (t.console(f"summon minecraft:falling_block {x}.5 {y + 1} {z}.5 {block}"), time.sleep(2)),
+            lambda: "uccessfully" in t.query(sand, "uccessfully|No blocks"))
+        x, y, z = t.at(2, -5)
+        t.console("kill @e[type=item]", f'summon minecraft:item {x}.5 {y} {z}.5 {{Item:{{id:"minecraft:diamond",count:3}}}}')
+        t.put(guest, t.at(-1, -5))
+        slot(t, guest, "fishing_rod")
+        guest.do("look", yaw=-90, pitch=24)
+        act("fish", lambda: (guest.do("use"), time.sleep(1.2), guest.do("use"), time.sleep(0.5)),
+            lambda: "failed" in t.query(f"execute if entity @e[type=item,x={x}.5,y={y},z={z}.5,distance=..0.4]", "Test (passed|failed)"))
+        slot(t, guest, "stone", 64)
         return result, texts
 
-    names = ("break", "place", "open", "use", "hit", "attack", "piston", "tnt")
+    names = ("break", "place", "open", "use", "hit", "attack", "piston", "tnt", "strip", "shot", "sand", "fish")
     before, _ = everything("a")
     t.need(t.equal("everything works without a region", dict.fromkeys(names, True), before))
     if not t.broken_by("no region"):
@@ -462,9 +491,9 @@ def worldguard_region(t):
         owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
         member = "" if t.broken_by("the owner isn't in it") else f" {owner.name}"
         t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define test{t.number}{member}", "region"))
-        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|rror"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|error|Error"))
     after, texts = everything("b")
-    for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt", None, None)):
+    for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt") + (None,) * 6):
         noun = {"break": "breaking", "place": "placing", "open": "opening", "use": "using a lever", "hit": "hitting a player", "attack": "attacking"}.get(name, f"a {name} from outside")
         t.equal(f"{noun} is refused", False, after[name])
         if verb:

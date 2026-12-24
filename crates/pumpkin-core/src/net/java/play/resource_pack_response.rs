@@ -25,7 +25,11 @@ impl JavaClient {
         );
         server.plugin_manager.fire_blocking(server, event);
 
-        if server.advanced_config.resource_pack.java.force
+        let own = &server.advanced_config.resource_pack.java;
+        // Whether a player may refuse the pack of a plugin is up to the plugin.
+        if own.enabled
+            && own.force
+            && packet.uuid == Uuid::new_v3(&Uuid::NAMESPACE_DNS, own.url.as_bytes())
             && (result == PlayResourcePackResult::Declined
                 || result == PlayResourcePackResult::DownloadFail)
         {

@@ -104,10 +104,9 @@ pub struct LevelData {
     #[serde(skip_serializing, default)]
     pub day_time: i64,
 
-    /// Remaining ticks of forced-clear weather.
-    /// Persisted to `data/minecraft/weather.dat`.
-    #[serde(rename = "clearWeatherTime", skip_serializing, default)]
-    pub clear_weather_time: i32,
+    /// How many ticks the world has run.
+    #[serde(rename = "Time", default)]
+    pub game_time: i64,
 
     /// Persisted to `data/minecraft/wandering_trader.dat`.
     #[serde(
@@ -236,6 +235,22 @@ pub struct Generator {
     pub biome_source: Option<BiomeSource>,
     #[serde(rename = "type")]
     pub generator_type: String,
+}
+
+impl Generator {
+    /// Makes nothing but air.
+    #[must_use]
+    pub fn void() -> Self {
+        Self {
+            settings: Some(GeneratorSettings::Compound(serde_json::json!({
+                "biome": "minecraft:the_void",
+                "layers": [],
+                "structure_overrides": [],
+            }))),
+            biome_source: None,
+            generator_type: "minecraft:flat".to_string(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -608,7 +623,7 @@ impl LevelData {
             game_rules: GameRuleRegistry::default(),
             world_gen_settings: WorldGenSettings::new(seed),
             day_time: 0,
-            clear_weather_time: -1,
+            game_time: 0,
             wandering_trader_spawn_delay: data_files::DEFAULT_WANDERING_TRADER_SPAWN_DELAY,
             wandering_trader_spawn_chance: data_files::DEFAULT_WANDERING_TRADER_SPAWN_CHANCE,
         }

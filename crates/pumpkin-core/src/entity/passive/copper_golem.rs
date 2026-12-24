@@ -447,8 +447,11 @@ impl Mob for CopperGolemEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        // In a world that is younger than the saved time it would wait for ages.
+        let latest = self.get_entity().world.load().get_world_age() + WEATHERING_TICK_TO;
         self.next_weathering_tick.store(
             nbt.get_long("next_weather_age")
+                .filter(|tick| *tick <= latest)
                 .unwrap_or(UNSET_WEATHERING_TICK),
             Ordering::Relaxed,
         );

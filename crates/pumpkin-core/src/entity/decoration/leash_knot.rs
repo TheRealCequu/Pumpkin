@@ -110,6 +110,13 @@ impl BlockAttached for LeashKnotEntity {
 use crate::server::Server;
 
 impl EntityBase for LeashKnotEntity {
+    fn on_lightning_strike(
+        &self,
+        _caller: &dyn EntityBase,
+        _lightning: &crate::entity::lightning::LightningBoltEntity,
+    ) {
+    }
+
     fn ignore_explosion(
         &self,
         explosion: &crate::world::Explosion<'_>,

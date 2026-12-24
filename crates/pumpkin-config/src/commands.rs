@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 #[toml(ignore_unknown_fields, recoverable)]
 pub struct CommandsConfig {
-    /// Whether commands from the console are accepted.
+    /// Whether commands from the console are accepted. Leave it on if a hosting panel runs the
+    /// server: without it the server doesn't hear the `stop` of the panel either, so the panel can
+    /// only kill it, and what changed since the last autosave is lost.
     #[toml(default = Self::default().use_console)]
     #[setting(restart)]
     pub use_console: bool,

@@ -424,6 +424,47 @@ def spawn_and_queries(t):
     t.like("one of them", "is marked for force loading", t.query("forceload query 0 0", "Chunk at.*"))
 
 
+@test(alone=True, broken={"nobody goes": "the client gets the time and the rain there"})
+def further_worlds(t):
+    """Several worlds of the same kind are told apart: their names, their events and what a client sees in them."""
+    bot = t.bot("Traveller", op=True)
+    ask = t.server.probe
+    names = lambda: [world["name"] if isinstance(world, dict) else world for world in ask("worlds")]
+    for name in ("a/x", "b/x"):
+        t.equal(f"a world {name}", {"name": name, "listed": True}, ask(f"create-world {name}", seconds=60))
+    ask("rule a/x advance_weather false")
+    run = ask("record 20 WeatherChangeEvent ThunderChangeEvent")
+    ask("world-set a/x setStorm true")
+    ask("world-set a/x setThundering true")
+    t.equal("the events name the world", {"WeatherChangeEvent": ["a/x"], "ThunderChangeEvent": ["a/x"]},
+            {event: sorted({str(line["values"]["getWorld"]) for line in t.server.journal() if line.get("event") == event})
+             for event in ("WeatherChangeEvent", "ThunderChangeEvent")})
+    t.equal("it rains only there", [True, False, False], [ask(f"world-settings {name}")["storm"] for name in ("a/x", "b/x", "world")])
+
+    mark = bot.mark()
+    if not t.broken_by("nobody goes"):
+        ask(f"teleport {bot.name} a/x 0 200 0")
+    t.equal("the client gets the time and the rain there", [True, True],
+            [bool(bot.wait(kind, since=mark)) for kind in ("clock", "rain starts")])
+    mark = bot.mark()
+    ask("rule a/x immediate_respawn true")
+    t.equal("and hears of a rule that it follows itself", True, bool(bot.wait("death screen", since=mark)))
+
+    if t.server.is_paper:
+        return
+    # Folders of the owner, whose names are no keys.
+    owned = ["Höhle", "My Map", "arena"]
+    known = lambda: [name for name in names() if name in owned]
+    for name in owned:
+        t.server.ask(f"phynix worlds create {name}", f"Loaded: {name}", 60)
+    t.equal("plugins know the worlds of the owner", owned, known())
+    t.server.ask("phynix worlds unload arena", "Saved and unloaded: arena", 60)
+    t.equal("and not the unloaded one", owned[:2], known())
+    t.server.stop()
+    t.need(t.equal("the server starts again", True, t.server.start()))
+    t.equal("with all of them", owned, known())
+
+
 @test(alone=True, nether=True, broken={"nobody writes": "what a plugin writes on a chunk while it is disabled"})
 def folders_of_worlds(t):
     """Where plugins find the files of worlds, and that what they store on worlds lies there."""

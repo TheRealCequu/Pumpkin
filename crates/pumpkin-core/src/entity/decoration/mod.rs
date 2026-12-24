@@ -17,10 +17,11 @@ fn attachment_ignores_explosion(
         || !explosion.should_affect_blocklike_entities(world)
 }
 
-use super::{Entity, EntityBase, player::Player};
+use super::{Entity, EntityBase, EntityBehavior, player::Player};
 use crate::block::blocks::redstone::is_diode;
 use crate::plugin::api::events::hanging::HangingBreakCause;
 use crate::world::{World, game_event::GameEventContext};
+use crossbeam::atomic::AtomicCell;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
@@ -226,6 +227,54 @@ pub fn hanging_position(
     block.0.to_f64() + Vector3::new(0.5, 0.5, 0.5) + hanging_offset(facing, width, height)
 }
 
+/// The box of a hanging entity around its position, flat against the wall.
+fn hanging_box(
+    position: Vector3<f64>,
+    facing: BlockDirection,
+    (width, height): (f64, f64),
+) -> BoundingBox {
+    const DEPTH: f64 = 0.0625;
+    let axis = facing.to_axis();
+    BoundingBox::of_size(
+        position,
+        if axis == Axis::X { DEPTH } else { width },
+        if axis == Axis::Y { DEPTH } else { height },
+        if axis == Axis::Z { DEPTH } else { width },
+    )
+}
+
+/// The width and height that a hanging entity is hit in (vanilla `calculateBoundingBox`).
+struct HangingShape(AtomicCell<(f64, f64)>);
+
+impl HangingShape {
+    fn give_to(entity: &mut Entity, extent: (f64, f64)) -> Arc<Self> {
+        let shape = Arc::new(Self(AtomicCell::new(extent)));
+        entity.behavior = Some(shape.clone());
+        Self::update(entity);
+        shape
+    }
+
+    fn resize(&self, entity: &Entity, extent: (f64, f64)) {
+        self.0.store(extent);
+        Self::update(entity);
+    }
+
+    /// Vanilla `recalculateBoundingBox`, after the size or the direction has changed.
+    fn update(entity: &Entity) {
+        let dimensions = entity.entity_dimension.load();
+        entity
+            .bounding_box
+            .store(entity.current_bounding_box(entity.pos.load(), &dimensions));
+    }
+}
+
+impl EntityBehavior for HangingShape {
+    fn bounding_box(&self, entity: &Entity, position: Vector3<f64>) -> Option<BoundingBox> {
+        let facing = BlockDirection::from_index(entity.data.load(Ordering::Relaxed) as u8)?;
+        Some(hanging_box(position, facing, self.0.load()))
+    }
+}
+
 /// The space of an item frame or painting.
 #[derive(Clone, Copy)]
 struct Hanging {
@@ -238,7 +287,7 @@ struct Hanging {
 }
 
 impl Hanging {
-    const DEPTH: f64 = 0.0625;
+    const FRAME_EXTENT: (f64, f64) = (0.75, 0.75);
 
     fn of(entity: &dyn EntityBase) -> Option<Self> {
         let entity = entity.cast_any();
@@ -263,7 +312,7 @@ impl Hanging {
             block,
             facing,
             size: (1, 1),
-            extent: (0.75, 0.75),
+            extent: Self::FRAME_EXTENT,
         }
     }
 
@@ -277,14 +326,8 @@ impl Hanging {
     }
 
     fn pop_box(&self) -> BoundingBox {
-        let (width, height) = self.extent;
-        let axis = self.facing.to_axis();
-        BoundingBox::of_size(
-            hanging_position(self.block, self.facing, self.size.0, self.size.1),
-            if axis == Axis::X { Self::DEPTH } else { width },
-            if axis == Axis::Y { Self::DEPTH } else { height },
-            if axis == Axis::Z { Self::DEPTH } else { width },
-        )
+        let position = hanging_position(self.block, self.facing, self.size.0, self.size.1);
+        hanging_box(position, self.facing, self.extent)
     }
 
     /// Vanilla `HangingEntity.survives`. `own` is left out where it looks for others.
@@ -349,10 +392,42 @@ fn write_block_pos(nbt: &mut NbtCompound, pos: BlockPos) {
     );
 }
 
+/// Vanilla `BlockAttachedEntity.setPos` for an entity that hangs: it takes its place in the block.
+pub(crate) fn hang_in_block(entity: &dyn EntityBase) {
+    let Some(Hanging { facing, size, .. }) = Hanging::of(entity) else {
+        return;
+    };
+    let entity = entity.get_entity();
+    let block = BlockPos::floored_v(entity.pos.load());
+    entity.set_pos(hanging_position(block, facing, size.0, size.1));
+}
+
+/// Vanilla `BlockAttachedEntity.readAdditionalSaveData`: it takes its place in the saved block, or
+/// in the one that it was put into.
+fn read_place(entity: &Entity, nbt: &NbtCompound, facing: BlockDirection, width: u32, height: u32) {
+    const MAX_DISTANCE: f64 = 16.0;
+    let position = entity.pos.load();
+    let around = BlockPos::floored_v(position);
+    let block = nbt
+        .get_int_array("block_pos")
+        .and_then(|saved| match *saved {
+            [x, y, z] => Some(BlockPos::new(x, y, z)),
+            _ => None,
+        })
+        .filter(|saved| {
+            saved.0.to_f64().squared_distance_to_vec(&around.0.to_f64())
+                < MAX_DISTANCE * MAX_DISTANCE
+        })
+        .unwrap_or(around);
+    entity.set_pos(hanging_position(block, facing, width, height));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{hanging_block, hanging_position};
-    use pumpkin_data::BlockDirection;
+    use super::{hang_in_block, hanging_block, hanging_position};
+    use crate::entity::{ai::test_support::world_in_dimension, r#type::load_entity};
+    use pumpkin_data::{BlockDirection, dimension::Dimension, entity::EntityType};
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector3::Vector3;
 
@@ -380,6 +455,34 @@ mod tests {
             let position = hanging_position(block, facing, 1, 1);
             assert_eq!(hanging_block(position, facing, 1, 1), block);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_loaded_frame_hangs_in_its_block() -> std::io::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::OVERWORLD.clone());
+        let near = Vector3::new(10.5, 64.0, -19.5);
+        let load = |saved: Option<i32>| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_byte("Facing", 5);
+            if let Some(x) = saved {
+                nbt.put("block_pos", NbtTag::IntArray(vec![x, 64, -20]));
+            }
+            load_entity(&EntityType::ITEM_FRAME, near, &nbt, &world)
+        };
+        for (saved, x) in [(None, 10.03125), (Some(11), 11.03125), (Some(99), 10.03125)] {
+            let frame = load(saved);
+            let place = Vector3::new(x, 64.5, -19.5);
+            assert_eq!(frame.get_entity().pos.load(), place, "{saved:?}");
+            let half = Vector3::new(0.03125, 0.375, 0.375);
+            let hit_in = frame.get_entity().bounding_box.load();
+            assert_eq!((hit_in.min, hit_in.max), (place - half, place + half));
+        }
+        let frame = load(None);
+        frame.get_entity().set_pos(near);
+        hang_in_block(frame.as_ref());
+        assert_eq!(frame.get_entity().pos.load().x, 10.03125);
+        Ok(())
     }
 
     /// Vanilla: a 2x2 painting facing north sits half a block left and up of its block.

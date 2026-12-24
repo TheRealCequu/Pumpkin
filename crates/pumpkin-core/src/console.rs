@@ -127,9 +127,8 @@ pub fn open(config: &CommandsConfig) {
     if waiting.is_some() || !config.use_console {
         return;
     }
-    let Some((wrapper, _, _)) = LOGGER_IMPL.wait() else {
-        return;
-    };
+    // Without a log there is no editor, but a panel still sends `stop`.
+    let logger = LOGGER_IMPL.wait().as_ref();
     let (sender, lines) = mpsc::channel(WAITING_LINES);
     let done = Arc::default();
     let input = Input {
@@ -137,7 +136,8 @@ pub fn open(config: &CommandsConfig) {
         done: Arc::clone(&done),
         sent: 0,
     };
-    let completer = if let Some(editor) = wrapper.take_readline() {
+    let completer = if let Some(editor) = logger.and_then(|(wrapper, _, _)| wrapper.take_readline())
+    {
         #[cfg(unix)]
         restore_terminal_at_exit();
         let completer = editor.helper().cloned();

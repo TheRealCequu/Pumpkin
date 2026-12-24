@@ -97,7 +97,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::marker::PhantomData;
 use std::sync::{
-    Arc, Weak,
+    Arc, OnceLock, Weak,
     atomic::{
         AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64,
         Ordering::{self, Relaxed},
@@ -2234,6 +2234,10 @@ pub struct Entity {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// The keys that Bukkit servers add to an entity, saved the way they were loaded.
     pub bukkit_data: std::sync::Mutex<NbtCompound>,
+    /// The world and the place where it was first seen since the start. It is not saved.
+    pub origin: OnceLock<(uuid::Uuid, Vector3<f64>)>,
+    /// The dispenser that has shot this projectile. It is not saved.
+    pub shot_by_block: AtomicCell<Option<BlockPos>>,
 }
 
 /// Overrides for APIs that operate directly on `Entity` or `LivingEntity`.
@@ -2623,6 +2627,8 @@ impl Entity {
             last_sent_velocity: SeqCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             bukkit_data: std::sync::Mutex::new(NbtCompound::new()),
+            origin: OnceLock::new(),
+            shot_by_block: AtomicCell::new(None),
         }
     }
 
@@ -4874,7 +4880,14 @@ impl Entity {
             return false;
         };
 
-        if (portal_world.dimension == Dimension::THE_NETHER && !server.basic_config.allow_nether)
+        // Vanilla `ServerLevel.isAllowedToEnterPortal`, by the rule of the level it leaves.
+        let nether_is_open = server.basic_config.allow_nether
+            && world
+                .level_info
+                .load()
+                .game_rules
+                .allow_entering_nether_using_portals;
+        if (portal_world.dimension == Dimension::THE_NETHER && !nether_is_open)
             || (portal_world.dimension == Dimension::THE_END && !server.basic_config.allow_end)
         {
             return false;

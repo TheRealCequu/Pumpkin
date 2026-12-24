@@ -17,31 +17,37 @@ pub struct PluginsConfig {
     #[toml(default = Self::default().hot_reload)]
     #[setting(restart)]
     pub hot_reload: bool,
-    /// Asks in the console when a plugin wants a new permission. What is allowed while this is off
-    /// stays allowed.
+    /// Asks in the console before a plugin gets a new permission. While this is off, every plugin
+    /// gets all it asks for and keeps it, except what you refused before and what is in
+    /// `blocked_permissions`. Java plugins (`.jar`) are never asked about.
     #[toml(default = Self::default().ask_permission_confirmation)]
     pub ask_permission_confirmation: bool,
     /// Whether to allow loading unsigned WASM plugins.
     #[toml(default = Self::default().allow_unsigned)]
     pub allow_unsigned: bool,
     /// List of permissions that are globally pre-approved for all plugins (bypassing confirmation).
+    /// Doesn't count for Java plugins (`.jar`).
     #[toml(default = Self::default().allowed_permissions)]
     pub allowed_permissions: Vec<String>,
-    /// List of permissions that are globally blocked for all plugins.
+    /// List of permissions that are globally blocked for all plugins. Doesn't count for Java
+    /// plugins (`.jar`).
     #[toml(default = Self::default().blocked_permissions)]
     pub blocked_permissions: Vec<String>,
     /// Lets every plugin read the environment variables of this machine, which can contain
-    /// passwords.
+    /// passwords. Java plugins (`.jar`) always can.
     #[toml(default = Self::default().inherit_env)]
     pub inherit_env: bool,
-    /// Whether network sockets in plugins are restricted to localhost/loopback by default.
+    /// Whether network sockets in plugins are restricted to localhost/loopback by default. Doesn't
+    /// count for Java plugins (`.jar`).
     #[toml(default = Self::default().loopback_only)]
     pub loopback_only: bool,
-    /// Most memory a plugin may use, in megabytes. Without a value there is no limit.
+    /// Most memory a plugin may use, in megabytes. Without a value there is no limit. Java plugins
+    /// (`.jar`) have `plugins.java.max_memory_mb` for all of them together.
     #[toml(default = Self::default().max_memory_mb)]
     #[setting(range = 16..)]
     pub max_memory_mb: Option<u64>,
-    /// Per-plugin configuration and overrides, keyed by plugin name.
+    /// Per-plugin configuration and overrides, keyed by plugin name. Doesn't count for Java plugins
+    /// (`.jar`).
     ///
     /// Each entry is named after the plugin it applies to (for example `my_plugin`).
     /// You only need to list the plugins you actually want to configure or override.

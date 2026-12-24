@@ -12,6 +12,8 @@ service PlayerCalls {
   rpc GetPlayerProfile(patchbukkit.common.UUID) returns (PlayerProfile);
   rpc GetPlayerState(patchbukkit.common.UUID) returns (PlayerState);
   rpc GetOnlinePlayers(patchbukkit.common.EmptyRequest) returns (OnlinePlayers);
+  // Until the job ends nobody else changes the player.
+  rpc HoldPlayer(patchbukkit.common.UUID) returns (google.protobuf.Empty);
   rpc ChangePlayer(ChangePlayerRequest) returns (ChangePlayerResponse);
   rpc KickPlayer(KickPlayerRequest) returns (google.protobuf.Empty);
   rpc TeleportPlayer(TeleportPlayerRequest) returns (TeleportPlayerResponse);

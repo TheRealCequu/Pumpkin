@@ -176,6 +176,10 @@ impl LoadConfiguration for PumpkinConfig {
         ))
     }
 
+    fn out_of_range(&self) -> Vec<String> {
+        settings::out_of_range(self)
+    }
+
     fn correct(&mut self) -> Vec<String> {
         let networking = &mut self.advanced.networking;
         let (java, bedrock) = (&mut networking.java, &mut networking.bedrock);
@@ -272,6 +276,11 @@ impl PumpkinConfig {
                 "networking.java.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}."
             ));
         }
+        if networking.bedrock.compression.info.level > MAX_COMPRESSION_LEVEL {
+            return Err(format!(
+                "networking.bedrock.compression.level must be from 0 to {MAX_COMPRESSION_LEVEL}."
+            ));
+        }
         if networking.java.online_mode && !networking.java.encryption {
             return Err(
                 "networking.java.online_mode only works with networking.java.encryption."
@@ -361,7 +370,9 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().seed, with = crate::toml_adapters::serde_value)]
     #[setting(new_world)]
     pub seed: Seed,
-    /// The difficulty a new world starts with. `/difficulty` changes it later.
+    /// The difficulty a new main world starts with, the Nether and the End too. Later `/difficulty`
+    /// changes it in the world you are in, and from the console in the Overworld. For another one
+    /// use `/execute in minecraft:the_nether run difficulty hard`.
     #[toml(default = Self::default().default_difficulty, with = crate::toml_adapters::serde_value)]
     #[setting(new_world)]
     pub default_difficulty: Difficulty,
@@ -378,7 +389,9 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().allow_end)]
     #[setting(restart)]
     pub allow_end: bool,
-    /// Whether the server is in hardcore mode.
+    /// Whether players who die can only watch from then on. It sets every world to hard, whatever
+    /// `default_difficulty` says. After you turn it off, the worlds stay on hard until you use
+    /// `/difficulty` in each of them.
     #[toml(default = Self::default().hardcore)]
     #[setting(restart)]
     pub hardcore: bool,
@@ -430,7 +443,9 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().accepts_transfers, alias = "accepts-transfers")]
     #[setting(live)]
     pub accepts_transfers: bool,
-    /// Whether players are allowed to fly in Survival mode or float in non-flying vehicles.
+    /// Lets players float in the air without being kicked. While it is off, who floats in survival
+    /// mode for more than 4 seconds is kicked, also on a vehicle that can't fly, unless a plugin
+    /// lets them fly. It gives nobody the ability to fly.
     #[serde(alias = "allow-flight", alias = "allow_flight")]
     #[toml(default = Self::default().allow_flight, alias = "allow-flight")]
     #[setting(live)]
@@ -554,6 +569,9 @@ pub trait LoadConfiguration {
             for correction in &corrections {
                 eprintln!("{}: {correction}", path.display());
             }
+            for problem in merged_config.out_of_range() {
+                eprintln!("{}: {problem}", path.display());
+            }
 
             let new_path = config_dir.join(Self::get_path());
             if path != new_path {
@@ -669,6 +687,12 @@ pub trait LoadConfiguration {
     /// them. Returns a sentence about it.
     fn adopt(&mut self, _source: &str, _config_dir: &Path) -> Option<String> {
         None
+    }
+
+    /// A sentence about each value that is used although its setting doesn't take it.
+    #[must_use]
+    fn out_of_range(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Puts the nearest allowed value where one is too high or too low, so that the server still
@@ -1318,6 +1342,18 @@ default_level_name = "my-precious-world"
         fs::write(&path, "").unwrap();
         fs::remove_dir_all(dir.path().join("world")).unwrap();
         assert!(!uses_anvil());
+    }
+
+    #[test]
+    fn a_value_out_of_its_range_is_reported() {
+        assert_eq!(PumpkinConfig::default().out_of_range(), [""; 0]);
+        let source = "[performance.entities.limits]\nglobal = 0\nitems = 0\n\
+                      [player_data]\nsave_player_cron_interval = 0\n";
+        let found = toml::from_str::<PumpkinConfig>(source).unwrap();
+        let found = found.out_of_range();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("performance.entities.limits.global takes"));
+        assert!(found[1].starts_with("player_data.save_player_cron_interval takes"));
     }
 
     #[test]

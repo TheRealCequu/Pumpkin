@@ -1,5 +1,6 @@
 package org.patchbukkit.bootstrap;
 
+import com.mojang.logging.LogUtils;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.papermc.paper.command.brigadier.PaperCommands;
@@ -7,6 +8,7 @@ import io.papermc.paper.world.PaperWorldLoader;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.core.BlockPos;
@@ -35,6 +37,7 @@ import org.bukkit.event.world.WorldLoadEvent;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.world.ShadowChunks;
 import org.patchbukkit.world.WorldSettings;
+import org.slf4j.Logger;
 import patchbukkit.common.EmptyRequest;
 import patchbukkit.server.ServerCalls;
 import patchbukkit.server.ServerInfoResponse;
@@ -43,7 +46,9 @@ import patchbukkit.world.GetWorldInfoResponse;
 import patchbukkit.world.WorldCalls;
 
 /** What {@code DedicatedServer.initServer} and {@code loadLevel} do, without threads, connections and chunks. */
-final class PumpkinDedicatedServer {
+public final class PumpkinDedicatedServer {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
 
     private PumpkinDedicatedServer() {}
 
@@ -103,18 +108,21 @@ final class PumpkinDedicatedServer {
     }
 
     /** Creates the level of a further world. */
-    static World addWorld(DedicatedServer server, patchbukkit.common.UUID id) {
+    public static World addWorld(DedicatedServer server, patchbukkit.common.UUID id) {
         World known = server.server.getWorld(BridgeUtils.convertUuid(id));
         if (known != null) return known;
         return addWorld(server, id, info(id));
     }
 
     private static World addWorld(DedicatedServer server, patchbukkit.common.UUID id, GetWorldInfoResponse info) {
-        Identifier key = Identifier.parse(info.getDimension());
-        if (server.getLevel(ResourceKey.create(Registries.DIMENSION, key)) != null) {
-            // Bukkit names further worlds after their folder.
-            key = Identifier.withDefaultNamespace(info.getName().toLowerCase(java.util.Locale.ROOT).replace(' ', '_'));
+        // For Bukkit "Arena" and "arena" are one name.
+        if (server.server.getWorld(info.getName()) != null) {
+            String name = info.getName() + "_" + mark(info);
+            LOGGER.warn("Java plugins know the world in {} as {}, because there is another {}", info.getFolder(), name, info.getName());
+            info = info.toBuilder().setName(name).build();
         }
+        Identifier key = Identifier.parse(info.getDimension());
+        if (isTaken(server, key)) key = key(server, info);
         return createLevel(
             server,
             id,
@@ -122,6 +130,26 @@ final class PumpkinDedicatedServer {
             ResourceKey.create(Registries.LEVEL_STEM, key),
             ResourceKey.create(Registries.DIMENSION, key)
         );
+    }
+
+    /** Bukkit names further worlds after their folder. */
+    private static Identifier key(DedicatedServer server, GetWorldInfoResponse info) {
+        String path = info.getName().toLowerCase(Locale.ROOT).replace(' ', '_');
+        if (Identifier.isValidPath(path)) {
+            Identifier key = Identifier.withDefaultNamespace(path);
+            if (!isTaken(server, key)) return key;
+        }
+        // Many folders can have the same letters left, but the mark is only theirs.
+        return Identifier.withDefaultNamespace(path.replaceAll("[^a-z0-9_./-]", "_") + "_" + mark(info));
+    }
+
+    /** The same after every start. */
+    private static String mark(GetWorldInfoResponse info) {
+        return Integer.toHexString((info.getName() + "/" + info.getDimension()).hashCode());
+    }
+
+    private static boolean isTaken(DedicatedServer server, Identifier key) {
+        return server.getLevel(ResourceKey.create(Registries.DIMENSION, key)) != null;
     }
 
     private static GetWorldInfoResponse info(patchbukkit.common.UUID id) {

@@ -176,6 +176,18 @@ impl Server {
         })
     }
 
+    /// Whether `world.void_worlds` names the world in this folder. The Nether and the End of the
+    /// main world go by their own names.
+    pub(super) fn is_void_world(&self, path: &Path, dimension: &Dimension) -> bool {
+        let main = self.basic_config.get_world_path();
+        self.advanced_config.world.void_worlds.iter().any(|entry| {
+            let (name, wanted) = self.world_and_dimension(entry.trim());
+            let wanted = wanted.or_else(|| (path == main).then_some(Dimension::OVERWORLD));
+            super::world_storage_path(&main, Path::new(&name)).as_deref() == Some(path)
+                && wanted.is_none_or(|it| it.minecraft_name == dimension.minecraft_name)
+        })
+    }
+
     /// What `world.extra_worlds` has this world under.
     pub(crate) fn extra_world_entry(&self, world: &World) -> Option<String> {
         let folder = world.extra_world_name()?;
@@ -206,6 +218,7 @@ mod tests {
     use crate::command::context::command_source::Origin;
     use crate::entity::EntityBase;
     use crate::entity::ai::test_support::{java_sound_recipient, server_with};
+    use crate::plugin::api::events::world::weather_change::WeatherCause;
     use crate::server::Server;
     use crate::world::World;
 
@@ -263,6 +276,8 @@ mod tests {
         assert_eq!(server.worlds.load().len(), 2);
 
         spawn.set_time_of_day(18_000);
+        spawn.level_time.lock().map_err(|_| "poisoned")?.world_age = 1_000_000;
+        assert!(spawn.change_rain(true, WeatherCause::Command));
         drop(spawn);
         let gone = || server.worlds.load().len() == 1;
         command(&server, "phynix worlds unload Spawn", gone).await?;
@@ -274,8 +289,36 @@ mod tests {
         let make = || server.create_world("Spawn".into(), Dimension::OVERWORLD);
         assert!(make().is_err());
         std::fs::rename(&away, &beside)?;
-        assert_eq!(make()?.get_time_of_day(), 18_000);
+        let spawn = make()?;
+        assert_eq!(spawn.get_time_of_day(), 18_000);
+        assert_eq!(spawn.get_world_age(), 1_000_000);
+        assert!(spawn.is_raining());
+        drop(spawn);
         command(&server, "phynix worlds forget Spawn", || names().is_empty()).await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_is_made_in_a_void_world() -> TestResult {
+        let worlds = tempfile::tempdir()?;
+        let folder = tempfile::tempdir_in(&worlds)?;
+        let main = folder.path().file_name().ok_or("no name")?;
+        let void = vec![main.to_string_lossy().into_owned(), "Spawn".into()];
+        for name in ["Spawn", "Arena"] {
+            std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
+        }
+        let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
+        let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
+        for (world, is_empty) in [
+            (server.worlds.load()[0].clone(), true),
+            (server.load_saved_world("Spawn")?, true),
+            (server.load_saved_world("Arena")?, false),
+        ] {
+            let chunk = pos.chunk_position();
+            let fetched = world.level.try_get_or_fetch_chunk(chunk, |_| ());
+            fetched.await.ok_or("no chunk")?;
+            assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
+        }
         Ok(())
     }
 

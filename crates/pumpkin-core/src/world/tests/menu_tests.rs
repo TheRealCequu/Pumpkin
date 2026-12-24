@@ -182,6 +182,21 @@ fn click(fixture: &Fixture, slot: usize, button: i8, mode: SlotActionType) {
     );
 }
 
+#[tokio::test]
+async fn a_shulker_box_takes_no_shulker_box() -> TestResult {
+    let fixture = fixture().await?;
+    let inventory = fixture.player.inventory();
+    inventory.set_stack(0, ItemStack::new(1, &Item::SHULKER_BOX));
+    inventory.set_stack(1, ItemStack::new(1, &Item::DIRT));
+    block(&Block::SHULKER_BOX).1(&fixture);
+    for slot in [54, 55] {
+        click(&fixture, slot, 0, SlotActionType::QuickMove);
+    }
+    let left = [0, 1].map(|slot| inventory.get_stack(slot).item_count);
+    assert_eq!(left, [1, 0]);
+    Ok(())
+}
+
 /// What fits somewhere in one of the menus, and what fits nowhere.
 const ITEMS: [&Item; 36] = [
     &Item::DIRT,

@@ -115,7 +115,7 @@ public final class EntityBridge {
     /** What {@link ShadowPlayers} keeps up to date, the rest of a player's state is only here. */
     private static final Set<String> STATE_OF_PLAYERS = Set.of(
         "getLocation", "getPitch", "getVelocity", "getWorld", "getX", "getY", "getYaw", "getZ", "isGliding",
-        "isOnGround", "isSneaking", "isSwimming"
+        "isOnGround", "isSleeping", "isSneaking", "isSwimming"
     );
 
     /** They only change something the server does not have. */
@@ -330,11 +330,11 @@ public final class EntityBridge {
         if (entity != null) ShadowEntities.refresh(entity, data);
     }
 
-    public static void readState(Object object, String method) {
+    public static void read(Object object, String method, boolean data) {
         if (object instanceof CraftPlayer player && STATE_OF_PLAYERS.contains(method)) {
             ShadowPlayers.refresh(player.getHandle());
         } else {
-            read(object, false);
+            read(object, data);
         }
     }
 
@@ -520,14 +520,14 @@ public final class EntityBridge {
     public static final class StateAdvice {
         @Advice.OnMethodEnter
         public static void enter(@Advice.This Object entity, @Advice.Origin("#m") String method) {
-            EntityBridge.readState(entity, method);
+            EntityBridge.read(entity, method, false);
         }
     }
 
     public static final class DataAdvice {
         @Advice.OnMethodEnter
-        public static void enter(@Advice.This Object entity) {
-            EntityBridge.read(entity, true);
+        public static void enter(@Advice.This Object entity, @Advice.Origin("#m") String method) {
+            EntityBridge.read(entity, method, true);
         }
     }
 

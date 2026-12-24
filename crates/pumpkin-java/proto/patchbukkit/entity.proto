@@ -92,6 +92,13 @@ message EntityState {
   LivingState living = 19;
   // What a mob attacks.
   patchbukkit.common.UUID target = 20;
+  // The dispenser that has shot this projectile.
+  patchbukkit.common.Vec3 shot_by_block = 27;
+  // Where it was first seen, for entities that don't know it from their data.
+  patchbukkit.common.Vec3 origin = 25;
+  patchbukkit.common.UUID origin_world = 26;
+  // Whose projectile it is. The data of a fishing bobber doesn't say it.
+  patchbukkit.common.UUID projectile_owner = 24;
 }
 
 message LivingState {
@@ -163,6 +170,8 @@ message ChangeEntityRequest {
   // NBT with the new values in the persistent data container.
   bytes persistent_data = 22;
   repeated string removed_persistent_data = 23;
+  // Of a dropped item. NBT only takes 1 to 99.
+  optional int32 item_count = 24;
 }
 
 message SpawnEntityRequest {

@@ -1,7 +1,7 @@
 //! Numbers about the regions for the people who run the server, and the bars that show them.
 
 use std::{
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::Server;
 use crate::{
+    command::commands::status_bar,
     entity::{EntityBase, player::Player},
     world::{
         World,
@@ -74,6 +75,8 @@ pub enum Placement {
 pub(crate) struct ShownBar {
     kind: StatusBar,
     placement: Placement,
+    /// Whether the player switched it on, and not somebody else for them.
+    own: bool,
     /// Id of the boss bar.
     id: Uuid,
 }
@@ -100,8 +103,13 @@ impl MemoryUse {
 
 impl Player {
     /// Switches the bar and returns whether it is on now. A `placement` keeps it on and only
-    /// moves it.
-    pub fn toggle_status_bar(&self, kind: StatusBar, placement: Option<Placement>) -> bool {
+    /// moves it. `own`: the player does it.
+    pub fn toggle_status_bar(
+        &self,
+        kind: StatusBar,
+        placement: Option<Placement>,
+        own: bool,
+    ) -> bool {
         let mut bars = self
             .status_bars
             .lock()
@@ -118,6 +126,7 @@ impl Player {
         let bar = ShownBar {
             kind,
             placement: placement.unwrap_or(Placement::BossBar),
+            own,
             id: Uuid::new_v4(),
         };
         if bar.placement == Placement::BossBar {
@@ -128,6 +137,25 @@ impl Player {
         }
         bars.push(bar);
         true
+    }
+
+    /// Takes the bars away that the player switched on but may no longer see.
+    pub(crate) fn check_status_bars(self: &Arc<Self>, server: &Server) {
+        let bars = || {
+            self.status_bars
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let has_own = bars().iter().any(|bar| bar.own);
+        // The plugins are asked without the lock.
+        if !has_own || self.has_permission(server, status_bar::PERMISSION) {
+            return;
+        }
+        for bar in bars().extract_if(.., |bar| bar.own) {
+            if bar.placement == Placement::BossBar {
+                self.remove_bossbar(bar.id);
+            }
+        }
     }
 }
 
@@ -347,8 +375,35 @@ mod tests {
         packet::MultiVersionJavaPacket,
     };
 
+    use pumpkin_util::PermissionLvl;
+
     use super::*;
     use crate::entity::ai::test_support;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn who_is_no_operator_any_more_loses_their_own_bars()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Former")?;
+        let set_level = |level| {
+            let dispatcher = server.command_dispatcher.load();
+            player.set_permission_lvl(&server, level, &dispatcher);
+        };
+        let shown = || -> Vec<StatusBar> {
+            let bars = player.status_bars.lock().unwrap();
+            bars.iter().map(|bar| bar.kind).collect()
+        };
+        set_level(PermissionLvl::Two);
+        player.toggle_status_bar(StatusBar::Tps, None, true);
+        player.toggle_status_bar(StatusBar::Memory, None, false);
+        set_level(PermissionLvl::Three);
+        assert_eq!(shown(), [StatusBar::Tps, StatusBar::Memory]);
+        set_level(PermissionLvl::Zero);
+        assert_eq!(shown(), [StatusBar::Memory]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_bar_survives_a_change_of_world() -> Result<(), Box<dyn std::error::Error>> {
@@ -359,7 +414,7 @@ mod tests {
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = test_support::java_sound_recipient(&server, &world, "Traveller")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        player.toggle_status_bar(StatusBar::Regions, None);
+        player.toggle_status_bar(StatusBar::Regions, None, true);
 
         // A player who changes worlds is in neither for a moment.
         world.remove_player(&player, false).await;

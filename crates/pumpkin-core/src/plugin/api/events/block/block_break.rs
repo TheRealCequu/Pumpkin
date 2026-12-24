@@ -31,6 +31,9 @@ pub struct BlockBreakEvent {
 
     /// A boolean indicating whether the block should drop items.
     pub drop: bool,
+
+    /// Whether anything may drop at all, like what is in a chest or what hangs on the block.
+    pub drop_contents: bool,
 }
 
 impl BlockBreakEvent {
@@ -61,6 +64,7 @@ impl BlockBreakEvent {
             block_position,
             exp,
             drop,
+            drop_contents: true,
             cancelled: false,
         }
     }
