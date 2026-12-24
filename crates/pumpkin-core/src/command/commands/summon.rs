@@ -1,3 +1,4 @@
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::difficulty::Difficulty;
@@ -16,7 +17,9 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::mob::spawn::finalize_spawn;
 use crate::entity::r#type::{from_type, load_entity, self_and_passengers};
-use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
+use crate::plugin::api::events::{
+    entity::creature_spawn::CreatureSpawnReason, world::lightning_strike::LightningCause,
+};
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -96,6 +99,12 @@ impl CommandExecutor for SummonExecutor {
         }
         let exempt = ExemptionScope::enter(Exemption::Items);
         for entity in entities {
+            if entity.get_entity().entity_type == &EntityType::LIGHTNING_BOLT {
+                let pos = entity.get_entity().pos.load();
+                if !world.may_strike(pos, false, LightningCause::Command) {
+                    continue;
+                }
+            }
             world.spawn_entity_for(entity, CreatureSpawnReason::Command);
         }
         drop(exempt);

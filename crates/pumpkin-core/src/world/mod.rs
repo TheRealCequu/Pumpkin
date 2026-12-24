@@ -231,7 +231,9 @@ use crate::plugin::api::events::entity::{
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::plugin::api::events::world::{
-    lightning_strike::LightningCause, time_skip::TimeSkipReason, weather_change::WeatherCause,
+    lightning_strike::{LightningCause, LightningStrikeEvent},
+    time_skip::TimeSkipReason,
+    weather_change::WeatherCause,
 };
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::server::tick_rate_manager::RegionTurn;
@@ -10171,6 +10173,18 @@ impl World {
         self.strike_lightning_by(pos, effect_only, LightningCause::Custom);
     }
 
+    /// Whether the plugins allow a lightning bolt.
+    pub(crate) fn may_strike(
+        self: &Arc<Self>,
+        pos: Vector3<f64>,
+        effect_only: bool,
+        cause: LightningCause,
+    ) -> bool {
+        !self.cancelled_by_plugin(|| {
+            LightningStrikeEvent::new(self.clone(), pos, effect_only, cause)
+        })
+    }
+
     /// Lets a lightning bolt strike. Returns `false` if a plugin is against it.
     pub fn strike_lightning_by(
         self: &Arc<Self>,
@@ -10178,21 +10192,8 @@ impl World {
         effect_only: bool,
         cause: LightningCause,
     ) -> bool {
-        if let Some(server) = self.server.upgrade() {
-            let event =
-                crate::plugin::api::events::world::lightning_strike::LightningStrikeEvent::new(
-                    self.clone(),
-                    pos,
-                    effect_only,
-                    cause,
-                );
-            if server
-                .plugin_manager
-                .fire_blocking(&server, event)
-                .cancelled
-            {
-                return false;
-            }
+        if !self.may_strike(pos, effect_only, cause) {
+            return false;
         }
 
         let lightning = crate::entity::r#type::from_type(
