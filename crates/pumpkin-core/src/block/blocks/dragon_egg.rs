@@ -4,6 +4,7 @@ use crate::block::{
     AttackArgs, BlockBehaviour, GetStateForNeighborUpdateArgs, NormalUseArgs, OnScheduledTickArgs,
     PathComputationType, PlacedArgs,
 };
+use crate::plugin::api::events::block::block_from_to::BlockFromToEvent;
 use crate::world::World;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{BlockState, BlockStateId};
@@ -35,6 +36,21 @@ impl DragonEggBlock {
             let state = world.get_block_state(&test_pos);
 
             if state.is_air() && world.is_in_build_limit(test_pos) {
+                let current_state = world.get_block_state(pos);
+                let event = world.plugin_event(|| {
+                    BlockFromToEvent::new(
+                        world.clone(),
+                        *pos,
+                        test_pos,
+                        current_state.id.to_block(),
+                    )
+                });
+                if event.as_ref().is_some_and(|event| event.cancelled)
+                    || world.get_block_state_id(pos) != current_state.id
+                {
+                    return;
+                }
+                let test_pos = event.map_or(test_pos, |event| event.to_pos);
                 let packed_diff = pos.pack_difference_in_position(
                     &test_pos,
                     Self::TELEPORT_RADIUS_XZ,
@@ -42,7 +58,6 @@ impl DragonEggBlock {
                     Self::TELEPORT_RADIUS_XZ,
                 );
                 world.sync_world_event(WorldEvent::ParticlesDragonEggTeleport, *pos, packed_diff);
-                let current_state = world.get_block_state(pos);
                 world.set_block_state(
                     &test_pos,
                     current_state.id,

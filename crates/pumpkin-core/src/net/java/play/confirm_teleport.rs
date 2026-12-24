@@ -129,6 +129,7 @@ mod view_tests {
     use tokio::sync::Notify;
     use uuid::Uuid;
 
+    use crate::plugin::player::TeleportCause;
     use crate::{
         data::VanillaData,
         entity::{EntityBase, player::Player},
@@ -420,7 +421,7 @@ mod view_tests {
             BlockFlags::empty(),
         );
         world.set_block_state(&bed, Block::RED_BED.default_state.id, BlockFlags::empty());
-        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        player.set_respawn_point(&world, bed, 0.0, 0.0, false);
         let exit = crate::world::portal::PortalType::end_destination(&end, world, player.as_ref())
             .await
             .ok_or("missing return destination")?;
@@ -449,7 +450,7 @@ mod view_tests {
             Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
             BlockFlags::empty(),
         );
-        player.set_respawn_point(world.dimension.clone(), anchor, 45.0, 0.0, false);
+        player.set_respawn_point(&world, anchor, 45.0, 0.0, false);
         for consume in [false, true] {
             let exit = player
                 .calculate_respawn_point(consume)
@@ -602,6 +603,59 @@ mod view_tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(respawns.load(Ordering::Relaxed), 1);
         assert_eq!(respawns_again.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    /// Plugins do that right after the respawn event. The place of the respawn must not win.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_teleport_during_a_respawn_counts() -> TestResult<()> {
+        for waits in [false, true] {
+            let (_directory, server, _world, player, _peer) =
+                java_player_in(&Dimension::OVERWORLD).await?;
+            let world = load_spawn_chunk(&server);
+            let target = Vector3::new(300.5, 70.0, 0.5);
+            let teleport = {
+                let (player, world) = (player.clone(), world.clone());
+                move || {
+                    let (world, cause) = (world.clone(), TeleportCause::Plugin);
+                    player.teleport_after_respawn(target, None, None, world, cause)
+                }
+            };
+            let refused = Arc::new(AtomicBool::new(false));
+            listen(&server, {
+                let (refused, teleport) = (refused.clone(), teleport.clone());
+                move |_: &mut PlayerRespawnEvent| refused.store(!teleport(), Ordering::Relaxed)
+            });
+            // The centre chunk goes out near the end of the respawn.
+            let accepted = Arc::new(AtomicBool::new(false));
+            listen(&server, {
+                let (accepted, player) = (accepted.clone(), player.clone());
+                move |_: &mut crate::plugin::api::events::world::chunk_send::ChunkSend| {
+                    if accepted.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let done = if waits {
+                        teleport()
+                    } else {
+                        let (world, cause) = (world.clone(), TeleportCause::Plugin);
+                        player
+                            .teleport_with_cause(target, None, None, world, cause)
+                            .is_some()
+                    };
+                    accepted.store(done, Ordering::Relaxed);
+                }
+            });
+            player.living_entity.health.store(0.0);
+            player.respawn().await;
+            assert!(refused.load(Ordering::Relaxed));
+            assert!(accepted.load(Ordering::Relaxed));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while player.position() != target {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await?;
+        }
         Ok(())
     }
 

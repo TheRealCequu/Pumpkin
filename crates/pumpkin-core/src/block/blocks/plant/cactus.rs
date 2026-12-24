@@ -41,18 +41,20 @@ impl BlockBehaviour for CactusBlock {
             if age == 8 && can_place_at(args.world.as_ref(), &block_up) {
                 let d = if i >= 3 { 0.25 } else { 0.1 };
                 if rand::rng().random_range(0.0..1.0) <= d {
-                    args.world.set_block_state(
+                    args.world.grow_block(
                         &block_up,
                         Block::CACTUS_FLOWER.default_state.id,
                         BlockFlags::NOTIFY_ALL,
                     );
                 }
             } else if age == 15 && i < 3 {
-                args.world.set_block_state(
+                if !args.world.grow_block(
                     &block_up,
                     Block::CACTUS.default_state.id,
                     BlockFlags::NOTIFY_ALL,
-                );
+                ) {
+                    return;
+                }
                 let mut new_props = CactusLikeProperties::default(&Block::CACTUS);
                 new_props.age = 0;
                 args.world.set_block_state(

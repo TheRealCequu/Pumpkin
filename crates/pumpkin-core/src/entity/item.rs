@@ -6,6 +6,7 @@ use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use core::f32;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
@@ -47,7 +48,7 @@ pub struct ItemEntity {
     /// Vanilla `ItemEntity.age`, NBT `Age` as a short.
     item_age: AtomicI32,
     thrower: AtomicCell<Option<uuid::Uuid>>,
-    /// Who alone may pick it up.
+    /// The only player who can pick it up, NBT `Owner`.
     target: AtomicCell<Option<uuid::Uuid>>,
     // These cannot be atomic values because we mutate their state based on what they are; we run
     // into the ABA problem
@@ -230,6 +231,10 @@ impl ItemEntity {
         self.thrower.store(Some(uuid));
     }
 
+    pub(crate) fn set_target(&self, uuid: uuid::Uuid) {
+        self.target.store(Some(uuid));
+    }
+
     pub fn get_thrower(&self) -> Option<uuid::Uuid> {
         self.thrower.load()
     }
@@ -398,6 +403,10 @@ impl ItemEntity {
         };
         if self.entity.removed.load(Ordering::SeqCst) || other.entity.removed.load(Ordering::SeqCst)
         {
+            return;
+        }
+
+        if self.target.load() != other.target.load() {
             return;
         }
 
@@ -880,21 +889,15 @@ impl EntityBase for ItemEntity {
             return false;
         }
 
-        let damage = match world.plugin_event(|| {
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
-                world.clone(),
-                entity.entity_id,
-                damage_type,
-                amount,
-            )
-            .with_source(source, cause, position)
-        }) {
-            Some(event) if event.cancelled => {
-                entity.last_damage_cancelled.store(true, Relaxed);
-                return false;
-            }
-            Some(event) => event.damage,
-            None => amount,
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
+        let Some(damage) = hit.on(entity, false) else {
+            return false;
         };
 
         // Vanilla `markHurt`: resend the motion.
@@ -925,6 +928,7 @@ impl EntityBase for ItemEntity {
         true
     }
 
+    #[expect(clippy::too_many_lines)]
     fn on_player_collision(&self, player: &Arc<Player>) {
         // Vanilla `playerTouch`: pickup only when `pickupDelay == 0`.
         if self.pickup_delay.load(Ordering::Relaxed) != 0 {

@@ -294,15 +294,19 @@ impl ZombieVillagerEntity {
     fn finish_conversion(&self) {
         let entity = self.get_entity();
         let world = entity.world.load_full();
-        let kept = self.drop_preserved_equipment();
-        convert_to(
+        let converted = convert_to(
             self,
             &EntityType::VILLAGER,
             ConversionParams::single(false, false, CreatureSpawnReason::Cured),
+            |into| {
+                self.get_entity()
+                    .may_transform(std::slice::from_ref(into), "CURED")
+            },
             |converted| {
                 let Some(villager) = converted.cast_any().downcast_ref::<VillagerEntity>() else {
                     return;
                 };
+                let kept = self.drop_preserved_equipment();
                 {
                     let mut inventory = villager
                         .inventory
@@ -358,6 +362,12 @@ impl ZombieVillagerEntity {
                 }
             },
         );
+        if converted.is_none() {
+            // Otherwise it would ask again every tick.
+            self.conversion_starter.store(None);
+            self.conversion_time.store(-1, Ordering::Relaxed);
+            self.set_converting(false);
+        }
     }
 }
 

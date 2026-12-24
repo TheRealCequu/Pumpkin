@@ -243,7 +243,42 @@ impl<S: CommandSource> CommandDispatcher<S> {
             || Self::contains_command_name(&self.inactive_plugin_commands, name)
     }
 
+    /// The children of `node` that can match the next word, for this source.
+    fn relevant_nodes(
+        &self,
+        reader: &mut StringReader<'_>,
+        node: NodeId,
+        source: &S,
+    ) -> Vec<NodeId> {
+        let mut nodes = self.tree.get_relevant_nodes(reader, node);
+        // Also for what follows an `execute run`, which leads back to the root.
+        if node == ROOT_NODE_ID {
+            nodes = nodes
+                .into_iter()
+                .filter_map(|child| self.root_command(child, source))
+                .collect();
+        }
+        nodes
+    }
+
+    /// Where a child of the root leads this source, `None` if the command is turned off.
+    fn root_command(&self, child: NodeId, source: &S) -> Option<NodeId> {
+        let name = self.tree[child].name();
+        let own = || self.taken_over.get(&name).copied().flatten();
+        if source.wants_own_commands()
+            && let Some(own) = own()
+        {
+            let off = Self::contains_command_name(&self.disabled, &name)
+                || Self::contains_command_name(&self.inactive_plugin_commands, &name);
+            return (!off).then(|| own.into());
+        }
+        (!self.is_disabled(&name)).then_some(child)
+    }
+
     fn contains_command_name(commands: &FxHashSet<String>, name: &str) -> bool {
+        if commands.is_empty() {
+            return false;
+        }
         let name = Self::normalize_command_name(name);
         if commands.contains(&name) {
             return true;
@@ -452,9 +487,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut reader = StringReader::new(input);
 
         // A disabled command must behave as if it does not exist from every
-        // execution path, not just `handle_command`. This backstop covers
-        // programmatic callers such as `/execute run <command>`, which reach the
-        // dispatcher here without going through `handle_command`.
+        // execution path, not just `handle_command`.
         if self.is_disabled(Self::command_name(input)) {
             return Err(Self::unknown_command_error(&reader));
         }
@@ -540,7 +573,7 @@ impl<S: CommandSource> CommandDispatcher<S> {
         let mut potentials: Vec<ParsingResult<'a, S>> = Vec::new();
         let cursor = original_reader.cursor();
 
-        for child in self.tree.get_relevant_nodes(original_reader, node) {
+        for child in self.relevant_nodes(original_reader, node, &source) {
             if !self.tree.can_use(child, &source) {
                 continue;
             }
@@ -759,6 +792,13 @@ impl<S: CommandSource> CommandDispatcher<S> {
             .tree
             .get_children(suggestion_parent)
             .into_iter()
+            .filter_map(|child| {
+                if suggestion_parent == ROOT_NODE_ID {
+                    self.root_command(child, &context.source)
+                } else {
+                    Some(child)
+                }
+            })
             .filter(|child| self.tree.can_use(*child, &context.source))
             .collect();
         let context = context.build(truncated_input);
@@ -1095,6 +1135,7 @@ mod test {
     use crate::argument_types::core::{integer::IntegerArgumentType, string::StringArgumentType};
     use crate::context::command_context::{CommandContext, FORK_LIMIT_REACHED};
     use crate::errors::error_types::DISPATCHER_UNKNOWN_COMMAND;
+    use crate::node::Redirection;
     use crate::node::dispatcher::CommandDispatcher;
     use crate::node::{CommandExecutor, CommandExecutorResult, RedirectModifier};
     use crate::source::{CommandSource, DummySource};
@@ -1214,10 +1255,73 @@ mod test {
     }
 
     #[test]
+    fn a_command_that_is_turned_off_does_not_run_behind_execute() {
+        let source = DummySource::dummy();
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(numbered("give", 1).build());
+        dispatcher.register(
+            CommandArgumentBuilder::new("execute", "goes back to the root")
+                .then(LiteralArgumentBuilder::new("run").redirect(Redirection::Root)),
+        );
+        let names = |dispatcher: &CommandDispatcher| {
+            let suggestions = dispatcher.suggest("execute run ", &source);
+            suggestions
+                .into_iter()
+                .map(|suggestion| suggestion.suggestion)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(dispatcher.execute_input("execute run give", &source), Ok(1));
+        assert_eq!(names(&dispatcher), ["execute", "give"]);
+        dispatcher.disable_command("give");
+        assert!(
+            dispatcher
+                .execute_input("execute run give", &source)
+                .is_err()
+        );
+        assert_eq!(names(&dispatcher), ["execute"]);
+    }
+
+    /// The source of a function.
+    #[derive(Clone)]
+    struct Function;
+
+    impl CommandSource for Function {
+        fn send_message(&self, _message: TextComponent) {}
+
+        fn wants_own_commands(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_function_uses_the_commands_of_the_server() {
+        fn numbered(name: &'static str, number: i32) -> CommandArgumentBuilder<Function> {
+            CommandArgumentBuilder::new(name, "numbered")
+                .executes(move |_: &CommandContext<Function>| Ok(number))
+        }
+        let mut dispatcher = CommandDispatcher::new();
+        dispatcher.register(numbered("kill", 1).build());
+        dispatcher.register(
+            CommandArgumentBuilder::new("execute", "goes back to the root")
+                .then(LiteralArgumentBuilder::new("run").redirect(Redirection::Root)),
+        );
+        dispatcher.take_over(numbered("kill", 2).build());
+        dispatcher.take_over(numbered("home", 3).build());
+        for (line, result) in [("kill", 1), ("execute run kill", 1), ("home", 3)] {
+            assert_eq!(
+                dispatcher.execute_input(line, &Function),
+                Ok(result),
+                "{line}"
+            );
+        }
+        dispatcher.disable_command("kill");
+        assert!(dispatcher.execute_input("kill", &Function).is_err());
+    }
+
+    #[test]
     fn disabled_command_cannot_be_executed_directly() {
-        // Guards the `/execute run <command>` bypass: a disabled command must be
-        // rejected even when reached through `execute_input` rather than
-        // `handle_command`.
+        // A disabled command must be rejected even when reached through
+        // `execute_input` rather than `handle_command`.
         let mut dispatcher = CommandDispatcher::new();
         let executor: fn(&CommandContext) -> CommandExecutorResult = |_| Ok(1);
         dispatcher

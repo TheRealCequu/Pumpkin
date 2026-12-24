@@ -114,12 +114,16 @@ impl WindChargeEntity {
                 false,
             ),
         };
+        let Some((power, fire)) = self.get_entity().may_explode(power, false) else {
+            return;
+        };
         let mut explosion = crate::world::Explosion::new(
             power,
             position,
             world.get_block_interaction(crate::world::ExplosionInteraction::Trigger),
         )
         .with_source(self)
+        .with_fire(fire)
         .with_damage_calculator(calculator)
         .with_particles_and_sound(
             pumpkin_data::particle::Particle::GustEmitterSmall,

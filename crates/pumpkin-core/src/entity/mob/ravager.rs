@@ -131,7 +131,10 @@ impl RavagerEntity {
         let dx = target_pos.x - self_pos.x;
         let dz = target_pos.z - self_pos.z;
         let dist_sq = (dx * dx + dz * dz).max(0.001);
-        target.push_by(Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0));
+        target.push_by_entity(
+            Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0),
+            self.get_entity(),
+        );
     }
 
     fn roar(&self) {
@@ -313,6 +316,7 @@ impl Mob for RavagerEntity {
                 for pos in BlockPos::iterate(min, max) {
                     let block = world.get_block(&pos);
                     if block.has_tag(&tag::Block::MINECRAFT_LEAVES)
+                        && world.entity_may_break_block(entity, &pos, false)
                         && world
                             .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
                             .is_some()

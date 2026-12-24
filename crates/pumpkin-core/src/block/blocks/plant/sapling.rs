@@ -14,7 +14,8 @@ use crate::block::blocks::plant::tree_grower::TreeGrower;
 use crate::block::{
     BlockBehaviour, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs, RandomTickArgs,
 };
-use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
+use crate::entity::player::Player;
+use crate::plugin::api::events::world::structure_grow::TreeType;
 use crate::world::World;
 
 #[pumpkin_block_from_tag("minecraft:saplings")]
@@ -44,6 +45,7 @@ impl SaplingBlock {
         block: &Block,
         state_id: BlockStateId,
         bone_meal: bool,
+        player: Option<&Player>,
     ) {
         if OakSaplingLikeProperties::handles_block_id(block.id) {
             let mut props = OakSaplingLikeProperties::from_state_id(state_id);
@@ -54,16 +56,13 @@ impl SaplingBlock {
             }
         }
 
-        let tree_type = Self::get_tree_type(block);
-        let event = StructureGrowEvent::new(*pos, tree_type, bone_meal);
-        if world.fire_block_event(pos, block, event).is_none() {
-            return;
-        }
         let Some(grower) = TreeGrower::for_block(block) else {
             return;
         };
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random::<u64>()));
-        grower.grow_tree(world, pos, block, state_id, &mut random);
+        world.grow_structure(pos, Self::get_tree_type(block), bone_meal, player, || {
+            grower.grow_tree(world, pos, block, state_id, &mut random)
+        });
     }
 }
 
@@ -89,7 +88,7 @@ impl BlockBehaviour for SaplingBlock {
             && rand::random_range(0..7) == 0
         {
             let state_id = args.world.get_block_state_id(args.position);
-            Self::advance_tree(args.world, args.position, args.block, state_id, false);
+            Self::advance_tree(args.world, args.position, args.block, state_id, false, None);
         }
     }
 
@@ -113,7 +112,14 @@ impl BlockBehaviour for SaplingBlock {
 
     fn perform_bonemeal(&self, args: BonemealArgs<'_>) {
         {
-            Self::advance_tree(args.world, args.position, args.block, args.state_id, true);
+            Self::advance_tree(
+                args.world,
+                args.position,
+                args.block,
+                args.state_id,
+                true,
+                args.player,
+            );
         }
     }
 }

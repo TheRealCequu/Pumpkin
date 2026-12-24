@@ -469,6 +469,14 @@ impl<'a, S: CommandSource> CommandContextBuilder<'a, S> {
         self.arguments.insert(name, argument);
     }
 
+    /// Whether the input so far is a whole command, however many redirects it went through.
+    #[must_use]
+    pub fn is_executable(&self) -> bool {
+        self.child
+            .as_ref()
+            .map_or(self.command.is_some(), |child| child.is_executable())
+    }
+
     /// Mutates itself with the new command set.
     pub fn with_command(&mut self, command: Option<Command<S>>) {
         self.command = command;

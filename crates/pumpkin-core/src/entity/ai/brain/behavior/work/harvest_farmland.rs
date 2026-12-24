@@ -137,9 +137,15 @@ impl Behavior for HarvestFarmland {
 
             if is_crop_block(block) && is_max_age(block, state.id) {
                 tick.defer(move |mob| {
-                    if world
-                        .break_block_if_state(&farmland_pos, state.id, BlockFlags::NOTIFY_ALL, None)
-                        .is_some()
+                    if world.entity_may_break_block(mob.get_entity(), &farmland_pos, false)
+                        && world
+                            .break_block_if_state(
+                                &farmland_pos,
+                                state.id,
+                                BlockFlags::NOTIFY_ALL,
+                                None,
+                            )
+                            .is_some()
                     {
                         emit_crop_event(&world, farmland_pos, mob, GameEvent::BlockDestroy);
                     }
@@ -205,9 +211,11 @@ fn plant_seed(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) {
         return;
     };
 
+    let planted = block.default_state.id;
     if world.get_block(&pos.down()) != &Block::FARMLAND
+        || !world.entity_may_change_block(villager.get_entity(), &pos, planted)
         || world
-            .set_block_state_if(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL, |id| {
+            .set_block_state_if(&pos, planted, BlockFlags::NOTIFY_ALL, |id| {
                 Block::from_state_id(id).is_air()
             })
             .is_none()

@@ -171,14 +171,16 @@ impl EntityBase for TNTEntity {
 
         if fuse == 0 {
             let world = entity.world.load_full();
-            if world.level_info.load().game_rules.tnt_explodes {
+            if world.level_info.load().game_rules.tnt_explodes
+                && let Some(blast) = entity.may_explode(self.power.load(), false)
+            {
                 // Vanilla `PrimedTnt.explode`: `getY(0.0625)`.
                 let pos = entity.pos.load();
                 let y = f64::from(entity.entity_type.dimension[1]).mul_add(0.0625, pos.y);
                 world.explode_from(
                     caller,
                     Vector3::new(pos.x, y, pos.z),
-                    self.power.load(),
+                    blast,
                     crate::world::ExplosionInteraction::Tnt,
                 );
             }

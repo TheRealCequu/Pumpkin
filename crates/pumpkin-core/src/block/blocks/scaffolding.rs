@@ -93,12 +93,12 @@ impl BlockBehaviour for ScaffoldingBlock {
         new_props.bottom = Self::is_bottom(args.world.as_ref(), args.position, distance);
         let new_state_id = new_props.to_state_id(args.block);
 
-        let left_behind = if new_props.waterlogged {
+        let gone = if props.waterlogged {
             Block::WATER.default_state.id
         } else {
             BlockStateId::AIR
         };
-        if new_props.distance == 7 && args.world.may_fade(args.position, left_behind) {
+        if new_props.distance == 7 && args.world.may_fade(args.position, gone) {
             if props.distance == 7 {
                 FallingEntity::replace_spawn(args.world, *args.position, new_state_id);
             } else {

@@ -52,8 +52,15 @@ def station_crafting(t):
     bot.click(0, 1, THROW)
     t.equal("nothing comes out where the plugin allows nothing", logs, held(bot))
     probe(f"station-on {bot.name} craft")
+    bot.click(1, 0, SHIFT)
+    probe(f"station-put {bot.name} 0 diamond 1")
+    bot.sync()
+    for _ in range(3):
+        bot.click(0)
+    t.equal("what a plugin puts there is taken once", ("1 diamond", (None, None)), (text(bot.state()["cursor"]), grid()))
     bot.close()
-    t.equal("the grid comes back", logs, held(bot))
+    bot.sync()
+    t.equal("the grid and the cursor come back", {**logs, "diamond": logs["diamond"] + 1}, held(bot))
 
 
 @test(broken={"nobody puts anything in": "the whole stack is crafted"})
@@ -115,6 +122,14 @@ def station_anvil(t):
     t.equal("something else", "3 diamond", result())
     bot.click(2)
     t.equal("the player gets it for the sword", {"diamond": 3}, held(bot))
+    t.console(f"clear {bot.name}", f"give {bot.name} minecraft:iron_axe 1")
+    probe(f"station-on {bot.name} anvil cost 0")
+    bot.sync()
+    bot.click(slot_of(bot, "iron_axe"), 0, SHIFT)
+    bot.do("rename", name="Gift")
+    bot.sync()
+    bot.click(2, 0, SHIFT)
+    t.equal("it can be free", (None, None), tuple(text(i) for i in (bot.window()["slots"][0], bot.window()["slots"][2])))
     probe(f"station-on {bot.name} anvil")
     bot.close()
 
@@ -143,7 +158,15 @@ def station_grindstone_and_smithing(t):
     bot.click(slot_of(bot, "iron_sword"), 0, SHIFT)
     bot.click(2, 0, SHIFT)
     probe(f"station-on {bot.name} grindstone")
+    probe(f"station-put {bot.name} 0 golden_axe 1 2 apple 7")
+    bot.sync()
+    t.equal("a plugin puts in both", ["1 golden_axe", None, "7 apple"], [text(i) for i in bot.window()["slots"][:3]])
+    bot.click(2, 1)
+    t.equal("a right click takes all of a result", ("7 apple", [None] * 3),
+            (text(bot.state()["cursor"]), [text(i) for i in bot.window()["slots"][:3]]))
     bot.close()
+    t.console(f"clear {bot.name} minecraft:apple")
+    bot.sync()
     rest = {"netherite_upgrade_smithing_template": 1, "diamond_axe": 1, "netherite_ingot": 1}
     t.equal("the emerald of the plugin for the sword", {"emerald": 1, **rest}, held(bot))
 
@@ -204,6 +227,11 @@ def station_enchanting(t):
     t.equal("the lapis is paid", "15 lapis_lazuli", text(bot.window()["slots"][1]))
     probe(f"station-on {bot.name} enchant")
     probe(f"station-on {bot.name} offers")
+    probe(f"station-put {bot.name} 0 golden_axe 1")
+    bot.sync()
+    lines = log()
+    t.check("offers for what a plugin puts in", "offers 3 for 1 golden_axe", lines,
+            any(line.startswith("offers 3 for 1 golden_axe") for line in lines))
     bot.close()
 
 

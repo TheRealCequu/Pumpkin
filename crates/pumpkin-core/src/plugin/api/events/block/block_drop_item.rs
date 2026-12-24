@@ -1,6 +1,7 @@
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{BlockStateId, item_stack::ItemStack};
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use std::sync::Arc;
 
 use crate::{entity::player::Player, world::World};
@@ -11,8 +12,15 @@ use crate::{entity::player::Player, world::World};
 pub struct BlockDropItemEvent {
     pub block_pos: BlockPos,
     pub world: Arc<World>,
+    /// Who has broken the block. All of its items are in one event then, even if there are none.
     pub player: Option<Arc<Player>>,
     pub items: Vec<ItemStack>,
+    /// What the block was, if a player has broken it.
+    pub broken_state: Option<BlockStateId>,
+    /// What the block entity of the broken block had saved.
+    pub broken_entity: Option<NbtCompound>,
+    /// Where the items appear, in their order, if a player has broken the block.
+    pub positions: Vec<Vector3<f64>>,
 }
 
 impl BlockDropItemEvent {
@@ -28,6 +36,9 @@ impl BlockDropItemEvent {
             world,
             player,
             items,
+            broken_state: None,
+            broken_entity: None,
+            positions: Vec::new(),
             cancelled: false,
         }
     }

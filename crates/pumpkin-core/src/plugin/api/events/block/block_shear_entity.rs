@@ -13,6 +13,8 @@ pub struct BlockShearEntityEvent {
     pub world: Arc<World>,
     pub target: Arc<dyn EntityBase>,
     pub item: ItemStack,
+    /// What the entity drops. A listener may change it.
+    pub drops: Vec<ItemStack>,
 }
 
 impl BlockShearEntityEvent {
@@ -22,12 +24,14 @@ impl BlockShearEntityEvent {
         world: Arc<World>,
         target: Arc<dyn EntityBase>,
         item: ItemStack,
+        drops: Vec<ItemStack>,
     ) -> Self {
         Self {
             block_pos,
             world,
             target,
             item,
+            drops,
             cancelled: false,
         }
     }

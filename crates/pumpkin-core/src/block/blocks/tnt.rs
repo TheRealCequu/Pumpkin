@@ -96,19 +96,6 @@ impl TNTBlock {
             return false;
         }
 
-        let mut prime_event =
-            crate::plugin::api::events::entity::explosion_prime::ExplosionPrimeEvent::new(
-                tnt.get_entity().entity_id,
-                TNTEntity::DEFAULT_POWER,
-                false,
-            );
-        if let Some(server) = world.server.upgrade() {
-            prime_event = server.plugin_manager.fire_blocking(&server, prime_event);
-        }
-        if prime_event.cancelled {
-            return false;
-        }
-
         let pos = tnt.get_entity().pos.load();
         {
             // Another region can take the last room in the meantime.
@@ -177,7 +164,12 @@ impl BlockBehaviour for TNTBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
-        if args.projectile.is_on_fire() && may_interact(args.projectile, args.world, args.position)
+        if args.projectile.is_on_fire()
+            && may_interact(args.projectile, args.world, args.position)
+            && args.world.level_info.load().game_rules.tnt_explodes
+            && args
+                .world
+                .entity_may_break_block(args.projectile.get_entity(), args.position, false)
         {
             let owner = args
                 .projectile

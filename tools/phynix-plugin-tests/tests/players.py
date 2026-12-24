@@ -246,6 +246,9 @@ def hidden_players(t):
         t.equal("the plugin knows", False, t.server.probe(f"hide {viewer.name} {ghost.name}"))
     t.equal("hidden from one", HIDDEN, seen(viewer, ghost, HIDDEN))
     t.equal("the other one sees them", HERE, seen(other, ghost, HERE))
+    for bot, expected in ((viewer, False), (other, True)):
+        matches = str(bot.do("complete", text="/msg "))
+        t.equal(f"completed for {bot.name[:3]}", (True, expected), (bot.name in matches, ghost.name in matches))
     # Whoever comes back into sight is sent again.
     t.put(ghost, t.far())
     t.put(ghost, t.at(2))
@@ -282,6 +285,8 @@ def kept_for_players(t):
     t.equal("the data after coming back", "hello", t.server.probe(f"stored {bot.name}"))
     again = t.server.probe(f"played {bot.name}")
     t.equal("the first visit stays", first["first"], again["first"])
+    if not t.broken_by("nobody stores"):
+        t.equal("all points", 500, t.server.probe(f"total-experience {bot.name} 500"))
     t.check("the last visit", "after the first one", again, again["last"] >= first["first"])
 
 
@@ -536,3 +541,75 @@ def deaths_and_hunger_of_plugins(t):
     t.console(f"effect give {bot.name} minecraft:hunger 4 255")
     time.sleep(3)
     t.equal("fed while hungry", 20, bot.state()["food"])
+
+
+@test(alone=True, broken={"nobody saves": "saved by a plugin"})
+def saved_at_once(t):
+    """What a plugin saves survives the sudden end of the server."""
+    bot = t.bot("Keeper")
+    t.server.probe(f"store {bot.name} precious")
+    if not t.broken_by("nobody saves"):
+        t.server.probe(f"save {bot.name}")
+    t.server.kill()
+    t.need(t.equal("starts again", True, t.server.start()))
+    t.rejoin(bot)
+    time.sleep(1)
+    t.equal("saved by a plugin", "precious", t.server.probe(f"stored {bot.name}"))
+
+
+@test(alone=True, broken={"only one brand": "thrown out"})
+def second_brand(t):
+    """A client that names another brand is thrown out, and nothing stays of it."""
+    bot, other = t.bot("Brand"), t.bot("Other", at=t.at(4))
+    for text in ["\x05other"] if t.broken_by("only one brand") else ["\x05other", "\x05third"]:
+        if bot.online():
+            bot.do("payload", channel="minecraft:brand", text=text)
+            time.sleep(0.5)
+    t.equal("thrown out", False, bot.online())
+    time.sleep(1)
+    t.equal("gone for plugins", [other.name], t.server.probe("players"))
+
+
+@test(alone=True, broken={"nobody naps": "it took a while"})
+def chat_in_order(t):
+    """Slow listeners don't mix up the messages of a player."""
+    speaker, reader = t.bot("Speaker"), t.bot("Reader")
+    if not t.broken_by("nobody naps"):
+        t.server.when("AsyncPlayerChatEvent", "nap 200")
+    mark, start = reader.mark(), time.monotonic()
+    texts = [f"m{number}" for number in range(6)]
+    for text in texts:
+        speaker.do("chat", text=text)
+    reader.wait("chat", texts[-1], mark, 5)
+    t.check("it took a while", "a second", time.monotonic() - start, time.monotonic() - start > 1)
+    t.equal("in order", texts, [e["text"].split("> ")[-1] for e in reader.since(mark, "chat")])
+
+
+@test(alone=True, broken={"nobody listens": "it went round"})
+def events_inside_themselves(t):
+    """A listener that always causes its own event does not end the server."""
+    bot = t.bot("Round")
+    run = t.server.when("PlayerGameModeChangeEvent", "presence" if t.broken_by("nobody listens") else "other-mode self")
+    t.server.probe(f"other-mode {bot.name}", seconds=60)
+    rounds = t.server.probe(f"stop {run}", seconds=30)["runs"]
+    t.check("it went round", "many times", rounds, rounds > 5)
+    t.equal("the server runs", True, t.server.running())
+    t.equal("the player is there", [bot.name], t.server.probe("players"))
+
+
+@test(alone=True, broken={"nobody asks": "alive again"})
+def respawned_by_plugins(t):
+    """A plugin brings a dead player back. Nothing of a cancelled death reaches the client."""
+    bot = t.bot("Reborn")
+    mark = bot.mark()
+    t.console(f"kill {bot.name}")
+    t.need(t.equal("the client shows the death", True, bot.wait("death", since=mark, seconds=2) is not None))
+    if not t.broken_by("nobody asks"):
+        t.server.probe(f"respawn {bot.name}")
+    time.sleep(2)
+    t.equal("alive again", True, bot.alive())
+    t.server.when("PlayerDeathEvent", "cancel")
+    mark = bot.mark()
+    t.console(f"kill {bot.name}")
+    time.sleep(1)
+    t.equal("a cancelled death is not shown", None, bot.wait("death", since=mark, seconds=1))

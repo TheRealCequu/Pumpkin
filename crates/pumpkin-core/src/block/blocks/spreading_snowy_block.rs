@@ -13,7 +13,6 @@ use rand::RngExt;
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetStateForNeighborUpdateArgs, OnPlaceArgs, RandomTickArgs,
 };
-use crate::plugin::api::events::block::block_spread::BlockSpreadEvent;
 use crate::world::World;
 
 /// Base logic for snowy blocks, matching vanilla `net.minecraft.world.level.block.SnowyBlock`.
@@ -135,9 +134,7 @@ impl SpreadingSnowyBlock {
         default_block_state: &'static BlockState,
     ) {
         if !Self::can_stay_alive(state, world, pos) {
-            if world.may_fade(pos, base_block.default_state.id) {
-                world.set_block_state(pos, base_block.default_state.id, BlockFlags::NOTIFY_ALL);
-            }
+            world.fade_block(pos, base_block.default_state.id, BlockFlags::NOTIFY_ALL);
         } else if world.get_max_local_raw_brightness(&pos.up()) >= 9 {
             let mut rng = rand::rng();
             for _ in 0..4 {
@@ -160,14 +157,7 @@ impl SpreadingSnowyBlock {
                     let mut props = GrassBlockLikeProperties::from_state_id(default_block_state.id);
                     props.snowy = is_snowy;
                     let new_state_id = props.to_state_id(default_block_state.id.to_block());
-                    let event = BlockSpreadEvent::new(*pos, test_pos, world.clone(), new_state_id);
-                    if let Some(event) = world.fire_block_event(&test_pos, base_block, event) {
-                        world.set_block_state(
-                            &test_pos,
-                            event.new_state_id,
-                            BlockFlags::NOTIFY_ALL,
-                        );
-                    }
+                    world.spread_block(pos, &test_pos, new_state_id, BlockFlags::NOTIFY_ALL);
                 }
             }
         }

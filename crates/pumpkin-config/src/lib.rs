@@ -159,6 +159,10 @@ impl LoadConfiguration for PumpkinConfig {
         Ok(())
     }
 
+    fn find_unknown(source: &str) -> Vec<String> {
+        settings::find_unknown(source)
+    }
+
     fn correct(&mut self) -> Vec<String> {
         let networking = &mut self.advanced.networking;
         let (java, bedrock) = (&mut networking.java, &mut networking.bedrock);
@@ -519,6 +523,9 @@ pub trait LoadConfiguration {
             for diagnostic in &diagnostics {
                 eprintln!("{diagnostic}");
             }
+            for unknown in Self::find_unknown(&file_content) {
+                eprintln!("{}, {unknown}", path.display());
+            }
             for correction in &corrections {
                 eprintln!("{}: {correction}", path.display());
             }
@@ -622,6 +629,12 @@ pub trait LoadConfiguration {
     /// Fails if a setting that keeps somebody out is there, but not where it has an effect.
     fn check_guards(_source: &str, _config_dir: &Path) -> Result<(), String> {
         Ok(())
+    }
+
+    /// A sentence about each name in the file that nothing reads.
+    #[must_use]
+    fn find_unknown(_source: &str) -> Vec<String> {
+        Vec::new()
     }
 
     /// Puts the nearest allowed value where one is too high or too low, so that the server still
@@ -1201,6 +1214,35 @@ default_level_name = "my-precious-world"
         fs::write(&path, secret).unwrap();
         let error = PumpkinConfig::load(dir.path()).err().unwrap();
         assert!(!error.contains("xyzzy"), "{error}");
+    }
+
+    #[test]
+    fn a_name_that_nothing_reads_is_reported() {
+        let first_start = toml::to_string(&PumpkinConfig::default()).unwrap();
+        assert_eq!(PumpkinConfig::find_unknown(&first_start), [""; 0]);
+        let source = "allow-flight = true\ndefault_gamemod = \"Creative\"\nxyz = 1\n\
+                      [networking.java]\nhardcore = true\n[plugins.overrides.mine]\n\
+                      [java]\n[networking.proxy.velocity]\nhunter2 = \"\"\n";
+        let found = PumpkinConfig::find_unknown(source).join("\n");
+        let hints: Vec<_> = found
+            .lines()
+            .map(|line| line.split_once(": ").unwrap())
+            .collect();
+        assert_eq!(hints.len(), 5, "{found}");
+        assert!(hints[0].0 == "line 2" && hints[0].1.ends_with("mean default_gamemode?"));
+        assert!(
+            hints[1].0 == "line 3" && hints[1].1.ends_with("no effect"),
+            "{found}"
+        );
+        assert!(
+            hints[2].0 == "line 5" && hints[2].1.ends_with("mean hardcore?"),
+            "{found}"
+        );
+        assert!(hints[3].1.contains("networking.java or "), "{found}");
+        assert!(
+            hints[4].0 == "line 9" && !found.contains("hunter2"),
+            "{found}"
+        );
     }
 
     #[test]

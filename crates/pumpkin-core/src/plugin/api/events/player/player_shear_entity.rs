@@ -1,3 +1,4 @@
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
@@ -16,6 +17,12 @@ pub struct PlayerShearEntityEvent {
 
     /// Hand used (0 = main hand, 1 = off hand).
     pub hand: u8,
+
+    /// The shears.
+    pub item: ItemStack,
+
+    /// What the entity drops. A listener may change it.
+    pub drops: Vec<ItemStack>,
 }
 
 impl PlayerEvent for PlayerShearEntityEvent {

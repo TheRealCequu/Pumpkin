@@ -242,6 +242,8 @@ pub struct BonemealArgs<'a> {
     pub block: &'a Block,
     pub position: &'a BlockPos,
     pub state_id: BlockStateId,
+    /// Who uses the bone meal, if it is a player.
+    pub player: Option<&'a Player>,
 }
 
 pub struct NormalUseArgs<'a> {
@@ -632,7 +634,11 @@ pub(crate) fn fire_block_drop_event(
     pos: &BlockPos,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
-    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+    let Some(server) = world
+        .server
+        .upgrade()
+        .filter(|_| !items.is_empty() && !world.holds_drops_back())
+    else {
         return items;
     };
     let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(

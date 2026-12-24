@@ -324,5 +324,26 @@ final class PlayerProbe {
             call.player(0).kick(Component.text(call.rest(1)));
             return "kicked";
         });
+        actions.put("other-mode", call -> {
+            Player player = call.player(0);
+            player.setGameMode(player.getGameMode() == GameMode.CREATIVE ? GameMode.SURVIVAL : GameMode.CREATIVE);
+            return player.getGameMode();
+        });
+        actions.put("nap", call -> {
+            Thread.sleep(call.number(0));
+            return "awake";
+        });
+        actions.put("save", call -> {
+            call.player(0).saveData();
+            return "saved";
+        });
+        actions.put("total-experience", call -> {
+            call.player(0).setTotalExperience(call.number(1));
+            return call.player(0).getTotalExperience();
+        });
+        actions.put("respawn", call -> {
+            call.player(0).spigot().respawn();
+            return "asked";
+        });
     }
 }

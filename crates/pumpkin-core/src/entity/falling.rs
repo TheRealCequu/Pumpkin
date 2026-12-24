@@ -13,7 +13,6 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::client::CUpdateBlock;
 use pumpkin_protocol::java::client::play::CBlockUpdate;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::block::BlockStateCodec;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
@@ -27,7 +26,6 @@ use crate::{
         placement::can_replace_with_other_block,
     },
     entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
-    plugin::api::events::entity::entity_change_block::EntityChangeBlockEvent,
     server::Server,
     world::World,
 };
@@ -116,13 +114,8 @@ impl FallingEntity {
             world.schedule_block_tick(block, position, FULL_AREA_RETRY_DELAY, TickPriority::Normal);
             return None;
         }
-        if world.cancelled_by_plugin(|| {
-            EntityChangeBlockEvent::new(
-                falling.entity.entity_id,
-                position,
-                Block::from_state_id(leftover).to_resource_location(),
-            )
-        }) {
+        let entity: Arc<dyn EntityBase> = falling.clone();
+        if !world.block_may_fall(&entity, &position, leftover) {
             return None;
         }
 
@@ -268,8 +261,10 @@ impl EntityBase for FallingEntity {
                 } else if may_replace && would_survive {
                     if let Some(concrete) = FallingBlock::concrete_of(block)
                         && FallingBlock::should_solidify(&**world, &landing_pos)
+                        && let Some(formed) =
+                            world.formed_state(&landing_pos, concrete.default_state.id)
                     {
-                        state_id = concrete.default_state.id;
+                        state_id = formed;
                     }
                     let place_block = Block::from_state_id(state_id);
                     // TODO: vanilla waterlogs only for source water (`Fluids.WATER`), this tag also matches flowing water.
@@ -281,17 +276,15 @@ impl EntityBase for FallingEntity {
                     {
                         state_id = waterlogged;
                     }
-                    if world.cancelled_by_plugin(|| {
-                        EntityChangeBlockEvent::new(
-                            entity.entity_id,
-                            landing_pos,
-                            Block::from_state_id(state_id).to_resource_location(),
-                        )
-                    }) || world
-                        .set_block_state_if(&landing_pos, state_id, BlockFlags::NOTIFY_ALL, |now| {
-                            now == current_state.id
-                        })
-                        .is_none()
+                    if !world.entity_may_change_block(entity, &landing_pos, state_id)
+                        || world
+                            .set_block_state_if(
+                                &landing_pos,
+                                state_id,
+                                BlockFlags::NOTIFY_ALL,
+                                |now| now == current_state.id,
+                            )
+                            .is_none()
                     {
                         // Vanilla drops the block when `setBlock` refuses; here also when the cell changed under the event.
                         self.drop_as_item(true);

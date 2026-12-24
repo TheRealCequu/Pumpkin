@@ -135,10 +135,13 @@ pub fn throw_target(body: &dyn Mob, target: &dyn EntityBase) {
     };
     let horizontal_push_vector = y_rot(horizontal_dir * horizontal_scale, horizontal_push_angle);
 
-    target_entity.push_by(Vector3::new(
-        horizontal_push_vector.x,
-        vertical_scale,
-        horizontal_push_vector.z,
-    ));
+    target_entity.push_by_entity(
+        Vector3::new(
+            horizontal_push_vector.x,
+            vertical_scale,
+            horizontal_push_vector.z,
+        ),
+        &body_living.entity,
+    );
     target_entity.mark_hurt();
 }

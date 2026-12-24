@@ -203,7 +203,6 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -213,8 +212,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -439,6 +437,32 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
         ),
         NbtTag::End => serde_json::Value::Null,
     }
+}
+
+#[must_use]
+/// Whether the world has a file for its seed, even a damaged one.
+pub fn has_world_gen_settings(level_folder: &Path) -> bool {
+    find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
+}
+
+#[must_use]
+/// Whether something of a world is there, so that a new one would damage it.
+pub fn holds_a_world(folder: &Path) -> bool {
+    let files_in = |folder: PathBuf| {
+        fs::read_dir(folder).map_or_else(
+            |_| Vec::new(),
+            |files| files.flatten().map(|file| file.path()).collect(),
+        )
+    };
+    let dimensions = files_in(folder.join("dimensions"))
+        .into_iter()
+        .flat_map(files_in);
+    has_world_gen_settings(folder)
+        || ["", "DIM-1", "DIM1"]
+            .map(|dimension| folder.join(dimension))
+            .into_iter()
+            .chain(dimensions)
+            .any(|dimension| !files_in(dimension.join("region")).is_empty())
 }
 
 #[must_use]
@@ -868,10 +892,7 @@ pub fn write_world_clocks(
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 /// Reads trader spawn settings, preferring root data over the copy in the overworld directory.
@@ -921,15 +942,13 @@ pub fn write_wandering_trader(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("wandering_trader.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("spawn_delay", data.spawn_delay);
     data_comp.put_int("spawn_chance", data.spawn_chance);
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_whole(&path, root)
 }
 
 pub fn write_custom_boss_events_stub(
