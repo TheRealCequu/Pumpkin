@@ -34,6 +34,7 @@ pub mod jukebox;
 pub mod lectern;
 pub mod map;
 pub mod mob_spawner;
+pub mod pending_loot;
 pub mod piston;
 pub mod shulker_box;
 pub mod sign;
@@ -88,14 +89,12 @@ pub trait BlockEntity: Any + Send + Sync {
     /// Clears the pending loot-table key and runs `generate` with it and the seed.
     /// Implementations reserve the one-time unpack under the loot lock, release both chest locks
     /// before generation, then place into still-empty slots.
-    // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
-    // crafters and decorated pots hold loot tables too. Only chests implement this.
     fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
 
     /// Returns `true` if this block entity has a pending deferred loot table that has
     /// not yet been unpacked. Does not consume the loot table.
     fn has_loot_table(&self) -> bool {
-        false
+        self.loot_table_key().is_some()
     }
 
     /// Vanilla `getLootTable`: the pending loot table key, without consuming it.

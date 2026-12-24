@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -134,9 +134,11 @@ impl Default for WanderingTraderData {
     }
 }
 
+const MINECRAFT_NAMESPACE: &str = "minecraft";
+
 #[must_use]
 pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
-    level_folder.join("data").join("minecraft")
+    level_folder.join("data").join(MINECRAFT_NAMESPACE)
 }
 
 /// Finds overworld data, keeping an existing root copy authoritative over the one in the overworld folder.
@@ -445,24 +447,51 @@ pub fn has_world_gen_settings(level_folder: &Path) -> bool {
     find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
 }
 
+/// Whether something of a world is there, so that a new one would damage it. A folder that can't be
+/// read right now counts, as its chunks can be back at the next start.
 #[must_use]
-/// Whether something of a world is there, so that a new one would damage it.
 pub fn holds_a_world(folder: &Path) -> bool {
-    let files_in = |folder: PathBuf| {
-        fs::read_dir(folder).map_or_else(
-            |_| Vec::new(),
-            |files| files.flatten().map(|file| file.path()).collect(),
-        )
-    };
-    let dimensions = files_in(folder.join("dimensions"))
-        .into_iter()
-        .flat_map(files_in);
     has_world_gen_settings(folder)
-        || ["", "DIM-1", "DIM1"]
-            .map(|dimension| folder.join(dimension))
-            .into_iter()
-            .chain(dimensions)
-            .any(|dimension| !files_in(dimension.join("region")).is_empty())
+        || folder.join("level.dat").is_symlink()
+        || may_have_files(&folder.join("region"))
+        || ["DIM-1", "DIM1", "dimensions"]
+            .iter()
+            .any(|dimensions| may_have_chunks(&folder.join(dimensions), 0))
+}
+
+fn may_have_chunks(folder: &Path, depth: usize) -> bool {
+    /// The name of a dimension can have several parts, but a link can also lead in circles.
+    const MAX_DEPTH: usize = 16;
+    let Ok(entries) = entries_of(folder) else {
+        return true;
+    };
+    depth > MAX_DEPTH
+        || entries.iter().any(|entry| {
+            if entry.ends_with("region") {
+                may_have_files(entry)
+            } else {
+                (entry.is_dir() || !entry.exists()) && may_have_chunks(entry, depth + 1)
+            }
+        })
+}
+
+fn may_have_files(folder: &Path) -> bool {
+    entries_of(folder).map_or(true, |entries| !entries.is_empty())
+}
+
+/// What the root of an own file system has, often without the right to look into it.
+pub const LOST_AND_FOUND: &str = "lost+found";
+
+/// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
+fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries
+            .map(|entry| Ok(entry?.path()))
+            .filter(|entry| !matches!(entry, Ok(path) if path.ends_with(LOST_AND_FOUND)))
+            .collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 #[must_use]
@@ -1164,11 +1193,27 @@ fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
+/// The namespaces that have a folder with saved data.
+#[must_use]
+pub fn saved_data_namespaces(dimension_folder: &Path) -> Vec<String> {
+    let Ok(folders) = fs::read_dir(dimension_folder.join("data")) else {
+        return Vec::new();
+    };
+    folders
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .filter_map(|folder| folder.file_name().into_string().ok())
+        .collect()
+}
+
 pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_file(&minecraft_data_dir(dimension_folder).join(name))
+}
+
+fn read_saved_data_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1189,7 +1234,19 @@ pub fn take_saved_data<T>(
     name: &str,
     parse: impl FnOnce(&NbtCompound) -> Option<T>,
 ) -> Option<T> {
-    let error = match read_saved_data(dimension_folder, name) {
+    take_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, parse)
+}
+
+/// [`take_saved_data`] for a file of any namespace.
+#[must_use]
+pub fn take_saved_data_of<T>(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    parse: impl FnOnce(&NbtCompound) -> Option<T>,
+) -> Option<T> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
+    let error = match read_saved_data_file(&path) {
         Ok(None) => return None,
         Ok(Some(data)) => match parse(&data) {
             Some(value) => return Some(value),
@@ -1197,7 +1254,6 @@ pub fn take_saved_data<T>(
         },
         Err(error) => error,
     };
-    let path = minecraft_data_dir(dimension_folder).join(name);
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1498,8 +1554,17 @@ pub fn write_saved_data(
     name: &str,
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
-    let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_of(dimension_folder, MINECRAFT_NAMESPACE, name, inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_of(
+    dimension_folder: &Path,
+    namespace: &str,
+    name: &str,
+    inner: NbtCompound,
+) -> Result<(), WorldInfoError> {
+    let path = dimension_folder.join("data").join(namespace).join(name);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

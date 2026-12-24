@@ -573,6 +573,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         server
             .player_idle_timeout
             .store(minutes, std::sync::atomic::Ordering::Relaxed);
+        server.keep_setting("player_idle_timeout", minutes.to_string());
         Ok(())
     }
 

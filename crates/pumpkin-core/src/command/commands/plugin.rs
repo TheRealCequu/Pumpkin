@@ -23,11 +23,9 @@ struct ListExecutor;
 
 impl CommandExecutor for ListExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let server_arc = context.server().clone();
-        let plugins = server_arc.plugin_manager.active_plugins();
-        let loaded_plugins = server_arc.plugin_manager.loaded_plugins();
+        let plugins = context.server().active_plugins();
 
-        let mut message = TextComponent::text(format!("Plugins ({}):", loaded_plugins.len()))
+        let mut message = TextComponent::text(format!("Plugins ({}):", plugins.len()))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("\n"));
 

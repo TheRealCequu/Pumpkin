@@ -183,6 +183,83 @@ def essentials_kit_and_trash(t):
             (len(slots()), sum(item is not None for item in bot.state()["inventory"])))
 
 
+@test(plugins=["EssentialsX"], broken={"the plugin does nothing": "the plugin heals each time"})
+def essentials_condition(t):
+    """Health, food and experience, changed by the game and by a plugin in turns. Neither undoes the other."""
+    bot = t.bot("Patient", op=True)
+    # EssentialsX protects who is new for a moment.
+    time.sleep(5)
+    plugin = (lambda command: None) if t.broken_by("the plugin does nothing") else t.server.run
+    value = lambda name: float(t.query(f"data get entity {bot.name} {name}", r"entity data: ([\d.]+)").rsplit(" ", 1)[1].rstrip("f"))
+    t.console(f"clear {bot.name}", "gamerule minecraft:natural_health_regeneration false")
+    hurt, healed = [], []
+    for _ in range(6):
+        t.console(f"damage {bot.name} 7 minecraft:magic")
+        hurt.append(value("Health"))
+        plugin(f"heal {bot.name}")
+        healed.append(value("Health"))
+        # After a hit the next one counts only as far as it is harder.
+        time.sleep(0.7)
+    t.equal("each damage counts", [13.0] * 6, hurt)
+    t.equal("the plugin heals each time", [20.0] * 6, healed)
+    t.console("gamerule minecraft:natural_health_regeneration true")
+
+    t.console(f"effect give {bot.name} minecraft:hunger 60 200")
+    fed = []
+    for _ in range(4):
+        # The plugin fills the saturation too, which goes first.
+        time.sleep(3)
+        hungry = value("foodLevel")
+        plugin(f"feed {bot.name}")
+        fed.append(hungry < value("foodLevel"))
+    t.equal("the plugin feeds who goes on getting hungry", [True] * 4, fed)
+    t.console(f"effect clear {bot.name}")
+
+    for _ in range(30):
+        t.console(f"experience add {bot.name} 10 points")
+        plugin(f"exp give {bot.name} 10")
+    level = lambda what: int(t.query(f"experience query {bot.name} {what}", r"has (\d+) experience").split(" has ")[1].split()[0])
+    # 550 points make 20 levels.
+    t.equal("no experience is lost", (20, 50), (level("levels"), level("points")))
+
+    plugin(f"god {bot.name} enable")
+    t.console(f"damage {bot.name} 5 minecraft:magic")
+    t.equal("the plugin forbids the damage", 20.0, value("Health"))
+    plugin(f"god {bot.name} disable")
+    time.sleep(0.7)
+    t.console(f"damage {bot.name} 5 minecraft:magic")
+    t.equal("and allows it again", 15.0, value("Health"))
+
+
+@test(plugins=["worldedit-bukkit", "worldguard-bukkit"], broken={"no region": "hits by place"})
+def worldguard_fight_on_the_move(t):
+    """Two players fight and change between a peaceful place and one far away, which other threads tick."""
+    owner, guest = t.bot("Knight", op=True), t.bot("Squire", at=t.at(1))
+    time.sleep(5)
+    if not t.broken_by("no region"):
+        owner.command(f"/pos1 {t.x - 7},{t.y - 3},{t.z - 7}", "position set")
+        owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
+        t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define peace{t.number}", "region"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag peace{t.number} pvp deny", "flag pvp|rror"))
+    health = lambda: t.query(f"data get entity {owner.name} Health", r"entity data: (.*)")
+    t.console(f"effect give {owner.name} minecraft:instant_health 1 5")
+    hits = []
+    for turn in range(8):
+        far = 2000 * (turn % 2)
+        t.put(owner, t.at(far))
+        t.put(guest, t.at(far + 1))
+        guest.sync()
+        time.sleep(0.7)
+        seen = next((e for e in guest.entities("player") if e["name"] == owner.name), None)
+        t.need(t.check("the other one is in sight", "a player", seen, seen))
+        before = health()
+        guest.do("attack", entity=seen["id"])
+        guest.sync()
+        hits.append(health() != before)
+        t.console(f"effect give {owner.name} minecraft:instant_health 1 5")
+    t.equal("hits by place", [False, True] * 4, hits)
+
+
 @test(plugins=ESSENTIALS, files=ESSENTIALS_FILES, broken={"another sum": "/balance shows the money"})
 def essentials_money(t):
     """The economy of EssentialsX, set by the console and read by the player."""
@@ -338,6 +415,7 @@ def worldguard_region(t):
         t.console("setblock {} {} {} {}".format(*t.at(3, 2), lever.format("false")))
         act("use", lambda: guest.do("use_on", at=t.at(3, 2), face=1), lambda: t.server_block(t.at(3, 2), lever.format("true")))
         t.put(owner, t.at(1, 3))
+        time.sleep(4)  # EssentialsX protects who was teleported.
         t.console("gamerule minecraft:natural_health_regeneration false")
 
         def owner_health():

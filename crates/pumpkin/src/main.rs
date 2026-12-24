@@ -116,6 +116,7 @@ fn initialize_runtime() {
     // Initialize global Rayon thread pool with named worker threads
     let _ = rayon::ThreadPoolBuilder::new()
         .thread_name(|i| format!("Rayon-Worker-{i}"))
+        .start_handler(|_| pumpkin_world::thread_priority::give_way_to_ticks())
         .build_global();
 
     // Set the panic handler.

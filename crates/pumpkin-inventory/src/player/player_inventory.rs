@@ -132,6 +132,17 @@ impl PlayerInventory {
         }
     }
 
+    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: &ItemStack) -> bool {
+        self.update_locked(slot, &mut |current| {
+            let is_unchanged = current.are_equal(expected);
+            if is_unchanged {
+                current.clone_from(stack);
+            }
+            is_unchanged
+        })
+    }
+
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
     pub fn replace_stack_in_hand(
         &self,
@@ -525,20 +536,6 @@ impl PlayerInventory {
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
-    }
-
-    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
-    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
-        let mut stack = Some(stack);
-        self.update_locked(slot, &mut |current| {
-            if !current.are_equal(expected) {
-                return false;
-            }
-            stack.take().is_some_and(|stack| {
-                *current = stack;
-                true
-            })
-        })
     }
 
     /// Like [`Inventory::update_stack`], but nobody else can change the slot meanwhile. `update` must

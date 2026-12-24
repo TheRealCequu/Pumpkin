@@ -1114,7 +1114,9 @@ pub trait ScreenHandler: Send + Sync {
 
                 // 26.3 Bundle click overrides (`AbstractContainerMenu.tryItemClickBehaviourOverride`):
                 // 1. `BundleItem.overrideStackedOnOther` (bundle on cursor)
-                if cursor_stack
+                // An empty stack can still be of a bundle, which would swallow what is put into it.
+                if !cursor_stack.is_empty()
+                    && cursor_stack
                     .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                     .is_some()
                 {
@@ -1160,7 +1162,8 @@ pub trait ScreenHandler: Send + Sync {
                 }
 
                 // 2. `BundleItem.overrideOtherStackedOnMe` (bundle in slot)
-                if slot_stack
+                if !slot_stack.is_empty()
+                    && slot_stack
                     .get_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                     .is_some()
                 {
@@ -1734,6 +1737,64 @@ impl ScreenHandlerBehaviour {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicI32;
+
+    #[test]
+    fn a_result_goes_with_the_items_that_something_else_took_out() {
+        use crate::{
+            cartography_table_screen_handler::CartographyTableScreenHandler,
+            crafting::crafting_screen_handler::tests::TestPlayer,
+            loom_screen_handler::LoomScreenHandler,
+            merchant::merchant_screen_handler::{MerchantScreenHandler, tests::single_cost_offer},
+            player::player_inventory::PlayerInventory,
+            stonecutter_screen_handler::StonecutterScreenHandler,
+        };
+        use pumpkin_data::item::Item;
+
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(crate::entity_equipment::EntityEquipment::new())),
+            Arc::new(crate::build_equipment_slots()),
+        ));
+        let player = TestPlayer::new(inventory.clone());
+        let menus: [(Box<dyn ScreenHandler>, &[&'static Item], usize); 4] = [
+            (
+                Box::new(MerchantScreenHandler::new(
+                    1,
+                    &inventory,
+                    Arc::new(crate::SimpleInventory::new(3)),
+                    vec![single_cost_offer(&Item::WHEAT, 1, &Item::EMERALD, 9)],
+                )),
+                &[&Item::WHEAT],
+                2,
+            ),
+            (
+                Box::new(StonecutterScreenHandler::new(1, &inventory, None)),
+                &[&Item::STONE],
+                1,
+            ),
+            (
+                Box::new(LoomScreenHandler::new(1, &inventory)),
+                &[&Item::WHITE_BANNER, &Item::RED_DYE],
+                3,
+            ),
+            (
+                Box::new(CartographyTableScreenHandler::new(1, &inventory)),
+                &[&Item::FILLED_MAP, &Item::MAP],
+                2,
+            ),
+        ];
+        for (mut menu, items, result) in menus {
+            let slots = menu.get_behaviour().slots.clone();
+            for (slot, item) in slots.iter().zip(items) {
+                slot.set_stack(ItemStack::new(1, item));
+            }
+            menu.inputs_changed(&player);
+            menu.on_button_click(&player, 1);
+            assert!(slots[result].has_stack());
+            slots[0].set_stack(ItemStack::EMPTY.clone());
+            menu.inputs_changed(&player);
+            assert!(!slots[result].has_stack());
+        }
+    }
 
     #[test]
     fn shared_property_tracks_the_value_published_to_the_viewer() {

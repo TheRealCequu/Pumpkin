@@ -143,6 +143,7 @@ mod view_tests {
         },
         plugin::{
             BoxFuture, EventRwHandler, Payload,
+            api::events::world::chunk_send::ChunkSend,
             api::events::{
                 EventPriority,
                 entity::entity_portal::EntityPortalEvent,
@@ -713,6 +714,19 @@ mod view_tests {
         Ok(())
     }
 
+    /// A plugin that never lets the chunk go that a player arrives in.
+    struct HoldChunk;
+
+    impl EventRwHandler<ChunkSend> for HoldChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut ChunkSend,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_world_change_moves_the_player_before_the_client_answers() -> TestResult<()> {
         let (_directory, server, nether, ..) = java_player_in(&Dimension::THE_NETHER).await?;
@@ -724,6 +738,11 @@ mod view_tests {
         // Nobody reads the packets, so the respawn packet is never written.
         let (player, _peer) = join_with_buffer(&server, &overworld, "Slow", 1)?;
         player.get_entity().set_pos(Vector3::new(100.5, 70.0, 0.5));
+        server.plugin_manager.register_blocking::<ChunkSend, _>(
+            Arc::new(HoldChunk),
+            EventPriority::Normal,
+            None,
+        );
         let target = Vector3::new(0.5, 64.0, 0.5);
         player.spawn_task(player.teleport_world(nether.clone(), target, None, None));
         tokio::time::timeout(Duration::from_secs(60), async {

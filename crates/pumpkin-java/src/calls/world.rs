@@ -24,6 +24,7 @@ use pumpkin_core::{
         map::find_nearest_structure_for_destination,
     },
 };
+use pumpkin_data::item_stack::keep_unread_aside;
 use pumpkin_data::{
     biome::Biome,
     dimension::Dimension,
@@ -644,7 +645,7 @@ pub fn get_block_entity_nbt(
     let _kept = found.level.hold_unloads(UnloadHoldArea::Everything);
     let world = claim_block(id, &position, Access::Write)?;
     let state = world.get_block_state_id(&position);
-    let nbt = world.get_block_entity_nbt(&position).or_else(|| {
+    let nbt = keep_unread_aside(|| world.get_block_entity_nbt(&position)).or_else(|| {
         // A block entity that the server does not know keeps its data.
         world
             .level
