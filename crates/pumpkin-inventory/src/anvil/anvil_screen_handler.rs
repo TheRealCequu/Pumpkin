@@ -547,6 +547,9 @@ impl ScreenHandler for AnvilScreenHandler {
                     slot.on_take_item(player, &stack_left);
                     self.create_result(player.has_infinite_materials());
                     self.send_content_updates();
+                    if !slot_stack.is_empty() {
+                        player.drop_item(slot_stack, false);
+                    }
                     return stack_left;
                 }
                 std::cmp::Ordering::Less => {

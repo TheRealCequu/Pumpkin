@@ -419,12 +419,14 @@ impl ScreenHandler for SmithingTableScreenHandler {
 
         let mut stack = slot.get_cloned_stack();
         let clicked = stack.clone();
+        let mut rest = ItemStack::EMPTY.clone();
         match slot_index.cmp(&3) {
             std::cmp::Ordering::Equal => {
                 if !self.insert_item(&mut stack, 4, 40, true) {
                     return ItemStack::EMPTY.clone();
                 }
                 slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+                std::mem::swap(&mut stack, &mut rest);
             }
             std::cmp::Ordering::Less => {
                 if !self.insert_item(&mut stack, 4, 40, false) {
@@ -462,6 +464,9 @@ impl ScreenHandler for SmithingTableScreenHandler {
 
         slot.on_take_item(player, &stack);
         self.update_output();
+        if !rest.is_empty() {
+            player.drop_item(rest, false);
+        }
 
         clicked
     }

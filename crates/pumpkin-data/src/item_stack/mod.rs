@@ -429,6 +429,14 @@ impl ItemStack {
         self.get_max_damage().unwrap_or(0) > 0
     }
 
+    /// Vanilla `Inventory.isUsableForCrafting`: what the recipe book may take on its own.
+    #[must_use]
+    pub fn is_usable_for_crafting(&self) -> bool {
+        !(self.is_damageable() && self.get_damage() > 0)
+            && !self.has_enchantments()
+            && !self.has_custom_name()
+    }
+
     #[must_use]
     pub fn is_broken(&self) -> bool {
         self.is_damageable()
