@@ -41,6 +41,7 @@ use crate::entity::ai::goal::{
 };
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::ai::target_predicate::TargetPredicate;
+use crate::entity::living::LivingEntity;
 use crate::entity::living::prevents_equipment_drop;
 use crate::entity::mob::Mob;
 use crate::entity::mob::equipment::EquipmentSlotContainer;
@@ -783,7 +784,9 @@ pub trait AbstractHorse: Animal + AgeableMob {
                         return false;
                     };
                     mount.upgrade().is_some_and(|mount| {
-                        mount.get_entity().is_alive()
+                        mount
+                            .get_living_entity()
+                            .is_some_and(LivingEntity::is_alive)
                             && Arc::ptr_eq(&mount.get_entity().world.load(), &player.world())
                             && mount
                                 .get_mob()
@@ -801,7 +804,8 @@ pub trait AbstractHorse: Animal + AgeableMob {
         let entity = self.get_entity();
         let inventory = self.inventory();
         for slot in 0..inventory.size() {
-            let stack = inventory.get_stack(slot);
+            // Taken out, because its menu can still be open.
+            let stack = inventory.remove_stack(slot);
             if !stack.is_empty() && !prevents_equipment_drop(&stack) {
                 entity.spawn_at_location(stack);
             }

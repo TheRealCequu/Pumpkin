@@ -32,6 +32,7 @@ use crate::entity::ai::control::smooth_swimming_move_control::SmoothSwimmingMove
 use crate::entity::ai::pathfinder::Navigator;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::equipment::{EquipmentSlotContainer, equip_on_target};
 use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
@@ -279,7 +280,9 @@ pub(super) fn open_nautilus_inventory_screen(
                     return false;
                 };
                 mount.upgrade().is_some_and(|mount| {
-                    mount.get_entity().is_alive()
+                    mount
+                        .get_living_entity()
+                        .is_some_and(LivingEntity::is_alive)
                         && Arc::ptr_eq(&mount.get_entity().world.load(), &player.world())
                         && player.can_interact_with_entity(mount.as_ref(), 4.0)
                 })
