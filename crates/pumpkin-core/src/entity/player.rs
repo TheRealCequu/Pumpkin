@@ -352,14 +352,14 @@ use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
-    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
-    CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
-    CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
-    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CEntityAnimation, CEntityVelocity, CGameEvent, CHurtAnimation, CItemCooldown, CMapItemData,
+    COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle, CPlayServerLinks,
+    CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition, CRespawn,
+    CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+    CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
+    CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
+    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
+    PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -1432,7 +1432,7 @@ impl Player {
         let delta = target.get_eye_pos() - entity.get_eye_pos();
         let yaw = (delta.z.atan2(delta.x) - std::f64::consts::FRAC_PI_2).to_degrees() as f32;
         let pitch = -delta.y.atan2(delta.x.hypot(delta.z)).to_degrees() as f32;
-        self.apply_and_broadcast_look(ClientMove {
+        self.apply_look(ClientMove {
             position: None,
             yaw: Some(yaw),
             pitch: Some(pitch),
@@ -3032,7 +3032,6 @@ impl Player {
         );
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
-        self.sync_position_to_trackers();
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3265,24 +3264,6 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
-        self.sync_position_to_trackers();
-    }
-
-    /// Sends observers the absolute position, so their following relative moves start from it.
-    fn sync_position_to_trackers(&self) {
-        let entity = self.get_entity();
-        self.world().send_to_tracking_players(
-            entity,
-            &CEntityPositionSync::new(
-                entity.entity_id.into(),
-                entity.pos.load(),
-                Vector3::default(),
-                entity.yaw.load(),
-                entity.pitch.load(),
-                entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
-            ),
-        );
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -4215,14 +4196,13 @@ impl Player {
                     };
                     let region = world.current_region();
                     let foreign = world.foreign_flushes(&region, &batch.chunks);
-                    // Another region can change its chunks between two uses of the cache.
                     let encoded: Vec<_> = RegionJobs::new(&world, server, &region)
                         .map(&batch.chunks, 1, |chunk| {
-                            crate::net::ChunkSender::encode_shared(
-                                &batch,
-                                chunk,
-                                &region.encoded_chunks,
-                                foreign.iter().all(|other| other.pos != chunk.position),
+                            server.chunk_cache.get_or_encode(
+                                &chunk.chunk,
+                                &batch.loaded_chunks,
+                                batch.biome_zoom_seed,
+                                batch.has_skylight,
                             )
                         })
                         .into_iter()
@@ -10828,24 +10808,7 @@ impl EntityBase for Player {
             if cause == TeleportCause::EndGateway {
                 world.place_portal_ticket(BlockPos::floored_v(position));
             }
-            let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
-            Some(entity.pos.load())
+            Some(self.get_entity().pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(

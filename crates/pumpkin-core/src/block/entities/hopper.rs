@@ -228,8 +228,8 @@ impl BlockEntity for HopperBlockEntity {
 /// The position of a container, and the entity that has it if it is not that of a block.
 pub(crate) type ContainerPlace = (BlockPos, Option<Arc<dyn EntityBase>>);
 
-/// A container, with the entity that has it.
-type FoundContainer = (Arc<dyn Inventory>, Option<Arc<dyn EntityBase>>);
+/// A container, and the entity that has it if it is not that of a block.
+pub(crate) type FoundContainer = (Arc<dyn Inventory>, Option<Arc<dyn EntityBase>>);
 
 impl HopperBlockEntity {
     pub const INVENTORY_SIZE: usize = 5;
