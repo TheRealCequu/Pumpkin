@@ -5513,8 +5513,12 @@ impl Player {
             PermissionLvl::Three => EntityStatus::PermissionLevelAdmins,
             PermissionLvl::Four => EntityStatus::PermissionLevelOwners,
         };
+        self.send_own_status(status);
+    }
+
+    /// Sends a status that only means something to this client.
+    pub(crate) fn send_own_status(&self, status: EntityStatus) {
         // The player may not have a tracking entry yet after changing dimensions.
-        // Permission levels belong to this connection, not to tracking clients.
         if let ClientPlatform::Java(java) = self.client.as_ref() {
             let packet = pumpkin_protocol::java::client::play::CEntityStatus::new(
                 self.living_entity.entity.entity_id,

@@ -1459,6 +1459,7 @@ impl Server {
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.keep_game_time(&world.folder_info);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
             self.day_time_of_folder(&world.folder_info),
@@ -1505,11 +1506,28 @@ impl Server {
             .map(|world| world.get_time_of_day())
     }
 
+    /// Notes how old the worlds of a folder are, for the file and for a world that joins them.
+    fn keep_game_time(&self, folder: &Arc<ArcSwap<LevelData>>) {
+        let worlds = self.worlds.load();
+        let game_time = worlds
+            .iter()
+            .filter(|world| Arc::ptr_eq(&world.folder_info, folder))
+            .map(|world| world.shared_world_age())
+            .max();
+        if let Some(game_time) = game_time {
+            folder.rcu(|info| LevelData {
+                game_time,
+                ..(**info).clone()
+            });
+        }
+    }
+
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let _save = self
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.keep_game_time(&self.level_info);
         let mut level_data = (**self.level_info.load()).clone();
         if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
             level_data.day_time = day_time;
@@ -2848,13 +2866,10 @@ impl Server {
     /// Vanilla `tickChildren` "timeSync": every 20 ticks, also while frozen.
     /// Sync before `tickTime()`. `tick_count + 1` is this vanilla tick.
     fn sync_game_time(&self) {
-        if self.tick_count.load(Ordering::Relaxed).wrapping_add(1) % 20 == 0
-            && let Some(overworld) =
-                self.worlds.load().iter().find(|world| {
-                    world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-                })
-        {
-            overworld.force_game_time_synchronization(self);
+        if self.tick_count.load(Ordering::Relaxed).wrapping_add(1) % 20 == 0 {
+            for world in self.worlds.load().iter() {
+                world.force_game_time_synchronization();
+            }
         }
     }
 

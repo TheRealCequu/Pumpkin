@@ -206,6 +206,7 @@ mod tests {
     use crate::command::context::command_source::Origin;
     use crate::entity::EntityBase;
     use crate::entity::ai::test_support::{java_sound_recipient, server_with};
+    use crate::plugin::api::events::world::weather_change::WeatherCause;
     use crate::server::Server;
     use crate::world::World;
 
@@ -263,6 +264,8 @@ mod tests {
         assert_eq!(server.worlds.load().len(), 2);
 
         spawn.set_time_of_day(18_000);
+        spawn.level_time.lock().map_err(|_| "poisoned")?.world_age = 1_000_000;
+        assert!(spawn.change_rain(true, WeatherCause::Command));
         drop(spawn);
         let gone = || server.worlds.load().len() == 1;
         command(&server, "phynix worlds unload Spawn", gone).await?;
@@ -274,7 +277,11 @@ mod tests {
         let make = || server.create_world("Spawn".into(), Dimension::OVERWORLD);
         assert!(make().is_err());
         std::fs::rename(&away, &beside)?;
-        assert_eq!(make()?.get_time_of_day(), 18_000);
+        let spawn = make()?;
+        assert_eq!(spawn.get_time_of_day(), 18_000);
+        assert_eq!(spawn.get_world_age(), 1_000_000);
+        assert!(spawn.is_raining());
+        drop(spawn);
         command(&server, "phynix worlds forget Spawn", || names().is_empty()).await?;
         Ok(())
     }
