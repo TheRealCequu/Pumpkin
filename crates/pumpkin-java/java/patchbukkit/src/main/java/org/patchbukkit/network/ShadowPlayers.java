@@ -100,10 +100,10 @@ public final class ShadowPlayers {
     private static final VarHandle PLAYED_BEFORE = field(CraftPlayer.class, "hasPlayedBefore", boolean.class);
     private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
     private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
-    /** Without the hook of its getter, which asks the server for everything that is saved. */
     /** Plugins can read the fields of Minecraft's players, which nobody notices. */
     private static final int FULL_COPY_TICKS = 20;
     private static int ticks;
+    /** Without the hook of its getter, which asks the server for everything that is saved. */
     private static final VarHandle PERSISTENT_DATA =
         field(CraftEntity.class, "persistentDataContainer", CraftPersistentDataContainer.class);
 

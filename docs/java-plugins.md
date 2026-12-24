@@ -73,7 +73,9 @@ Docker kills a server that is still saving.
   `loopback_only` and `[plugins.overrides]` do nothing for them: a Java plugin can do everything the server can. To turn
   one off, take its file out of the folder `plugins` and restart.
 - A plugin can't unload a world without saving it yet. An arena that should be reset that way keeps its damage.
-- Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
+- Plugins that read or change the packets of the server don't work fully yet: they only see the packets that plugins
+  send. These are packet libraries, protocol translators and some plugins against cheats, for scoreboards and holograms.
+  The log says so once. Plugins that need classes of a certain Minecraft version may not start.
 - Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet. With both in `plugins`,
   the server does not start.
 - For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you

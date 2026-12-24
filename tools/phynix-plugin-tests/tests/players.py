@@ -1,5 +1,6 @@
 """Joining, leaving, chatting, messages and teleports: what the clients see of it and what plugins find."""
 
+import json
 import time
 
 from bots import Bot, BotError
@@ -667,3 +668,46 @@ def asked_by_packet_plugins(t):
     """A plugin asks the player something for every packet, while threads send and the main thread changes the player."""
     bot = t.bot("Asked")
     t.equal("nobody waits for ever", "through", t.server.probe(f"packet-plugin {bot.name}", seconds=40))
+
+
+@test(alone=True, files={"Probe/channel-listener": ""})
+def packet_library_installed(t):
+    """The server starts with a plugin that wants every connection, and players are known."""
+    bot = t.bot("Known")
+    t.equal("plugins know the player", bot.name, t.server.probe(f"gone-player {bot.name}")["name"])
+
+
+@test(alone=True, broken={"nobody protects": "the block of who joined later stays"})
+def protected_next_to_hooked_players(t):
+    """A plugin hooks into the connection of one player. Protection still counts for those who join after that."""
+    first = t.bot("Hooked")
+    t.equal("the hook", "hooked", t.server.probe(f"hook-packets {first.name}"))
+    if not t.broken_by("nobody protects"):
+        t.server.when("BlockBreakEvent", "cancel")
+    later = t.bot("Later", at=t.at(4), game_mode="creative")
+    x, y, z = t.at(4, 2)
+    t.console(f"setblock {x} {y} {z} minecraft:stone")
+    later.wait_block(x, y, z, "minecraft:stone")
+    later.do("dig", at=[x, y, z], ticks=1)
+    later.sync()
+    time.sleep(0.5)
+    t.equal("the block of who joined later stays", True, t.server_block((x, y, z), "minecraft:stone"))
+    first.leave()
+    t.equal("and the one who left is gone", False, t.server.probe(f"gone-player {first.name}")["online"])
+
+
+@test(alone=True, only="phynix", broken={"no proxy": "a plugin finds the account behind a proxy"})
+def names_behind_a_proxy(t):
+    """The proxy checks the accounts, so a name stands for the account and not for an id made of the name."""
+    account = "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+    t.server.stop()
+    folder = t.server.directory
+    if not t.broken_by("no proxy"):
+        config = folder / "phynix.toml"
+        settings = config.read_text().replace("[networking.proxy]\nenabled = false", "[networking.proxy]\nenabled = true")
+        config.write_text(settings.replace('[networking.proxy.velocity]\nenabled = false\nsecret = ""',
+                                           '[networking.proxy.velocity]\nenabled = true\nsecret = "of-the-test"'))
+    (folder / "data/usercache.json").write_text(json.dumps(
+        [{"name": "Somebody", "uuid": account, "expiresOn": "2099-01-01T00:00:00Z"}]))
+    t.server.start()
+    t.equal("a plugin finds the account behind a proxy", account, t.server.probe("offline-id Somebody"))
