@@ -517,7 +517,7 @@ impl EntityBase for AbstractMinecart {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         if let Some(state) = self.custom_display_block.load() {
-            nbt.put_compound("DisplayState", BlockStateCodec::state_to_nbt(state));
+            nbt.put("DisplayState", BlockStateCodec::state_to_nbt(state));
         }
         let offset = self.display_offset.load(Ordering::Relaxed);
         if offset != self.minecart_type().default_display_offset() {
@@ -543,7 +543,7 @@ impl EntityBase for AbstractMinecart {
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         let display = nbt
-            .get_compound("DisplayState")
+            .get("DisplayState")
             .and_then(BlockStateCodec::state_from_nbt);
         if display.is_some() || self.custom_display_block.load().is_some() {
             self.set_custom_display_block(display);
