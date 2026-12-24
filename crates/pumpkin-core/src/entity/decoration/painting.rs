@@ -54,24 +54,30 @@ const fn facing_to_horizontal(direction: BlockDirection) -> u8 {
 pub struct PaintingEntity {
     pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     pub entity: Entity,
+    shape: std::sync::Arc<super::HangingShape>,
     variant_id: AtomicU32,
     ticks_since_last_check: AtomicI32,
 }
 
 impl PaintingEntity {
     #[must_use]
-    pub const fn new(entity: Entity) -> Self {
+    pub fn new(entity: Entity) -> Self {
         Self::new_with_variant(entity, PaintingVariant::Alban)
     }
 
     #[must_use]
-    pub const fn new_with_variant(entity: Entity, variant: PaintingVariant) -> Self {
+    pub fn new_with_variant(mut entity: Entity, variant: PaintingVariant) -> Self {
         Self {
             last_damage: std::sync::OnceLock::new(),
+            shape: super::HangingShape::give_to(&mut entity, Self::extent(variant)),
             entity,
             variant_id: AtomicU32::new(variant.id()),
             ticks_since_last_check: AtomicI32::new(0),
         }
+    }
+
+    fn extent(variant: PaintingVariant) -> (f64, f64) {
+        (f64::from(variant.width()), f64::from(variant.height()))
     }
 
     #[must_use]
@@ -85,6 +91,7 @@ impl PaintingEntity {
 
     pub fn set_variant(&self, variant: PaintingVariant) {
         self.variant_id.store(variant.id(), Ordering::Relaxed);
+        self.shape.resize(&self.entity, Self::extent(variant));
         self.sync_variant();
     }
 
@@ -210,6 +217,13 @@ impl BlockAttached for PaintingEntity {
 }
 
 impl EntityBase for PaintingEntity {
+    fn on_lightning_strike(
+        &self,
+        _caller: &dyn EntityBase,
+        _lightning: &crate::entity::lightning::LightningBoltEntity,
+    ) {
+    }
+
     fn ignore_explosion(
         &self,
         explosion: &crate::world::Explosion<'_>,
@@ -249,6 +263,9 @@ impl EntityBase for PaintingEntity {
             self.variant_id.store(raw_id, Ordering::Relaxed);
             self.sync_variant();
         }
+        let variant = self.variant();
+        self.shape.resize(&self.entity, Self::extent(variant));
+        super::read_place(&self.entity, nbt, facing, variant.width(), variant.height());
     }
 
     fn get_entity(&self) -> &Entity {

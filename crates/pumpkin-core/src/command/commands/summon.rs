@@ -78,6 +78,7 @@ impl CommandExecutor for SummonExecutor {
                 entity
             },
         );
+        crate::entity::decoration::hang_in_block(entity.as_ref());
         let entities = self_and_passengers(&entity);
 
         if entities
