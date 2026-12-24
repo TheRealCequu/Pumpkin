@@ -3080,36 +3080,58 @@ impl Player {
         true
     }
 
-    /// Resolves the personal spawn, consuming an anchor charge only on death.
-    pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
+    /// Resolves the personal spawn, consuming an anchor charge only on death. An error if its chunks
+    /// can't load right now, so nobody knows whether the block is still there.
+    pub async fn calculate_respawn_point(
+        &self,
+        consume: bool,
+    ) -> Result<Option<CalculatedRespawnPoint>, RespawnChunkUnavailable> {
+        let point = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let server = self.world().server.upgrade();
+        let Some((point, server)) = point.zip(server) else {
+            return Ok(None);
+        };
+        let Some(world) = server.world_of_respawn_point(&point) else {
+            return Ok(None);
+        };
+        let pos = &point.position;
+        // Held until the end, or they could unload again before they are read.
+        let mut held = Vec::new();
+        let mut is_complete = true;
+        // The places to stand up next to a bed can be in the next chunks.
+        for x in (pos.0.x - 2) >> 4..=(pos.0.x + 2) >> 4 {
+            for z in (pos.0.z - 2) >> 4..=(pos.0.z + 2) >> 4 {
+                let chunk = Vector2::new(x, z);
+                if let Some(hold) = world.level.hold_chunk(chunk).await {
+                    held.push(hold);
+                } else if chunk == pos.chunk_position() {
+                    return Err(RespawnChunkUnavailable);
+                } else {
+                    is_complete = false;
+                }
+            }
+        }
+        let place = Self::find_respawn_place(world, &point, consume);
+        drop(held);
+        if place.is_none() && !is_complete {
+            return Err(RespawnChunkUnavailable);
+        }
+        Ok(place)
+    }
+
+    fn find_respawn_place(
+        world: Arc<World>,
+        respawn_point: &RespawnPoint,
+        consume: bool,
+    ) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
-        let respawn_point = {
-            let respawn_guard = self
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            respawn_guard.clone()?
-        };
-        let server = self.world().server.upgrade()?;
-        let world = server.world_of_respawn_point(&respawn_point)?;
         let pos = &respawn_point.position;
-
-        // Ensure chunks around the spawn position are fetched
-        let min_chunk_x = (pos.0.x - 2) >> 4;
-        let max_chunk_x = (pos.0.x + 2) >> 4;
-        let min_chunk_z = (pos.0.z - 2) >> 4;
-        let max_chunk_z = (pos.0.z + 2) >> 4;
-        for cx in min_chunk_x..=max_chunk_x {
-            for cz in min_chunk_z..=max_chunk_z {
-                world
-                    .level
-                    .get_or_fetch_chunk(Vector2::new(cx, cz), |_| ())
-                    .await;
-            }
-        }
-
         let (block, state_id) = world.get_block_and_state_id(pos);
 
         let (position, yaw, pitch, place) = if block == &Block::RESPAWN_ANCHOR
@@ -4645,7 +4667,7 @@ impl Player {
             && self.respawn_requested.swap(false, Ordering::Relaxed)
             && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
-            player.respawn_after_death();
+            player.respawn_after_death(false);
         }
         self.tick_recorded_scores();
         self.tick_raid_omen();
@@ -7702,6 +7724,13 @@ impl Player {
         if !self.has_client_loaded() {
             return;
         }
+        // Plugins or a totem may still save the player.
+        if self.death_undecided.load(Ordering::Relaxed)
+            && self.after_death.load().is_none()
+            && self.living_entity.health.load() <= 0.0
+        {
+            return;
+        }
 
         let max_health = self.living_entity.get_max_health();
         let attribute = |name: &str, current_value, max_value, default_value| BedrockAttribute {
@@ -7760,19 +7789,21 @@ impl Player {
         }
     }
 
-    /// Brings a dead player back, as the button on the death screen does.
-    pub fn respawn_after_death(self: &Arc<Self>) {
+    /// Brings a dead player back. Only who clicked on the death screen of a hardcore world becomes a
+    /// spectator: a plugin that does it decides itself what the death costs.
+    pub fn respawn_after_death(self: &Arc<Self>, clicked: bool) {
         let Some(respawning) = self.begin_respawn() else {
             return;
         };
-        if self.living_entity.health.load() > 0.0 {
+        // A plugin may have healed the dead player.
+        if !self.living_entity.is_dead_or_dying() {
             return;
         }
         let player = self.clone();
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
-        let hardcore = server.basic_config.hardcore;
+        let hardcore = clicked && server.basic_config.hardcore;
         self.spawn_task(async move {
             player.respawn_in_world(respawning).await;
             if hardcore {
@@ -8020,8 +8051,12 @@ impl Player {
     /// Whether another player just hit this one to death, but the items didn't fall yet. A respawn
     /// would clear them. No client asks for one before it hears of the death.
     pub(crate) fn is_death_pending(&self) -> bool {
-        self.after_death.load().is_none()
-            && (self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty())
+        self.after_death.load().is_none() && self.may_be_dying()
+    }
+
+    /// Whether a death may wait or run. Also true for other hits and other work.
+    fn may_be_dying(&self) -> bool {
+        self.hits.load(Ordering::Acquire) & !LEAVING != 0 || !self.tick_work.is_empty()
     }
 
     /// Tells the client of the health again, unless the death still waits for the player's turn:
@@ -8155,6 +8190,16 @@ impl Player {
             });
         })
         .is_some()
+    }
+
+    /// [`Self::respawn`] for a plugin, which may ask for it in an event of the death or before that.
+    /// The rest of the death would hit the respawned player, so the next tick does it then.
+    pub async fn respawn_by_plugin(self: &Arc<Self>) {
+        if self.living_entity.is_dead_or_dying() && self.may_be_dying() {
+            self.respawn_requested.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.respawn().await;
     }
 
     pub async fn respawn(self: &Arc<Self>) {
@@ -8482,8 +8527,9 @@ impl Player {
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
-        // A client that is not loaded gets no health.
-        self.send_health();
+        // Also for the others, who see a dead player by the health. A client that is not loaded gets
+        // none.
+        self.set_health(0.0);
         if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
             self.set_client_loaded(false);
         }
@@ -11890,6 +11936,10 @@ pub struct RespawnPoint {
 
 /// The world, the position, yaw and pitch.
 type TeleportTarget = (Arc<World>, Vector3<f64>, Option<f32>, Option<f32>);
+
+/// The chunk of a bed or a respawn anchor can't load right now.
+#[derive(Debug)]
+pub struct RespawnChunkUnavailable;
 
 pub struct CalculatedRespawnPoint {
     /// The exact position to spawn at (centered in block).

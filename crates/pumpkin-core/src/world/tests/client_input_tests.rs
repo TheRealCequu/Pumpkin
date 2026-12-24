@@ -658,3 +658,42 @@ async fn only_a_player_who_does_not_fall_floats() -> TestResult {
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_respawn_changes_the_health() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let living = &player.living_entity;
+    let nether = fixture
+        .server
+        .get_world_from_dimension(&pumpkin_data::dimension::Dimension::THE_NETHER);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            let empty = ChunkData::empty_sync(x, z);
+            nether.level.loaded_chunks.insert(Vector2::new(x, z), empty);
+        }
+    }
+    living.set_max_health(40.0);
+    let place = Vector3::new(8.5, 100.0, 8.5);
+    let mut healths = Vec::new();
+    for (health, world) in [
+        (5.0, &nether),
+        (40.0, &fixture.world),
+        // Who is dead stays it.
+        (0.0, &nether),
+    ] {
+        living.set_health(health);
+        player.reload_client();
+        healths.push(living.health.load());
+        let change = player
+            .clone()
+            .teleport_world(world.clone(), place, None, None);
+        assert!(change.await);
+        healths.push(living.health.load());
+    }
+    assert_eq!(healths, [5.0, 5.0, 40.0, 40.0, 0.0, 0.0]);
+
+    player.respawn().await;
+    assert_eq!(living.health.load(), 40.0);
+    Ok(())
+}
