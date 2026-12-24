@@ -3,7 +3,6 @@ use rustc_hash::FxHashSet;
 use std::sync::{Arc, Mutex};
 
 use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
-use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -1109,7 +1108,7 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
-        let (entity_type, spawn_range, equipment_loot_table, entity_nbt) = {
+        let (entity_type, spawn_range, equipment, entity_nbt) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1117,13 +1116,7 @@ impl TrialSpawner {
             };
             let spawn_data = self.data.get_or_create_next_spawn_data(active_cfg);
             let ent_type = spawn_data.and_then(|sd| sd.entity_type)?;
-            let equip = spawn_data
-                .and_then(|sd| {
-                    sd.equipment
-                        .as_ref()
-                        .and_then(|eq| eq.get_string("loot_table"))
-                })
-                .map(ToString::to_string);
+            let equip = spawn_data.and_then(|sd| sd.equipment.clone());
             let entity_nbt = spawn_data
                 .and_then(|sd| sd.raw_entity_nbt.clone())
                 .unwrap_or_default();
@@ -1189,32 +1182,8 @@ impl TrialSpawner {
             mob.get_mob_entity().set_persistence_required();
         }
 
-        if let Some(equip) = equipment_loot_table
-            && let Some(loot_table) = world.get_loot_table(&equip)
-            && let Some(living) = entity.get_living_entity()
-        {
-            let seed = rand::random::<i64>();
-            let items = loot_table.generate_loot_with_context(
-                seed,
-                &crate::world::loot::LootContextParameters {
-                    world: Some(world),
-                    ..Default::default()
-                },
-            );
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut equipment_changes = Vec::new();
-            for item in items {
-                let slot = item
-                    .get_data_component::<pumpkin_data::data_component_impl::EquippableImpl>()
-                    .map_or(EquipmentSlot::MAIN_HAND, |eq| eq.slot.clone());
-                equipment.put(&slot, item.clone());
-                equipment_changes.push((slot, item));
-            }
-            drop(equipment);
-            living.send_equipment_changes(&equipment_changes);
+        if let Some(equipment) = equipment {
+            super::mob_spawner::equip(world, entity.as_ref(), &equipment);
         }
 
         {
