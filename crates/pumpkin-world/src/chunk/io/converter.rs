@@ -220,6 +220,18 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     Ok(result)
 }
 
+/// Like `open_region`, and tells what to do about a file of an unknown version.
+fn open_known<R: RegionFile>(path: &Path, region: Vector2<i32>) -> Result<R, ChunkConversionError> {
+    let file = open_region(path, region);
+    if let Err(ChunkReadingError::UnsupportedRegionVersion(version)) = &file {
+        error!(
+            "{} was not changed: this server can't read version {version} of its format. Convert it with the program that wrote it, or move it away to have its chunks made anew",
+            path.display()
+        );
+    }
+    Ok(file?)
+}
+
 fn convert_into_dst<Dst: RegionFile>(
     src_path: &Path,
     src_format: RegionFormat,
@@ -240,12 +252,12 @@ fn convert_into_dst<Dst: RegionFile>(
         _ => true,
     };
 
-    let mut dst = open_region::<Dst>(dst_path, region)?;
+    let mut dst = open_known::<Dst>(dst_path, region)?;
     keep_lost_chunks(dst_path, &dst)?;
     let mut external_files = Vec::new();
     let result = match src_format {
         RegionFormat::Anvil => {
-            let src = open_region::<AnvilRegion>(src_path, region)?;
+            let src = open_known::<AnvilRegion>(src_path, region)?;
             if remove_source {
                 external_files = src.external_chunk_paths();
             }
@@ -259,7 +271,7 @@ fn convert_into_dst<Dst: RegionFile>(
             )?
         }
         RegionFormat::Linear => {
-            let src = open_region::<LinearV2File>(src_path, region)?;
+            let src = open_known::<LinearV2File>(src_path, region)?;
             transcode_chunks(
                 &src,
                 &mut dst,
@@ -270,7 +282,7 @@ fn convert_into_dst<Dst: RegionFile>(
             )?
         }
         RegionFormat::Pump => {
-            let src = open_region::<PumpFile>(src_path, region)?;
+            let src = open_known::<PumpFile>(src_path, region)?;
             transcode_chunks(
                 &src,
                 &mut dst,
