@@ -15,6 +15,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
@@ -164,11 +165,14 @@ public final class EntityBridge {
             Kind.UNSUPPORTED, UnsupportedAdvice.class
         );
         List<Class<?>> classes = entityClasses();
+        Set<String> unknown = new TreeSet<>();
+        for (Set<String> names : List.of(NO_STATE, STATE, STATE_OF_PLAYERS, UNSUPPORTED)) unknown.addAll(names);
         classes.add(CraftEntityEquipment.class);
         classes.add(CraftAttributeInstance.class);
         for (Class<?> type : classes) {
             Map<Kind, Class<?>> used = new EnumMap<>(Kind.class);
             for (MethodDescription method : TypeDescription.ForLoadedType.of(type).getDeclaredMethods()) {
+                unknown.remove(method.getName());
                 Kind kind = kind(method);
                 if (kind != Kind.NONE) used.put(kind, adviceByKind.get(kind));
             }
@@ -181,6 +185,7 @@ public final class EntityBridge {
                 return builder;
             });
         }
+        if (!unknown.isEmpty()) throw new IllegalStateException("EntityBridge names methods that no entity has: " + unknown);
         patchDirectCalls();
         patchLookup();
     }

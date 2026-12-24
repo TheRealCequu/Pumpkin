@@ -363,11 +363,23 @@ final class PlayerProbe {
         });
         // Like packet plugins: a handler in the connection that asks the player something for every packet, while
         // other threads send and the main thread changes the player.
+        actions.put("offline-id", call -> Bukkit.getOfflinePlayer(call.word(0)).getUniqueId().toString());
+        // It stays there, as those of scoreboards and holograms do. Packet libraries also put a channel of their own there.
+        actions.put("hook-packets", call -> {
+            channel(call.player(0)).pipeline().addBefore(
+                "packet_handler", "probe-hook", new io.netty.channel.ChannelDuplexHandler());
+            Object connection = connection(call.player(0));
+            connection.getClass().getField("channel").set(connection, new io.netty.channel.embedded.EmbeddedChannel());
+            return "hooked";
+        });
+        actions.put("refuse-login", call -> {
+            ((org.bukkit.event.player.AsyncPlayerPreLoginEvent) call.event()).disallow(
+                org.bukkit.event.player.AsyncPlayerPreLoginEvent.Result.KICK_BANNED, Component.text("not you"));
+            return "refused";
+        });
         actions.put("packet-plugin", call -> {
             Player player = call.player(0);
-            Object handle = player.getClass().getMethod("getHandle").invoke(player);
-            Object connection = field(field(handle, "connection"), "connection");
-            var channel = (io.netty.channel.Channel) field(connection, "channel");
+            var channel = channel(player);
             channel.pipeline().addBefore("packet_handler", "probe", new io.netty.channel.ChannelDuplexHandler() {
                 @Override
                 public void write(io.netty.channel.ChannelHandlerContext context, Object packet, io.netty.channel.ChannelPromise promise) throws Exception {
@@ -394,6 +406,15 @@ final class PlayerProbe {
             channel.pipeline().remove("probe");
             return "through";
         });
+    }
+
+    private static io.netty.channel.Channel channel(Player player) throws ReflectiveOperationException {
+        return (io.netty.channel.Channel) field(connection(player), "channel");
+    }
+
+    private static Object connection(Player player) throws ReflectiveOperationException {
+        Object handle = player.getClass().getMethod("getHandle").invoke(player);
+        return field(field(handle, "connection"), "connection");
     }
 
     private static Object field(Object object, String name) throws ReflectiveOperationException {

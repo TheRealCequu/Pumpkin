@@ -64,6 +64,7 @@ pub fn get_server_info(_: common::EmptyRequest) -> CallResult<server::ServerInfo
         allow_nether: basic.allow_nether,
         allow_end: basic.allow_end,
         online_mode: java.online_mode,
+        has_account_ids: server.has_account_ids(),
         hardcore: basic.hardcore,
         pvp: config.pvp.enabled,
         has_whitelist: server.white_list.load(Ordering::Relaxed),

@@ -42,6 +42,11 @@ public final class Probe extends JavaPlugin {
             throw new IllegalStateException(error);
         }
         recorder = new Recorder(this, journal);
+        // As packet libraries do it, before the server runs.
+        if (Files.exists(getDataPath().resolve("channel-listener"))) {
+            io.papermc.paper.network.ChannelInitializeListenerHolder.addListener(
+                net.kyori.adventure.key.Key.key("probe", "channel"), channel -> { });
+        }
         actions.put("record", call -> {
             long lines = call.number(0);
             for (int index = 1; call.has(index); index++) {

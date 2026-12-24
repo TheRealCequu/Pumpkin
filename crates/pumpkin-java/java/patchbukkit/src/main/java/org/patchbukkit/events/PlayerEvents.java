@@ -1,6 +1,8 @@
 package org.patchbukkit.events;
 
+import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.google.common.net.InetAddresses;
+import com.mojang.authlib.GameProfile;
 import com.mojang.datafixers.util.Either;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
@@ -158,10 +160,14 @@ final class PlayerEvents {
     }
 
     private static Fired asyncPreLogin(patchbukkit.events.AsyncPlayerPreLoginEvent data, boolean refused) {
+        UUID id = BridgeUtils.convertUuid(data.getPlayerUuid());
         AsyncPlayerPreLoginEvent event = new AsyncPlayerPreLoginEvent(
             data.getPlayerName(),
             InetAddresses.forString(data.getIpAddress()),
-            BridgeUtils.convertUuid(data.getPlayerUuid())
+            id,
+            false,
+            // Bukkit's own way to make a profile refuses names that the server allows.
+            new CraftPlayerProfile(new GameProfile(id, data.getPlayerName()))
         );
         if (refused) event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, Convert.text(data.getKickMessage()));
         return new Fired(event, answer -> {
