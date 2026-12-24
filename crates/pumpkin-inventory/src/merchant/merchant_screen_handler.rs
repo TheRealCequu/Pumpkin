@@ -358,6 +358,10 @@ impl ScreenHandler for MerchantScreenHandler {
         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
     }
 
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        self.update_result_slot();
+    }
+
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         const PLAYER_INVENTORY_START: i32 = 3;
         const PLAYER_HOTBAR_START: i32 = 30;
@@ -491,7 +495,7 @@ impl Slot for MerchantResultSlot {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         borrow::Cow,
         sync::atomic::{AtomicI32, AtomicUsize, Ordering},
@@ -515,7 +519,7 @@ mod tests {
 
     use super::*;
 
-    fn single_cost_offer(
+    pub fn single_cost_offer(
         cost: &'static Item,
         cost_count: u8,
         output: &'static Item,
