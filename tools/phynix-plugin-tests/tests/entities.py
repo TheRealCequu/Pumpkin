@@ -200,6 +200,110 @@ def entity_damage(t):
     t.equal("then it hurts again", 4, lost(server.probe(asked)))
 
 
+@test(broken={"one hit": "the inner damage counts once"})
+def entity_damage_again(t):
+    """A plugin hurts the victim again from the event of its damage."""
+    t.bot("Near")
+    tag = f"twice{t.number}"
+    summon(t, "pig", tag, dx=3)
+    hit = lambda: t.server.probe(f"entity-damage {tag} 4 generic")
+    if t.broken_by("one hit"):
+        same(t, "the inner damage counts once", hit())
+        return
+    # What is left for the outer damage is only what it has more than the inner one.
+    same(t, "the inner damage counts once", during(t, "EntityDamageEvent", "damage-again 3", hit)[0])
+
+
+@test(broken={"it stays dead": "the client hears of the second death"})
+def player_deaths(t):
+    """A player who came back can die again and sees it."""
+    bot = t.bot("Mortal")
+    t.console(f"kill {bot.name}")
+    bot.wait("death")
+    since = bot.mark()
+    bot.do("respawn")
+    bot.wait("respawn", since=since)
+    # A client that doesn't say when it has loaded is waited for, 60 ticks at most.
+    time.sleep(4)
+    t.equal("the client has its health again", 20.0, bot.state()["health"])
+    if not t.broken_by("it stays dead"):
+        t.console(f"damage {bot.name} 100")
+    time.sleep(1.5)
+    t.equal("the client hears of the second death", 1, len(bot.since(since, "death")))
+
+
+@test(broken={"nothing is set": "what is left of it"})
+def entity_settings(t):
+    """Settings that the server once dropped or cut."""
+    t.bot("Near")
+    tag = f"set{t.number}"
+    x, y, z = t.at(3)
+    t.equal("setting", "done", t.server.probe(f"entity-settings {tag} world {x} {y} {z}"))
+    if t.broken_by("nothing is set"):
+        t.console(f"data remove entity @e[tag={tag}item,limit=1] Owner")
+    time.sleep(1)
+    same(t, "what is left of it", t.server.probe(f"entity-settings-later {tag}"))
+    time.sleep(0.5)
+    t.like("the rocket is gone", "No entity", data(t, f"{tag}rocket", "Life"))
+
+
+@test(alone=True, broken={"nothing is cancelled": "a plugin keeps it wild"})
+def entity_small_events(t):
+    """Items that merge and vanish, slimes that split and wolves that are tamed."""
+    bot = t.bot("Tamer")
+    tag = f"small{t.number}"
+    said = "primary" if t.broken_by("nothing is cancelled") else "cancel"
+    x, y, z = t.at(5)
+
+    def items(count=2, age=0):
+        t.console(f"kill @e[tag={tag}]")
+        for dx in (0, 0.4)[:count]:
+            t.console(f'summon item {x + dx} {y} {z} {{Tags:["{tag}"],Age:{age},PickupDelay:1000s,Item:{{id:"minecraft:dirt",count:{3 if dx else 1}}}}}')
+
+    def left():
+        time.sleep(4)
+        found = t.query(f"execute if entity @e[tag={tag}]", "Test (passed|failed)")
+        return re.sub(r"^.*(Test \w+)(?:.*?(\d+))?.*$", r"\1 \2", found)
+
+    t.equal("a plugin forbids merging", "Test passed 2", during(t, "ItemMergeEvent", "cancel", lambda: (items(), left())[1])[0])
+    kept, heard = during(t, "ItemMergeEvent", "primary", lambda: (items(), left())[1])
+    t.equal("two items become one", ["Test passed 1", 1], [kept, len(heard)])
+    kept, heard = during(t, "ItemDespawnEvent", "cancel", lambda: (items(1, 5960), left())[1])
+    t.equal("a plugin keeps an item", ["Test passed 1", 1], [kept, len(heard)])
+    t.like("an item vanishes", "Test failed", (items(1, 5960), left())[1])
+
+    def split():
+        t.console(f'summon slime {x} {y} {z} {{Size:3,Tags:["{tag}"],CustomName:"{tag}"}}', f"kill @e[type=slime,tag={tag}]")
+        time.sleep(2)
+        found = t.query(f'execute if entity @e[type=slime,name={tag}]', "Test (passed|failed)")
+        t.console(f"kill @e[type=slime,name={tag}]")
+        time.sleep(2)
+        t.console("kill @e[type=slime]")
+        time.sleep(2)
+        t.console("kill @e[type=slime]")
+        return (re.findall(r"\d+$", found.strip()) or ["0"])[0]
+
+    t.equal("a plugin says how many slimes", ["1", True], [found if i == 0 else bool(found) for i, found in enumerate(
+        during(t, "SlimeSplitEvent", "event-split 1", split))])
+    t.equal("a plugin forbids to split", "0", during(t, "SlimeSplitEvent", "cancel", split)[0])
+
+    summon(t, "wolf", f"{tag}wolf", dx=2)
+    t.console(f"item replace entity {bot.name} weapon.mainhand with bone 64")
+    time.sleep(1)
+    wolf = bot.entities("wolf")[-1]["id"]
+
+    def feed():
+        for _ in range(30):
+            bot.do("interact", entity=wolf)
+        time.sleep(1)
+        return data(t, f"{tag}wolf", "Owner")
+
+    wild, heard = during(t, "EntityTameEvent", said, feed)
+    t.like("a plugin keeps it wild", "Found no", wild)
+    t.check("it was asked", "events", len(heard), len(heard) > 0)
+    t.like("then it is tame", r"\[I;", feed())
+
+
 @test(broken={"it lives": "it is dead"})
 def entity_death(t):
     t.bot("Near")
@@ -221,6 +325,15 @@ def entity_death(t):
     if events:
         events[0].pop("getDeathSoundPitch", None)
         same(t, "what the event says", events[0])
+
+    # Their greatest health is not that of their kind.
+    for kind, more in (("slime", "Size:3"), ("horse", 'attributes:[{id:"max_health",base:28d}],Health:20f')):
+        strong = f"{kind}strong{t.number}"
+        x, y, z = t.at(-6)
+        t.console(f"summon {kind} {x} {y} {z} {{NoAI:1b,Tags:[{strong}],{more}}}")
+        time.sleep(0.3)
+        heard = during(t, "EntityDeathEvent", "death-drop stone 1 0", lambda: (t.console(f"kill @e[tag={strong}]"), time.sleep(0.5)))[1]
+        t.equal(f"the death of a {kind}", ["done"], heard[:1])
 
     summon(t, "cow", saved, dx=-3)
     alive = during(t, "EntityDeathEvent", "cancel", lambda: server.probe(f"entity-kill {saved}"))[0]

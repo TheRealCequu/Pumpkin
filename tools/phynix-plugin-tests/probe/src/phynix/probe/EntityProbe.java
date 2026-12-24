@@ -176,6 +176,10 @@ record EntityProbe(Probe probe) {
             if (event.getTarget() != null) event.setTarget(tagged(call.word(0)));
             return "done";
         });
+        actions.put("event-split", call -> {
+            ((org.bukkit.event.entity.SlimeSplitEvent) call.event()).setCount(call.number(0));
+            return "done";
+        });
         // Only the block below the explosion breaks.
         actions.put("event-spare-below", call -> {
             EntityExplodeEvent event = (EntityExplodeEvent) call.event();
@@ -238,6 +242,18 @@ record EntityProbe(Probe probe) {
             ((LivingEntity) tagged(call.word(0))).attack(victim);
             var cause = victim.getLastDamageCause();
             return Map.of("lost", rounded(before - victim.getHealth()), "cause", cause == null ? "none" : cause.getCause().name());
+        });
+        // TAG X Y Z: settings that the server once dropped or cut
+        actions.put("entity-settings", call -> settings(call.word(0), call.location(1)));
+        actions.put("entity-settings-later", call -> settingsLater(call.word(0)));
+        // AMOUNT: hurts it again from the event of the first damage.
+        actions.put("damage-again", call -> {
+            LivingEntity entity = (LivingEntity) ((EntityDamageEvent) call.event()).getEntity();
+            if (entity.hasMetadata("again")) return "inner";
+            entity.setMetadata("again", new org.bukkit.metadata.FixedMetadataValue(probe, true));
+            entity.damage(Double.parseDouble(call.word(0)));
+            entity.removeMetadata("again", probe);
+            return "outer";
         });
         // Another thread reads the data while this one writes.
         actions.put("entity-data-race", call -> {
@@ -363,6 +379,62 @@ record EntityProbe(Probe probe) {
         said.put("isDead", attempt(entity::isDead));
         said.put("isValid", attempt(entity::isValid));
         return said;
+    }
+
+    private static Object settings(String tag, Location at) {
+        World world = at.getWorld();
+        var stone = world.spawn(at, org.bukkit.entity.FallingBlock.class, block -> {
+            block.setBlockData(Material.STONE.createBlockData());
+            block.setGravity(false);
+        });
+        stone.addScoreboardTag(tag + "stone");
+        var anvil = world.spawn(at.clone().add(1, 0, 0), org.bukkit.entity.BlockDisplay.class);
+        anvil.setBlock(Material.ANVIL.createBlockData("[facing=east]"));
+        anvil.addScoreboardTag(tag + "anvil");
+        var tnt = world.spawn(at.clone().add(2, 0, 0), org.bukkit.entity.TNTPrimed.class);
+        tnt.setBlockData(Material.GOLD_BLOCK.createBlockData());
+        tnt.setFuseTicks(100000);
+        tnt.addScoreboardTag(tag + "tnt");
+        var cow = world.spawn(at.clone().add(0, 0, 2), org.bukkit.entity.Cow.class, it -> it.setAI(false));
+        cow.addScoreboardTag(tag + "cow");
+        cow.setFireTicks(100000);
+        cow.setMaximumNoDamageTicks(60);
+        cow.setFreezeTicks(1000);
+        cow.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 100000, 0));
+        var wolf = world.spawn(at.clone().add(2, 0, 2), org.bukkit.entity.Wolf.class, it -> it.setAI(false));
+        wolf.addScoreboardTag(tag + "wolf");
+        wolf.setTamed(true);
+        wolf.setLeashHolder(cow);
+        var rocket = world.spawn(at.clone().add(4, 0, 0), org.bukkit.entity.Firework.class);
+        rocket.addScoreboardTag(tag + "rocket");
+        var meta = rocket.getFireworkMeta();
+        meta.addEffect(org.bukkit.FireworkEffect.builder().withColor(org.bukkit.Color.RED).build());
+        meta.setPower(100);
+        rocket.setFireworkMeta(meta);
+        rocket.setTicksToDetonate(5000);
+        var item = world.dropItem(at.clone().add(0, 0, 4), new ItemStack(Material.DIAMOND));
+        item.addScoreboardTag(tag + "item");
+        item.setOwner(new UUID(1, 2));
+        return "done";
+    }
+
+    private static Map<String, Object> settingsLater(String tag) {
+        Map<String, Object> found = new LinkedHashMap<>();
+        found.put("falling block", ((org.bukkit.entity.FallingBlock) tagged(tag + "stone")).getBlockData().getAsString());
+        found.put("block display", ((org.bukkit.entity.BlockDisplay) tagged(tag + "anvil")).getBlock().getAsString());
+        var tnt = (org.bukkit.entity.TNTPrimed) tagged(tag + "tnt");
+        found.put("tnt", List.of(tnt.getBlockData().getAsString(), tnt.getFuseTicks() > 90000));
+        LivingEntity cow = (LivingEntity) tagged(tag + "cow");
+        found.put("cow", List.of(cow.getFireTicks() > 90000, cow.getMaximumNoDamageTicks(), cow.getFreezeTicks() > 140));
+        var wolf = (org.bukkit.entity.Wolf) tagged(tag + "wolf");
+        found.put("wolf", List.of(wolf.isTamed(), wolf.getOwner() == null, wolf.isLeashed() && wolf.getLeashHolder().equals(cow)));
+        wolf.setLeashHolder(null);
+        found.put("free wolf", !wolf.isLeashed());
+        var rocket = (org.bukkit.entity.Firework) tagged(tag + "rocket");
+        found.put("rocket", List.of(rocket.getFireworkMeta().getEffects().size(), rocket.getTicksToDetonate() > 4000));
+        rocket.detonate();
+        found.put("item", String.valueOf(((Item) tagged(tag + "item")).getOwner()));
+        return found;
     }
 
     private static Map<String, Object> care(String tag, Location at) {
