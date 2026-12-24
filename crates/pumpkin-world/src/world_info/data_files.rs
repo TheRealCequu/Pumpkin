@@ -477,10 +477,16 @@ fn may_have_files(folder: &Path) -> bool {
     entries_of(folder).map_or(true, |entries| !entries.is_empty())
 }
 
+/// What the root of an own file system has, often without the right to look into it.
+pub const LOST_AND_FOUND: &str = "lost+found";
+
 /// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
 fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
     match fs::read_dir(folder) {
-        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Ok(entries) => entries
+            .map(|entry| Ok(entry?.path()))
+            .filter(|entry| !matches!(entry, Ok(path) if path.ends_with(LOST_AND_FOUND)))
+            .collect(),
         Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
         Err(error) => Err(error),
     }

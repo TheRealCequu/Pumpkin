@@ -245,6 +245,7 @@ fn old_world() -> TempDir {
     let folder = old_server("online-mode=true\nlevel-name=lobby");
     write(folder.path(), "lobby/level.dat", level(4671));
     write(folder.path(), "lobby/stats/a.json", "stats");
+    write(folder.path(), "lobby/lost+found/x", "");
     write(folder.path(), "lobby_nether/level.dat", nether_level());
     write(folder.path(), "lobby_nether/DIM-1/region/x", "nether");
     write(folder.path(), "lobby_nether/uid.dat", "id of the nether");
@@ -256,6 +257,7 @@ fn old_world() -> TempDir {
 fn copies_the_world_and_leaves_the_old_one() {
     let folder = old_world();
     let report = run(folder.path(), false).unwrap().unwrap();
+    assert!(!folder.path().join("phynix/lobby/lost+found").exists());
     let config = PumpkinConfig::load(folder.path()).unwrap();
     assert_eq!(config.basic.default_level_name, "phynix/lobby");
     assert_eq!(config.basic.seed.0, 42);
