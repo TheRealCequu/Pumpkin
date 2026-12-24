@@ -17,6 +17,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
+use crate::command::text_resolver::TextResolver;
 use crate::server::Server;
 
 const DESCRIPTION: &str = "Controls loaded data packs.";
@@ -467,7 +468,7 @@ struct DatapackCreateExecutor;
 impl CommandExecutor for DatapackCreateExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let name_str = StringArgumentType::get(context, "id")?;
-        let description = serde_json::to_value(ComponentArgumentType::get(context, "description")?)
+        let description = serde_json::to_value(TextResolver::argument(context, "description")?)
             .unwrap_or_else(|_| serde_json::Value::String(name_str.to_owned()));
 
         if !is_valid_pack_name(name_str) {

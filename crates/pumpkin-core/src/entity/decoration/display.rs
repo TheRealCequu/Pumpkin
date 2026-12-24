@@ -1,6 +1,6 @@
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
 };
 
@@ -11,10 +11,14 @@ use pumpkin_protocol::{
     java::client::play::MetadataSerializer,
     ser::{NetworkWriteExt, WritingError},
 };
-use pumpkin_util::{math::vector3::Vector3, text::TextComponent};
+use pumpkin_util::{
+    math::{vector2::Vector2, vector3::Vector3},
+    text::TextComponent,
+};
 use pumpkin_world::block::BlockStateCodec;
 
 use crate::{
+    command::{CommandSender, CommandSource, text_resolver::TextResolver},
     entity::{Entity, EntityBase, living::LivingEntity, text_from_nbt, text_to_nbt},
     server::Server,
 };
@@ -903,6 +907,7 @@ const DEFAULT_BACKGROUND: i32 = 0x4000_0000;
 const DEFAULT_TEXT_OPACITY: i8 = -1;
 
 pub struct TextDisplayEntity {
+    this: Weak<Self>,
     pub display: DisplayEntity,
     pub text: Mutex<TextComponent>,
     pub line_width: AtomicI32,
@@ -913,7 +918,8 @@ pub struct TextDisplayEntity {
 
 impl TextDisplayEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             display: DisplayEntity::new(entity),
             text: Mutex::new(TextComponent::text("")),
             line_width: AtomicI32::new(DEFAULT_LINE_WIDTH),
@@ -921,6 +927,31 @@ impl TextDisplayEntity {
             text_opacity: AtomicI8::new(DEFAULT_TEXT_OPACITY),
             flags: AtomicU8::new(0),
         })
+    }
+
+    /// A text that can't be resolved stays as it is.
+    fn resolve_text(&self, text: TextComponent) -> TextComponent {
+        let entity = &self.display.entity;
+        let world = entity.world.load_full();
+        let Some(server) = world.server.upgrade() else {
+            return text;
+        };
+        let source = CommandSource::new(
+            CommandSender::Dummy,
+            world,
+            None,
+            entity.pos.load(),
+            Vector2::new(entity.pitch.load(), entity.yaw.load()),
+            self.get_scoreboard_name(),
+            self.get_display_name(),
+            server,
+        );
+        let source = match self.this.upgrade() {
+            Some(this) => source.with_entity(this),
+            None => source,
+        };
+        let mut resolver = TextResolver::placed(&source);
+        resolver.resolve(&text).unwrap_or(text)
     }
 
     pub fn get_text(&self) -> TextComponent {
@@ -1085,10 +1116,11 @@ impl EntityBase for TextDisplayEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.display.read_display_nbt(nbt);
         if let Some(text) = nbt.get("text") {
+            let text = self.resolve_text(text_from_nbt(text));
             *self
                 .text
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = text_from_nbt(text);
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = text;
         }
         self.line_width.store(
             nbt.get_int("line_width").unwrap_or(DEFAULT_LINE_WIDTH),

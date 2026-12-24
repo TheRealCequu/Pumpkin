@@ -11,6 +11,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::text_resolver::TextResolver;
 use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
@@ -97,7 +98,7 @@ impl CommandExecutor for TeamAddExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let team_name = StringArgumentType::get(context, ARG_TEAM_NAME)?;
         let display_name = if self.has_display_name {
-            ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?
+            TextResolver::argument(context, ARG_DISPLAY_NAME)?
         } else {
             TextComponent::text(team_name.to_string())
         };
@@ -531,7 +532,7 @@ struct TeamModifyDisplayNameExecutor;
 impl CommandExecutor for TeamModifyDisplayNameExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let team_name = TeamArgumentType::get(context, ARG_TEAM)?;
-        let new_display_name = ComponentArgumentType::get(context, ARG_DISPLAY_NAME)?;
+        let new_display_name = TextResolver::argument(context, ARG_DISPLAY_NAME)?;
 
         let world = context.world().clone();
         let team_name_owned = team_name.to_string();
@@ -574,7 +575,7 @@ struct TeamModifyPrefixExecutor;
 impl CommandExecutor for TeamModifyPrefixExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let team_name = TeamArgumentType::get(context, ARG_TEAM)?;
-        let new_prefix = ComponentArgumentType::get(context, ARG_PREFIX)?;
+        let new_prefix = TextResolver::argument(context, ARG_PREFIX)?;
 
         let world = context.world().clone();
         let team_name_owned = team_name.to_string();
@@ -613,7 +614,7 @@ struct TeamModifySuffixExecutor;
 impl CommandExecutor for TeamModifySuffixExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let team_name = TeamArgumentType::get(context, ARG_TEAM)?;
-        let new_suffix = ComponentArgumentType::get(context, ARG_SUFFIX)?;
+        let new_suffix = TextResolver::argument(context, ARG_SUFFIX)?;
 
         let world = context.world().clone();
         let team_name_owned = team_name.to_string();

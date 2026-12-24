@@ -8,6 +8,8 @@ use crate::block::{
     GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs,
     OnStateReplacedArgs, PathComputationType, UseWithItemArgs,
 };
+use crate::command::{CommandSender, CommandSource, text_resolver::TextResolver};
+use crate::entity::EntityBase;
 use crate::entity::player::{Player, held_calls::call_or_hold};
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
@@ -24,7 +26,7 @@ use pumpkin_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
 };
 use pumpkin_macros::pumpkin_block;
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::text::TextComponent;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
@@ -261,7 +263,22 @@ impl BlockBehaviour for LecternBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
 
-        let book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
+        let mut book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
+        if let Some(server) = args.world.server.upgrade() {
+            let player = args.player;
+            let reader = args.world.get_player_by_uuid(player.gameprofile.id);
+            let source = CommandSource::new(
+                CommandSender::Dummy,
+                args.world.clone(),
+                reader.map(|player| player as Arc<dyn EntityBase>),
+                args.position.to_centered_f64(),
+                Vector2::default(),
+                player.gameprofile.name.clone(),
+                player.get_display_name(),
+                server,
+            );
+            TextResolver::placed(&source).resolve_book(&mut book);
+        }
         lectern.set_stack(0, book);
 
         Self::set_has_book(args.world, args.position, true);

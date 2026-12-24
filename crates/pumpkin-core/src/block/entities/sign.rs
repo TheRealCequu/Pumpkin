@@ -4,16 +4,10 @@ use std::sync::{
 };
 
 use super::BlockEntity;
-use crate::command::argument_types::{
-    argument_type::ArgumentType, coordinates::block_pos::BlockPosArgumentType,
-    identifier::IdentifierArgumentType, nbt_path::NbtPathArgumentType,
-};
-use crate::command::commands::{
-    DataAccessor, EntityDataAccessor, StorageDataAccessor, snbt_colorful_display,
-};
 use crate::command::{
-    CommandSender, argument_types::entity_selector::parser::EntitySelectorParser,
-    context::command_source::CommandSource, string_reader::StringReader,
+    CommandSender,
+    context::command_source::CommandSource,
+    text_resolver::{TextResolver, remove_unresolved},
 };
 use crate::entity::player::Player;
 use crate::world::World;
@@ -107,7 +101,7 @@ pub(crate) fn display_line(message: &str) -> TextComponent {
         return component;
     }
     let mut tag = write_sign_line(message);
-    let _ = resolve_component(&mut tag, None, 0, &mut 0);
+    remove_unresolved(&mut tag, 0);
     TextComponent::from_nbt(&tag)
 }
 
@@ -711,218 +705,9 @@ impl<'a> SignEntityRef<'a> {
 
 fn resolve_line(line: &str, source: &CommandSource) -> Option<TextComponent> {
     let mut tag = write_sign_line(line);
-    resolve_component(&mut tag, Some(source), 0, &mut 0)?;
+    // A failed lookup leaves the whole stored line intact, including its siblings.
+    TextResolver::placed(source).resolve_tag(&mut tag).ok()?;
     TextComponent::try_from_nbt(&tag)
-}
-
-// Resolve dynamic contents before converting into the shared display component.
-// A failed lookup leaves the whole stored line intact, including its siblings.
-fn resolve_component(
-    tag: &mut NbtTag,
-    source: Option<&CommandSource>,
-    depth: usize,
-    resolved: &mut usize,
-) -> Option<()> {
-    const DEFAULT_RESOLVED_COMPONENT_LIMIT: usize = 65_536;
-    if depth > 100 {
-        return Some(());
-    }
-    let data = match tag {
-        NbtTag::List(parts) => {
-            for child in parts {
-                resolve_component(child, source, depth, resolved)?;
-            }
-            return Some(());
-        }
-        NbtTag::Compound(data) => data,
-        _ => return Some(()),
-    };
-    for key in ["extra", "with", "separator"] {
-        if let Some(child) = data.child_tags.get_mut(key) {
-            resolve_component(child, source, depth + 1, resolved)?;
-        }
-    }
-    if let Some(NbtTag::Compound(hover)) = data.child_tags.get_mut("hover_event")
-        && hover.get_string("action") == Some("show_text")
-        && let Some(child) = hover.child_tags.get_mut("value")
-    {
-        resolve_component(child, source, depth + 1, resolved)?;
-    }
-    let Some(source) = source else {
-        // Keep literal siblings and styles when displaying a line without resolving data sources.
-        if data.get_compound("score").is_some() || data.get_string("nbt").is_some() {
-            data.child_tags.remove("score");
-            data.child_tags.remove("nbt");
-            data.put_string("text", String::new());
-        }
-        return Some(());
-    };
-    let mut content = if let Some(score) = data.get_compound("score") {
-        resolve_score(score, source)?
-    } else if let Some(selector) = data.get_string("selector") {
-        let selector = EntitySelectorParser::new(&mut StringReader::new(selector), true)
-            .parse_and_consume()
-            .ok()?;
-        let separator = data
-            .get("separator")
-            .and_then(TextComponent::try_from_nbt)
-            .unwrap_or_else(|| {
-                TextComponent::text(", ").color_named(pumpkin_util::text::color::NamedColor::Gray)
-            });
-        let entities = selector.find_entities(source).ok()?;
-        if let [entity] = entities.as_slice() {
-            entity.get_display_name()
-        } else {
-            let mut names = TextComponent::empty();
-            for (i, entity) in entities.into_iter().enumerate() {
-                if i > 0 {
-                    names.0.extra.push(separator.0.clone());
-                }
-                names.0.extra.push(entity.get_display_name().0);
-            }
-            names
-        }
-    } else if data.get_string("nbt").is_some() {
-        if *resolved > DEFAULT_RESOLVED_COMPONENT_LIMIT {
-            TextComponent::empty()
-        } else {
-            *resolved += 1;
-            resolve_nbt(data, source, depth + 1, resolved)?
-        }
-    } else {
-        return Some(());
-    };
-    // MutableComponent.withStyle overlays the original style on the resolved
-    // root. Moving it to a child would hide its click event from the sign.
-    data.put_string("text", String::new());
-    let mut line = TextComponent::try_from_nbt(tag)?;
-    content.0.extra.append(&mut line.0.extra);
-    let mut result = content.to_nbt_compound_for_version(&CURRENT_MC_VERSION);
-    if !line.0.style.is_empty() {
-        let mut style = line.to_nbt_compound_for_version(&CURRENT_MC_VERSION);
-        style.child_tags.remove("text");
-        result.child_tags.extend(style.child_tags);
-    }
-    *tag = NbtTag::Compound(result);
-    Some(())
-}
-
-fn resolve_score(data: &NbtCompound, source: &CommandSource) -> Option<TextComponent> {
-    use pumpkin_protocol::NumberFormat;
-    let mut name = data.get_string("name")?.to_owned();
-    if name.starts_with('@') {
-        let selector = EntitySelectorParser::new(&mut StringReader::new(name.as_str()), true)
-            .parse_and_consume()
-            .ok()?;
-        match selector.find_entities(source).ok()?.as_slice() {
-            [] => {}
-            [entity] => name = entity.get_scoreboard_name(),
-            _ => return None,
-        }
-    }
-    let objective = data.get_string("objective")?;
-    let board = source
-        .world
-        .as_ref()?
-        .scoreboard
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(score) = board.get_score(&name, objective) else {
-        return Some(TextComponent::empty());
-    };
-    let format = score
-        .number_format
-        .as_ref()
-        .or_else(|| board.get_objective(objective)?.number_format.as_ref());
-    let mut value = TextComponent::text(score.value.0.to_string());
-    match format {
-        Some(NumberFormat::Blank) => return Some(TextComponent::empty()),
-        Some(NumberFormat::Fixed(text)) => return Some(text.clone()),
-        Some(NumberFormat::Styled(style)) => *value.0.style = style.clone(),
-        None => {}
-    }
-    Some(value)
-}
-
-fn resolve_nbt(
-    data: &NbtCompound,
-    source: &CommandSource,
-    depth: usize,
-    resolved: &mut usize,
-) -> Option<TextComponent> {
-    let path = ArgumentType::<CommandSource>::parse(
-        &NbtPathArgumentType,
-        &mut StringReader::new(data.get_string("nbt")?),
-    )
-    .ok()?;
-    let mut inputs = Vec::new();
-    if let Some(storage) = data.get_string("storage") {
-        let id = ArgumentType::<CommandSource>::parse(
-            &IdentifierArgumentType,
-            &mut StringReader::new(storage),
-        )
-        .ok()?;
-        inputs.push(
-            StorageDataAccessor::new(id.to_string(), source.server.clone()?)
-                .get_data()
-                .ok()?,
-        );
-    } else if let Some(entity) = data.get_string("entity") {
-        let selector = EntitySelectorParser::new(&mut StringReader::new(entity), true)
-            .parse_and_consume()
-            .ok()?;
-        for entity in selector.find_entities(source).ok()? {
-            inputs.push(EntityDataAccessor::new(entity).get_data().ok()?);
-        }
-    } else {
-        let coordinates = ArgumentType::<CommandSource>::parse(
-            &BlockPosArgumentType,
-            &mut StringReader::new(data.get_string("block")?),
-        )
-        .ok()?;
-        let pos = BlockPos::floored_v(coordinates.resolve(source));
-        let world = source.world.as_ref()?;
-        if world.level.is_chunk_loaded(&pos.chunk_position())
-            && let Some(entity) = world.get_block_entity(&pos)
-        {
-            let mut nbt = NbtCompound::new();
-            entity.write_internal(&mut nbt);
-            inputs.push(nbt);
-        }
-    }
-    let separator = data
-        .get("separator")
-        .and_then(TextComponent::try_from_nbt)
-        .unwrap_or_else(|| TextComponent::text(", "));
-    let mut result: Option<TextComponent> = None;
-    for input in inputs {
-        let Ok(values) = path.get(&NbtTag::Compound(input)) else {
-            continue;
-        };
-        for mut value in values {
-            let text = if data.get_bool("interpret") == Some(true) {
-                if resolve_component(&mut value, Some(source), depth, resolved).is_none() {
-                    continue;
-                }
-                let Some(text) = TextComponent::try_from_nbt(&value) else {
-                    continue;
-                };
-                text
-            } else {
-                let text = snbt_colorful_display(&value, 0);
-                if data.get_bool("plain") == Some(true) {
-                    TextComponent::text(text.get_text())
-                } else {
-                    text
-                }
-            };
-            result = Some(match result {
-                Some(previous) => previous.add_child(separator.clone()).add_child(text),
-                None => text,
-            });
-        }
-    }
-    Some(result.unwrap_or_else(TextComponent::empty))
 }
 
 /// Writes the sign's operator-feature flag, matching vanilla's write-only-when-true NBT.

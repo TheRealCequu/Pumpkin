@@ -32,6 +32,7 @@ pub mod commands;
 pub mod context;
 pub mod node;
 pub mod plugin_runtime;
+pub(crate) mod text_resolver;
 
 pub mod dispatcher {
     pub use pumpkin_command::dispatcher::*;

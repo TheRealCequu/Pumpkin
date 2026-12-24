@@ -390,6 +390,7 @@ use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::{CommandSource, Origin};
 use crate::command::node::dispatcher::CommandDispatcher;
+use crate::command::text_resolver::TextResolver;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
@@ -3637,7 +3638,20 @@ impl Player {
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
+    /// Vanilla `ServerPlayer.openItemGui`.
     pub fn open_book(&self, hand: Hand) {
+        let world = self.world();
+        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id)
+            && let Some(server) = world.server.upgrade()
+        {
+            let held = self.inventory().get_stack_in_hand(hand);
+            let mut book = held.clone();
+            let source = player.get_command_source(&server);
+            let was_resolved = TextResolver::placed(&source).resolve_book(&mut book);
+            if self.inventory().replace_stack_in_hand(hand, &held, book) && was_resolved {
+                self.sync_hand(hand);
+            }
+        }
         let hand_val = match hand {
             Hand::Right => 0,
             Hand::Left => 1,
