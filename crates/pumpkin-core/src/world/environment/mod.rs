@@ -1,4 +1,5 @@
 use pumpkin_data::biome::{SpawnCosts, Spawner};
+use pumpkin_data::chunk::Biome;
 use pumpkin_data::dimension::BedRule;
 use pumpkin_data::entity::{EntityType, MobCategory};
 use pumpkin_data::environment_attribute::{
@@ -254,19 +255,7 @@ impl<'a> EnvironmentAttributes<'a> {
         category: &'static MobCategory,
         pos: &BlockPos,
     ) -> &'static [Spawner] {
-        let spawners = &self.world.get_biome(pos).spawners;
-        match category.id {
-            id if id == MobCategory::MONSTER.id => spawners.monster,
-            id if id == MobCategory::CREATURE.id => spawners.creature,
-            id if id == MobCategory::AMBIENT.id => spawners.ambient,
-            id if id == MobCategory::AXOLOTLS.id => spawners.axolotls,
-            id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
-                spawners.underground_water_creature
-            }
-            id if id == MobCategory::WATER_CREATURE.id => spawners.water_creature,
-            id if id == MobCategory::WATER_AMBIENT.id => spawners.water_ambient,
-            _ => spawners.misc,
-        }
+        spawners_of(self.world.get_biome(pos), category)
     }
 
     /// Evaluates `EnvironmentAttributes.NATURAL_MOB_SPAWNS` spawn cost for `entity_type` at `pos`.
@@ -311,6 +300,23 @@ impl<'a> EnvironmentAttributes<'a> {
     #[must_use]
     pub fn get_value_activity(&self, baby: bool, _pos: &BlockPos) -> Activity {
         self.get_dimension_value_activity(baby)
+    }
+}
+
+#[must_use]
+pub fn spawners_of(biome: &'static Biome, category: &MobCategory) -> &'static [Spawner] {
+    let spawners = &biome.spawners;
+    match category.id {
+        id if id == MobCategory::MONSTER.id => spawners.monster,
+        id if id == MobCategory::CREATURE.id => spawners.creature,
+        id if id == MobCategory::AMBIENT.id => spawners.ambient,
+        id if id == MobCategory::AXOLOTLS.id => spawners.axolotls,
+        id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
+            spawners.underground_water_creature
+        }
+        id if id == MobCategory::WATER_CREATURE.id => spawners.water_creature,
+        id if id == MobCategory::WATER_AMBIENT.id => spawners.water_ambient,
+        _ => spawners.misc,
     }
 }
 
