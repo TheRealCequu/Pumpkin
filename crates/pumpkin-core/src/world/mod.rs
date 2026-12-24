@@ -598,7 +598,12 @@ pub(crate) struct RecordedChanges {
 std::thread_local! {
     /// The items that this thread drops, while it breaks a block for a player and a plugin wants
     /// to know.
-    static MINED_DROPS: RefCell<Option<Vec<MinedDrop>>> = const { RefCell::new(None) };
+    static MINED_DROPS: RefCell<Option<HeldDrops>> = const { RefCell::new(None) };
+}
+
+struct HeldDrops {
+    world: Uuid,
+    items: Vec<MinedDrop>,
 }
 
 struct MinedDrop {
@@ -618,7 +623,7 @@ impl MinedDrop {
 /// Holds back the items that this thread drops. They are spawned when it is dropped.
 struct MinedDrops<'a> {
     world: &'a Arc<World>,
-    outer: Option<Vec<MinedDrop>>,
+    outer: Option<HeldDrops>,
     /// What the block had of its own.
     entity: Option<NbtCompound>,
 }
@@ -634,7 +639,10 @@ impl<'a> MinedDrops<'a> {
         Self {
             world,
             entity,
-            outer: MINED_DROPS.replace(Some(Vec::new())),
+            outer: MINED_DROPS.replace(Some(HeldDrops {
+                world: world.uuid,
+                items: Vec::new(),
+            })),
         }
     }
 
@@ -644,7 +652,9 @@ impl<'a> MinedDrops<'a> {
             return;
         };
         // What the listeners drop is not part of it.
-        let mut drops = MINED_DROPS.replace(None).unwrap_or_default();
+        let mut drops = MINED_DROPS
+            .replace(None)
+            .map_or_else(Vec::new, |held| held.items);
         let stacks = drops
             .iter()
             .filter_map(|drop| {
@@ -680,7 +690,10 @@ impl<'a> MinedDrops<'a> {
             }
             item.is_some()
         });
-        MINED_DROPS.set(Some(drops));
+        MINED_DROPS.set(Some(HeldDrops {
+            world: self.world.uuid,
+            items: drops,
+        }));
         let world = self.world;
         drop(self);
         for added in items {
@@ -691,11 +704,11 @@ impl<'a> MinedDrops<'a> {
 
 impl Drop for MinedDrops<'_> {
     fn drop(&mut self) {
-        let drops = MINED_DROPS.replace(self.outer.take()).unwrap_or_default();
+        let drops = MINED_DROPS.replace(self.outer.take());
         for MinedDrop {
             item,
             mut exemptions,
-        } in drops
+        } in drops.into_iter().flat_map(|held| held.items)
         {
             entity_limits::swap_exemptions(&mut exemptions);
             self.world.spawn_entity(item);
@@ -8490,8 +8503,9 @@ impl World {
         if entity.get_entity().entity_type == &EntityType::ITEM {
             let held_back = MINED_DROPS.with_borrow_mut(|drops| {
                 let item = entity.clone();
-                drops.as_mut().map(|drops| {
-                    drops.push(MinedDrop {
+                let drops = drops.as_mut().filter(|held| held.world == self.uuid);
+                drops.map(|drops| {
+                    drops.items.push(MinedDrop {
                         item,
                         exemptions: entity_limits::exemptions(),
                     });
@@ -9620,8 +9634,8 @@ impl World {
     }
 
     /// Whether this thread asks the plugins about all items of a block at once.
-    pub(crate) fn holds_drops_back() -> bool {
-        MINED_DROPS.with_borrow(Option::is_some)
+    pub(crate) fn holds_drops_back(&self) -> bool {
+        MINED_DROPS.with_borrow(|held| held.as_ref().is_some_and(|held| held.world == self.uuid))
     }
 
     fn drop_creative_hive(self: &Arc<Self>, position: &BlockPos, stack: ItemStack) {

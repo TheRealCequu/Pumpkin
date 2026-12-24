@@ -162,7 +162,9 @@ final class BlockEvents {
         ServerLevel level = ((CraftWorld) block.getWorld()).getHandle();
         List<Item> drops = new ArrayList<>(data.getItemsCount());
         for (int i = 0; i < data.getItemsCount(); i++) {
-            Vec3 at = data.getPositions(i);
+            // Another plugin of the server may have added items without a place.
+            Vec3 at = i < data.getPositionsCount() ? data.getPositions(i) : Vec3.newBuilder()
+                .setX(block.getX() + 0.5).setY(block.getY() + 0.5).setZ(block.getZ() + 0.5).build();
             ItemEntity drop = new ItemEntity(level, at.getX(), at.getY(), at.getZ(), Convert.item(data.getItems(i)));
             drop.setDefaultPickUpDelay();
             drops.add((Item) drop.getBukkitEntity());
@@ -183,7 +185,7 @@ final class BlockEvents {
                     ? CraftItemStack.asNMSCopy(drop.getItemStack()) : net.minecraft.world.item.ItemStack.EMPTY));
             }
             for (Item item : added) {
-                if (!item.isValid()) left.addItems(Convert.item(CraftItemStack.asNMSCopy(item.getItemStack())));
+                if (!item.isValid() && !item.isDead()) left.addItems(Convert.item(CraftItemStack.asNMSCopy(item.getItemStack())));
             }
             answer.setBlockDropItem(left);
         });
