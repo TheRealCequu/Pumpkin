@@ -196,7 +196,10 @@ async fn who_is_killed_during_a_packet_finishes_it_first() -> TestResult {
     let data = &player.get_entity().synched_data;
     let told = data.get_non_default_values_for_version(&CURRENT_MC_VERSION);
     player.living_entity.set_health(0.0);
-    assert!(told == data.get_non_default_values_for_version(&CURRENT_MC_VERSION));
+    assert_eq!(
+        told,
+        data.get_non_default_values_for_version(&CURRENT_MC_VERSION)
+    );
     Ok(())
 }
 

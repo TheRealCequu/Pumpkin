@@ -3116,6 +3116,7 @@ impl Player {
             }
         }
         let place = Self::find_respawn_place(world, &point, consume);
+        drop(held);
         if place.is_none() && !is_complete {
             return Err(RespawnChunkUnavailable);
         }
