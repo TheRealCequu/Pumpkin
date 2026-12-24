@@ -1,20 +1,21 @@
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{Cursor, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use tracing::{info, warn};
 
 use flate2::Compression;
-use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use pumpkin_data::poi_type::PoiType;
 use pumpkin_data::tag::{PointOfInterestType, Taggable};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
+use crate::chunk::format::anvil;
 use crate::chunk::io::write_file_atomically;
 
 mod record;
@@ -92,6 +93,8 @@ pub struct PoiRegion {
     sections: FxHashMap<SectionPos, FxHashMap<(i32, i32, i32), PoiEntry>>,
     /// The sections that make a village: an entry of a village in them is taken.
     village_sections: rustc_hash::FxHashSet<SectionPos>,
+    /// Sections that vanilla has to compare with their blocks, `Valid` is 0 in the file.
+    invalid_sections: rustc_hash::FxHashSet<SectionPos>,
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
@@ -219,7 +222,7 @@ impl PoiRegion {
             chunk.sections.insert(
                 section.y.to_string(),
                 PoiSectionData {
-                    valid: 1,
+                    valid: i8::from(!self.invalid_sections.contains(section)),
                     records: entries.values().cloned().collect(),
                 },
             );
@@ -229,22 +232,20 @@ impl PoiRegion {
 
     /// Compress chunk data to bytes
     fn compress_chunk_data(chunk_data: &PoiChunkData) -> std::io::Result<Vec<u8>> {
-        let mut root = pumpkin_nbt::compound::NbtCompound::new();
+        let mut root = NbtCompound::new();
         root.put_int("DataVersion", chunk_data.data_version);
 
-        let mut sections_comp = pumpkin_nbt::compound::NbtCompound::new();
+        let mut sections_comp = NbtCompound::new();
         for (sec_key, sec_data) in &chunk_data.sections {
-            let mut sec_comp = pumpkin_nbt::compound::NbtCompound::new();
+            let mut sec_comp = NbtCompound::new();
             sec_comp.put_byte("Valid", sec_data.valid);
             let mut rec_list = Vec::new();
             for rec in &sec_data.records {
-                let mut rec_comp = pumpkin_nbt::compound::NbtCompound::new();
-                rec_comp.put_int("x", rec.x);
-                rec_comp.put_int("y", rec.y);
-                rec_comp.put_int("z", rec.z);
+                let mut rec_comp = NbtCompound::new();
+                rec_comp.put("pos", NbtTag::IntArray(vec![rec.x, rec.y, rec.z]));
                 rec_comp.put_string("type", rec.poi_type.clone());
                 rec_comp.put_int("free_tickets", rec.free_tickets);
-                rec_list.push(pumpkin_nbt::tag::NbtTag::Compound(rec_comp));
+                rec_list.push(NbtTag::Compound(rec_comp));
             }
             sec_comp.put_list("Records", rec_list);
             sections_comp.put_compound(sec_key, sec_comp);
@@ -258,10 +259,15 @@ impl PoiRegion {
     }
 
     /// Decompress chunk data from bytes
-    fn decompress_chunk_data(compressed: &[u8]) -> std::io::Result<PoiChunkData> {
-        let mut decoder = ZlibDecoder::new(compressed);
-        let mut uncompressed = Vec::new();
-        decoder.read_to_end(&mut uncompressed)?;
+    fn decompress_chunk_data(compression: u8, data: &[u8]) -> std::io::Result<PoiChunkData> {
+        let invalid = |error: String| std::io::Error::new(ErrorKind::InvalidData, error);
+        let uncompressed = match anvil::Compression::from_byte(compression) {
+            Ok(Some(compression)) => compression
+                .decompress_data(data)
+                .map_err(|error| invalid(error.to_string()))?,
+            Ok(None) => data.into(),
+            Err(()) => return Err(invalid(format!("unknown compression {compression}"))),
+        };
 
         let mut cursor = Cursor::new(uncompressed);
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
@@ -275,23 +281,13 @@ impl PoiRegion {
 
         if let Some(sec_tag) = nbt.get_compound("Sections") {
             for (sec_key, tag) in &sec_tag.child_tags {
-                if let pumpkin_nbt::tag::NbtTag::Compound(sec_comp) = tag {
+                if let NbtTag::Compound(sec_comp) = tag {
                     let valid = sec_comp.get_byte("Valid").unwrap_or(1);
                     let mut records = Vec::new();
-                    if let Some(pumpkin_nbt::tag::NbtTag::List(rec_list)) = sec_comp.get("Records")
-                    {
+                    if let Some(NbtTag::List(rec_list)) = sec_comp.get("Records") {
                         for rec_t in rec_list {
-                            if let pumpkin_nbt::tag::NbtTag::Compound(rc) = rec_t {
-                                records.push(PoiEntry {
-                                    x: rc.get_int("x").unwrap_or(0),
-                                    y: rc.get_int("y").unwrap_or(0),
-                                    z: rc.get_int("z").unwrap_or(0),
-                                    poi_type: rc
-                                        .get_string("type")
-                                        .unwrap_or(POI_TYPE_NETHER_PORTAL)
-                                        .to_string(),
-                                    free_tickets: rc.get_int("free_tickets").unwrap_or(0),
-                                });
+                            if let NbtTag::Compound(rc) = rec_t {
+                                records.extend(read_record(rc));
                             }
                         }
                     }
@@ -387,16 +383,19 @@ impl PoiRegion {
             ]) as usize;
             let compression = chunk_bytes[4];
 
-            if compression != COMPRESSION_ZLIB || length < 1 || length > chunk_bytes.len() - 4 {
+            if length < 1 || length > chunk_bytes.len() - 4 {
                 continue;
             }
 
             let compressed = &chunk_bytes[5..5 + length - 1];
 
-            match Self::decompress_chunk_data(compressed) {
+            match Self::decompress_chunk_data(compression, compressed) {
                 Ok(chunk_data) => {
                     for (_section_key, section) in chunk_data.sections {
                         for entry in section.records {
+                            if Self::chunk_index(entry.x >> 4, entry.z >> 4) != index {
+                                continue;
+                            }
                             let section_pos = SectionPos::of(&entry.pos());
                             let key = (entry.x, entry.y, entry.z);
                             region
@@ -404,6 +403,9 @@ impl PoiRegion {
                                 .entry(section_pos)
                                 .or_default()
                                 .insert(key, entry);
+                            if section.valid == 0 {
+                                region.invalid_sections.insert(section_pos);
+                            }
                         }
                     }
                 }
@@ -420,6 +422,25 @@ impl PoiRegion {
         region.dirty = false;
         Ok(region)
     }
+}
+
+fn read_record(record: &NbtCompound) -> Option<PoiEntry> {
+    let (x, y, z) = match record.get_int_array("pos") {
+        Some(&[x, y, z]) => (x, y, z),
+        // How earlier builds saved it.
+        _ => (
+            record.get_int("x")?,
+            record.get_int("y")?,
+            record.get_int("z")?,
+        ),
+    };
+    Some(PoiEntry {
+        x,
+        y,
+        z,
+        poi_type: record.get_string("type")?.to_owned(),
+        free_tickets: record.get_int("free_tickets").unwrap_or(0),
+    })
 }
 
 fn poi_type_string(poi_type: PoiType) -> String {
@@ -749,6 +770,8 @@ impl PoiStorage {
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
         let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
 
+        region.invalid_sections.remove(&section);
+
         let found_positions: FxHashMap<(i32, i32, i32), PoiType> = found
             .iter()
             .map(|(pos, poi_type)| ((pos.0.x, pos.0.y, pos.0.z), *poi_type))
@@ -1039,6 +1062,63 @@ mod tests {
         assert_eq!(results2.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_region_of_vanilla_is_read() -> std::io::Result<()> {
+        // `PoiSection.Packed` and `PoiRecord.Packed` as the official server saves them.
+        fn chunk(records: &[[i32; 3]]) -> Vec<u8> {
+            let records = records.iter().map(|pos| {
+                let mut record = NbtCompound::new();
+                record.put("pos", NbtTag::IntArray(pos.to_vec()));
+                record.put_string("type", POI_TYPE_NETHER_PORTAL.to_owned());
+                record.put_int("free_tickets", 0);
+                NbtTag::Compound(record)
+            });
+            let mut section = NbtCompound::new();
+            section.put_bool("Valid", true);
+            section.put_list("Records", records.collect());
+            let mut sections = NbtCompound::new();
+            sections.put_compound("4", section);
+            let mut root = NbtCompound::new();
+            root.put_compound("Sections", sections);
+            root.put_int("DataVersion", DATA_VERSION);
+            pumpkin_nbt::Nbt::from(root).write().to_vec()
+        }
+
+        const NO_COMPRESSION: u8 = 3;
+        let portals = [[60, 70, 1], [100, 71, 40]];
+        let mut file = vec![0; HEADER_SIZE];
+        for [x, y, z] in portals {
+            // The second record is not of this chunk.
+            let data = chunk(&[[x, y, z], [x + 16, y, z]]);
+            let sector = file.len() / SECTOR_SIZE;
+            file.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
+            file.push(NO_COMPRESSION);
+            file.extend_from_slice(&data);
+            file.resize(file.len().next_multiple_of(SECTOR_SIZE), 0);
+            let entry = PoiRegion::chunk_index(x >> 4, z >> 4) * 4;
+            file[entry..entry + 4].copy_from_slice(&((sector << 8 | 1) as u32).to_be_bytes());
+        }
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("r.0.0.mca");
+        std::fs::write(&path, file)?;
+
+        let around = BlockPos::new(0, 64, 0);
+        for _ in 0..2 {
+            let mut storage = PoiStorage::new(folder.path().to_owned());
+            let mut found: Vec<_> = storage
+                .get_in_square(around, 128, Some(POI_TYPE_NETHER_PORTAL))
+                .iter()
+                .map(|pos| [pos.0.x, pos.0.y, pos.0.z])
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, portals);
+            // Read again from what is saved here.
+            storage.get_or_load_region(0, 0).mark_dirty(3, 0);
+            PoiStorage::save_all(&Mutex::new(storage))?;
+        }
+        Ok(())
     }
 
     #[test]
