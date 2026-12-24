@@ -1301,11 +1301,17 @@ async fn topological_sort_skips_only_the_broken_plugin() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn plugins_that_hang_do_not_keep_the_server_from_stopping() {
     let world = tempfile::tempdir().unwrap();
     let loader = Arc::new(TestLoader::default());
-    let hangs = || hook(|_| std::future::pending());
+    let hangs = || {
+        hook(|_| async {
+            loop {
+                std::thread::park();
+            }
+        })
+    };
     let mut paths = vec![loader.add("c", ok(), ok())];
     // Unloaded before what they depend on.
     for (name, on) in [("b", "c"), ("a", "b")] {

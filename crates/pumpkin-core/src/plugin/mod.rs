@@ -32,7 +32,7 @@ pub mod loader;
 /// host features.
 pub mod permissions;
 mod reloading;
-mod unload;
+pub(crate) mod unload;
 
 use unload::{UnloadGuard, release_library};
 

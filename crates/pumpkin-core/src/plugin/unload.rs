@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use tokio::time::Instant;
+use tokio::{runtime::Handle, sync::oneshot, time::Instant};
 use tracing::{error, warn};
 
 use super::{
@@ -17,6 +17,24 @@ use super::{
     PluginMetadata, PluginState, PluginStatus, UNLOAD_PATIENCE, UNLOADING_PLUGINS, keep_library,
     loader::{LoaderError, PluginLoader},
 };
+
+/// Runs work of a plugin that may block its thread for good. The few threads of the runtime have to
+/// stay free then, or not even a time limit would end the wait for the plugin.
+pub(crate) fn on_own_thread<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> oneshot::Receiver<T> {
+    let (sender, receiver) = oneshot::channel();
+    let runtime = Handle::current();
+    let thread = std::thread::Builder::new()
+        .name("Plugin end".to_string())
+        .spawn(move || {
+            let _ = sender.send(runtime.block_on(work));
+        });
+    if let Err(error) = thread {
+        error!("Failed to start a thread for a plugin: {error}");
+    }
+    receiver
+}
 
 /// Handlers, services and loaders taken off a plugin. Their code lives in its library.
 pub(super) struct Registrations {
@@ -391,8 +409,8 @@ impl PluginManager {
                 .await
         });
         let task = match initializing {
-            Some(caller) => tokio::spawn(INITIALIZING_PLUGIN.scope(caller, release)),
-            None => tokio::spawn(release),
+            Some(caller) => on_own_thread(INITIALIZING_PLUGIN.scope(caller, release)),
+            None => on_own_thread(release),
         };
         task.await.map_err(|e| {
             ManagerError::LoaderError(LoaderError::RuntimeError(format!(

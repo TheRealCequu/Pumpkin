@@ -23,6 +23,7 @@ use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, DisconnectReason, PacketHandlerResult, PacketRateLimiter};
 use crate::net::{lan_broadcast::LANBroadcast, management::ManagementServer, query};
 use crate::plugin::loader::PluginLoader;
+use crate::plugin::unload::on_own_thread;
 use crate::server::{Server, ticker::Ticker};
 use plugin::server::server_load::{LoadType, ServerLoadEvent};
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -330,6 +331,9 @@ pub enum ServerSetupError {
     #[error("Failed to spawn the Server-Ticker thread: {0}")]
     TickerSpawn(std::io::Error),
 }
+
+/// How long a server that stops waits for the plugins that hear of its kicks.
+const KICK_PATIENCE: Duration = Duration::from_secs(10);
 
 pub struct PumpkinServer {
     pub server: Arc<Server>,
@@ -664,8 +668,21 @@ impl PumpkinServer {
         }
 
         let kick_message = TextComponent::text("Server stopped");
-        for player in self.server.get_all_players() {
-            player.kick(DisconnectReason::Shutdown, &kick_message);
+        let server = self.server.clone();
+        let message = kick_message.clone();
+        let kicks = on_own_thread(async move {
+            for player in server.get_all_players() {
+                player.kick(DisconnectReason::Shutdown, &message);
+            }
+        });
+        // A plugin that hangs when it hears of a kick must not keep the worlds from being saved.
+        if tokio::time::timeout(KICK_PATIENCE, kicks).await.is_err() {
+            error!("A plugin does not let the players go. The server ends their connections");
+            for player in self.server.get_all_players() {
+                player
+                    .client
+                    .try_kick(DisconnectReason::Shutdown, &kick_message);
+            }
         }
 
         info!("Ending player tasks");
