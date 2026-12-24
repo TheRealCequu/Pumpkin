@@ -6799,6 +6799,8 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
+                // The client makes a new player for the new world.
+                player.send_active_effects();
                 if !new_world.send_center_chunk(&player).await {
                     return false;
                 }

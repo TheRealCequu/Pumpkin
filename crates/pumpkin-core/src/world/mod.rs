@@ -7307,7 +7307,8 @@ impl World {
                 player.total_experience.store(0, Ordering::Relaxed);
                 player.set_experience(0, 0.0, 0);
             }
-            _ => {}
+            // The new player of the client has none, so it is told what is kept.
+            _ => player.last_sent_xp.store(-1, Ordering::Relaxed),
         }
 
         player.get_entity().set_pos(position);
