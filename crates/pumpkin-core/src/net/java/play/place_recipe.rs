@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::entity::player::held_calls::HeldCalls;
+use crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -26,16 +27,6 @@ impl JavaClient {
 
         let target_id = packet.recipe_display_id.0 as usize;
         let use_max = packet.use_max_items;
-
-        let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
-            player.clone(),
-            format!("display_{}", packet.recipe_display_id.0),
-            use_max,
-        );
-        click_event = server.plugin_manager.fire_blocking(server, click_event);
-        if click_event.cancelled {
-            return;
-        }
 
         // Count crafting display IDs.
         let crafting_display_count = RECIPES_CRAFTING
@@ -102,6 +93,7 @@ impl JavaClient {
         } else {
             grid_width * grid_width
         };
+        let mut recipe_id = format!("display_{target_id}");
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
 
         if is_cooking_window {
@@ -111,13 +103,15 @@ impl JavaClient {
                 return;
             }
             let cooking_recipe = &RECIPES_COOKING[target_id - crafting_display_count];
-            let ingredient = match (window_type, cooking_recipe) {
-                (Some(WindowType::Furnace), CookingRecipeType::Smelting(r))
-                | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(r))
-                | (Some(WindowType::Smoker), CookingRecipeType::Smoking(r)) => &r.ingredient,
-                _ => return,
+            let ((Some(WindowType::Furnace), CookingRecipeType::Smelting(recipe))
+            | (Some(WindowType::BlastFurnace), CookingRecipeType::Blasting(recipe))
+            | (Some(WindowType::Smoker), CookingRecipeType::Smoking(recipe))) =
+                (window_type, cooking_recipe)
+            else {
+                return;
             };
-            ingredient_slots[0] = Some(GenericIngredient::Vanilla(ingredient));
+            recipe.recipe_id.clone_into(&mut recipe_id);
+            ingredient_slots[0] = Some(GenericIngredient::Vanilla(&recipe.ingredient));
         } else if target_id < crafting_display_count {
             // Crafting recipe
             let mut counter = 0usize;
@@ -180,6 +174,17 @@ impl JavaClient {
                 return;
             };
 
+            let (pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
+                recipe_id: id,
+                ..
+            }
+            | pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shapeless {
+                recipe_id: id,
+                ..
+            }) = crafting;
+            if let Some(id) = id {
+                recipe_id.clone_from(id);
+            }
             match crafting {
                 pumpkin_protocol::codec::recipe::OwnedCraftingRecipe::Shaped {
                     pattern,
@@ -209,6 +214,25 @@ impl JavaClient {
                 }
             }
         }
+
+        let mut click_event = PlayerRecipeBookClickEvent::new(player.clone(), recipe_id, use_max);
+        if server
+            .plugin_manager
+            .has_handlers::<PlayerRecipeBookClickEvent>()
+        {
+            click_event.grid = ingredient_slots
+                .iter()
+                .map(|slot| {
+                    slot.and_then(|ingredient| ingredient.example())
+                        .map_or_else(|| ItemStack::EMPTY.clone(), |item| ItemStack::new(1, item))
+                })
+                .collect();
+            click_event = server.plugin_manager.fire_blocking(server, click_event);
+        }
+        if click_event.cancelled {
+            return;
+        }
+        let use_max = click_event.make_all;
 
         // Held until the end, so that nobody closes the menu while items go into it.
         let _held = HeldCalls::start(player);

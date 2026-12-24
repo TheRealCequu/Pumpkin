@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU16, Ordering};
 
 use crate::crafting::recipe_provider::RecipeProvider;
 use crate::inventory::Inventory;
@@ -88,6 +88,7 @@ pub struct StonecutterState {
     pub selected_recipe_index: AtomicI32,
     pub input_item: AtomicU16,
     pub last_sound_time: AtomicI64,
+    is_taken: AtomicBool,
     pub recipe_provider: Option<Arc<dyn RecipeProvider>>,
 }
 
@@ -174,6 +175,7 @@ impl StonecutterScreenHandler {
             selected_recipe_index: AtomicI32::new(-1),
             input_item: AtomicU16::new(0),
             last_sound_time: AtomicI64::new(0),
+            is_taken: AtomicBool::new(false),
             recipe_provider,
         });
 
@@ -201,10 +203,23 @@ impl StonecutterScreenHandler {
         handler
     }
 
-    pub fn update_output(&self) {
+    /// The plugins are asked when the item changes, and not when a recipe is chosen or a result
+    /// was taken: vanilla works the result out after their answer then.
+    fn slots_changed(&self) -> bool {
         self.state.slots_changed();
-        self.state
-            .setup_result_slot(self.state.selected_recipe_index.load(Ordering::Relaxed));
+        let inputs = vec![self.input_inventory.get_stack(0)];
+        let is_outdated = self.behaviour.result.is_outdated(inputs, String::new());
+        if self.state.is_taken.swap(false, Ordering::Relaxed) {
+            self.behaviour.result.skip_version();
+        }
+        is_outdated
+    }
+
+    pub fn update_output(&self) {
+        if self.slots_changed() {
+            self.state
+                .setup_result_slot(self.state.selected_recipe_index.load(Ordering::Relaxed));
+        }
     }
 
     pub fn set_selected_recipe(&self, index: u8) {
@@ -275,11 +290,15 @@ impl ScreenHandler for StonecutterScreenHandler {
         player: &dyn InventoryPlayer,
     ) {
         self.internal_on_slot_click(slot_index, button, action_type, player);
-        self.state.slots_changed();
+        self.slots_changed();
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(Self::RESULT_SLOT as usize)
     }
 
     fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
-        self.state.slots_changed();
+        self.slots_changed();
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
@@ -292,6 +311,7 @@ impl ScreenHandler for StonecutterScreenHandler {
 
         let mut stack = slot.get_cloned_stack();
         let clicked = stack.clone();
+        let mut rest = ItemStack::EMPTY.clone();
         if slot_index == Self::RESULT_SLOT {
             player.on_crafted_post_process(&mut stack);
             if !self.insert_item(
@@ -303,6 +323,7 @@ impl ScreenHandler for StonecutterScreenHandler {
                 return ItemStack::EMPTY.clone();
             }
             slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+            std::mem::swap(&mut stack, &mut rest);
         } else if slot_index == Self::INPUT_SLOT {
             if !self.insert_item(
                 &mut stack,
@@ -344,8 +365,8 @@ impl ScreenHandler for StonecutterScreenHandler {
         }
 
         slot.on_take_item(player, &stack);
-        if slot_index == Self::RESULT_SLOT && !stack.is_empty() {
-            player.drop_item(stack, false);
+        if !rest.is_empty() {
+            player.drop_item(rest, false);
         }
 
         clicked
@@ -401,6 +422,7 @@ impl Slot for StonecutterOutputSlot {
             stack.item_count as i32,
         );
         player.on_recipe_crafted(stack);
+        self.state.is_taken.store(true, Ordering::Relaxed);
         let remaining = self.state.input_inventory.remove_stack_specific(0, 1);
         if !remaining.is_empty() {
             self.state

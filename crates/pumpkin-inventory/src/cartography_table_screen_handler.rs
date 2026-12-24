@@ -83,6 +83,10 @@ impl CartographyTableScreenHandler {
         let map_stack = self.input_inventory.get_stack(0);
         let additional_stack = self.input_inventory.get_stack(1);
         let result_stack = self.output_inventory.get_stack(0);
+        let inputs = vec![map_stack.clone(), additional_stack.clone()];
+        if !self.behaviour.result.is_outdated(inputs, String::new()) {
+            return;
+        }
 
         if result_stack.is_empty() || (!map_stack.is_empty() && !additional_stack.is_empty()) {
             if !map_stack.is_empty() && !additional_stack.is_empty() {
@@ -174,6 +178,10 @@ impl ScreenHandler for CartographyTableScreenHandler {
             }
         }
         self.slots_changed_with_player(Some(player));
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(Self::RESULT_SLOT)
     }
 
     fn inputs_changed(&mut self, player: &dyn InventoryPlayer) {

@@ -1,5 +1,6 @@
 use super::PlayerEvent;
 use crate::entity::player::Player;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
@@ -9,10 +10,12 @@ use std::sync::Arc;
 pub struct PlayerRecipeBookClickEvent {
     /// The player.
     pub player: Arc<Player>,
-    /// Recipe identifier.
+    /// Its name, or `display_` and the number of the client if the server does not know the name.
     pub recipe_id: String,
     /// Whether Shift was held (craft max).
     pub make_all: bool,
+    /// An item that fits for each slot of the grid, row by row.
+    pub grid: Vec<ItemStack>,
 }
 
 impl PlayerRecipeBookClickEvent {
@@ -22,6 +25,7 @@ impl PlayerRecipeBookClickEvent {
             player,
             recipe_id,
             make_all,
+            grid: Vec::new(),
             cancelled: false,
         }
     }

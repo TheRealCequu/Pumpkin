@@ -4,7 +4,7 @@ use pumpkin_macros::Event;
 use std::sync::Arc;
 
 /// An event that occurs when the open menu of a player has worked out a result: a crafting grid,
-/// an anvil, a grindstone or a smithing table.
+/// an anvil, a grindstone, a smithing table, a stonecutter, a loom or a cartography table.
 #[derive(Event, Clone)]
 pub struct MenuResultEvent {
     pub player: Arc<Player>,

@@ -1570,6 +1570,19 @@ impl ResultState {
             .push_str("taken");
     }
 
+    /// There is nothing to work a result out of, so the plugins are not asked.
+    pub fn clear_inputs(&self) {
+        *self
+            .inputs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+    }
+
+    /// The plugins are not asked about the result as it is now.
+    pub fn skip_version(&self) {
+        self.taken_version.store(self.version(), Ordering::Relaxed);
+    }
+
     /// Changes whenever the result is worked out again.
     pub fn version(&self) -> u32 {
         self.version.load(Ordering::Relaxed)

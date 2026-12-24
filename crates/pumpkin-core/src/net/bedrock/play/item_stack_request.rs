@@ -197,6 +197,10 @@ fn pay_for_output(
     if stack.is_empty() || !can_take_from(player, screen_handler, source, None) {
         return None;
     }
+    if !has_crafting_grid(screen_handler) {
+        // A plugin can have put it there without any ingredients.
+        slot.set_stack(ItemStack::EMPTY.clone());
+    }
     slot.on_take_item(player, &stack);
     refresh_output(player, screen_handler);
     record_specialized_container_input_updates(screen_handler, updates);
