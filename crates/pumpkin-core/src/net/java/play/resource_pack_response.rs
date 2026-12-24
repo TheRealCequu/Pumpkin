@@ -2,6 +2,7 @@
 use super::*;
 use pumpkin_protocol::java::server::play::{PlayResourcePackResult, SPlayResourcePack};
 use pumpkin_util::text::TextComponent;
+use uuid::Uuid;
 
 use crate::plugin::api::events::player::player_resource_pack_status::PlayerResourcePackStatusEvent;
 
