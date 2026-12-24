@@ -238,6 +238,22 @@ pub struct Generator {
     pub generator_type: String,
 }
 
+impl Generator {
+    /// Makes nothing but air.
+    #[must_use]
+    pub fn void() -> Self {
+        Self {
+            settings: Some(GeneratorSettings::Compound(serde_json::json!({
+                "biome": "minecraft:the_void",
+                "layers": [],
+                "structure_overrides": [],
+            }))),
+            biome_source: None,
+            generator_type: "minecraft:flat".to_string(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum GeneratorSettings {

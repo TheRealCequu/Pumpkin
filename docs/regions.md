@@ -56,17 +56,23 @@ world may also come later, from a plugin. If no world has the name at start, the
    `Spawn` next to `world`. If Phynix has taken over an old server, `world` is in the folder
    `phynix`, and `Spawn` goes there too. Upper and lower case count here. Keep a copy: the server
    writes to it.
-2. Start the server and run `/phynix worlds load Spawn`. From now on it is loaded at every start.
-3. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
-4. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
-   there. `/setworldspawn` sets the place in it.
+2. Start the server. If the map lies in the void, like many lobbies, run
+   `/phynix config add world.void_worlds Spawn` first. Without it the server makes normal terrain
+   around the map and saves it.
+3. Run `/phynix worlds load Spawn`. From now on it is loaded at every start.
+4. `/phynix worlds whole Spawn` keeps it in one piece after the next restart.
+5. `/phynix worlds spawn Spawn` has new players start there, and dead ones without a bed come back
+   there. To set the place in it, go there with `/phynix worlds teleport Spawn` and type
+   `/setworldspawn` in the game, where you stand. In the console this command changes the spawn of
+   the main world.
 
-The three commands write these settings, which you can also set by hand before a start:
+The commands write these settings, which you can also set by hand before a start:
 
 ```toml
 [world]
 extra_worlds = ["Spawn"]
 spawn_world = "Spawn"
+void_worlds = ["Spawn"] # only for a map in the void
 
 [region_threading]
 whole_worlds = ["Spawn"]
@@ -75,7 +81,8 @@ whole_worlds = ["Spawn"]
 A map from an older Minecraft has to be upgraded first. Open it once in Minecraft of the server's
 version with "Optimize World", or start Minecraft's own server on it with `--forceUpgrade`.
 
-With Java plugins, restart the server after loading a map: they only know the worlds of the start.
+Java plugins know the map as soon as it is loaded. If one of them reads its worlds only at the start,
+restart the server.
 
 If the folder is missing or damaged at a start, the server starts without the map and names it in
 the log. No new world takes its place. Players who left there join at the spawn, and are back in

@@ -62,7 +62,7 @@ use pumpkin_world::world_info::anvil::{
 };
 use pumpkin_world::world_info::directory_lock::{DirectoryLock, LOCK_FILE_NAME};
 use pumpkin_world::world_info::{
-    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+    DataPacks, Generator, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
 };
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
@@ -678,9 +678,14 @@ impl Server {
             let dim = server
                 .datapack_manager
                 .with_dimension_type_attributes(dim.clone());
-            let generator = dimensions
-                .get(dim.minecraft_name)
-                .map(|definition| &definition.generator);
+            let void = server
+                .is_void_world(&world_path, &dim)
+                .then(Generator::void);
+            let generator = void.as_ref().or_else(|| {
+                dimensions
+                    .get(dim.minecraft_name)
+                    .map(|definition| &definition.generator)
+            });
             let level = Level::from_root_folder_with_generator(
                 &config,
                 world_path.clone(),
@@ -911,9 +916,22 @@ impl Server {
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
-            let level =
-                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone())
-                    .map_err(|err| format!("failed to open world storage: {err}"))?;
+            let config = &self.advanced_config.world;
+            let level = if self.is_void_world(&path, &dimension) {
+                let void = Generator::void();
+                Level::from_root_folder_with_generator(
+                    config,
+                    path,
+                    seed,
+                    dimension.clone(),
+                    Some(&void),
+                )
+                .map_err(|err| err.to_string())
+            } else {
+                Level::from_root_folder(config, path, seed, dimension.clone())
+                    .map_err(|err| err.to_string())
+            }
+            .map_err(|err| format!("failed to open world storage: {err}"))?;
             if is_new {
                 let spawn = level.world_gen.load().find_spawn_position();
                 info.rcu(|info| {
