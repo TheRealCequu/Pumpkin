@@ -103,10 +103,8 @@ mod tests {
             };
             let client = player.client.java().ok_or("no Java client")?;
             client.handle_set_jigsaw_block(&server, &player, &packet);
-            let name = block.name.lock();
-            let name = name.unwrap_or_else(std::sync::PoisonError::into_inner);
-            assert_eq!(*name == "changed", enabled);
-            drop(name);
+            let name = block.name.lock().map(|name| name.clone());
+            assert_eq!(name.is_ok_and(|name| name == "changed"), enabled);
             server.shutdown().await;
         }
         Ok(())
