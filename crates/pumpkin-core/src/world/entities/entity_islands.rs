@@ -23,7 +23,10 @@ use crate::entity::{
 };
 use crate::plugin::api::events::block::block_physics::BlockPhysicsEvent;
 use crate::plugin::api::events::{
-    block::{block_ignite::BlockIgniteEvent, entity_block_form::EntityBlockFormEvent},
+    block::{
+        block_fade::BlockFadeEvent, block_ignite::BlockIgniteEvent,
+        entity_block_form::EntityBlockFormEvent,
+    },
     entity::{
         EntityBreedEvent, EntityChangeBlockEvent, EntityMountEvent, EntityPoseChangeEvent,
         EntitySpawnEvent, EntityTargetEvent, EntityToggleSitEvent, PigZombieAngerEvent,
@@ -146,6 +149,8 @@ pub(in crate::world) fn plugins_observe_entity_ticks(plugins: &PluginManager) ->
         || plugins.has_handlers::<EntityChangeBlockEvent>()
         // Lightning, fireballs and the crystals of the dragon fight.
         || plugins.has_handlers::<BlockIgniteEvent>()
+        // Brittle ice under a step.
+        || plugins.has_handlers::<BlockFadeEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityPoseChangeEvent>()
         || plugins.has_handlers::<EntitySpawnEvent>()

@@ -524,12 +524,7 @@ impl World {
             tally.counted_at = Some(now);
             tally.spawned.clear();
             drop(tally);
-            let simulation_distance = server
-                .advanced_config
-                .networking
-                .java
-                .simulation_distance
-                .get();
+            let simulation_distance = self.simulation_distance().get();
             let counted = self.count_entities(limits, i32::from(simulation_distance));
             tally = lock(&self.entity_limiter.tally);
             tally.replace(counted);

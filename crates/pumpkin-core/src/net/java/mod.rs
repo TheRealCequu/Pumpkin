@@ -1737,7 +1737,6 @@ impl JavaClient {
             }
             id if id == SChangeDifficulty::to_id(version) => {
                 self.handle_change_difficulty(
-                    server,
                     player,
                     &SChangeDifficulty::read(&mut payload, &version)?,
                 );

@@ -39,7 +39,7 @@ impl JavaClient {
         let world = player.world();
         let level_info = world.level_info.load();
         let minecart_improvements_enabled = world
-            .level_info
+            .folder_info
             .load()
             .enabled_features
             .iter()
