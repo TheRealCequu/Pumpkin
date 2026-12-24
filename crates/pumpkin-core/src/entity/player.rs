@@ -6801,6 +6801,49 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.teleport` within a world, which leaves the vehicle unless the player
+    /// goes `as_passenger`.
+    pub(crate) fn teleport_in_world(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+        as_passenger: bool,
+    ) -> Option<Vector3<f64>> {
+        let world = self.world();
+        let (to_world, position, yaw, pitch) =
+            self.fire_teleport_event(&world, position, yaw, pitch, cause)?;
+        if !Arc::ptr_eq(&to_world, &world) {
+            return self
+                .redirect_teleport(
+                    TeleportTransition::absolute(to_world, position, yaw, pitch),
+                    cause,
+                )
+                .then_some(position);
+        }
+        let entity = self.get_entity();
+        // The vehicle would take the player back to the seat.
+        if !as_passenger
+            && let Some(vehicle) = entity.get_vehicle()
+            && !vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(entity.entity_id)
+        {
+            return None;
+        }
+        // Vanilla `ServerPlayer.teleportTo`.
+        if self.is_sleeping() {
+            self.stop_sleep_in_bed(true, true);
+        }
+        self.count_teleport_request();
+        self.send_teleport(position, yaw, pitch, cause);
+        if cause == TeleportCause::EndGateway {
+            world.place_portal_ticket(BlockPos::floored_v(position));
+        }
+        Some(entity.pos.load())
+    }
+
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(
         &self,
@@ -10788,27 +10831,7 @@ impl EntityBase for Player {
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         if Arc::ptr_eq(&world, &self.world()) {
-            // Same world
-            let (to_world, position, yaw, pitch) =
-                self.fire_teleport_event(&world, position, yaw, pitch, cause)?;
-            if !Arc::ptr_eq(&to_world, &world) {
-                return self
-                    .redirect_teleport(
-                        TeleportTransition::absolute(to_world, position, yaw, pitch),
-                        cause,
-                    )
-                    .then_some(position);
-            }
-            // Vanilla `ServerPlayer.teleportTo`.
-            if self.is_sleeping() {
-                self.stop_sleep_in_bed(true, true);
-            }
-            self.count_teleport_request();
-            self.send_teleport(position, yaw, pitch, cause);
-            if cause == TeleportCause::EndGateway {
-                world.place_portal_ticket(BlockPos::floored_v(position));
-            }
-            Some(self.get_entity().pos.load())
+            self.teleport_in_world(position, yaw, pitch, cause, false)
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(

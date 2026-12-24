@@ -4666,13 +4666,14 @@ impl Entity {
         for passenger in passengers {
             let passenger_entity = passenger.get_entity();
             let passenger_old_position = passenger_entity.pos.load();
-            let Some(passenger_position) = passenger.teleport_with_cause(
-                position + (passenger_old_position - old_position),
-                yaw_delta.map(|delta| passenger_entity.yaw.load() + delta),
-                pitch_delta.map(|delta| passenger_entity.pitch.load() + delta),
-                world.clone(),
-                cause,
-            ) else {
+            let target = position + (passenger_old_position - old_position);
+            let yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
+            let pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
+            let moved = passenger.get_player().map_or_else(
+                || passenger.teleport_with_cause(target, yaw, pitch, world.clone(), cause),
+                |player| player.teleport_in_world(target, yaw, pitch, cause, true),
+            );
+            let Some(passenger_position) = moved else {
                 if !entity.remove_passenger_before_teleport(passenger_entity.entity_id) {
                     entity.remove_passenger_on_disconnect(passenger_entity.entity_id);
                 }
