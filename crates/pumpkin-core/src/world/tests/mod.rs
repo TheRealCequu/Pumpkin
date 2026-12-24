@@ -4081,6 +4081,59 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     Ok(())
 }
 
+/// The dimensions used to share one file, and stopping didn't write it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_of_plugins_stays_with_its_world_over_a_stop() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
+
+    let folder = tempfile::tempdir()?;
+    let start = || test_support::server(&folder);
+    let values = |server: &Arc<Server>| {
+        [Dimension::OVERWORLD, Dimension::THE_NETHER].map(|dimension| {
+            server
+                .get_world_from_dimension(&dimension)
+                .get_custom_data("shop", "owner")
+        })
+    };
+    let server = start().await?;
+    let root = server
+        .get_world_from_dimension(&Dimension::OVERWORLD)
+        .level
+        .level_folder
+        .root_folder
+        .clone();
+    drop(server);
+
+    let mut shop = NbtCompound::new();
+    shop.put_int("owner", 1);
+    let mut data = NbtCompound::new();
+    data.put_compound("shop", shop);
+    std::fs::write(
+        root.join("pumpkin_custom_data.nbt"),
+        Nbt::from(data).write(),
+    )?;
+    let server = start().await?;
+    assert_eq!(values(&server), [Some(NbtTag::Int(1)), None]);
+    for (dimension, owner) in [(Dimension::OVERWORLD, 2), (Dimension::THE_NETHER, 3)] {
+        let world = server.get_world_from_dimension(&dimension);
+        world.set_custom_data("shop", "owner", NbtTag::Int(owner));
+    }
+    for world in server.worlds.load().iter() {
+        world.shutdown().await?;
+    }
+    drop(server);
+
+    let server = start().await?;
+    assert_eq!(
+        values(&server),
+        [Some(NbtTag::Int(2)), Some(NbtTag::Int(3))]
+    );
+    Ok(())
+}
+
 /// The second breaker comes while the first one still drops the loot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::error::Error>> {

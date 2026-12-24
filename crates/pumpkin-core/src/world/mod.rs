@@ -370,13 +370,29 @@ pub(crate) struct PendingArrival {
     pub site: portal::ArrivalSite,
 }
 
+/// What plugins have stored on a world, in the folder of its dimension.
+const CUSTOM_DATA_FILE: &str = "pumpkin_custom_data.nbt";
+
+/// Where the dimensions of a world folder used to share one file. It belongs to the overworld, or
+/// to a world that is alone in its folder.
+fn shared_custom_data(
+    folder: &pumpkin_world::level::LevelFolder,
+    dimension: &Dimension,
+) -> Option<std::path::PathBuf> {
+    let overworld = Level::dimension_folder(&folder.root_folder, &Dimension::OVERWORLD);
+    let is_owner = *dimension == Dimension::OVERWORLD || !overworld.join("region").exists();
+    is_owner.then(|| folder.root_folder.join(CUSTOM_DATA_FILE))
+}
+
 /// Pumpkin's own world data, empty when missing or unreadable.
-fn read_custom_data(level: &Level) -> NbtCompound {
-    let path = level
-        .level_folder
-        .root_folder
-        .join("pumpkin_custom_data.nbt");
-    if let Ok(bytes) = std::fs::read(path)
+fn read_custom_data(level: &Level, dimension: &Dimension) -> NbtCompound {
+    let folder = &level.level_folder;
+    let bytes = std::fs::read(folder.dim_folder.join(CUSTOM_DATA_FILE)).or_else(|error| {
+        shared_custom_data(folder, dimension)
+            .filter(|_| error.kind() == std::io::ErrorKind::NotFound)
+            .map_or(Err(error), std::fs::read)
+    });
+    if let Ok(bytes) = bytes
         && let Ok(nbt) =
             pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
                 &mut std::io::Cursor::new(bytes),
@@ -839,7 +855,7 @@ impl World {
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let custom_data = read_custom_data(&level);
+        let custom_data = read_custom_data(&level, &dimension);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -1836,6 +1852,7 @@ impl World {
 
     pub(crate) async fn save_for_shutdown(&self) -> Result<(), String> {
         self.save_forced_chunks().await;
+        self.save_custom_data().await;
         // A disabled fight has no state to flush. Preserve its unreadable file on unload.
         self.write_dimension_data().await
     }
@@ -12044,6 +12061,34 @@ impl World {
         .map_err(|err| format!("Dimension save task failed: {err}"))?
     }
 
+    async fn save_custom_data(&self) {
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        let data = self
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let folder = &self.level.level_folder;
+        let path = folder.dim_folder.join(CUSTOM_DATA_FILE);
+        let shared = shared_custom_data(folder, &self.dimension);
+        let save = move || {
+            // An empty file keeps the shared one from being read again.
+            if data.is_empty() && !path.exists() && !shared.is_some_and(|shared| shared.exists()) {
+                return Ok(());
+            }
+            pumpkin_world::chunk::io::write_file_atomically(
+                &path,
+                &pumpkin_nbt::Nbt::from(data).write(),
+                true,
+            )
+        };
+        match tokio::task::spawn_blocking(save).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
+            Err(e) => write_failed(format_args!("Failed to save the data of plugins: {e}")),
+        }
+    }
+
     pub async fn save(self: &Arc<Self>) -> Result<(), String> {
         // The containers, then the entities, before this waits for a file: the less time between
         // them, the fewer items a crash can double or delete.
@@ -12063,22 +12108,7 @@ impl World {
 
         self.save_forced_chunks().await;
         self.save_poi().await;
-
-        {
-            let custom_data = self
-                .custom_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !custom_data.is_empty() {
-                let custom_data_path = self
-                    .level
-                    .level_folder
-                    .root_folder
-                    .join("pumpkin_custom_data.nbt");
-                let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let _ = std::fs::write(custom_data_path, nbt.write());
-            }
-        }
+        self.save_custom_data().await;
 
         result?;
         let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
